@@ -77,10 +77,14 @@ private:
 std::optional<DWORD> waitForFrameHandle(
     HANDLE handle, DWORD timeoutMs, const std::function<bool()>& keepWaiting) {
     if (!keepWaiting) return WaitForSingleObjectEx(handle, timeoutMs, FALSE);
-    const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+    ULONGLONG deadline = GetTickCount64() + timeoutMs;
     for (;;) {
+        const ULONGLONG pumpStart = GetTickCount64();
         if (!keepWaiting()) return std::nullopt;
         const ULONGLONG now = GetTickCount64();
+        const ULONGLONG pumpMs = now - pumpStart;
+        // Time spent inside a pumped modal drag/dialog must not eat the GPU wait budget.
+        if (pumpMs > 100) deadline += pumpMs - 100;
         if (now >= deadline) return WaitForSingleObjectEx(handle, 0, FALSE);
         const DWORD result = MsgWaitForMultipleObjectsEx(
             1, &handle, static_cast<DWORD>(std::min<ULONGLONG>(deadline - now, 50)),
@@ -757,15 +761,23 @@ bool D3D12Context::beginFrame(const std::function<bool()>& keepWaiting) {
     const uint64_t requiredFence = impl_->frameFenceValues[impl_->frameIndex];
     if (requiredFence > 0 && impl_->fence->GetCompletedValue() < requiredFence) {
         ActivityTagScope activity(impl_->activityTag, "beginFrame fence wait");
-        if (SUCCEEDED(impl_->fence->SetEventOnCompletion(requiredFence, impl_->fenceEvent))) {
-            const auto waitRes = waitForFrameHandle(
-                impl_->fenceEvent, isWarp_ ? static_cast<DWORD>(kWarpGpuWaitTimeoutMs) : 2000, keepWaiting);
-            if (!waitRes) return false;
-            if (*waitRes != WAIT_OBJECT_0) {
+        // fenceEvent is auto-reset and shared with waitForGpu, which can return on the fence value and leave its
+        // signal behind. Drop any stale signal first, and trust only the fence value after waking.
+        (void)WaitForSingleObjectEx(impl_->fenceEvent, 0, FALSE);
+        const DWORD budgetMs = static_cast<DWORD>(isWarp_ ? kWarpGpuWaitTimeoutMs : kGpuWaitTimeoutMs);
+        uint64_t completed = 0;
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            if (FAILED(impl_->fence->SetEventOnCompletion(requiredFence, impl_->fenceEvent))) {
                 impl_->synchronizationFailed = true;
                 return false;
             }
-        } else {
+            const auto waitRes = waitForFrameHandle(impl_->fenceEvent, budgetMs, keepWaiting);
+            if (!waitRes) return false;
+            completed = impl_->fence->GetCompletedValue();
+            if (completed >= requiredFence || *waitRes != WAIT_OBJECT_0) break;
+            // Woken by a stale signal before the fence was reached: wait again.
+        }
+        if (completed < requiredFence || completed == std::numeric_limits<uint64_t>::max()) {
             impl_->synchronizationFailed = true;
             return false;
         }

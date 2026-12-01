@@ -2950,6 +2950,7 @@ int main(int argc, char** argv) {
     bool fallbackReported = false;
     uint64_t hudInteractionSerial = 0;
     float lastHudMouseX = -1.0f, lastHudMouseY = -1.0f;
+    if (window.closeRequested()) running = false;
     auto* watchdog = running ? &mainLoopWatchdog.emplace(watchdogActivityTag) : nullptr;
     struct ModalWatchdogHook {
         AppWindow& window;
@@ -2986,10 +2987,10 @@ int main(int argc, char** argv) {
     };
     auto lastLongFrameWarning = wallStart - std::chrono::seconds(2);
     // Armed here, not earlier: graphics setup before the loop can outlast the 4 s display time.
-    if (lowMemoryLiteStart) {
+    if (running && lowMemoryLiteStart) {
         showTransientNotice("notice.lite_low_memory", L"Starting in Lite: this PC has little graphics memory");
     }
-    while (running && window.pumpMessages() && !checkTimedExit()) {
+    while (running && !window.closeRequested() && window.pumpMessages() && !checkTimedExit()) {
         auto cpuFrameT0 = std::chrono::steady_clock::now();
         bool manualPresetChanged = false;
         bool automaticQualityNotice = false;
@@ -4015,6 +4016,7 @@ int main(int argc, char** argv) {
                 syncPreset();
             }
             if (!d3d.checkDeviceHealthy(&d3dInitErr)) recoverGraphics(d3dInitErr);
+            if (!running || window.closeRequested() || checkTimedExit()) break;
             if (liveM1Ptr && (liveM1Ptr->canvasWidth() != prevCanvasW || liveM1Ptr->canvasHeight() != prevCanvasH)) {
                 previousFrameStart.reset();
                 discardFrameStart = true;
