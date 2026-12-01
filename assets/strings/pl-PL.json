@@ -220,6 +220,8 @@
     "win.explore": "Eksploruj",
     "win.wipe": "Porównanie",
     "win.lamp": "Lampy",
-    "win.effects_detail": "Szczegółowość efektów"
+    "win.effects_detail": "Szczegółowość efektów",
+    "notice.quality_lowered": "Obniżono szczegóły, by film działał płynnie na tym PC",
+    "notice.lite_low_memory": "Start w trybie Lite: ten PC ma mało pamięci graficznej"
   }
 }

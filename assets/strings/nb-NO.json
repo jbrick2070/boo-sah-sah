@@ -220,6 +220,8 @@
     "win.explore": "Utforsk",
     "win.wipe": "Delt skjerm",
     "win.lamp": "Lampe",
-    "win.effects_detail": "Effektdetaljer"
+    "win.effects_detail": "Effektdetaljer",
+    "notice.quality_lowered": "Detaljer senket så filmen går jevnt på denne PC-en",
+    "notice.lite_low_memory": "Starter i Lite: denne PC-en har lite grafikkminne"
   }
 }

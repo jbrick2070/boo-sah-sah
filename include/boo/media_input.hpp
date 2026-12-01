@@ -49,7 +49,7 @@ public:
 
     uint64_t decodedFrameCount() const noexcept;
     std::string diagnosticCode() const noexcept;
-    std::string statusReason() const noexcept; // Always path-redacted via redactUserPath()
+    std::string statusReason() const noexcept; // Describes the source without its filename or path.
 
 private:
     struct Impl;

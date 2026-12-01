@@ -223,6 +223,9 @@
     "win.explore": { "text": "Explore", "note": "Window title bar key hint: [F]=Explore (free camera).", "max": 14, "maxWide": 6 },
     "win.wipe":    { "text": "Wipe",    "note": "Window title bar key hint: [H]=Wipe (split-screen comparison).", "max": 14, "maxWide": 6 },
     "win.lamp":    { "text": "Lamp",    "note": "Window title bar key hint: [J]=Lamp.", "max": 14, "maxWide": 6 },
-    "win.effects_detail": { "text": "Effects detail", "note": "Window title next to key 7 and a detail level from 1 to 3.", "max": 32, "maxWide": 14 }
+    "win.effects_detail": { "text": "Effects detail", "note": "Window title next to key 7 and a detail level from 1 to 3.", "max": 32, "maxWide": 14 },
+
+    "notice.quality_lowered": { "text": "Lowered detail to keep the film smooth on this PC", "note": "Brief automatic-quality notice shown over the film after detail is reduced to protect playback smoothness.", "max": 70, "maxWide": 32 },
+    "notice.lite_low_memory": { "text": "Starting in Lite: this PC has little graphics memory", "note": "Brief startup notice shown when low system RAM or graphics-memory budget selects the Lite preset.", "max": 70, "maxWide": 32 }
   }
 }

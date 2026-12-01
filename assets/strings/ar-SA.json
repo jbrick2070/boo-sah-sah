@@ -220,6 +220,8 @@
     "win.explore": "استكشاف",
     "win.wipe": "مقارنة",
     "win.lamp": "مصباح",
-    "win.effects_detail": "تفاصيل المؤثرات"
+    "win.effects_detail": "تفاصيل المؤثرات",
+    "notice.quality_lowered": "تم خفض التفاصيل ليبقى الفيلم سلسًا على هذا الكمبيوتر",
+    "notice.lite_low_memory": "البدء في وضع Lite: ذاكرة الرسومات قليلة في هذا الكمبيوتر"
   }
 }

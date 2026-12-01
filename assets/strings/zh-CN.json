@@ -220,6 +220,8 @@
     "win.explore": "探索",
     "win.wipe": "对比",
     "win.lamp": "灯光",
-    "win.effects_detail": "特效细节"
+    "win.effects_detail": "特效细节",
+    "notice.quality_lowered": "已降低画质，让影片在这台电脑上流畅播放",
+    "notice.lite_low_memory": "以 Lite 启动：这台电脑的显存较少"
   }
 }

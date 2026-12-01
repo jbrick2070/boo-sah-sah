@@ -220,6 +220,8 @@
     "win.explore": "Khám phá",
     "win.wipe": "So sánh",
     "win.lamp": "Đèn",
-    "win.effects_detail": "Độ chi tiết hiệu ứng"
+    "win.effects_detail": "Độ chi tiết hiệu ứng",
+    "notice.quality_lowered": "Đã giảm chi tiết để phim chạy mượt trên máy này",
+    "notice.lite_low_memory": "Khởi động ở Lite: máy này có ít bộ nhớ đồ họa"
   }
 }

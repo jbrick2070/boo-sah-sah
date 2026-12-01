@@ -208,9 +208,8 @@ bool loadCustomAudioFile48k(
         if (outError) *outError = "Audio decode cancelled";
         return false;
     }
-    const std::string safeName = redactUserPath(wideToUtf8(filePath.c_str()));
     if (injectFault) {
-        if (outError) *outError = "Audio file fault injected (" + safeName + ")";
+        if (outError) *outError = "Audio file fault injected";
         return false;
     }
     if (filePath.empty()) {
@@ -219,12 +218,12 @@ bool loadCustomAudioFile48k(
     }
     std::error_code ec;
     if (!std::filesystem::exists(filePath, ec) || !std::filesystem::is_regular_file(filePath, ec)) {
-        if (outError) *outError = "Audio file not found: " + safeName;
+        if (outError) *outError = "Audio file not found";
         return false;
     }
     const uintmax_t fBytes = std::filesystem::file_size(filePath, ec);
     if (ec || fBytes == 0 || fBytes > (512ULL * 1024ULL * 1024ULL)) {
-        if (outError) *outError = "Invalid or oversized audio file: " + safeName;
+        if (outError) *outError = "Invalid or oversized audio file";
         return false;
     }
 
@@ -448,7 +447,7 @@ bool loadCustomAudioFile48k(
     FreeLibrary(hMfRw);
 
     if (!ok && outError && outError->empty()) {
-        *outError = "Failed to decode audio stream from " + safeName;
+        *outError = "Failed to decode audio stream";
     }
     return ok;
 }
@@ -1501,7 +1500,7 @@ bool AudioEngine::pollEndpointMigration(uint64_t resumeTimelineSample) {
     if (openDefaultEndpoint(resumeTimelineSample, carryCounter)) {
         consecutiveMigrationFailures_ = 0;
         migrationCount_.fetch_add(1, std::memory_order_relaxed);
-        BOO_LOG_INFO("Audio", "Migrated WASAPI playback cleanly to '" + endpointName_ + "'.");
+        BOO_LOG_INFO("Audio", "Migrated WASAPI playback cleanly to the new endpoint.");
         return true;
     }
 

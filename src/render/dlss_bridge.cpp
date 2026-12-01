@@ -236,7 +236,7 @@ bool DlssBridge::Impl::configure(ID3D12GraphicsCommandList* cmd, DlssMode mode, 
         quality, &w, &h, &maxW, &maxH, &minW, &minH, &sharpness);
     if (NVSDK_NGX_FAILED(optimal)) return false;
     if (!w || !h || w >= output.Width || h >= output.Height) { noUpscale = true; return false; }
-    if (!context->waitForGpu()) return false;
+    if (!context->waitForGpu("waitForGpu: DLSS initialization")) return false;
     if (feature) { NVSDK_NGX_D3D12_ReleaseFeature(feature); feature = nullptr; }
     D3D12_HEAP_PROPERTIES hp{};
     hp.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -350,7 +350,7 @@ bool DlssBridge::prepare(D3D12Context& context, ID3D12GraphicsCommandList* cmd, 
     s.status = mode == DlssMode::Off ? RendererFeatureState::Off : RendererFeatureState::Idle;
     // Drop the optional target when DoF is switched off, including after a failed or idle DLSS frame.
     if (!fullDofDistance && (s.inputDofDistance || s.fullDofDistance)) {
-        if (!context.waitForGpu()) return false;
+        if (!context.waitForGpu("waitForGpu: DLSS resource resize")) return false;
         s.inputDofDistance.Reset();
         s.fullDofDistance.Reset();
         s.configured = DlssMode::Off; // Rebuild the descriptors before the next dispatch.

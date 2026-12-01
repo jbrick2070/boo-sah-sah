@@ -220,6 +220,8 @@
     "win.explore": "घूमें",
     "win.wipe": "तुलना",
     "win.lamp": "लैंप",
-    "win.effects_detail": "इफ़ेक्ट का विवरण स्तर"
+    "win.effects_detail": "इफ़ेक्ट का विवरण स्तर",
+    "notice.quality_lowered": "इस PC पर फ़िल्म सुचारु चले, इसलिए विवरण कम किया गया",
+    "notice.lite_low_memory": "Lite में शुरू: इस PC में ग्राफ़िक्स मेमोरी कम है"
   }
 }

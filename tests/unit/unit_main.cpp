@@ -353,11 +353,15 @@ bool testQualityLadderHysteresisAndVramPressure() {
     // 2nd consecutive window > 18 ms -> steps down to Balanced
     for (int i = 0; i < 10; ++i) ladder.pushFrameSample(22.0, normalVram, cap, false);
     BOO_CHECK(ladder.currentPreset() == QualityPresetId::Balanced);
+    BOO_CHECK(ladder.lastChange().cause == QualityChangeCause::SlowFrames);
+    BOO_CHECK(ladder.lastChange().p50Ms > 20.0 && ladder.lastChange().p95Ms > 20.0);
 
     // Immediate VRAM pressure (> cap) sheds immediately to Safe even with fast GPU frame time!
     ladder.pushFrameSample(4.0, 13ULL << 30, cap, false);
     BOO_CHECK(ladder.currentPreset() == QualityPresetId::Safe);
     BOO_CHECK(ladder.memoryPressureActive());
+    BOO_CHECK(ladder.lastChange().cause == QualityChangeCause::MemoryPressure);
+    BOO_CHECK(ladder.lastChange().usageBytes == (13ULL << 30));
 
     // Sustained headroom (3 windows < 11.5 ms) upgrades ONLY when atSafeSceneCut == true
     for (int w = 0; w < 3; ++w) {
@@ -371,6 +375,7 @@ bool testQualityLadderHysteresisAndVramPressure() {
 
 bool testLiteStartupAndLadder() {
     using namespace boo;
+    constexpr uint64_t GiB = 1024ULL * 1024ULL * 1024ULL;
     BOO_CHECK(isIntelGen9Gpu(0x8086u, 0x5917u));
     BOO_CHECK(isIntelGen9Gpu(0x8086u, 0x1902u));
     constexpr uint32_t addedGen9Ids[] = {
@@ -383,11 +388,22 @@ bool testLiteStartupAndLadder() {
     BOO_CHECK(!isIntelGen9Gpu(0x8086u, 0x9A49u)); // Iris Xe
     BOO_CHECK(!isIntelGen9Gpu(0x10DEu, 0x5917u));
     BOO_CHECK(!isIntelGen9Gpu(0x8086u, 0x59FFu)); // not an enumerated device
-    BOO_CHECK(selectStartupPreset(QualityPresetId::Balanced, false, true, false, 0x8086u, 0x5917u) == QualityPresetId::Lite);
-    BOO_CHECK(selectStartupPreset(QualityPresetId::Balanced, false, true, false, 0x8086u, 0x9A49u) == QualityPresetId::Safe);
-    BOO_CHECK(selectStartupPreset(QualityPresetId::Lite, false, true, false, 0x8086u, 0x9A49u) == QualityPresetId::Lite);
-    BOO_CHECK(selectStartupPreset(QualityPresetId::Showcase, true, true, false, 0x8086u, 0x5917u) == QualityPresetId::Showcase);
-    BOO_CHECK(selectStartupPreset(QualityPresetId::Balanced, false, false, true, 0u, 0u) == QualityPresetId::Lite);
+    BOO_CHECK(selectStartupPreset(QualityPresetId::Balanced, false, true, false, 0x8086u, 0x5917u, 16 * GiB, 4 * GiB) == QualityPresetId::Lite);
+    BOO_CHECK(selectStartupPreset(QualityPresetId::Balanced, false, true, false, 0x8086u, 0x9A49u, 16 * GiB, 4 * GiB) == QualityPresetId::Safe);
+    BOO_CHECK(selectStartupPreset(QualityPresetId::Balanced, false, true, false, 0x8086u, 0x9A49u, 8 * GiB, 4 * GiB) == QualityPresetId::Lite);
+    BOO_CHECK(selectStartupPreset(QualityPresetId::Balanced, false, true, false, 0x8086u, 0x9A49u, 16 * GiB, 3 * GiB - 1) == QualityPresetId::Lite);
+    BOO_CHECK(selectStartupPreset(QualityPresetId::Balanced, false, true, false, 0x8086u, 0x9A49u, 16 * GiB, 3 * GiB) == QualityPresetId::Safe);
+    BOO_CHECK(selectStartupPreset(QualityPresetId::Balanced, false, true, false, 0x8086u, 0x9A49u, 0, 0) == QualityPresetId::Safe);
+    BOO_CHECK(selectStartupPreset(QualityPresetId::Balanced, false, false, false, 0x10DEu, 0x2C02u, 8 * GiB, 2 * GiB) == QualityPresetId::Balanced);
+    BOO_CHECK(selectStartupPreset(QualityPresetId::Lite, false, true, false, 0x8086u, 0x9A49u, 16 * GiB, 4 * GiB) == QualityPresetId::Lite);
+    BOO_CHECK(selectStartupPreset(QualityPresetId::Showcase, true, true, false, 0x8086u, 0x5917u, 8 * GiB, 2 * GiB) == QualityPresetId::Showcase);
+    BOO_CHECK(selectStartupPreset(QualityPresetId::Balanced, false, false, true, 0u, 0u, 8 * GiB, 2 * GiB) == QualityPresetId::Lite);
+    BOO_CHECK(std::string(startupPresetReason(QualityPresetId::Showcase, true, true, false, 0x8086u, 0x5917u, 8 * GiB, 2 * GiB)) == "explicit");
+    BOO_CHECK(std::string(startupPresetReason(QualityPresetId::Balanced, false, false, true, 0u, 0u, 8 * GiB, 2 * GiB)) == "WARP");
+    BOO_CHECK(std::string(startupPresetReason(QualityPresetId::Balanced, false, true, false, 0x8086u, 0x5917u, 16 * GiB, 4 * GiB)) == "Gen9");
+    BOO_CHECK(std::string(startupPresetReason(QualityPresetId::Balanced, false, true, false, 0x8086u, 0x9A49u, 8 * GiB, 4 * GiB)) == "low RAM");
+    BOO_CHECK(std::string(startupPresetReason(QualityPresetId::Balanced, false, true, false, 0x8086u, 0x9A49u, 16 * GiB, 2 * GiB)) == "low budget");
+    BOO_CHECK(std::string(startupPresetReason(QualityPresetId::Balanced, false, false, false, 0x10DEu, 0x2C02u, 16 * GiB, 8 * GiB)) == "default");
     QualityPresetId parsed{};
     BOO_CHECK(parseQualityPreset("lite", parsed) && parsed == QualityPresetId::Lite);
     QualityLadder ladder(QualityPresetId::Safe, 60);
@@ -440,6 +456,73 @@ bool testLiteStartupAndLadder() {
     emergency.setPreset(QualityPresetId::Lite);
     BOO_CHECK(!emergency.safetyResolutionActive());
     BOO_CHECK(emergency.effectiveSpec(liteSpec).renderWidth == 960);
+
+    // Emergency wall-time rules bypass the normal 60-frame/two-window delay.
+    QualityLadder verySlow(QualityPresetId::Safe, 60);
+    verySlow.setIntegratedGraphics(true);
+    verySlow.pushFrameSample(450.0, 0, 0, false, 0.45f);
+    BOO_CHECK(verySlow.currentPreset() == QualityPresetId::Safe);
+    verySlow.pushFrameSample(450.0, 0, 0, false, 0.45f);
+    BOO_CHECK(verySlow.currentPreset() == QualityPresetId::Lite);
+    verySlow.pushFrameSample(450.0, 0, 0, false, 0.45f);
+    BOO_CHECK(!verySlow.safetyResolutionActive());
+    verySlow.pushFrameSample(450.0, 0, 0, false, 0.45f);
+    BOO_CHECK(verySlow.safetyResolutionActive());
+    const uint64_t floorSerial = verySlow.lastChange().serial;
+    verySlow.pushFrameSample(450.0, 0, 0, false, 0.45f);
+    verySlow.pushFrameSample(450.0, 0, 0, false, 0.45f);
+    BOO_CHECK(verySlow.lastChange().serial == floorSerial);
+    BOO_CHECK(verySlow.recentStats().sampleCount == 2); // Only frames recorded at the final rung.
+
+    QualityLadder wallSlow(QualityPresetId::Safe, 60);
+    wallSlow.setIntegratedGraphics(true);
+    for (int i = 0; i < 3; ++i) wallSlow.pushFrameSample(50.0, 0, 0, false, 0.51f);
+    BOO_CHECK(wallSlow.currentPreset() == QualityPresetId::Safe);
+    wallSlow.pushFrameSample(50.0, 0, 0, false, 0.51f);
+    BOO_CHECK(wallSlow.currentPreset() == QualityPresetId::Lite);
+    QualityLadder acrossWindow(QualityPresetId::Safe, 8);
+    acrossWindow.setIntegratedGraphics(true);
+    for (int i = 0; i < 6; ++i) acrossWindow.pushFrameSample(10.0, 0, 0);
+    for (int i = 0; i < 4; ++i) acrossWindow.pushFrameSample(50.0, 0, 0, false, 0.51f);
+    BOO_CHECK(acrossWindow.lastChange().cause == QualityChangeCause::EmergencyWallTime);
+
+    QualityLadder intermittent(QualityPresetId::Safe, 60);
+    intermittent.setIntegratedGraphics(true);
+    for (int i = 0; i < 4; ++i) {
+        intermittent.pushFrameSample(180.0, 0, 0, false, 0.75f);
+        intermittent.pushFrameSample(10.0, 0, 0);
+    }
+    BOO_CHECK(intermittent.currentPreset() == QualityPresetId::Safe);
+    // A discrete GPU's slow first frames (shader warm-up) do not trigger the emergency rule.
+    QualityLadder discrete(QualityPresetId::Showcase, 60);
+    discrete.pushFrameSample(450.0, 0, 0, false, 0.45f);
+    discrete.pushFrameSample(450.0, 0, 0, false, 0.45f);
+    BOO_CHECK(discrete.currentPreset() == QualityPresetId::Showcase);
+    for (int i = 0; i < 120; ++i) discrete.pushFrameSample(450.0, 0, 0, false, 0.45f, 0, false);
+    BOO_CHECK(discrete.currentPreset() == QualityPresetId::Showcase);
+    BOO_CHECK(discrete.recentStats().sampleCount == 2);
+    discrete.pushFrameSample(450.0, 900, 850, false, 0.45f, 1000, false);
+    BOO_CHECK(discrete.lastChange().cause == QualityChangeCause::MemoryPressure);
+    BOO_CHECK(discrete.lastChange().budgetBytes == 1000);
+    BOO_CHECK(discrete.recentStats().sampleCount == 0);
+    // One isolated hitch, even a multi-second one, never trips the emergency rule.
+    QualityLadder spike(QualityPresetId::Safe, 60);
+    spike.setIntegratedGraphics(true);
+    spike.pushFrameSample(1477.0, 0, 0, false, 1.5f);
+    for (int i = 0; i < 5; ++i) spike.pushFrameSample(10.0, 0, 0, false, 0.016f);
+    BOO_CHECK(spike.currentPreset() == QualityPresetId::Safe);
+    QualityLadder hitch(QualityPresetId::Safe, 60);
+    hitch.setIntegratedGraphics(true);
+    hitch.pushFrameSample(3000.0, 0, 0, false, 3.0f); // one 3 s frame counts for at most 1 s of the 2 s limit
+    BOO_CHECK(hitch.currentPreset() == QualityPresetId::Safe);
+    // A repeated (stale) measurement is not a new frame and is not counted.
+    QualityLadder stale(QualityPresetId::Safe, 60);
+    stale.setIntegratedGraphics(true);
+    stale.pushFrameSample(450.0, 0, 0, false, 0.45f, 0, true);
+    for (int i = 0; i < 20; ++i) stale.pushFrameSample(450.0, 0, 0, false, 0.45f, 0, false);
+    BOO_CHECK(stale.currentPreset() == QualityPresetId::Safe);
+    stale.pushFrameSample(450.0, 0, 0, false, 0.45f, 0, true);
+    BOO_CHECK(stale.currentPreset() == QualityPresetId::Lite);
 
     QualityLadder capped(QualityPresetId::Safe, 10);
     capped.setIntegratedGraphics(true);
@@ -563,7 +646,31 @@ bool testScriptedDirectorDeterminismAndBounds() {
 bool testSettingsAndPathRedaction() {
     using namespace boo;
     BOO_CHECK(redactUserPath("C:\\Users\\alice\\Videos\\clip.mp4") == "<USER_HOME>/Videos/clip.mp4");
+    BOO_CHECK(redactUserPath(R"(Failed "C:\Users\alice\a.txt" and "D:\USERS\bob\b.txt")") ==
+              R"(Failed "<USER_HOME>/a.txt" and "<USER_HOME>/b.txt")");
     BOO_CHECK(redactUserPath("D:/boo-sah-sah/assets/cues/film_360s.json") == "D:/boo-sah-sah/assets/cues/film_360s.json");
+    BOO_CHECK(nextRunLogFileName({"run-1.log", "run-9.log", "notes.txt", "run-bad.log"}) == "run-10.log");
+    BOO_CHECK(nextRunLogFileName({}) == "run-1.log");
+    BOO_CHECK(nextRunLogFileName({"run-18446744073709551615.log"}).empty());
+    {
+        const auto logDir = std::filesystem::temp_directory_path() /
+            ("boo-log-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::error_code ec;
+        std::filesystem::remove_all(logDir, ec);
+        std::filesystem::create_directories(logDir, ec);
+        for (const char* f : {"run-1.log", "run-2.log", "run-3.log", "run-4.log"}) {
+            std::ofstream(logDir / f) << "log\n";
+        }
+        std::ofstream(logDir / std::wstring(L"\u65E5\u8A8C.txt")) << "note\n";
+        const std::filesystem::path nextLog = prepareRunLogFile(logDir, 3);
+        BOO_CHECK(nextLog.filename() == "run-5.log");
+        BOO_CHECK(!std::filesystem::exists(logDir / "run-1.log", ec));
+        BOO_CHECK(!std::filesystem::exists(logDir / "run-2.log", ec));
+        BOO_CHECK(std::filesystem::exists(logDir / "run-3.log", ec));
+        BOO_CHECK(std::filesystem::exists(logDir / "run-4.log", ec));
+        BOO_CHECK(std::filesystem::exists(logDir / std::wstring(L"\u65E5\u8A8C.txt"), ec));
+        std::filesystem::remove_all(logDir, ec);
+    }
 
     AppSettings s{};
     BOO_CHECK(loadSettingsFromToml(resolveResourcePath("config/default.toml"), s));
@@ -576,6 +683,7 @@ bool testSettingsAndPathRedaction() {
         "--disable-npu",
         "--reduced-flash",
         "--legacy-m0-visual",
+        "--simulate-video-budget-mb", "2560",
         "--duration-seconds", "5.5"
     };
     BOO_CHECK(parseCommandLineArgs(cli, s));
@@ -583,7 +691,16 @@ bool testSettingsAndPathRedaction() {
     BOO_CHECK(s.edition == Edition::Midnight);
     BOO_CHECK(s.disableRT && s.disableNPU && !s.disableCUDA);
     BOO_CHECK(s.reducedFlash && s.legacyM0Visual);
+    BOO_CHECK(s.simulateVideoBudgetMb && *s.simulateVideoBudgetMb == 2560u);
     BOO_CHECK(std::abs(s.autoExitSeconds - 5.5) < 1e-6);
+    AppSettings badBudget{};
+    BOO_CHECK(!parseCommandLineArgs({"--simulate-video-budget-mb", "2GB"}, badBudget));
+    BOO_CHECK(!parseCommandLineArgs({"--simulate-video-budget-mb", "0"}, badBudget));
+    BOO_CHECK(!parseCommandLineArgs({"--simulate-video-budget-mb", "17592186044416"}, badBudget));
+    AppSettings badDuration{};
+    BOO_CHECK(!parseCommandLineArgs({"--duration-seconds", "inf"}, badDuration));
+    BOO_CHECK(!parseCommandLineArgs({"--duration-seconds", "3sec"}, badDuration));
+    BOO_CHECK(!parseCommandLineArgs({"--duration-seconds", "-1"}, badDuration));
 
     // Neural rendering: off by default so the film is untouched; each network and the solo view parse.
     AppSettings n{};
@@ -1849,7 +1966,6 @@ bool testMediaPrivacyRedactionAndFaultFallback() {
     BOO_CHECK(!media.isLiveCameraActive());
     BOO_CHECK(media.diagnosticCode() == "MEDIA_FILE_NOT_FOUND");
     BOO_CHECK(media.statusReason().find("secret_agent_007") == std::string::npos);
-    BOO_CHECK(media.statusReason().find("<USER_HOME>") != std::string::npos);
 
     // 3. Fault injection (--inject-media-fail) on both file and camera paths
     BOO_CHECK(!media.openLocalFile(resolveResourcePath("assets/manifest.json"), true));
@@ -1927,8 +2043,7 @@ bool testCustomAudioTrackDecoderAndCrossfade() {
     std::string errMsg;
     BOO_CHECK(!loadCustomAudioFile48k(LR"(C:\Users\secret_composer\éŸ³æ¨‚\å¤œæ›².mp3)", badTrack, &errMsg, false));
     BOO_CHECK(errMsg.find("secret_composer") == std::string::npos);
-    BOO_CHECK(errMsg.find("<USER_HOME>") != std::string::npos);
-    BOO_CHECK(errMsg.find("éŸ³æ¨‚/å¤œæ›².mp3") != std::string::npos);
+    // Paths are left out of the message entirely (stronger than redaction).
 
     errMsg.clear();
     BOO_CHECK(!loadCustomAudioFile48k(resolveResourcePath("assets/manifest.json"), badTrack, &errMsg, true));
@@ -2313,7 +2428,8 @@ bool testResultsStartupAndComparison() {
         {"--duration-seconds", "0"}, {"--duration-seconds", "5"}, {"--start-seconds", "0"},
         {"--legacy-m0-visual"}, {"--force-warp"}, {"--no-activate"},
         {"--no-activate", "--mute", "--windowed", "--preset", "safe", "--legacy-m0-visual"},
-        {"--inject-device-lost"}, {"--warp-full-path"}, {"--slow-driver-ms", "5"}
+        {"--inject-device-lost"}, {"--warp-full-path"}, {"--slow-driver-ms", "5"},
+        {"--simulate-video-budget-mb", "2560"}
     };
     for (const auto& args : automationArgs) {
         AppSettings automation{};
@@ -2369,13 +2485,15 @@ bool testUiStringCatalogs() {
         BOO_CHECK(source.ok);
         for (const auto& [key, entry] : source.value.find("strings")->asObject()) keys.push_back(key);
     }
-    // 105 interface strings plus 114 results strings.
+    // 107 interface strings plus 114 results strings.
     static_assert(static_cast<size_t>(ResultText::Count) == 114);
-    BOO_CHECK(keys.size() == 219);
+    BOO_CHECK(keys.size() == 221);
     BOO_CHECK(std::find(keys.begin(), keys.end(), "win.preset_lite") != keys.end());
     BOO_CHECK(std::find(keys.begin(), keys.end(), "hud.wipe_dxr_on") != keys.end());
     BOO_CHECK(std::find(keys.begin(), keys.end(), "hud.state_idle") != keys.end());
     BOO_CHECK(std::find(keys.begin(), keys.end(), "hud.play_again") != keys.end());
+    BOO_CHECK(std::find(keys.begin(), keys.end(), "notice.quality_lowered") != keys.end());
+    BOO_CHECK(std::find(keys.begin(), keys.end(), "notice.lite_low_memory") != keys.end());
 
     UiTextLayer layer;
     size_t problems = 0;
@@ -2405,6 +2523,7 @@ bool testUiStringCatalogs() {
             if (key == "hud.all") ok = keeps(L"[") && keeps(L"]");
             if (key == "hud.ost.synth") ok = keeps(L"RTX");
             if (key == "hud.ost.custom") ok = keeps(L"MP3+");
+            if (key == "notice.lite_low_memory") ok = keeps(L"Lite");
             if (!ok) { std::cout << "  " << tag << " " << key << " lost a protected token\n"; ++problems; }
         }
         if (layer.ready()) {
@@ -2425,6 +2544,17 @@ bool testUiStringCatalogs() {
     BOO_CHECK(catalog.load(dir, "qps-ploc") && catalog.active() && catalog.size() == keys.size());
     // A language without a catalog, and English, both leave the glyph tables in charge.
     BOO_CHECK(catalog.load(dir, "el-GR") && !catalog.active());
+    BOO_CHECK(catalog.load(dir, "en-US") && !catalog.active());
+    BOO_CHECK(catalog.textOr("notice.quality_lowered", L"fallback") ==
+              L"Lowered detail to keep the film smooth on this PC");
+    {
+        UiTextLayer englishLayer;
+        if (englishLayer.ready()) {
+            const std::wstring notice = catalog.textOr("notice.lite_low_memory", L"");
+            const auto frame = englishLayer.prepare(catalog, 1, &notice, 18.0f, 800.0f);
+            BOO_CHECK(frame.captionValid && frame.captionDirty && !frame.labelsDirty);
+        }
+    }
 
     BOO_CHECK(uiMatchLanguage({"pt-PT"}, languages) == "pt-BR");
     BOO_CHECK(uiMatchLanguage({"zh-Hant-HK"}, languages) == "zh-TW");

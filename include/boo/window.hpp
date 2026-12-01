@@ -138,6 +138,10 @@ public:
 
     // Pumps Win32 messages without blocking; returns false when WM_QUIT received.
     bool pumpMessages();
+    // Called on the window thread as native modal loops start and end. Loops may nest.
+    using ModalLoopCallback = void (*)(void* context, bool entering) noexcept;
+    void setModalLoopCallback(ModalLoopCallback callback, void* context = nullptr) noexcept;
+    void notifyModalLoopFromWndProc(bool entering) noexcept;
 
     bool popCommand(TransportCommand& outCmd);
     bool popDroppedFile(std::wstring& outPath);
@@ -206,6 +210,8 @@ private:
     int windowedRect_[4] = {100, 100, 1380, 820};
     std::deque<TransportCommand> commandQueue_;
     std::deque<std::wstring> droppedFiles_;
+    ModalLoopCallback modalLoopCallback_ = nullptr;
+    void* modalLoopContext_ = nullptr;
     std::wstring graphicsFailureText_;
     bool loading_ = false;
     std::atomic<bool> closeRequested_{false}; // also read by the recovery thread

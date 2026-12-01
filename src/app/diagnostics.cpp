@@ -361,7 +361,7 @@ bool exportDiagnosticsJson(
     }
     std::ofstream ofs(path, std::ios::out | std::ios::trunc);
     if (!ofs) {
-        if (outError) *outError = "Unable to write diagnostics JSON: " + redactUserPath(path.string());
+        if (outError) *outError = "Unable to open the diagnostics JSON file for writing.";
         return false;
     }
     ofs << serializeJson(root, 2);
@@ -413,7 +413,7 @@ bool exportBenchmarkJson(
     }
     std::ofstream ofs(path, std::ios::out | std::ios::trunc);
     if (!ofs) {
-        if (outError) *outError = "Unable to write benchmark JSON: " + redactUserPath(path.string());
+        if (outError) *outError = "Unable to open the benchmark JSON file for writing.";
         return false;
     }
     ofs << serializeJson(root, 2);
@@ -430,7 +430,7 @@ bool exportBenchmarkCsv(
     }
     std::ofstream ofs(path, std::ios::out | std::ios::trunc);
     if (!ofs) {
-        if (outError) *outError = "Unable to write benchmark CSV: " + redactUserPath(path.string());
+        if (outError) *outError = "Unable to open the benchmark CSV file for writing.";
         return false;
     }
     ofs << "category,id,backend,status,is_fallback,executed,verified,primary_score,primary_unit,secondary_score,secondary_unit,cold_init_ms,mean_ms,p50_ms,p95_ms,p99_ms\n";

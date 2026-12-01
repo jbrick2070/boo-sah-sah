@@ -220,6 +220,8 @@
     "win.explore": "Průzkum",
     "win.wipe": "Porovnání",
     "win.lamp": "Lampy",
-    "win.effects_detail": "Podrobnost efektů"
+    "win.effects_detail": "Podrobnost efektů",
+    "notice.quality_lowered": "Detaily sníženy, aby film na tomto PC běžel plynule",
+    "notice.lite_low_memory": "Spuštění v Lite: tento počítač má málo grafické paměti"
   }
 }

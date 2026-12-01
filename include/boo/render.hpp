@@ -17,6 +17,7 @@
 #include "boo/results_benchmark.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -168,7 +169,8 @@ public:
     bool bypassShaderCaches(std::string* reason = nullptr);
 
     bool resize(uint32_t width, uint32_t height);
-    bool beginFrame();
+    // Viewer callbacks dispatch window messages and may cancel before opening a frame.
+    bool beginFrame(const std::function<bool()>& keepWaiting = {});
     void beginSimulation(FrameGenerationMode mode,ReflexMode reflex);
     void endSimulation();
     FrameGenerationStats frameGenerationStats() const noexcept;
@@ -184,7 +186,10 @@ public:
         const std::function<void(void* cmdList)>& recordFn,
         std::string* outError = nullptr);
     // A failed/expired fence wait quarantines this context until initialize().
-    bool waitForGpu() noexcept;
+    bool waitForGpu(const char* callerActivity = "waitForGpu: unspecified caller") noexcept;
+    // Optional main-thread activity tag observed by the stall watchdog. The
+    // pointer must outlive this context; updates are lock-free atomic stores.
+    void setActivityTag(std::atomic<const char*>* tag) noexcept;
     // Quarantine without reusing allocators, then drain submitted work even after
     // a synchronization failure. If draining fails, remove this D3D12 device
     // before callers release its resources. True means drained; false means removed.
@@ -198,7 +203,12 @@ public:
     bool injectSynchronizationFailureForTest() noexcept;
 
     bool checkDeviceHealthy(std::string* outReason = nullptr) const;
-    uint64_t queryEstimatedAppVramBytes() const noexcept;
+    struct VideoMemoryInfo {
+        uint64_t usageBytes = 0;
+        uint64_t budgetBytes = 0;
+    };
+    VideoMemoryInfo queryLocalVideoMemory() const noexcept;
+    uint64_t queryEstimatedAppVramBytes() const noexcept { return queryLocalVideoMemory().usageBytes; }
 
     void* deviceRaw() const noexcept;
     void* commandQueueRaw() const noexcept;
@@ -239,6 +249,7 @@ private:
     std::optional<BenchmarkRequest> benchmark_;
     bool rayTracingAllowed_ = true;
     std::function<void()> fatalRetirementHandler_;
+    std::atomic<const char*>* activityTag_ = nullptr;
     uint64_t presentCount_ = 0;
     uint64_t presentStallCount_ = 0;
 };
@@ -305,6 +316,7 @@ public:
     void shutdown() noexcept override;
 
     void onSceneBoundary(uint32_t actIndex, double filmTimeSeconds) noexcept override;
+    bool needsCanvasResize(const QualityPresetSpec& spec) const noexcept;
     bool syncPresetBeforeFrame(const QualityPresetSpec& spec, bool allowImmediateResize) override;
     void setHudTelemetry(const HudTelemetrySnapshot& snapshot) noexcept override { hud_ = snapshot; }
     void setDisableRt(bool disable) noexcept override;
@@ -337,6 +349,7 @@ public:
     uint32_t canvasWidth() const noexcept;
     uint32_t canvasHeight() const noexcept;
     uint32_t lastVerifiedRayHits() const noexcept;
+    bool canAccumulateExplore() const noexcept;
     RendererFeatureState pathTracingState() const noexcept;
     NeuralRenderingStats neuralRenderingStats() const;
     FlowSmokeStats physxSmokeStats() const; // PhysX suite: NVIDIA Flow smoke

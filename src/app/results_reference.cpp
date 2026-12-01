@@ -14,7 +14,8 @@ constexpr std::string_view referenceBuild = "2.1.0.0";
 // the render test and film tour were measured on the 2.2 code).
 bool referenceAppliesToThisBuild() noexcept {
     const std::string_view build(BOO_RELEASE_VERSION);
-    return build == "2.1.0.0" || build == "2.1.1.0" || build == "2.2.0.0";
+    return build == "2.1.0.0" || build == "2.1.1.0" || build == "2.2.0.0" ||
+           build == "2.2.1.0";
 }
 constexpr double referenceColdStartupSeconds = 36.7; // 35.8 and 37.7 s with --cold-shader-cache, 2026-11-28
 constexpr double referenceWarmStartupSeconds = 7.4;  // 7.25 and 7.52 s, 2026-11-28

@@ -220,6 +220,8 @@
     "win.explore": "Tutki",
     "win.wipe": "Vertailu",
     "win.lamp": "Lamput",
-    "win.effects_detail": "Tehosteiden tarkkuus"
+    "win.effects_detail": "Tehosteiden tarkkuus",
+    "notice.quality_lowered": "Yksityiskohtia vähennetty, jotta elokuva pyörii sujuvasti",
+    "notice.lite_low_memory": "Käynnistys Lite-tilassa: koneessa on vähän näyttömuistia"
   }
 }

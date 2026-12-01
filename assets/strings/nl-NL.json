@@ -220,6 +220,8 @@
     "win.explore": "Verkennen",
     "win.wipe": "Vergelijk",
     "win.lamp": "Lamp",
-    "win.effects_detail": "Effectdetail"
+    "win.effects_detail": "Effectdetail",
+    "notice.quality_lowered": "Detail verlaagd zodat de film vloeiend loopt op deze pc",
+    "notice.lite_low_memory": "Start in Lite: deze pc heeft weinig grafisch geheugen"
   }
 }

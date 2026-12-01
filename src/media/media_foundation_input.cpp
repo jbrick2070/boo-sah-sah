@@ -1,5 +1,4 @@
 #include "boo/media_input.hpp"
-#include "boo/logging.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -286,16 +285,15 @@ struct MediaIngestSource::Impl {
     bool startSource(MediaSourceMode requestedMode, const std::filesystem::path& filePath, bool injectFailure) noexcept {
         stopWorker();
 
-        const std::string redactedTarget = (requestedMode == MediaSourceMode::LocalVideoFile)
-            ? redactUserPath(filePath.string())
-            : std::string("UVC_DEFAULT_CAMERA");
+        const std::string sourceLabel = (requestedMode == MediaSourceMode::LocalVideoFile)
+            ? "selected video file" : "UVC_DEFAULT_CAMERA";
 
         if (injectFailure) {
             std::lock_guard<std::mutex> lk(mtx);
             latestNv12.clear();
             setStatusLocked(
                 "MEDIA_FAULT_INJECTED",
-                "Simulated media/camera ingest fault (--inject-media-fail) for '" + redactedTarget +
+                "Simulated media/camera ingest fault (--inject-media-fail) for '" + sourceLabel +
                     "'; falling back cleanly to procedural Signal Hijack.");
             return false;
         }
@@ -307,7 +305,7 @@ struct MediaIngestSource::Impl {
                 latestNv12.clear();
                 setStatusLocked(
                     "MEDIA_FILE_NOT_FOUND",
-                    "Opt-in media file not found: '" + redactedTarget + "'; falling back cleanly to procedural Signal Hijack.");
+                    "Opt-in media file not found; falling back cleanly to procedural Signal Hijack.");
                 return false;
             }
             const uint64_t fsz = std::filesystem::file_size(filePath, ec);
@@ -316,7 +314,7 @@ struct MediaIngestSource::Impl {
                 latestNv12.clear();
                 setStatusLocked(
                     "MEDIA_FILE_SIZE_REJECTED",
-                    "Opt-in media file rejected by size bounds (0 < size <= 4 GB): '" + redactedTarget + "'.");
+                    "Opt-in media file rejected by size bounds (0 < size <= 4 GB).");
                 return false;
             }
         }
@@ -330,8 +328,8 @@ struct MediaIngestSource::Impl {
         stopRequested.store(false, std::memory_order_release);
 
         try {
-            worker = std::thread([this, requestedMode, filePath, redactedTarget]() {
-                runWorkerLoop(requestedMode, filePath, redactedTarget);
+            worker = std::thread([this, requestedMode, filePath, sourceLabel]() {
+                runWorkerLoop(requestedMode, filePath, sourceLabel);
             });
         } catch (...) {
             std::lock_guard<std::mutex> lk(mtx);
@@ -347,7 +345,7 @@ struct MediaIngestSource::Impl {
             std::lock_guard<std::mutex> lk2(mtx);
             setStatusLocked(
                 "MEDIA_OPEN_TIMEOUT",
-                "Timed out opening '" + redactedTarget + "'; falling back cleanly without stalling playback.");
+                "Timed out opening the " + sourceLabel + "; reverting to procedural Signal Hijack.");
             return false;
         }
         if (!initSucceeded) {
@@ -368,7 +366,7 @@ struct MediaIngestSource::Impl {
         initCv.notify_all();
     }
 
-    void runWorkerLoop(MediaSourceMode reqMode, const std::filesystem::path& filePath, const std::string& redactedTarget) noexcept {
+    void runWorkerLoop(MediaSourceMode reqMode, const std::filesystem::path& filePath, const std::string& sourceLabel) noexcept {
         const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         const bool needCoUninit = SUCCEEDED(hrCo);
 
@@ -438,7 +436,7 @@ struct MediaIngestSource::Impl {
                 const HRESULT hrOpen = pfnReaderFromUrl(wideUrl.c_str(), readerAttrs.Get(), &reader);
                 if (FAILED(hrOpen) || !reader) {
                     failInit("MEDIA_UNSUPPORTED_OR_CORRUPT",
-                             "Media Foundation rejected '" + redactedTarget +
+                             "Media Foundation rejected '" + sourceLabel +
                                  "' (unsupported container/codec or corrupt header); falling back to procedural Signal Hijack.");
                     cleanupAll();
                     return;
@@ -480,7 +478,7 @@ struct MediaIngestSource::Impl {
             reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
             if (FAILED(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE))) {
                 failInit("MEDIA_NO_VIDEO_STREAM",
-                         "No decodable video stream found in '" + redactedTarget + "'.");
+                         "No decodable video stream found in '" + sourceLabel + "'.");
                 cleanupAll();
                 return;
             }
@@ -499,7 +497,7 @@ struct MediaIngestSource::Impl {
                     nv12Type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
                     if (FAILED(reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, nv12Type.Get()))) {
                         failInit("MEDIA_FORMAT_UNSUPPORTED",
-                                 "Unsupported video pixel format in '" + redactedTarget + "'.");
+                                 "Unsupported video pixel format in '" + sourceLabel + "'.");
                         cleanupAll();
                         return;
                     }
@@ -534,7 +532,7 @@ struct MediaIngestSource::Impl {
 
             if (!refreshMediaDimensions()) {
                 failInit("MEDIA_DIMENSIONS_REJECTED",
-                         "Rejected invalid or out-of-bounds frame dimensions (valid: 16..4096) in '" + redactedTarget + "'.");
+                         "Rejected invalid or out-of-bounds frame dimensions (valid: 16..4096) in '" + sourceLabel + "'.");
                 cleanupAll();
                 return;
             }
@@ -567,7 +565,7 @@ struct MediaIngestSource::Impl {
 
             if (!gotInitialFrame) {
                 failInit("MEDIA_DECODE_FAILED",
-                         "Failed to decode a valid video frame from '" + redactedTarget +
+                         "Failed to decode a valid video frame from '" + sourceLabel +
                              "'; falling back cleanly to procedural Signal Hijack.");
                 cleanupAll();
                 return;
@@ -585,7 +583,7 @@ struct MediaIngestSource::Impl {
                     (reqMode == MediaSourceMode::LiveCamera)
                         ? ("Opt-in UVC camera active (" + std::to_string(srcW) + "x" + std::to_string(srcH) +
                            " -> 1280x720 NV12, LIVE CAMERA indicator illuminated).")
-                        : ("Opt-in local video active: '" + redactedTarget + "' (" +
+                        : ("Opt-in local video active (" +
                            std::to_string(srcW) + "x" + std::to_string(srcH) + " -> 1280x720 NV12)."));
                 initSucceeded = true;
                 initDone = true;
@@ -611,7 +609,7 @@ struct MediaIngestSource::Impl {
                         std::lock_guard<std::mutex> lk(mtx);
                         setStatusLocked(
                             "MEDIA_RUNTIME_STREAM_LOST",
-                            "Media stream interrupted on '" + redactedTarget + "'; reverting to procedural Signal Hijack.");
+                            "Media stream interrupted on '" + sourceLabel + "'; reverting to procedural Signal Hijack.");
                         break;
                     }
                     std::this_thread::sleep_for(std::chrono::milliseconds(15));

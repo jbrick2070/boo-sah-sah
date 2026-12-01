@@ -56,6 +56,38 @@ std::string hrHex(HRESULT hr) {
     std::snprintf(buf, sizeof(buf), "0x%08X", static_cast<unsigned int>(hr));
     return std::string(buf);
 }
+
+class ActivityTagScope {
+public:
+    ActivityTagScope(std::atomic<const char*>* tag, const char* value) noexcept : tag_(tag), value_(value) {
+        if (tag_) previous_ = tag_->exchange(value, std::memory_order_relaxed);
+    }
+    ~ActivityTagScope() {
+        // Restore only if no other thread's scope replaced the tag meanwhile, so interleaved scopes on
+        // worker threads cannot leave a stale activity behind for the watchdog.
+        const char* expected = value_;
+        if (tag_) tag_->compare_exchange_strong(expected, previous_, std::memory_order_relaxed);
+    }
+private:
+    std::atomic<const char*>* tag_ = nullptr;
+    const char* value_ = nullptr;
+    const char* previous_ = nullptr;
+};
+
+std::optional<DWORD> waitForFrameHandle(
+    HANDLE handle, DWORD timeoutMs, const std::function<bool()>& keepWaiting) {
+    if (!keepWaiting) return WaitForSingleObjectEx(handle, timeoutMs, FALSE);
+    const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+    for (;;) {
+        if (!keepWaiting()) return std::nullopt;
+        const ULONGLONG now = GetTickCount64();
+        if (now >= deadline) return WaitForSingleObjectEx(handle, 0, FALSE);
+        const DWORD result = MsgWaitForMultipleObjectsEx(
+            1, &handle, static_cast<DWORD>(std::min<ULONGLONG>(deadline - now, 50)),
+            QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (result != WAIT_OBJECT_0 + 1 && result != WAIT_TIMEOUT) return result;
+    }
+}
 } // namespace
 
 struct D3D12Context::Impl {
@@ -107,6 +139,7 @@ struct D3D12Context::Impl {
     bool teardownDrained = false;
     bool injectedDeviceLost = false;
     bool debugLayerEnabled = false;
+    std::atomic<const char*>* activityTag = nullptr;
 };
 
 D3D12Context::D3D12Context() : impl_(std::make_unique<Impl>()) {}
@@ -144,6 +177,7 @@ bool D3D12Context::initialize(
     std::string* outError) {
     shutdown();
     impl_ = std::make_unique<Impl>();
+    impl_->activityTag = activityTag_;
     impl_->headless = (hwnd == nullptr);
     if (!impl_->headless && !forceWarp) impl_->frameGeneration.load();
 
@@ -489,7 +523,8 @@ void D3D12Context::shutdown() noexcept {
     presentStallCount_ = 0;
 }
 
-bool D3D12Context::waitForGpu() noexcept {
+bool D3D12Context::waitForGpu(const char* callerActivity) noexcept {
+    ActivityTagScope activity(impl_ ? impl_->activityTag : nullptr, callerActivity);
     if (!impl_ || !impl_->commandQueue || !impl_->fence || !impl_->fenceEvent) return false;
     const auto failed = [this]() noexcept {
         impl_->synchronizationFailed = true;
@@ -518,8 +553,11 @@ bool D3D12Context::waitForGpu() noexcept {
              (StartupProgress::instance().active() ? kStartupGpuWaitTimeoutMs : kGpuWaitTimeoutMs));
         for (;;) {
             const DWORD result = WaitForSingleObjectEx(impl_->fenceEvent, 100, FALSE);
-            if (result == WAIT_OBJECT_0) break;
-            if (result != WAIT_TIMEOUT || FAILED(impl_->device->GetDeviceRemovedReason()) ||
+            const uint64_t completed = impl_->fence->GetCompletedValue();
+            if (completed >= value && completed != std::numeric_limits<uint64_t>::max()) break;
+            // A viewer closing during beginFrame can leave an earlier completion event registered.
+            if ((result != WAIT_OBJECT_0 && result != WAIT_TIMEOUT) ||
+                completed == std::numeric_limits<uint64_t>::max() || FAILED(impl_->device->GetDeviceRemovedReason()) ||
                 GetTickCount64() >= deadline) {
                 return failed();
             }
@@ -579,7 +617,7 @@ bool D3D12Context::retireGpuForShutdown() noexcept {
 }
 
 bool D3D12Context::injectDeviceLostForTest() noexcept {
-    if (!impl_ || impl_->frameOpen || !waitForGpu()) return false;
+    if (!impl_ || impl_->frameOpen || !waitForGpu("waitForGpu: device-loss injection")) return false;
     impl_->injectedDeviceLost = true;
     BOO_LOG_WARN("D3D12", "Injected device loss after retiring GPU work (physical device remains intact).");
     return true;
@@ -603,7 +641,7 @@ bool D3D12Context::executeSingleCommandListAndWait(
         return false;
     }
 
-    waitForGpu();
+    waitForGpu("waitForGpu: single-command setup");
     if (!checkDeviceHealthy(outError)) return false;
     HRESULT hr = impl_->commandAllocators[0]->Reset();
     if (FAILED(hr)) {
@@ -626,7 +664,7 @@ bool D3D12Context::executeSingleCommandListAndWait(
 
     ID3D12CommandList* lists[] = {impl_->commandList.Get()};
     impl_->commandQueue->ExecuteCommandLists(1, lists);
-    waitForGpu();
+    waitForGpu("waitForGpu: single-command completion");
     return checkDeviceHealthy(outError);
 }
 
@@ -636,7 +674,7 @@ bool D3D12Context::resize(uint32_t width, uint32_t height) {
     if (width == 0 || height == 0) return true;
     if (width == width_ && height == height_) return true;
 
-    if (!waitForGpu() || !checkDeviceHealthy()) return false;
+    if (!waitForGpu("waitForGpu: swapchain resize") || !checkDeviceHealthy()) return false;
     impl_->frameGeneration.invalidate();
     impl_->fgHudless.Reset();impl_->fgUiAlpha.Reset();impl_->fgTargetsBound=false;
     for (uint32_t i = 0; i < kFrameCount; ++i) {
@@ -645,6 +683,7 @@ bool D3D12Context::resize(uint32_t width, uint32_t height) {
         impl_->frameRecordedMask[i] = 0;
     }
 
+    ActivityTagScope resizeActivity(impl_->activityTag, "swapchain resize");
     const HRESULT hr = impl_->swapChain->ResizeBuffers(
         kFrameCount,
         width,
@@ -670,7 +709,7 @@ bool D3D12Context::resize(uint32_t width, uint32_t height) {
     return true;
 }
 
-bool D3D12Context::beginFrame() {
+bool D3D12Context::beginFrame(const std::function<bool()>& keepWaiting) {
     if (!impl_ || impl_->headless || !impl_->swapChain || impl_->frameOpen) return false;
 
     std::string healthReason;
@@ -679,6 +718,7 @@ bool D3D12Context::beginFrame() {
         return false;
     }
     if (impl_->occluded) {
+        ActivityTagScope activity(impl_->activityTag, "Present (occlusion test)");
         const HRESULT testHr = impl_->swapChain->Present(0, DXGI_PRESENT_TEST);
         if (FAILED(testHr)) {
             impl_->synchronizationFailed = true;
@@ -697,15 +737,17 @@ bool D3D12Context::beginFrame() {
             // Drain any signaled latency token without blocking if DWM VBlank is asleep while occluded.
             (void)WaitForSingleObjectEx(impl_->waitableHandle, 0, FALSE);
         } else {
-            const DWORD waitRes = WaitForSingleObjectEx(impl_->waitableHandle, 1000, FALSE);
-            if (waitRes == WAIT_TIMEOUT) {
+            ActivityTagScope activity(impl_->activityTag, "beginFrame latency wait");
+            const auto waitRes = waitForFrameHandle(impl_->waitableHandle, 1000, keepWaiting);
+            if (!waitRes) return false;
+            if (*waitRes == WAIT_TIMEOUT) {
                 // A very slow frame. Carry on, paced by the frame fence below, rather than draw nothing and
                 // wait another second.
                 static bool reported = false;
                 if (!reported) BOO_LOG_WARN("D3D12", "Frame latency wait timed out; pacing slow frames on their fences.");
                 reported = true;
-            } else if (waitRes != WAIT_OBJECT_0) {
-                BOO_LOG_WARN("D3D12", "beginFrame waitableHandle wait returned " + std::to_string(waitRes));
+            } else if (*waitRes != WAIT_OBJECT_0) {
+                BOO_LOG_WARN("D3D12", "beginFrame waitableHandle wait returned " + std::to_string(*waitRes));
                 return false;
             }
         }
@@ -714,8 +756,12 @@ bool D3D12Context::beginFrame() {
     impl_->frameIndex = impl_->swapChain->GetCurrentBackBufferIndex();
     const uint64_t requiredFence = impl_->frameFenceValues[impl_->frameIndex];
     if (requiredFence > 0 && impl_->fence->GetCompletedValue() < requiredFence) {
+        ActivityTagScope activity(impl_->activityTag, "beginFrame fence wait");
         if (SUCCEEDED(impl_->fence->SetEventOnCompletion(requiredFence, impl_->fenceEvent))) {
-            if (WaitForSingleObjectEx(impl_->fenceEvent, isWarp_ ? static_cast<DWORD>(kWarpGpuWaitTimeoutMs) : 2000, FALSE) != WAIT_OBJECT_0) {
+            const auto waitRes = waitForFrameHandle(
+                impl_->fenceEvent, isWarp_ ? static_cast<DWORD>(kWarpGpuWaitTimeoutMs) : 2000, keepWaiting);
+            if (!waitRes) return false;
+            if (*waitRes != WAIT_OBJECT_0) {
                 impl_->synchronizationFailed = true;
                 return false;
             }
@@ -951,7 +997,11 @@ bool D3D12Context::endFrameAndPresent(bool vsync, double& outLastCompletedGpuMs)
     const UINT syncInterval = vsync ? 1u : 0u;
     const UINT presentFlags = (!vsync && impl_->allowTearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
     impl_->frameGeneration.beforePresent();
-    const HRESULT hr = impl_->swapChain->Present(syncInterval, presentFlags);
+    HRESULT hr = S_OK;
+    {
+        ActivityTagScope activity(impl_->activityTag, "Present");
+        hr = impl_->swapChain->Present(syncInterval, presentFlags);
+    }
     impl_->frameGeneration.afterPresent(hr==S_OK);
 
     QueryPerformanceCounter(&t1);
@@ -1000,6 +1050,11 @@ bool D3D12Context::lastPresentationVisible() const noexcept {
     return impl_ && impl_->swapChain && presentCount_ > 0 && !impl_->occluded;
 }
 
+void D3D12Context::setActivityTag(std::atomic<const char*>* tag) noexcept {
+    activityTag_ = tag;
+    if (impl_) impl_->activityTag = tag;
+}
+
 bool D3D12Context::checkDeviceHealthy(std::string* outReason) const {
     if (!impl_ || !impl_->device) {
         if (outReason) *outReason = "D3D12 device not initialized";
@@ -1028,13 +1083,13 @@ bool D3D12Context::integratedAdapter() const noexcept {
            architecture.UMA != FALSE;
 }
 
-uint64_t D3D12Context::queryEstimatedAppVramBytes() const noexcept {
-    if (!impl_ || !impl_->adapter3) return 0;
+D3D12Context::VideoMemoryInfo D3D12Context::queryLocalVideoMemory() const noexcept {
+    if (!impl_ || !impl_->adapter3) return {};
     DXGI_QUERY_VIDEO_MEMORY_INFO memInfo{};
     if (SUCCEEDED(impl_->adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memInfo))) {
-        return memInfo.CurrentUsage;
+        return {memInfo.CurrentUsage, memInfo.Budget};
     }
-    return 0;
+    return {};
 }
 
 void* D3D12Context::deviceRaw() const noexcept {

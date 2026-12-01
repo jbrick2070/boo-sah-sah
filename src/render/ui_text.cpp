@@ -237,6 +237,7 @@ const std::wstring* UiStrings::findEnglish(std::string_view key) const {
 
 std::wstring UiStrings::textOr(std::string_view key, std::wstring_view fallback) const {
     if (const std::wstring* s = find(key)) return *s;
+    if (const std::wstring* e = findEnglish(key)) return *e;
     return std::wstring(fallback);
 }
 
@@ -529,10 +530,10 @@ const uint8_t* UiTextLayer::pixels() const noexcept { return impl_->atlas.data()
 UiTextLayer::Frame UiTextLayer::prepare(const UiStrings& strings, uint32_t uiScale, const std::wstring* caption,
                                         float captionEmPx, float captionMaxWidthPx) {
     Frame frame;
-    if (!ready() || !strings.active()) return frame;
+    if (!ready()) return frame;
     uiScale = std::clamp<uint32_t>(uiScale, 1u, UiTextAtlasLayout::kMaxUiScale);
 
-    if (impl_->labelsGeneration != strings.generation() || impl_->labelsUiScale != uiScale) {
+    if (strings.active() && (impl_->labelsGeneration != strings.generation() || impl_->labelsUiScale != uiScale)) {
         impl_->rasterLabels(strings, uiScale);
         impl_->labelsGeneration = strings.generation();
         impl_->labelsUiScale = uiScale;

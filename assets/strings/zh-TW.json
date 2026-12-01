@@ -220,6 +220,8 @@
     "win.explore": "探索",
     "win.wipe": "對比",
     "win.lamp": "燈光",
-    "win.effects_detail": "特效細節"
+    "win.effects_detail": "特效細節",
+    "notice.quality_lowered": "已降低畫質，讓影片在這台電腦上流暢播放",
+    "notice.lite_low_memory": "以 Lite 啟動：這台電腦的顯示記憶體較少"
   }
 }

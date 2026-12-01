@@ -220,6 +220,8 @@
     "win.explore": "Esplora",
     "win.wipe": "Confronto",
     "win.lamp": "Lampada",
-    "win.effects_detail": "Dettaglio effetti"
+    "win.effects_detail": "Dettaglio effetti",
+    "notice.quality_lowered": "Dettaglio ridotto per mantenere fluido il film su questo PC",
+    "notice.lite_low_memory": "Avvio in Lite: questo PC ha poca memoria grafica"
   }
 }

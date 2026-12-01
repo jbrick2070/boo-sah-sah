@@ -283,6 +283,8 @@ struct FrameContext {
     uint32_t hudMode = 0; // Full, compact, A/B, off
     bool showOverlay = true;
     bool showCaptions = false;
+    const std::wstring* transientNoticeText = nullptr; // App-owned text, valid through renderFrame.
+    float transientNoticeAlpha = 0.0f;
     bool reducedFlash = false;
     float motionScale = 1.0f;
     uint32_t effectsDetail = 1; // 0 sparse, 1 standard, 2 dense
@@ -335,7 +337,24 @@ const char* toString(PlaybackMode mode) noexcept;
 const char* toString(Edition edition) noexcept;
 // Exact Intel PCI IDs for Gen9/Gen9.5 integrated graphics.
 bool isIntelGen9Gpu(uint32_t vendorId, uint32_t deviceId) noexcept;
-QualityPresetId selectStartupPreset(QualityPresetId requested, bool explicitPreset, bool integrated, bool warp, uint32_t vendorId, uint32_t deviceId) noexcept;
+QualityPresetId selectStartupPreset(
+    QualityPresetId requested,
+    bool explicitPreset,
+    bool integrated,
+    bool warp,
+    uint32_t vendorId,
+    uint32_t deviceId,
+    uint64_t totalPhysicalRamBytes,
+    uint64_t localVideoMemoryBudgetBytes) noexcept;
+const char* startupPresetReason(
+    QualityPresetId requested,
+    bool explicitPreset,
+    bool integrated,
+    bool warp,
+    uint32_t vendorId,
+    uint32_t deviceId,
+    uint64_t totalPhysicalRamBytes,
+    uint64_t localVideoMemoryBudgetBytes) noexcept;
 const char* toString(QualityPresetId preset) noexcept;
 const char* toString(AbCompareEngine engine) noexcept;
 const char* toString(ShowVisualMode mode) noexcept;

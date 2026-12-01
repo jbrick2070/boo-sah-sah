@@ -457,7 +457,7 @@ bool NeuralRenderingSuite::Impl::bindTargets(ID3D12Resource* hdr, ID3D12Resource
     const uint32_t halfW = (w + 1u) / 2u, halfH = (h + 1u) / 2u;
     if (hdr == boundHdr && depth == boundDepth && halfW == nrcW && halfH == nrcH) return true;
     // Descriptors in use by frames still in flight must not change under them.
-    if (!d3d.waitForGpu()) return false;
+    if (!d3d.waitForGpu("waitForGpu: neural resource rebuild")) return false;
     if (halfW != nrcW || halfH != nrcH) {
         nrcOut.Reset();
         const auto hp = heapProps(D3D12_HEAP_TYPE_DEFAULT);

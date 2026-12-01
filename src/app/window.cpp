@@ -23,6 +23,7 @@ constexpr const wchar_t* kWindowClassName = L"BooSahSahGlassOrchidWindowClass";
 constexpr UINT kMapAttributionCommand = 0x1D00;
 constexpr UINT kWorldPortalCommand = 0x1D10;
 constexpr UINT kFilmBenchmarkCommand = 0x1D20;
+constexpr UINT kVisibilityWithoutActivation = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
 constexpr const wchar_t* kMapCredit = L"© OpenStreetMap contributors";
 
 std::wstring utf8ToWide(const std::string& utf8) {
@@ -33,6 +34,17 @@ std::wstring utf8ToWide(const std::string& utf8) {
     MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), out.data(), needed);
     return out;
 }
+
+class WindowModalLoop {
+public:
+    explicit WindowModalLoop(AppWindow& window) noexcept : window_(window) {
+        window_.notifyModalLoopFromWndProc(true);
+    }
+    ~WindowModalLoop() { window_.notifyModalLoopFromWndProc(false); }
+
+private:
+    AppWindow& window_;
+};
 
 LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_NCCREATE) {
@@ -47,6 +59,17 @@ LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     }
 
     switch (msg) {
+        case WM_MOUSEACTIVATE:
+            if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE) != 0) return MA_NOACTIVATE;
+            break;
+        case WM_ENTERSIZEMOVE:
+        case WM_ENTERMENULOOP:
+            self->notifyModalLoopFromWndProc(true);
+            break;
+        case WM_EXITSIZEMOVE:
+        case WM_EXITMENULOOP:
+            self->notifyModalLoopFromWndProc(false);
+            break;
         case WM_SIZE: {
             const UINT w = LOWORD(lParam);
             const UINT h = HIWORD(lParam);
@@ -76,6 +99,7 @@ LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 return 0;
             }
             if ((wParam & 0xFFF0u) == kWorldPortalCommand && worldPortalDialogAvailable()) {
+                WindowModalLoop modal(*self);
                 openWorldPortalDialog(hwnd);
                 return 0;
             }
@@ -88,6 +112,7 @@ LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     L"map-data/TAIPEI-MAP-NOTICE.txt\n\n"
                     L"Taipei 101 · 台北 101\nC.Y. Lee & Partners · 李祖原聯合建築師事務所\nhttps://www.cylee.com/project/Taipei-101\n\n";
                 credit += uiText(UiText::IndependentProduction);
+                WindowModalLoop modal(*self);
                 MessageBoxW(hwnd, credit.c_str(), L"BOO SAH SAH · Taipei", MB_OK | MB_ICONINFORMATION);
                 return 0;
             }
@@ -205,6 +230,7 @@ LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         return 0;
                     case 'L':
                         if ((GetKeyState(VK_CONTROL) & 0x8000) && worldPortalDialogAvailable()) {
+                            WindowModalLoop modal(*self);
                             openWorldPortalDialog(hwnd);
                         } else {
                             self->pushCommandFromWndProc(TransportCommand::ToggleLoop);
@@ -371,16 +397,16 @@ bool AppWindow::create(
         clientHeight_ = static_cast<uint32_t>(std::max<LONG>(1, actualClient.bottom - actualClient.top));
     }
 
-    const int cmdShow = noActivate ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL;
-    ShowWindow(hwnd_, cmdShow);
-    // Win32's very first ShowWindow call in a GUI process honors STARTUPINFO.wShowWindow
-    // (which is SW_HIDE when spawned from a hidden console/task runner) and ignores cmdShow.
-    // Call ShowWindow a second time if the window is still hidden so explicit launches and
-    // SW_SHOWNOACTIVATE test runs always become visible on the desktop and taskbar.
-    if (!IsWindowVisible(hwnd_)) {
-        ShowWindow(hwnd_, cmdShow);
-    }
-    if (!noActivate) {
+    if (noActivate) {
+        // The first ShowWindow call can use the launcher's STARTUPINFO and activate the window.
+        if (!SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, kVisibilityWithoutActivation | SWP_SHOWWINDOW)) {
+            destroy();
+            return false;
+        }
+    } else {
+        ShowWindow(hwnd_, SW_SHOWNORMAL);
+        // A task runner can supply SW_HIDE for the first ShowWindow call.
+        if (!IsWindowVisible(hwnd_)) ShowWindow(hwnd_, SW_SHOWNORMAL);
         DragAcceptFiles(hwnd_, TRUE);
         SetForegroundWindow(hwnd_);
     }
@@ -401,7 +427,12 @@ void AppWindow::destroy() noexcept {
 }
 
 void AppWindow::hide() noexcept {
-    if (hwnd_) ShowWindow(hwnd_, SW_HIDE);
+    if (!hwnd_) return;
+    if ((GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) & WS_EX_NOACTIVATE) != 0) {
+        SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, kVisibilityWithoutActivation | SWP_HIDEWINDOW);
+    } else {
+        ShowWindow(hwnd_, SW_HIDE);
+    }
 }
 
 bool AppWindow::pumpMessages() {
@@ -414,6 +445,15 @@ bool AppWindow::pumpMessages() {
         DispatchMessageW(&msg);
     }
     return hwnd_ != nullptr;
+}
+
+void AppWindow::setModalLoopCallback(ModalLoopCallback callback, void* context) noexcept {
+    modalLoopCallback_ = callback;
+    modalLoopContext_ = context;
+}
+
+void AppWindow::notifyModalLoopFromWndProc(bool entering) noexcept {
+    if (modalLoopCallback_) modalLoopCallback_(modalLoopContext_, entering);
 }
 
 bool AppWindow::popCommand(TransportCommand& outCmd) {

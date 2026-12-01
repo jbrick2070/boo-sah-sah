@@ -220,6 +220,8 @@
     "win.explore": "Utforska",
     "win.wipe": "Jämför",
     "win.lamp": "Lampa",
-    "win.effects_detail": "Effektdetaljer"
+    "win.effects_detail": "Effektdetaljer",
+    "notice.quality_lowered": "Lägre detaljnivå så att filmen flyter på den här datorn",
+    "notice.lite_low_memory": "Startar i Lite: datorn har lite grafikminne"
   }
 }

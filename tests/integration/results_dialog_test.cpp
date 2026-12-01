@@ -134,6 +134,8 @@ UINT benchmarkMenu(HWND film) {
 void run(HDESK desktop, const std::wstring& desktopName, const std::filesystem::path& exe, bool warp) {
     Viewer viewer;
     STARTUPINFOW si{sizeof(si)};
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_SHOWNORMAL;
     std::wstring assigned = desktopName;
     si.lpDesktop = assigned.data();
     std::wstring args = L"\"" + exe.wstring() + L"\" --no-activate --mute --windowed --preset safe --lang en-US --disable-npu --disable-rt --force-silent-clock";
@@ -155,6 +157,7 @@ void run(HDESK desktop, const std::wstring& desktopName, const std::filesystem::
         return false;
     }), "Viewer did not finish its first presentation");
     const HWND initialFocus = focused(film);
+    require(initialFocus != film, "No-activate viewer took focus during startup");
     auto open = [&] {
         require(PostMessageW(film, WM_SYSCOMMAND, benchmarkMenu(film), 0) != FALSE, "Could not select benchmark menu command");
         require(until(25s, [&] {

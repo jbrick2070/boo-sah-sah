@@ -220,6 +220,8 @@
     "win.explore": "탐색",
     "win.wipe": "와이프",
     "win.lamp": "램프",
-    "win.effects_detail": "효과 세밀도"
+    "win.effects_detail": "효과 세밀도",
+    "notice.quality_lowered": "이 PC에서 영화가 부드럽게 재생되도록 품질을 낮췄습니다",
+    "notice.lite_low_memory": "Lite로 시작: 이 PC는 그래픽 메모리가 적습니다"
   }
 }

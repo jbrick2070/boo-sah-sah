@@ -33,7 +33,9 @@
 #include <cstring>
 #include <fstream>
 #include <future>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -1343,6 +1345,17 @@ struct M1TaipeiSliceEffect::Impl {
     uint32_t srvUavDescSize = 0;
 
     // Resolution-dependent offscreen 16:9 canvas bundle
+    struct CanvasRequest {
+        QualityPresetId preset;
+        uint32_t width;
+        uint32_t height;
+        bool operator==(const CanvasRequest&) const noexcept = default;
+    };
+    struct RejectedCanvas {
+        CanvasRequest request;
+        uint64_t minimumBudgetBytes;
+    };
+    std::optional<RejectedCanvas> rejectedCanvas;
     uint32_t canvasW = 0;
     uint32_t canvasH = 0;
     uint32_t canvasBloomCount = kNumBloomMips;
@@ -1474,12 +1487,24 @@ struct M1TaipeiSliceEffect::Impl {
     bool ensureCodecTextureResources(D3D12Context& d3d);
     void ensureLiveAccelerators(const D3D12Context& d3d, bool needCuda, bool needTensor, bool needCodec);
 
+    static CanvasRequest canvasRequest(const QualityPresetSpec& spec) noexcept {
+        return {spec.id, std::clamp(spec.renderWidth, 320u, 3840u), std::clamp(spec.renderHeight, 180u, 2160u)};
+    }
+    bool canvasMatches(const CanvasRequest& request) const noexcept {
+        const uint32_t bloomCount = request.preset == QualityPresetId::Lite ? 1u : kNumBloomMips;
+        const bool useDof = trilogy && request.preset != QualityPresetId::Lite && request.preset != QualityPresetId::Safe;
+        return canvasW == request.width && canvasH == request.height &&
+               canvasBloomCount == bloomCount && bool(sceneDofDepth) == useDof;
+    }
+    bool buildRequestedCanvas(D3D12Context& d3d, const QualityPresetSpec& spec,
+                              QualityPresetSpec& activeSpec, bool allowFallback);
     bool buildCanvasBundle(
         D3D12Context& d3d,
         uint32_t reqW,
         uint32_t reqH,
         uint64_t softVramLimitBytes,
-        QualityPresetId preset);
+        QualityPresetId preset,
+        uint64_t* minimumBudgetBytes = nullptr);
 
     bool buildDxrResourcesAndWarmUp(D3D12Context& d3d, uint64_t softVramLimitBytes);
     // The present pass's pipelines: plain, and with frame-generation inputs. Their shader is the whole HUD and
@@ -1854,7 +1879,7 @@ bool M1TaipeiSliceEffect::Impl::ensureHardwareUploadResources(D3D12Context& d3d,
         const auto desc = makeBufferDesc(static_cast<uint64_t>(LiveAcceleratorOrchestra::kMaxCudaParticleCount) * sizeof(LiveParticleState), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
         ComPtr<ID3D12Resource> larger;
         if (FAILED(dev->CreateCommittedResource(&gpu, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&larger)))) return false;
-        if (!d3d.waitForGpu() || !d3d.executeSingleCommandListAndWait([&](void* raw) {
+        if (!d3d.waitForGpu("waitForGpu: particle buffer growth") || !d3d.executeSingleCommandListAndWait([&](void* raw) {
             auto* cmd = static_cast<ID3D12GraphicsCommandList*>(raw);
             transitionResource(cmd, particleGpuBuf.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
             cmd->CopyBufferRegion(larger.Get(), 0, particleGpuBuf.Get(), 0, static_cast<uint64_t>(particleCapacity) * sizeof(LiveParticleState));
@@ -1880,7 +1905,7 @@ bool M1TaipeiSliceEffect::Impl::ensureHardwareUploadResources(D3D12Context& d3d,
 bool M1TaipeiSliceEffect::Impl::ensureCodecReadbackResources(D3D12Context& d3d) {
     if (nv12PackBuf && nv12ReadbackBuf[kTotalUploadSlots - 1u]) return true;
     auto* dev = static_cast<ID3D12Device*>(d3d.deviceRaw());
-    if (!dev || !d3d.waitForGpu()) return false;
+    if (!dev || !d3d.waitForGpu("waitForGpu: codec readback buffers")) return false;
     constexpr uint64_t bytes = 1280ULL * 720ULL * 3ULL / 2ULL;
     D3D12_HEAP_PROPERTIES gpu{}; gpu.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_HEAP_PROPERTIES readback{}; readback.Type = D3D12_HEAP_TYPE_READBACK;
@@ -1900,7 +1925,7 @@ bool M1TaipeiSliceEffect::Impl::ensureCodecReadbackResources(D3D12Context& d3d) 
 bool M1TaipeiSliceEffect::Impl::ensureCodecTextureResources(D3D12Context& d3d) {
     if (codecDecodedTex && codecRgbaUploadBuf[kTotalUploadSlots - 1u]) return true;
     auto* dev = static_cast<ID3D12Device*>(d3d.deviceRaw());
-    if (!dev || !d3d.waitForGpu()) return false;
+    if (!dev || !d3d.waitForGpu("waitForGpu: codec texture buffers")) return false;
     D3D12_HEAP_PROPERTIES gpu{}; gpu.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_HEAP_PROPERTIES upload{}; upload.Type = D3D12_HEAP_TYPE_UPLOAD;
     const auto texDesc = makeTex2dDesc(LiveAcceleratorOrchestra::kCodecWidth, LiveAcceleratorOrchestra::kCodecHeight,
@@ -1940,12 +1965,39 @@ void M1TaipeiSliceEffect::Impl::ensureLiveAccelerators(
     }
 }
 
+bool M1TaipeiSliceEffect::Impl::buildRequestedCanvas(
+    D3D12Context& d3d,
+    const QualityPresetSpec& spec,
+    QualityPresetSpec& activeSpec,
+    bool allowFallback) {
+    const CanvasRequest request = canvasRequest(spec);
+    const uint64_t cap = request.preset == QualityPresetId::Lite && allowFallback ? 0ULL : spec.softVramLimitBytes;
+    uint64_t minimumBudgetBytes = 0;
+    if (buildCanvasBundle(d3d, request.width, request.height, cap, request.preset, &minimumBudgetBytes)) {
+        rejectedCanvas.reset();
+        activeSpec = spec;
+        return true;
+    }
+    if (!allowFallback) return false;
+
+    const CanvasRequest fallback{QualityPresetId::Lite, std::min(request.width, 960u), std::min(request.height, 540u)};
+    if (!canvasMatches(fallback) &&
+        (fallback == request || !buildCanvasBundle(d3d, fallback.width, fallback.height, 0ULL, fallback.preset))) {
+        return false;
+    }
+    rejectedCanvas = RejectedCanvas{request, minimumBudgetBytes};
+    activeSpec = QualityPresetSpec{QualityPresetId::Lite, "Lite", fallback.width, fallback.height, 30,
+                                  false, false, false, false, 0, 2048, 4, 1536ULL * 1024ULL * 1024ULL};
+    return true;
+}
+
 bool M1TaipeiSliceEffect::Impl::buildCanvasBundle(
     D3D12Context& d3d,
     uint32_t reqW,
     uint32_t reqH,
     uint64_t softVramLimitBytes,
-    QualityPresetId preset) {
+    QualityPresetId preset,
+    uint64_t* minimumBudgetBytes) {
     auto* dev = static_cast<ID3D12Device*>(d3d.deviceRaw());
     if (!dev) return false;
 
@@ -1990,6 +2042,10 @@ bool M1TaipeiSliceEffect::Impl::buildCanvasBundle(
             (newBundleBytes <= softVramLimitBytes) &&
             (baseVram <= (softVramLimitBytes - newBundleBytes));
         if (!fitsBudget) {
+            if (minimumBudgetBytes) {
+                *minimumBudgetBytes = newBundleBytes +
+                    std::min(baseVram, std::numeric_limits<uint64_t>::max() - newBundleBytes);
+            }
             BOO_LOG_WARN("Render", "Canvas bundle (" + std::to_string(reqW) + "x" + std::to_string(reqH) +
                                    ") exceeds soft VRAM cap; shedding resolution.");
             return false;
@@ -3026,25 +3082,14 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
         return res;
     }
 
-    uint32_t targetW = std::clamp<uint32_t>(activeSpec_.renderWidth, 320u, 3840u);
-    uint32_t targetH = std::clamp<uint32_t>(activeSpec_.renderHeight, 180u, 2160u);
-
-    if (!impl_->buildCanvasBundle(d3d_, targetW, targetH, activeSpec_.softVramLimitBytes, activeSpec_.id)) {
-        if (d3d_.benchmark()) {
-            res.status = BackendStatus::Faulted;
-            res.diagnosticCode = "M1_CANVAS_ALLOC_FAILED";
-            return res;
-        }
-        activeSpec_ = QualityPresetSpec{QualityPresetId::Lite, "Lite", 960, 540, 30, false, false, false, false, 0, 2048, 4, 1536ULL * 1024ULL * 1024ULL};
-        impl_->activeSpecForParticles = activeSpec_;
-        if (!impl_->buildCanvasBundle(d3d_, 960u, 540u, 0ULL, QualityPresetId::Lite)) {
-            res.status = BackendStatus::Faulted;
-            res.health = HealthState::Faulted;
-            res.diagnosticCode = "M1_CANVAS_ALLOC_FAILED";
-            res.humanReadableReason = "Failed to allocate M1 offscreen canvas bundle even at Lite 960x540.";
-            return res;
-        }
+    if (!impl_->buildRequestedCanvas(d3d_, activeSpec_, activeSpec_, !d3d_.benchmark())) {
+        res.status = BackendStatus::Faulted;
+        res.health = HealthState::Faulted;
+        res.diagnosticCode = "M1_CANVAS_ALLOC_FAILED";
+        res.humanReadableReason = "Failed to allocate the M1 offscreen canvas bundle.";
+        return res;
     }
+    impl_->activeSpecForParticles = activeSpec_;
     startupStep("M1 heaps, pillar resources and canvas");
 
     // Deterministically initialize the Tensor field and particle buffer before any warm-up/render.
@@ -3202,16 +3247,40 @@ void M1TaipeiSliceEffect::resetTo(double /*filmTime*/) {
     ++impl_->dxrGeneration;
 }
 
+bool M1TaipeiSliceEffect::needsCanvasResize(const QualityPresetSpec& spec) const noexcept {
+    if (!impl_ || !impl_->sceneHdr) return false;
+    const auto request = Impl::canvasRequest(spec);
+    if (impl_->canvasMatches(request)) return false;
+    const auto& rejected = impl_->rejectedCanvas;
+    if (!rejected || rejected->request != request) return true;
+    // Keep the working Lite canvas until a different size is requested or the soft cap can fit this one.
+    return rejected->minimumBudgetBytes > 0 &&
+           (spec.softVramLimitBytes == 0 || spec.softVramLimitBytes >= rejected->minimumBudgetBytes);
+}
+
 bool M1TaipeiSliceEffect::syncPresetBeforeFrame(const QualityPresetSpec& spec, bool allowImmediateResize) {
     if (!impl_ || !impl_->sceneHdr) return false;
 
-    const uint32_t reqW = std::clamp<uint32_t>(spec.renderWidth, 320u, 3840u);
-    const uint32_t reqH = std::clamp<uint32_t>(spec.renderHeight, 180u, 2160u);
+    const bool previouslyAllowedDxr = activeSpec_.allowDxr;
+    if (allowImmediateResize && needsCanvasResize(spec)) {
+        if (!d3d_.waitForGpu("waitForGpu: M1 canvas rebuild") ||
+            !impl_->buildRequestedCanvas(d3d_, spec, activeSpec_, true)) {
+            return false;
+        }
+        if (impl_->trilogyMesh && (d3d_.integratedAdapter() || d3d_.isWarp()) &&
+            !impl_->trilogyMesh->resize(impl_->canvasW, impl_->canvasH)) {
+            return false;
+        }
+    } else if (impl_->canvasMatches(Impl::canvasRequest(spec))) {
+        impl_->canvasPreset = spec.id;
+        impl_->rejectedCanvas.reset();
+        activeSpec_ = spec;
+    } else if (!impl_->rejectedCanvas) {
+        activeSpec_ = spec;
+    }
 
-    const bool allowDxrChanged = (activeSpec_.allowDxr != spec.allowDxr);
-    activeSpec_ = spec;
     if (!impl_->hardwareUploadUnavailable &&
-        !impl_->ensureHardwareUploadResources(d3d_, spec.allowCuda, spec.allowTensor)) {
+        !impl_->ensureHardwareUploadResources(d3d_, activeSpec_.allowCuda, activeSpec_.allowTensor)) {
         impl_->hardwareUploadUnavailable = true;
         BOO_LOG_WARN("Render", "CUDA/tensor upload allocation failed; disabling both until graphics restart.");
     }
@@ -3221,29 +3290,13 @@ bool M1TaipeiSliceEffect::syncPresetBeforeFrame(const QualityPresetSpec& spec, b
     }
     impl_->activeSpecForParticles = activeSpec_;
 
-    const uint32_t reqBloomCount = spec.id == QualityPresetId::Lite ? 1u : kNumBloomMips;
-    const bool reqDof = impl_->trilogy && spec.id != QualityPresetId::Lite && spec.id != QualityPresetId::Safe;
-    if ((reqW != impl_->canvasW || reqH != impl_->canvasH || reqBloomCount != impl_->canvasBloomCount || reqDof != bool(impl_->sceneDofDepth)) && allowImmediateResize) {
-        d3d_.waitForGpu();
-        if (!d3d_.checkDeviceHealthy()) return false;
-        if (!impl_->buildCanvasBundle(d3d_, reqW, reqH, spec.softVramLimitBytes, spec.id)) {
-            activeSpec_ = QualityPresetSpec{QualityPresetId::Lite, "Lite", 960, 540, 30, false, false, false, false, 0, 2048, 4, 1536ULL * 1024ULL * 1024ULL};
-            impl_->activeSpecForParticles = activeSpec_;
-            if (!impl_->buildCanvasBundle(d3d_, 960u, 540u, 0ULL, QualityPresetId::Lite)) {
-                return false;
-            }
-        }
-    } else if (reqW == impl_->canvasW && reqH == impl_->canvasH && reqBloomCount == impl_->canvasBloomCount && reqDof == bool(impl_->sceneDofDepth)) {
-        impl_->canvasPreset = spec.id;
-    }
-
     impl_->ensureLiveAccelerators(
         d3d_,
         !disableCUDA_ && activeSpec_.allowCuda,
         !disableTensor_ && activeSpec_.allowTensor,
         !disableCodec_ && (codecHijackActive_ || abCompareEngine_ == AbCompareEngine::Codec));
 
-    if (allowDxrChanged) {
+    if (previouslyAllowedDxr != activeSpec_.allowDxr) {
         impl_->slotPending = {};
         ++impl_->dxrGeneration;
         if (!activeSpec_.allowDxr) {
@@ -3445,6 +3498,11 @@ NeuralRenderingStats M1TaipeiSliceEffect::neuralRenderingStats() const {
 
 FlowSmokeStats M1TaipeiSliceEffect::physxSmokeStats() const {
     return impl_ && impl_->smoke ? impl_->smoke->stats() : FlowSmokeStats{};
+}
+
+bool M1TaipeiSliceEffect::canAccumulateExplore() const noexcept {
+    return !disableRT_ && activeSpec_.allowDxr && impl_ && impl_->trilogyMesh &&
+           impl_->trilogyMesh->rayTracingAvailable();
 }
 
 RendererFeatureState M1TaipeiSliceEffect::pathTracingState() const noexcept {
@@ -4541,31 +4599,37 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
 
     const CaptionLine cap = evaluateFilmCaption(
         visualMode, ctx.samplePosition, ctx.sampleRate, ctx.edition, ctx.showCaptions);
+    const bool transientNotice = ctx.transientNoticeText && !ctx.transientNoticeText->empty() &&
+                                 ctx.transientNoticeAlpha > 0.005f;
     // Translated text: labels and the current caption are drawn into the text atlas; English skips this
     // entirely and keeps the shader glyph tables.
     const UiStrings& uiStrings = UiStrings::instance();
     bool captionLocalized = false;
     bool textChanged = false;
-    if (uiStrings.active() && ensureUiTextResources(dev)) {
+    if ((uiStrings.active() || transientNotice) && ensureUiTextResources(dev)) {
         const bool capShown = cap.active && cap.alpha > 0.005f && !cap.text.empty();
-        const std::wstring* capText = capShown ? uiStrings.findCaption(cap.text) : nullptr;
+        const std::wstring* capText = transientNotice
+            ? ctx.transientNoticeText
+            : (capShown ? uiStrings.findCaption(cap.text) : nullptr);
+        const float textAlpha = transientNotice ? ctx.transientNoticeAlpha : cap.alpha;
+        const bool textIsEndCard = !transientNotice && cap.isEndCard;
         const uint32_t uiScale = std::clamp<uint32_t>(targetHeight / 540u, 1u, UiTextAtlasLayout::kMaxUiScale);
-        const float capBaseScale = std::clamp(lb.height / 285.0f, 1.0f, 6.0f) * (cap.isEndCard ? 0.90f : 1.0f);
+        const float capBaseScale = std::clamp(lb.height / 285.0f, 1.0f, 6.0f) * (textIsEndCard ? 0.90f : 1.0f);
         const UiTextLayer::Frame uiFrame = uiTextLayer->prepare(uiStrings, uiScale, capText, 7.6f * capBaseScale, lb.width * 0.86f);
         textChanged = uiFrame.labelsDirty || uiFrame.captionDirty;
         uploadUiText(dev, cmd, cbSlot, uiFrame.labelsDirty, uiFrame.captionDirty);
-        pc.hudFlags |= (1u << 16u);
+        if (uiStrings.active()) pc.hudFlags |= (1u << 16u);
         if (capText && uiFrame.captionValid) {
             captionLocalized = true;
             pc.hudFlags |= (1u << 17u);
             pc.captionPacked[0] = uiFrame.captionWidth;
             pc.captionPacked[1] = uiFrame.captionHeight;
-            pc.captionStyle[0] = cap.alpha;
+            pc.captionStyle[0] = textAlpha;
             pc.captionStyle[1] = 1.0f;
-            pc.captionStyle[2] = cap.isEndCard ? 1.0f : 0.0f;
+            pc.captionStyle[2] = textIsEndCard ? 1.0f : 0.0f;
         }
     }
-    if (!captionLocalized && cap.active && cap.alpha > 0.005f && !cap.text.empty()) {
+    if (!captionLocalized && !transientNotice && cap.active && cap.alpha > 0.005f && !cap.text.empty()) {
         const size_t nChars = std::min<size_t>(cap.text.size(), 64u);
         for (size_t i = 0; i < nChars; ++i) {
             const uint32_t b = static_cast<uint8_t>(cap.text[i]);
@@ -5501,7 +5565,7 @@ bool M1TaipeiSliceEffect::readLastRenderedCanvasForTest(
         return false;
     }
 
-    if (!d3d_.waitForGpu() || !d3d_.checkDeviceHealthy()) {
+    if (!d3d_.waitForGpu("waitForGpu: canvas readback") || !d3d_.checkDeviceHealthy()) {
         if (outError) *outError = "Canvas readback aborted: graphics device unavailable";
         return false;
     }
@@ -5905,10 +5969,15 @@ bool M1TaipeiSliceEffect::captureClean(const FrameContext& ctx, const std::files
         if (!renderHeadlessCanvasForTest(clean, rgba, w, h, error)) return false;
         std::filesystem::create_directories(directory);
         const auto stem = directory / ("frame_" + std::to_string(ctx.samplePosition) + "_" + std::to_string(GetTickCount64()));
-        const auto bmpTmpPath  = std::filesystem::path(stem.string() + ".bmp.tmp");
-        const auto bmpFinalPath = std::filesystem::path(stem.string() + ".bmp");
-        const auto jsonTmpPath = std::filesystem::path(stem.string() + ".json.tmp");
-        const auto jsonFinalPath = std::filesystem::path(stem.string() + ".json");
+        const auto withSuffix = [&stem](const char* suffix) {
+            auto path = stem;
+            path += suffix;
+            return path;
+        };
+        const auto bmpTmpPath = withSuffix(".bmp.tmp");
+        const auto bmpFinalPath = withSuffix(".bmp");
+        const auto jsonTmpPath = withSuffix(".json.tmp");
+        const auto jsonFinalPath = withSuffix(".json");
 
         BITMAPFILEHEADER file{};
         BITMAPINFOHEADER info{};
@@ -5961,17 +6030,20 @@ bool M1TaipeiSliceEffect::captureClean(const FrameContext& ctx, const std::files
         }
         std::filesystem::rename(bmpTmpPath, bmpFinalPath);
         std::filesystem::rename(jsonTmpPath, jsonFinalPath);
-        BOO_LOG_INFO("Capture", bmpFinalPath.string());
+        BOO_LOG_INFO("Capture", "Saved a clean frame and its JSON metadata.");
         return true;
-    } catch (const std::exception& e) {
-        if (error) *error = e.what();
+    } catch (const std::filesystem::filesystem_error& e) {
+        if (error) *error = "Capture file operation failed: " + e.code().message();
+        return false;
+    } catch (const std::exception&) {
+        if (error) *error = "Capture failed while preparing the frame or writing its files.";
         return false;
     }
 }
 
 void M1TaipeiSliceEffect::shutdown() noexcept {
     if (!impl_) return;
-    d3d_.waitForGpu();
+    d3d_.waitForGpu("waitForGpu: M1 effect shutdown");
     impl_->liveAccel.shutdown();
     impl_.reset();
 }

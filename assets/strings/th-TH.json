@@ -220,6 +220,8 @@
     "win.explore": "สำรวจ",
     "win.wipe": "เทียบ",
     "win.lamp": "โคมไฟ",
-    "win.effects_detail": "ระดับรายละเอียดเอฟเฟกต์"
+    "win.effects_detail": "ระดับรายละเอียดเอฟเฟกต์",
+    "notice.quality_lowered": "ลดรายละเอียดลงเพื่อให้ภาพยนตร์ลื่นบนพีซีเครื่องนี้",
+    "notice.lite_low_memory": "เริ่มในโหมด Lite: พีซีนี้มีหน่วยความจำกราฟิกน้อย"
   }
 }

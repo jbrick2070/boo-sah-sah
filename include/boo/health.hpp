@@ -81,6 +81,32 @@ struct FrametimeStats {
 
 FrametimeStats computeFrametimeStats(const std::vector<double>& samplesMs);
 
+enum class QualityChangeCause : uint8_t {
+    None,
+    Startup,
+    Explicit,
+    Recovery,
+    SlowFrames,
+    EmergencyWallTime,
+    MemoryPressure,
+    SustainedHeadroom
+};
+
+struct QualityChangeInfo {
+    uint64_t serial = 0;
+    QualityChangeCause cause = QualityChangeCause::None;
+    QualityPresetId oldPreset = QualityPresetId::Balanced;
+    QualityPresetId newPreset = QualityPresetId::Balanced;
+    bool oldSafetyResolution = false;
+    bool newSafetyResolution = false;
+    double p50Ms = 0.0;
+    double p95Ms = 0.0;
+    double sampleMs = 0.0;
+    double wallSeconds = 0.0;
+    uint64_t usageBytes = 0;
+    uint64_t budgetBytes = 0;
+};
+
 // Section 6.5: Sliding-window frametime & VRAM adaptive quality controller with hysteresis
 class QualityLadder {
 public:
@@ -88,30 +114,49 @@ public:
         QualityPresetId initialPreset = QualityPresetId::Balanced,
         size_t windowFrames = 60);
 
-    void setPreset(QualityPresetId preset) noexcept;
+    void setPreset(
+        QualityPresetId preset,
+        QualityChangeCause cause = QualityChangeCause::Explicit) noexcept;
     void setIntegratedGraphics(bool integrated) noexcept { integratedGraphics_ = integrated; }
     QualityPresetId currentPreset() const noexcept { return currentPreset_; }
     bool safetyResolutionActive() const noexcept { return safetyResolutionActive_; }
     QualityPresetSpec effectiveSpec(QualityPresetSpec spec) const noexcept;
 
     // Apply memory pressure independently when a timing sample is unsuitable for learning.
-    bool updateMemoryPressure(uint64_t estimatedVramBytes, uint64_t softVramCapBytes) noexcept;
+    bool updateMemoryPressure(
+        uint64_t estimatedVramBytes,
+        uint64_t softVramCapBytes,
+        uint64_t localVideoMemoryBudgetBytes = 0) noexcept;
 
     void pushFrameSample(
         double gpuFrameMs,
         uint64_t estimatedVramBytes,
         uint64_t softVramCapBytes,
         bool atSafeSceneCut = false,
-        float elapsedSeconds = 1.0f / 60.0f);
+        float elapsedSeconds = 1.0f / 60.0f,
+        uint64_t localVideoMemoryBudgetBytes = 0,
+        // False when no new GPU frame retired. Only fresh measurements teach the timing rules.
+        bool freshGpuSample = true);
 
     FrametimeStats recentStats() const;
     uint32_t downgradeCount() const noexcept { return downgradeCount_; }
     uint32_t upgradeCount() const noexcept { return upgradeCount_; }
     bool memoryPressureActive() const noexcept { return memoryPressure_; }
+    const QualityChangeInfo& lastChange() const noexcept { return lastChange_; }
 
 private:
+    void resetTiming() noexcept;
     void stepDown() noexcept;
     void stepUp() noexcept;
+    void recordChange(
+        QualityChangeCause cause,
+        QualityPresetId oldPreset,
+        bool oldSafetyResolution,
+        const FrametimeStats& stats = {},
+        double sampleMs = 0.0,
+        double wallSeconds = 0.0,
+        uint64_t usageBytes = 0,
+        uint64_t budgetBytes = 0) noexcept;
 
     QualityPresetId currentPreset_ = QualityPresetId::Balanced;
     size_t windowFrames_ = 60;
@@ -124,9 +169,12 @@ private:
     bool memoryPressure_ = false;
     bool integratedGraphics_ = false;
     float fastSeconds_ = 0.0f;
+    double slowFrameSeconds_ = 0.0;
+    uint32_t consecutiveVerySlowFrames_ = 0;
     bool safetyResolutionActive_ = false;
     int lastAutoUpgradeRank_ = -1;
     int maxAutoUpgradeRank_ = 3;
+    QualityChangeInfo lastChange_{};
 };
 
 } // namespace boo

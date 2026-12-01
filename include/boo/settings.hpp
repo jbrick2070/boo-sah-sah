@@ -108,6 +108,7 @@ struct AppSettings {
     bool injectShaderFail = false;
     bool injectAudioFail = false;
     bool injectVramPressure = false;
+    std::optional<uint64_t> simulateVideoBudgetMb; // test only: override the DXGI local-segment budget
     bool injectNpuTimeout = false;
     bool injectDeviceLost = false;
     bool enableD3DDebug = false;

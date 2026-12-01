@@ -220,6 +220,8 @@
     "win.explore": "Udforsk",
     "win.wipe": "Sammenlign",
     "win.lamp": "Lampe",
-    "win.effects_detail": "Effektdetaljer"
+    "win.effects_detail": "Effektdetaljer",
+    "notice.quality_lowered": "Detaljer sænket, så filmen kører jævnt på denne pc",
+    "notice.lite_low_memory": "Starter i Lite: denne pc har lidt grafikhukommelse"
   }
 }

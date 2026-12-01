@@ -220,6 +220,8 @@
     "win.explore": "探索",
     "win.wipe": "ワイプ",
     "win.lamp": "ランプ",
-    "win.effects_detail": "エフェクトの精細度"
+    "win.effects_detail": "エフェクトの精細度",
+    "notice.quality_lowered": "この PC で滑らかに再生するため画質を下げました",
+    "notice.lite_low_memory": "Lite で起動：この PC はグラフィックメモリが少なめです"
   }
 }

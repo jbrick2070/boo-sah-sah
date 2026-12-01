@@ -109,10 +109,43 @@ bool isIntelGen9Gpu(uint32_t vendorId, uint32_t deviceId) noexcept {
     return vendorId == 0x8086u && std::find(std::begin(ids), std::end(ids), deviceId) != std::end(ids);
 }
 
-QualityPresetId selectStartupPreset(QualityPresetId requested, bool explicitPreset, bool integrated, bool warp, uint32_t vendorId, uint32_t deviceId) noexcept {
+QualityPresetId selectStartupPreset(
+    QualityPresetId requested,
+    bool explicitPreset,
+    bool integrated,
+    bool warp,
+    uint32_t vendorId,
+    uint32_t deviceId,
+    uint64_t totalPhysicalRamBytes,
+    uint64_t localVideoMemoryBudgetBytes) noexcept {
     if (warp || requested == QualityPresetId::Lite) return QualityPresetId::Lite;
     if (explicitPreset || !integrated) return requested;
+    constexpr uint64_t GiB = 1024ULL * 1024ULL * 1024ULL;
+    if ((totalPhysicalRamBytes > 0 && totalPhysicalRamBytes <= 8ULL * GiB) ||
+        (localVideoMemoryBudgetBytes > 0 && localVideoMemoryBudgetBytes < 3ULL * GiB)) {
+        return QualityPresetId::Lite;
+    }
     return isIntelGen9Gpu(vendorId, deviceId) ? QualityPresetId::Lite : QualityPresetId::Safe;
+}
+
+const char* startupPresetReason(
+    QualityPresetId requested,
+    bool explicitPreset,
+    bool integrated,
+    bool warp,
+    uint32_t vendorId,
+    uint32_t deviceId,
+    uint64_t totalPhysicalRamBytes,
+    uint64_t localVideoMemoryBudgetBytes) noexcept {
+    constexpr uint64_t GiB = 1024ULL * 1024ULL * 1024ULL;
+    if (warp) return "WARP";
+    if (explicitPreset) return "explicit";
+    if (requested == QualityPresetId::Lite) return "requested Lite";
+    if (!integrated) return "default";
+    if (totalPhysicalRamBytes > 0 && totalPhysicalRamBytes <= 8ULL * GiB) return "low RAM";
+    if (localVideoMemoryBudgetBytes > 0 && localVideoMemoryBudgetBytes < 3ULL * GiB) return "low budget";
+    if (isIntelGen9Gpu(vendorId, deviceId)) return "Gen9";
+    return "default";
 }
 
 const char* toString(QualityPresetId preset) noexcept {

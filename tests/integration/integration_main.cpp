@@ -555,6 +555,18 @@ bool testNativeCanvasModesAndCapture() {
         }
     }
     BOO_CHECK(files == 2);
+    auto safe = findQualityPresetSpec(presets, QualityPresetId::Safe);
+    const uint64_t safeCap = safe.softVramLimitBytes;
+    safe.softVramLimitBytes = 1;
+    BOO_CHECK(fx.syncPresetBeforeFrame(safe, true));
+    BOO_CHECK(fx.canvasWidth() == 960 && fx.canvasHeight() == 540);
+    BOO_CHECK(!fx.canAccumulateExplore());
+    BOO_CHECK(!fx.needsCanvasResize(safe));
+    safe.softVramLimitBytes = safeCap;
+    BOO_CHECK(fx.needsCanvasResize(safe));
+    BOO_CHECK(fx.syncPresetBeforeFrame(safe, true));
+    BOO_CHECK(fx.canvasWidth() == safe.renderWidth && fx.canvasHeight() == safe.renderHeight);
+
     std::atomic<bool> cancel{true};
     BenchmarkConfig config;
     config.cancelRequested = &cancel;
@@ -570,6 +582,7 @@ bool testNoActivateWindowTransitions() {
     const HWND foreground = GetForegroundWindow();
     AppWindow window;
     BOO_CHECK(window.create("BOO lifecycle test", 640, 360, false, true));
+    BOO_CHECK(SendMessageW(window.hwnd(), WM_MOUSEACTIVATE, 0, MAKELPARAM(HTCLIENT, WM_LBUTTONDOWN)) == MA_NOACTIVATE);
     const std::pair<WPARAM, TransportCommand> keys[] = {
         {VK_OEM_COMMA, TransportCommand::StepBack}, {VK_OEM_PERIOD, TransportCommand::StepForward},
         {VK_OEM_4, TransportCommand::StepBack}, {VK_OEM_6, TransportCommand::StepForward},

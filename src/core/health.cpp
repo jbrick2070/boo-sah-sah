@@ -348,6 +348,11 @@ int qualityRank(QualityPresetId preset) noexcept {
     }
     return 0;
 }
+
+double downgradeThresholdMs(QualityPresetId preset) noexcept {
+    return preset == QualityPresetId::Lite ? 55.0 :
+           preset == QualityPresetId::Safe ? 40.0 : 18.0;
+}
 } // namespace
 
 QualityPresetSpec QualityLadder::effectiveSpec(QualityPresetSpec spec) const noexcept {
@@ -361,16 +366,52 @@ QualityPresetSpec QualityLadder::effectiveSpec(QualityPresetSpec spec) const noe
 QualityLadder::QualityLadder(QualityPresetId initialPreset, size_t windowFrames)
     : currentPreset_(initialPreset), windowFrames_(std::max<size_t>(8, windowFrames)) {}
 
-void QualityLadder::setPreset(QualityPresetId preset) noexcept {
-    currentPreset_ = preset;
+void QualityLadder::resetTiming() noexcept {
     samplesMs_.clear();
     framesSinceEval_ = 0;
     consecutiveOverBudgetWindows_ = 0;
     consecutiveHeadroomWindows_ = 0;
     fastSeconds_ = 0.0f;
+    slowFrameSeconds_ = 0.0;
+    consecutiveVerySlowFrames_ = 0;
+}
+
+void QualityLadder::setPreset(QualityPresetId preset, QualityChangeCause cause) noexcept {
+    const QualityPresetId oldPreset = currentPreset_;
+    const bool oldSafetyResolution = safetyResolutionActive_;
+    currentPreset_ = preset;
+    resetTiming();
     safetyResolutionActive_ = false;
     lastAutoUpgradeRank_ = -1;
     maxAutoUpgradeRank_ = 3;
+    if (oldPreset != currentPreset_ || oldSafetyResolution != safetyResolutionActive_) {
+        recordChange(cause, oldPreset, oldSafetyResolution);
+    }
+}
+
+void QualityLadder::recordChange(
+    QualityChangeCause cause,
+    QualityPresetId oldPreset,
+    bool oldSafetyResolution,
+    const FrametimeStats& stats,
+    double sampleMs,
+    double wallSeconds,
+    uint64_t usageBytes,
+    uint64_t budgetBytes) noexcept {
+    if (oldPreset == currentPreset_ && oldSafetyResolution == safetyResolutionActive_) return;
+    lastChange_.serial += 1;
+    lastChange_.cause = cause;
+    lastChange_.oldPreset = oldPreset;
+    lastChange_.newPreset = currentPreset_;
+    lastChange_.oldSafetyResolution = oldSafetyResolution;
+    lastChange_.newSafetyResolution = safetyResolutionActive_;
+    lastChange_.p50Ms = stats.p50Ms;
+    lastChange_.p95Ms = stats.p95Ms;
+    lastChange_.sampleMs = sampleMs;
+    lastChange_.wallSeconds = wallSeconds;
+    lastChange_.usageBytes = usageBytes;
+    lastChange_.budgetBytes = budgetBytes;
+    resetTiming();
 }
 
 void QualityLadder::stepDown() noexcept {
@@ -416,13 +457,20 @@ void QualityLadder::stepUp() noexcept {
     }
 }
 
-bool QualityLadder::updateMemoryPressure(uint64_t estimatedVramBytes, uint64_t softVramCapBytes) noexcept {
+bool QualityLadder::updateMemoryPressure(
+    uint64_t estimatedVramBytes,
+    uint64_t softVramCapBytes,
+    uint64_t localVideoMemoryBudgetBytes) noexcept {
     memoryPressure_ = softVramCapBytes > 0 && estimatedVramBytes > softVramCapBytes;
     if (memoryPressure_) {
         consecutiveHeadroomWindows_ = 0;
         fastSeconds_ = 0.0f;
         if (currentPreset_ != QualityPresetId::Lite) {
+            const QualityPresetId oldPreset = currentPreset_;
+            const bool oldSafetyResolution = safetyResolutionActive_;
             stepDown();
+            recordChange(QualityChangeCause::MemoryPressure, oldPreset, oldSafetyResolution, {}, 0.0, 0.0,
+                         estimatedVramBytes, localVideoMemoryBudgetBytes > 0 ? localVideoMemoryBudgetBytes : softVramCapBytes);
             return true;
         }
     }
@@ -434,27 +482,59 @@ void QualityLadder::pushFrameSample(
     uint64_t estimatedVramBytes,
     uint64_t softVramCapBytes,
     bool atSafeSceneCut,
-    float elapsedSeconds) {
-    if (updateMemoryPressure(estimatedVramBytes, softVramCapBytes)) return;
+    float elapsedSeconds,
+    uint64_t localVideoMemoryBudgetBytes,
+    bool freshGpuSample) {
+    if (updateMemoryPressure(estimatedVramBytes, softVramCapBytes, localVideoMemoryBudgetBytes)) return;
 
-    if (samplesMs_.size() >= windowFrames_) {
-        samplesMs_.pop_front();
+    const double downgradeMs = downgradeThresholdMs(currentPreset_);
+    const bool atSafetyFloor = currentPreset_ == QualityPresetId::Lite && safetyResolutionActive_;
+    if (freshGpuSample && integratedGraphics_ && !atSafetyFloor) {
+        if (gpuFrameMs > downgradeMs) {
+            // At most 1 s per sample: one isolated multi-second hitch must never reach the 2 s limit alone.
+            slowFrameSeconds_ += elapsedSeconds > 0.0f ? std::min(elapsedSeconds, 1.0f) : 0.0f;
+        } else {
+            slowFrameSeconds_ = 0.0;
+        }
+        consecutiveVerySlowFrames_ = gpuFrameMs > 400.0 ? consecutiveVerySlowFrames_ + 1u : 0u;
+        if (consecutiveVerySlowFrames_ >= 2u || slowFrameSeconds_ >= 2.0) {
+            const QualityPresetId oldPreset = currentPreset_;
+            const bool oldSafetyResolution = safetyResolutionActive_;
+            if (currentPreset_ == QualityPresetId::Lite) {
+                safetyResolutionActive_ = true;
+                ++downgradeCount_;
+            } else {
+                stepDown();
+            }
+            recordChange(QualityChangeCause::EmergencyWallTime, oldPreset, oldSafetyResolution,
+                         {}, gpuFrameMs, slowFrameSeconds_);
+            return;
+        }
     }
-    samplesMs_.push_back(gpuFrameMs);
-    ++framesSinceEval_;
 
     const float upgradeMs = integratedGraphics_ ? 15.0f : 11.5f;
-    if (integratedGraphics_ && !memoryPressure_) {
-        fastSeconds_ = static_cast<float>(gpuFrameMs) < upgradeMs ? fastSeconds_ + std::clamp(elapsedSeconds, 0.0f, 0.25f) : 0.0f;
+    if (freshGpuSample) {
+        if (samplesMs_.size() >= windowFrames_) samplesMs_.pop_front();
+        samplesMs_.push_back(gpuFrameMs);
+        ++framesSinceEval_;
+        if (integratedGraphics_ && !memoryPressure_) {
+            fastSeconds_ = gpuFrameMs < upgradeMs ? fastSeconds_ + std::clamp(elapsedSeconds, 0.0f, 0.25f) : 0.0f;
+        }
     }
     // Integrated GPUs require at least 300 fast samples before rising at a scene cut.
     const size_t requiredWindows = integratedGraphics_ ? std::max<size_t>(3, (300 + windowFrames_ - 1) / windowFrames_) : 3;
-    if (samplesMs_.size() < windowFrames_ || framesSinceEval_ < windowFrames_) {
+    if (!freshGpuSample || framesSinceEval_ < windowFrames_) {
         // Scene boundaries are single-frame events and need not coincide with a window evaluation.
         if (!memoryPressure_ && atSafeSceneCut && samplesMs_.size() == windowFrames_ &&
             consecutiveHeadroomWindows_ >= requiredWindows && (!integratedGraphics_ || fastSeconds_ >= 5.0f) &&
             recentStats().p95Ms < upgradeMs) {
+            const QualityPresetId oldPreset = currentPreset_;
+            const bool oldSafetyResolution = safetyResolutionActive_;
+            const FrametimeStats stats = recentStats();
             stepUp();
+            if (oldPreset != currentPreset_) {
+                recordChange(QualityChangeCause::SustainedHeadroom, oldPreset, oldSafetyResolution, stats);
+            }
             consecutiveHeadroomWindows_ = 0;
             fastSeconds_ = 0.0f;
         }
@@ -465,20 +545,21 @@ void QualityLadder::pushFrameSample(
     const FrametimeStats stats = recentStats();
     // Section 6.5: p95 > ~18.0 ms for 2 consecutive windows -> degrade gradually
     // On Lite, a median above 55 ms (under about 18 fps) drops to the 640x360 rung: smooth beats sharp.
-    const float downgradeMs = currentPreset_ == QualityPresetId::Lite ? 55.0f :
-                              currentPreset_ == QualityPresetId::Safe ? 40.0f : 18.0f;
     // The emergency rung requires persistently slow frames, not isolated spikes.
     const double downgradeSampleMs = currentPreset_ == QualityPresetId::Lite ? stats.p50Ms : stats.p95Ms;
     if (downgradeSampleMs > downgradeMs) {
         ++consecutiveOverBudgetWindows_;
         consecutiveHeadroomWindows_ = 0;
         if (consecutiveOverBudgetWindows_ >= 2) {
+            const QualityPresetId oldPreset = currentPreset_;
+            const bool oldSafetyResolution = safetyResolutionActive_;
             if (currentPreset_ == QualityPresetId::Lite && !safetyResolutionActive_) {
                 safetyResolutionActive_ = true;
                 ++downgradeCount_;
             } else {
                 stepDown();
             }
+            recordChange(QualityChangeCause::SlowFrames, oldPreset, oldSafetyResolution, stats);
             consecutiveOverBudgetWindows_ = 0;
         }
     } else if (!memoryPressure_ && stats.p95Ms < upgradeMs) {
@@ -486,7 +567,12 @@ void QualityLadder::pushFrameSample(
         ++consecutiveHeadroomWindows_;
         if (consecutiveHeadroomWindows_ >= requiredWindows && atSafeSceneCut &&
             (!integratedGraphics_ || fastSeconds_ >= 5.0f)) {
+            const QualityPresetId oldPreset = currentPreset_;
+            const bool oldSafetyResolution = safetyResolutionActive_;
             stepUp();
+            if (oldPreset != currentPreset_) {
+                recordChange(QualityChangeCause::SustainedHeadroom, oldPreset, oldSafetyResolution, stats);
+            }
             consecutiveHeadroomWindows_ = 0;
             fastSeconds_ = 0.0f;
         }

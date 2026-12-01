@@ -619,7 +619,7 @@ bool SpoutSender::recordCleanPublish(
     }
 
     if (canvasWidth != impl_->width || canvasHeight != impl_->height) {
-        if (!d3d.waitForGpu() || !impl_->allocateSharedTexture(dev, canvasWidth, canvasHeight)) {
+        if (!d3d.waitForGpu("waitForGpu: Spout texture resize") || !impl_->allocateSharedTexture(dev, canvasWidth, canvasHeight)) {
             BOO_LOG_WARN("Spout", "Disabling Spout2 sender after resize failure: " + impl_->statusReason);
             impl_->active = false;
             completePublish();

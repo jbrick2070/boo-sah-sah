@@ -220,6 +220,8 @@
     "win.explore": "Keşfet",
     "win.wipe": "Karşılaştır",
     "win.lamp": "Lamba",
-    "win.effects_detail": "Efekt ayrıntısı"
+    "win.effects_detail": "Efekt ayrıntısı",
+    "notice.quality_lowered": "Film bu bilgisayarda akıcı oynasın diye ayrıntı azaltıldı",
+    "notice.lite_low_memory": "Lite ile başlıyor: bu bilgisayarda grafik belleği az"
   }
 }

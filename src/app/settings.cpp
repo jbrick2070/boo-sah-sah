@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <cmath>
 #include <charconv>
 #include <locale>
@@ -359,7 +360,8 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
     for (size_t i = 0; i < args.size(); ++i) {
         const std::string& a = args[i];
         if (a == "--duration-seconds" || a == "--start-seconds" || a == "--test-rig" ||
-            a == "--slow-driver-ms" || a == "--bench-iterations") ioSettings.startupTimingAutomation = true;
+            a == "--slow-driver-ms" || a == "--simulate-video-budget-mb" ||
+            a == "--bench-iterations") ioSettings.startupTimingAutomation = true;
         if (a == "--help" || a == "-h") {
             ioSettings.showHelp = true;
         } else if (a == "--config") {
@@ -490,6 +492,16 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.injectShaderFail = true;
         } else if (a == "--inject-vram-pressure") {
             ioSettings.injectVramPressure = true;
+        } else if (a == "--simulate-video-budget-mb") {
+            const auto* v = requireNext(i, a); if (!v) return false;
+            uint64_t mb = 0;
+            const auto parsed = std::from_chars(v->data(), v->data() + v->size(), mb);
+            if (parsed.ec != std::errc{} || parsed.ptr != v->data() + v->size() ||
+                mb == 0 || mb > std::numeric_limits<uint64_t>::max() / (1024ULL * 1024ULL)) {
+                if (outError) *outError = "Invalid value for --simulate-video-budget-mb: " + *v;
+                return false;
+            }
+            ioSettings.simulateVideoBudgetMb = mb;
         } else if (a == "--inject-npu-timeout") {
             ioSettings.injectNpuTimeout = true;
         } else if (a == "--inject-device-lost") {
@@ -518,7 +530,14 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.startSeconds = std::max(0.0, std::atof(v->c_str()));
         } else if (a == "--duration-seconds") {
             const auto* v = requireNext(i, a); if (!v) return false;
-            ioSettings.autoExitSeconds = std::max(0.0, std::atof(v->c_str()));
+            double seconds = 0.0;
+            const auto parsed = std::from_chars(v->data(), v->data() + v->size(), seconds);
+            if (parsed.ec != std::errc{} || parsed.ptr != v->data() + v->size() ||
+                !std::isfinite(seconds) || seconds < 0.0) {
+                if (outError) *outError = "Invalid value for --duration-seconds: " + *v;
+                return false;
+            }
+            ioSettings.autoExitSeconds = seconds;
         } else if (a == "--headless-probe") {
             ioSettings.headlessProbeOnly = true;
         } else if (a == "--validate-cues") {
@@ -642,6 +661,7 @@ std::string buildCliHelpText() {
         "                              (needs Windows Developer Mode)\n"
         "  --inject-shader-fail        Force fallback to embedded precompiled safe shader\n"
         "  --inject-audio-fail         Simulate missing audio endpoint\n"
+        "  --simulate-video-budget-mb <N>  Test only: override the DXGI local video-memory budget\n"
         "  --inject-npu-timeout        Simulate NPU inference stall/timeout -> graceful failover\n"
         "  --inject-device-lost        Exercise one bounded graphics teardown/recreate (safe simulation)\n"
         "  --enable-spout              Publish clean 16:9 CanvasClean via Spout2 (zero HUD)\n"

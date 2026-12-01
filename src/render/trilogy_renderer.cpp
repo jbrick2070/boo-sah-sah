@@ -1401,7 +1401,7 @@ struct TrilogyMeshRenderer::Impl {
     }
 };
 TrilogyMeshRenderer::TrilogyMeshRenderer(D3D12Context& c):impl_(std::make_unique<Impl>(c)){}
-TrilogyMeshRenderer::~TrilogyMeshRenderer() {impl_->context.waitForGpu();}
+TrilogyMeshRenderer::~TrilogyMeshRenderer() {impl_->context.waitForGpu("waitForGpu: trilogy renderer shutdown");}
 bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMode visualMode,void* tensorTexture) {
     try {
         auto next=std::make_unique<Impl>(impl_->context);
@@ -2077,7 +2077,7 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         else if(!rrOpaqueOk){s.rrOpaque.Reset();s.rrCutout.Reset();}
         startupStep("trilogy ray-traced pipelines (3, with 3 ray reconstruction variants)");
         startupCheckpoint();
-        if (impl_->vb && !s.context.waitForGpu()) throw std::runtime_error("Could not retire previous scene resources");
+        if (impl_->vb && !s.context.waitForGpu("waitForGpu: trilogy scene replacement")) throw std::runtime_error("Could not retire previous scene resources");
         impl_.swap(next);
         BOO_LOG_INFO("M2Mesh","Loaded "+std::to_string(vertices.size())+" vertices / "+std::to_string(indices.size()/3)+" triangles + 42 PBR material arrays; fallback kits="+std::to_string(s.fallbacks));
         return true;
@@ -2087,7 +2087,7 @@ bool TrilogyMeshRenderer::resize(uint32_t width,uint32_t height) {
     auto& s=*impl_;
     if(!width||!height||!s.context.deviceRaw())return false;
     if(s.w==width&&s.h==height)return s.context.checkDeviceHealthy();
-    if(!s.context.waitForGpu()||!s.context.checkDeviceHealthy())return false;
+    if(!s.context.waitForGpu("waitForGpu: trilogy canvas resize")||!s.context.checkDeviceHealthy())return false;
     try {
         auto* d=static_cast<ID3D12Device*>(s.context.deviceRaw());D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC rd{};rd.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;rd.Width=width;rd.Height=height;rd.DepthOrArraySize=1;rd.MipLevels=1;rd.Format=DXGI_FORMAT_D32_FLOAT;rd.SampleDesc.Count=1;rd.Flags=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
         if (s.glassColor) {
@@ -2307,7 +2307,7 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         if (s.glassAllocationFailed) return false;
         if (s.glassColor && s.glassWidth==width && s.glassHeight==height) return true;
         try {
-            if (!s.context.waitForGpu()) throw std::runtime_error("Could not wait for glass snapshot descriptors");
+            if (!s.context.waitForGpu("waitForGpu: glass snapshot descriptors")) throw std::runtime_error("Could not wait for glass snapshot descriptors");
             D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;
             D3D12_RESOURCE_DESC td{};td.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
             td.Width=width;td.Height=height;td.DepthOrArraySize=1;td.MipLevels=1;td.SampleDesc.Count=1;
@@ -3484,7 +3484,7 @@ bool TrilogyMeshRenderer::reserveWorkoutBirds(uint32_t birds, bool reservePhysx)
             tlasBytes=d->GetResourceAllocationInfo(0,1,&tlasDesc).SizeInBytes;
         }
         // Nothing still in flight may read the buffers being replaced.
-        if (!s.context.waitForGpu()) return false;
+        if (!s.context.waitForGpu("waitForGpu: trilogy workout buffer growth")) return false;
         s.instanceBuffer=std::move(instanceBuffer);
         s.instanceMapped=instanceMapped;
         if (compareInstanceBuffer) { s.compareInstanceBuffer=std::move(compareInstanceBuffer); s.compareInstanceMapped=compareInstanceMapped; }
@@ -3516,6 +3516,7 @@ FlockFocus TrilogyMeshRenderer::flockFocus() const noexcept { return impl_ ? imp
 bool TrilogyMeshRenderer::neuralMaterialDrawn() const noexcept { return impl_->neuralMaterialDrawn; }
 bool TrilogyMeshRenderer::highPathExecuted() const noexcept { return impl_->highPathExecuted; }
 uint32_t TrilogyMeshRenderer::verifiedHits() const {return impl_->hits;}
+bool TrilogyMeshRenderer::rayTracingAvailable() const noexcept {return impl_->rtReady;}
 RendererFeatureState TrilogyMeshRenderer::pathTracingState() const noexcept {return impl_->pathTracingState;}
 uint32_t TrilogyMeshRenderer::fallbackKits() const {return impl_->fallbacks;}
 void TrilogyMeshRenderer::resetTemporalHistory() noexcept {

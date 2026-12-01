@@ -220,6 +220,8 @@
     "win.explore": "Jelajah",
     "win.wipe": "Bandingkan",
     "win.lamp": "Lampu",
-    "win.effects_detail": "Detail efek"
+    "win.effects_detail": "Detail efek",
+    "notice.quality_lowered": "Detail diturunkan agar film tetap mulus di PC ini",
+    "notice.lite_low_memory": "Mulai dalam Lite: PC ini punya sedikit memori grafis"
   }
 }

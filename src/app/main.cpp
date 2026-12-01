@@ -56,6 +56,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cwchar>
+#include <format>
 #include <iostream>
 #include <mutex>
 #include <optional>
@@ -69,6 +70,178 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 }
 
 namespace {
+
+constexpr uint64_t kMiB = 1024ULL * 1024ULL;
+
+uint64_t videoMemoryBudgetBytes(uint64_t reportedBudget, const boo::AppSettings& settings) noexcept {
+    if (settings.simulateVideoBudgetMb) return *settings.simulateVideoBudgetMb * kMiB;
+    return reportedBudget;
+}
+
+boo::QualityPresetSpec applyVideoMemoryBudget(
+    boo::QualityPresetSpec spec,
+    uint64_t localBudgetBytes) noexcept {
+    if (localBudgetBytes == 0) return spec;
+    const uint64_t budgetSoftCap =
+        (localBudgetBytes / 100ULL) * 85ULL + ((localBudgetBytes % 100ULL) * 85ULL) / 100ULL;
+    spec.softVramLimitBytes = spec.softVramLimitBytes == 0
+        ? budgetSoftCap : std::min(spec.softVramLimitBytes, budgetSoftCap);
+    return spec;
+}
+
+class MainActivityScope {
+public:
+    MainActivityScope(std::atomic<const char*>& tag, const char* value) noexcept : tag_(tag) {
+        previous_ = tag_.exchange(value, std::memory_order_relaxed);
+    }
+    ~MainActivityScope() { tag_.store(previous_, std::memory_order_relaxed); }
+private:
+    std::atomic<const char*>& tag_;
+    const char* previous_ = nullptr;
+};
+
+int64_t steadyNowNanoseconds() noexcept {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+class MainLoopWatchdog {
+public:
+    explicit MainLoopWatchdog(std::atomic<const char*>& activityTag) noexcept
+        : heartbeatNanoseconds_(steadyNowNanoseconds()), activityTag_(activityTag) {
+        // Diagnostics only: failing to start (or an allocation failure inside) the watchdog thread must never
+        // take the app down. A thread that did not start is simply not joinable in stop().
+        try {
+            thread_ = std::thread([this] {
+                try { run(); } catch (...) {}
+            });
+        } catch (...) {}
+    }
+    ~MainLoopWatchdog() { stop(); }
+
+    MainLoopWatchdog(const MainLoopWatchdog&) = delete;
+    MainLoopWatchdog& operator=(const MainLoopWatchdog&) = delete;
+
+    void publishFrame() noexcept {
+        if (pauseDepth_ == 0) heartbeatNanoseconds_.store(steadyNowNanoseconds(), std::memory_order_release);
+    }
+
+    void setPaused(bool paused) noexcept {
+        if (paused) {
+            ++pauseDepth_;
+            heartbeatNanoseconds_.store(kPausedHeartbeat, std::memory_order_release);
+        } else if (pauseDepth_ > 0) {
+            --pauseDepth_;
+            publishFrame();
+        }
+    }
+
+    void stop() noexcept {
+        stop_.store(true, std::memory_order_release);
+        // The fatal-retirement handler can stop the watchdog from a recovery thread while the main thread's
+        // exit path does the same; concurrent join() calls on one std::thread are undefined behavior.
+        std::lock_guard<std::mutex> lock(stopMutex_);
+        if (thread_.joinable()) thread_.join();
+    }
+
+private:
+    static constexpr int64_t kPausedHeartbeat = -1;
+
+    void run() {
+        constexpr int64_t kWarnAfterNs = 2'000'000'000LL;
+        constexpr int64_t kRepeatNs = 5'000'000'000LL;
+        std::optional<int64_t> stalledHeartbeat;
+        int64_t lastWarningNs = 0;
+        while (!stop_.load(std::memory_order_acquire)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (stop_.load(std::memory_order_acquire)) break;
+            const int64_t heartbeatNs = heartbeatNanoseconds_.load(std::memory_order_acquire);
+            if (heartbeatNs == kPausedHeartbeat) {
+                stalledHeartbeat.reset();
+                continue;
+            }
+            const int64_t nowNs = steadyNowNanoseconds();
+            const char* tag = activityTag_.load(std::memory_order_relaxed);
+            if (heartbeatNs != heartbeatNanoseconds_.load(std::memory_order_acquire)) continue;
+            if (stalledHeartbeat && heartbeatNs != *stalledHeartbeat) {
+                BOO_LOG_INFO("Watchdog", std::format(
+                    "Main-loop heartbeat resumed after {:.2f} s.",
+                    static_cast<double>(heartbeatNs - *stalledHeartbeat) / 1.0e9));
+                stalledHeartbeat.reset();
+            }
+            const int64_t elapsedNs = nowNs - heartbeatNs;
+            if (!stalledHeartbeat && elapsedNs >= kWarnAfterNs) {
+                stalledHeartbeat = heartbeatNs;
+                lastWarningNs = nowNs;
+                BOO_LOG_WARN("Watchdog", std::format(
+                    "No main-loop frame completed for {:.2f} s; activity={}",
+                    static_cast<double>(elapsedNs) / 1.0e9, tag ? tag : "unknown"));
+            } else if (stalledHeartbeat && nowNs - lastWarningNs >= kRepeatNs) {
+                lastWarningNs = nowNs;
+                BOO_LOG_WARN("Watchdog", std::format(
+                    "Main loop still stalled for {:.2f} s; activity={}",
+                    static_cast<double>(elapsedNs) / 1.0e9, tag ? tag : "unknown"));
+            }
+        }
+    }
+
+    std::atomic<bool> stop_{false};
+    std::atomic<int64_t> heartbeatNanoseconds_{0};
+    unsigned int pauseDepth_ = 0; // Main thread only.
+    std::atomic<const char*>& activityTag_;
+    std::mutex stopMutex_; // Only stop() takes it; never the frame path.
+    std::thread thread_;
+};
+
+class MainWatchdogPauseScope {
+public:
+    explicit MainWatchdogPauseScope(MainLoopWatchdog* watchdog) noexcept : watchdog_(watchdog) {
+        if (watchdog_) watchdog_->setPaused(true);
+    }
+    ~MainWatchdogPauseScope() {
+        if (watchdog_) watchdog_->setPaused(false);
+    }
+private:
+    MainLoopWatchdog* watchdog_ = nullptr;
+};
+
+const char* onOff(bool value) noexcept { return value ? "on" : "off"; }
+
+void logQualityChange(const boo::QualityChangeInfo& change) noexcept try {
+    using boo::QualityChangeCause;
+    std::string cause;
+    switch (change.cause) {
+        case QualityChangeCause::SlowFrames:
+            cause = std::format("slow frames p50={:.1f} ms p95={:.1f} ms", change.p50Ms, change.p95Ms);
+            break;
+        case QualityChangeCause::EmergencyWallTime:
+            cause = std::format("emergency wall-time rule sample={:.1f} ms accumulated={:.2f} s",
+                                change.sampleMs, change.wallSeconds);
+            break;
+        case QualityChangeCause::MemoryPressure:
+            cause = std::format("memory pressure usage={} MiB budget={} MiB",
+                                change.usageBytes / kMiB, change.budgetBytes / kMiB);
+            break;
+        case QualityChangeCause::SustainedHeadroom:
+            cause = std::format("sustained headroom p50={:.1f} ms p95={:.1f} ms", change.p50Ms, change.p95Ms);
+            break;
+        case QualityChangeCause::Startup: cause = "startup selection"; break;
+        case QualityChangeCause::Explicit: cause = "explicit viewer selection"; break;
+        case QualityChangeCause::Recovery: cause = "graphics recovery"; break;
+        case QualityChangeCause::None: cause = "unspecified"; break;
+    }
+    const std::string line = std::format(
+        "Quality change: {} -> {}, safety-resolution {} -> {}; cause={}",
+        boo::toString(change.oldPreset), boo::toString(change.newPreset),
+        onOff(change.oldSafetyResolution), onOff(change.newSafetyResolution), cause);
+    if (change.cause == QualityChangeCause::SlowFrames ||
+        change.cause == QualityChangeCause::EmergencyWallTime ||
+        change.cause == QualityChangeCause::MemoryPressure) {
+        BOO_LOG_WARN("Quality", line);
+    } else {
+        BOO_LOG_INFO("Quality", line);
+    }
+} catch (...) {} // Diagnostics are best effort even when formatting fails.
 
 // <Pictures>\BOO SAH SAH: where captures go when the working folder cannot be written. Empty on failure.
 std::filesystem::path userCaptureFolder() {
@@ -131,6 +304,18 @@ std::filesystem::path startupMemoryFile() {
     }
     CoTaskMemFree(local);
     return out;
+}
+
+std::filesystem::path defaultLogFolder() noexcept {
+    PWSTR local = nullptr;
+    const HRESULT result = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &local);
+    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owned(local, &CoTaskMemFree);
+    if (FAILED(result) || !owned) return {};
+    try {
+        return std::filesystem::path(owned.get()) / L"BOO SAH SAH" / L"logs";
+    } catch (...) {
+        return {};
+    }
 }
 
 std::filesystem::path startupTimingFile() {
@@ -1406,6 +1591,7 @@ struct InteractiveExploreController {
         bool hasPad,
         const boo::ClockSnapshot& tick,
         const boo::QualityPresetSpec& activeSpec,
+        bool canAccumulateExplore,
         const boo::CueSheet& cueSheet,
         const boo::AppSettings& settings,
         boo::TimelineClock& clock,
@@ -1584,7 +1770,8 @@ struct InteractiveExploreController {
             settings.disableRT != prevDisableRt ||
             settings.edition != prevEdition;
 
-        if (interactiveSession && ioCtx.paused && !ioCtx.seeking && !settings.disableRT && (aovMode == 0u) && !liveMotionActive) {
+        if (interactiveSession && ioCtx.paused && !ioCtx.seeking && canAccumulateExplore &&
+            (aovMode == 0u) && !liveMotionActive) {
             ioCtx.interactive.accumulate = true;
             if (sceneInvalidated) {
                 accumFrame = 0u;
@@ -1613,19 +1800,29 @@ struct InteractiveExploreController {
 template <class Work> void runKeepingWindowAlive(boo::AppWindow& window, Work&& work) {
     std::exception_ptr failure;
     std::atomic<bool> done{false};
-    window.setBusy(true);
-    std::thread worker([&] {
+    struct BusyWindowScope {
+        boo::AppWindow& window;
+        ~BusyWindowScope() { window.setBusy(false); }
+    } busyWindow{window};
+    const auto runWork = [&] {
         const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         try { work(); } catch (...) { failure = std::current_exception(); }
         if (SUCCEEDED(com)) CoUninitialize();
         done.store(true);
-    });
+    };
+    std::jthread worker;
+    try {
+        worker = std::jthread(runWork);
+    } catch (const std::system_error&) {
+        work();
+        return;
+    }
+    window.setBusy(true);
     while (!done.load()) {
         (void)window.pumpMessages();
         MsgWaitForMultipleObjects(0, nullptr, FALSE, 20, QS_ALLINPUT);
     }
     worker.join();
-    window.setBusy(false);
     if (failure) std::rethrow_exception(failure);
 }
 
@@ -1795,6 +1992,8 @@ int main(int argc, char** argv) {
         if (!Logger::instance().openLogFile(settings.logFilePath, &logErr)) {
             BOO_LOG_WARN("Startup", logErr);
         }
+    } else if (!Logger::instance().openRunLogFile(defaultLogFolder())) {
+        BOO_LOG_WARN("Startup", "Could not prepare the always-on LocalAppData run log; continuing without a file log.");
     }
 
     BOO_LOG_INFO("Startup", "BOO SAH SAH — The Glass Orchid Protocol");
@@ -2007,7 +2206,7 @@ int main(int argc, char** argv) {
         if (!audioClockReady) {
             BOO_LOG_WARN("Audio", audio.fallbackReason() + " -> Switching to monotonic silence clock.");
         } else {
-            BOO_LOG_INFO("Audio", "48 kHz stereo float audio active on '" + audio.endpointDescription() + "'.");
+            BOO_LOG_INFO("Audio", "48 kHz stereo float audio active.");
         }
     } else {
         BOO_LOG_INFO("Audio", "Using monotonic silence-fallback clock (--force-silent-clock).");
@@ -2029,7 +2228,7 @@ int main(int argc, char** argv) {
         if (!startupAudioPath.empty()) {
             std::string audErr;
             if (audio.loadExternalAudioFile(startupAudioPath, &audErr)) {
-                BOO_LOG_INFO("Audio", "Loaded custom 48 kHz soundtrack: '" + audio.externalAudioLabel() + "'");
+                BOO_LOG_INFO("Audio", "Loaded custom 48 kHz soundtrack.");
             } else {
                 BOO_LOG_WARN("Audio", "Custom soundtrack fallback to built-in OST: " + audErr);
             }
@@ -2082,12 +2281,14 @@ int main(int argc, char** argv) {
 
     // Graphics setup runs on a loader thread while this thread only paints and answers the window: no
     // driver call, however long it takes, can make the window look frozen.
+    std::optional<MainLoopWatchdog> mainLoopWatchdog; // Outlives d3d's fatal-retirement callback.
     D3D12Context d3d;
+    std::function<void()> exportFatalDiagnostics;
     if (!settings.exportDiagnosticsPath.empty()) {
         // This immutable snapshot is safe even if a WARP failure occurs on a loader or recovery thread.
         const AppSettings fatalSettings = settings;
         const SystemCapabilities fatalCaps = caps;
-        d3d.setFatalRetirementHandler([fatalSettings, fatalCaps] {
+        exportFatalDiagnostics = [fatalSettings, fatalCaps] {
             RuntimeDiagnosticsSummary fatal{};
             fatal.settings = fatalSettings;
             fatal.capabilities = fatalCaps;
@@ -2097,8 +2298,17 @@ int main(int argc, char** argv) {
             std::string error;
             if (!exportDiagnosticsJson(fatalSettings.exportDiagnosticsPath, fatal, snapshot, &error))
                 BOO_LOG_ERROR("Diagnostics", "Fatal WARP diagnostics export failed: " + error);
-        });
+        };
     }
+    d3d.setFatalRetirementHandler([&mainLoopWatchdog, exportFatalDiagnostics = std::move(exportFatalDiagnostics)] {
+        if (mainLoopWatchdog) mainLoopWatchdog->stop();
+        try {
+            if (exportFatalDiagnostics) exportFatalDiagnostics();
+        } catch (...) {
+            BOO_LOG_ERROR("Diagnostics", "Fatal WARP diagnostics export failed.");
+        }
+        Logger::instance().closeLogFile();
+    });
     std::string d3dInitErr;
     d3d.preferLowPowerAdapter(settings.lowPowerGpu);
     bool d3dReady = false;
@@ -2132,11 +2342,28 @@ int main(int argc, char** argv) {
     }
     StartupProgress::instance().setGpuProbe([&d3d] { return d3d.queryEstimatedAppVramBytes(); });
     const bool integrated = d3d.integratedAdapter();
+    const auto startupVideoMemory = d3d.queryLocalVideoMemory();
+    const uint64_t startupVideoBudgetBytes = videoMemoryBudgetBytes(startupVideoMemory.budgetBytes, settings);
     qualityLadder.setIntegratedGraphics(integrated || d3d.isWarp());
     const QualityPresetId selected = selectStartupPreset(settings.qualityPreset, settings.presetFromCommandLine,
-        integrated, d3d.isWarp(), d3d.adapterVendorId(), d3d.adapterDeviceId());
-    qualityLadder.setPreset(selected);
-    startupSpec = findQualityPresetSpec(presets, selected);
+        integrated, d3d.isWarp(), d3d.adapterVendorId(), d3d.adapterDeviceId(),
+        caps.totalSystemRamBytes, startupVideoBudgetBytes);
+    const char* startupReason = startupPresetReason(
+        settings.qualityPreset, settings.presetFromCommandLine, integrated, d3d.isWarp(),
+        d3d.adapterVendorId(), d3d.adapterDeviceId(), caps.totalSystemRamBytes, startupVideoBudgetBytes);
+    const bool lowMemoryLiteStart = std::string_view(startupReason) == "low RAM" ||
+                                    std::string_view(startupReason) == "low budget";
+    qualityLadder.setPreset(selected, QualityChangeCause::Startup);
+    if (qualityLadder.lastChange().serial != 0) logQualityChange(qualityLadder.lastChange());
+    startupSpec = applyVideoMemoryBudget(findQualityPresetSpec(presets, selected), startupVideoBudgetBytes);
+    try {
+        BOO_LOG_INFO("Startup", std::format(
+            "Startup facts: adapter=\"{}\" vendor=0x{:04X} device=0x{:04X} integrated={} total-ram={} MiB "
+            "local-video-budget={} MiB local-video-current-usage={} MiB preset={} reason={}",
+            d3d.adapterName(), d3d.adapterVendorId(), d3d.adapterDeviceId(), integrated ? "yes" : "no",
+            caps.totalSystemRamBytes / kMiB, startupVideoBudgetBytes / kMiB, startupVideoMemory.usageBytes / kMiB,
+            toString(selected), startupReason));
+    } catch (...) {}
     if (integrated || d3d.isWarp()) d3d.setRayTracingAllowed(false);
     if (integrated || d3d.isWarp()) {
         BOO_LOG_INFO("Render", std::string("Graphics startup preset: ") + toString(selected));
@@ -2370,6 +2597,12 @@ int main(int argc, char** argv) {
 
     const auto wallStart = std::chrono::steady_clock::now();
     auto lastTitleUpdate = wallStart;
+    std::wstring transientNoticeText;
+    auto transientNoticeUntil = std::chrono::steady_clock::time_point{};
+    const auto showTransientNotice = [&](std::string_view key, std::wstring_view english) {
+        transientNoticeText = UiStrings::instance().textOr(key, english);
+        transientNoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    };
     std::vector<double> cpuFrameSamplesMs;
     std::vector<double> gpuFrameSamplesMs;
     cpuFrameSamplesMs.reserve(4096);
@@ -2378,6 +2611,11 @@ int main(int argc, char** argv) {
     uint64_t peakVramBytes = 0;
     uint32_t maxFramesPresentedPerRender = 0;
     uint64_t frameCounter = 0;
+    uint64_t loggedQualityChangeSerial = qualityLadder.lastChange().serial;
+    // Static: d3d and the effects (declared earlier) call waitForGpu from destructors after this scope unwinds.
+    static std::atomic<const char*> watchdogActivityTag{"main loop"};
+    bool gpuSampleFresh = false; // True when lastGpuMs holds a measurement not yet fed to the ladder.
+    d3d.setActivityTag(&watchdogActivityTag);
     AudioReactiveFollower audioReactive;
     double smoothFps = 60.0;
     double lastGpuMs = 0.25;
@@ -2409,10 +2647,13 @@ int main(int argc, char** argv) {
     auto volumeVisibleUntil = wallStart;
     std::array<float, 16> recentGpuMs{};
     // GPU queries retire when their swapchain slot is reused, not on the frame
-    // that recorded them. Track the comparison flag with each slot.
+    // that recorded them. Track the comparison and quality serial with each slot.
     std::array<bool, D3D12Context::kFrameCount> secondPassBySlot{};
+    std::array<uint64_t, D3D12Context::kFrameCount> qualitySerialBySlot{};
+    qualitySerialBySlot.fill(qualityLadder.lastChange().serial);
     bool lastCompletedHadSecondPass = false;
     bool lastSubmittedHadSecondPass = false;
+    bool lastCompletedPreQualityChange = false;
     uint32_t hudMode = settings.showOverlay ? 0u : 3u;
     uint32_t hudBeforeComparison = hudMode;
     AbCompareEngine abCompareEngine = AbCompareEngine::RT;
@@ -2435,6 +2676,9 @@ int main(int argc, char** argv) {
     uint32_t workoutTraceBirds = 0;
     bool workoutLoggedFloor = false;
     std::optional<std::chrono::steady_clock::time_point> previousFrameStart;
+    // Set after a stall inside the frame (resize, canvas rebuild, recovery) that previousFrameStart would
+    // otherwise absorb: the reset alone is overwritten when this frame's start time is recorded below.
+    bool discardFrameStart = false;
     interactiveCtrl.studioDrawerOpen = !settings.noActivateWindow;
     interactiveCtrl.recomputeSunDir();
     if (settings.initialExplorePreset >= 1u && settings.initialExplorePreset <= 6u) {
@@ -2576,12 +2820,20 @@ int main(int argc, char** argv) {
             if (d3d.initialize(recoveryWindow, recoveryW, recoveryH,
                                settings.forceWarp, settings.enableD3DDebug, &recoveryError)) {
                 const bool newIntegrated = d3d.integratedAdapter();
+                const uint64_t recoveryVideoBudgetBytes = videoMemoryBudgetBytes(d3d.queryLocalVideoMemory().budgetBytes, settings);
                 qualityLadder.setIntegratedGraphics(newIntegrated || d3d.isWarp());
                 if (d3d.isWarp() || oldWarp != d3d.isWarp() || oldVendor != d3d.adapterVendorId() || oldDevice != d3d.adapterDeviceId()) {
                     qualityLadder.setPreset(selectStartupPreset(qualityLadder.currentPreset(), settings.presetFromCommandLine,
-                        newIntegrated, d3d.isWarp(), d3d.adapterVendorId(), d3d.adapterDeviceId()));
+                        newIntegrated, d3d.isWarp(), d3d.adapterVendorId(), d3d.adapterDeviceId(),
+                        caps.totalSystemRamBytes, recoveryVideoBudgetBytes), QualityChangeCause::Recovery);
+                    if (qualityLadder.lastChange().serial != loggedQualityChangeSerial) {
+                        logQualityChange(qualityLadder.lastChange());
+                        loggedQualityChangeSerial = qualityLadder.lastChange().serial;
+                    }
                 }
-                const auto spec = findQualityPresetSpec(presets, qualityLadder.currentPreset());
+                const auto spec = applyVideoMemoryBudget(
+                    qualityLadder.effectiveSpec(findQualityPresetSpec(presets, qualityLadder.currentPreset())),
+                    recoveryVideoBudgetBytes);
                 asyncDirector.setDisableNpu(settings.disableNPU || !spec.allowNpu);
                 liveM1Ptr = createAndRegisterShowEffects(d3d, settings, cueSheet, spec, orchestrator);
                 const auto result = orchestrator.initializeEffects(false);
@@ -2592,6 +2844,12 @@ int main(int argc, char** argv) {
                     orchestrator.setCodecSignalHijackActive(settings.enableSignalHijack);
                     orchestrator.resetTo(clock.currentSeconds());
                     lastActIdx = SIZE_MAX;
+                    secondPassBySlot.fill(false);
+                    qualitySerialBySlot.fill(qualityLadder.lastChange().serial);
+                    lastCompletedHadSecondPass = false;
+                    lastSubmittedHadSecondPass = false;
+                    lastCompletedPreQualityChange = false;
+                    gpuSampleFresh = false;
                     if (settings.enableSpout && liveM1Ptr && !orchestrator.isUsingFallbackEffect()) {
                         spoutSender.initialize(d3d, settings.spoutSenderName, liveM1Ptr->canvasWidth(), liveM1Ptr->canvasHeight());
                     }
@@ -2610,6 +2868,7 @@ int main(int argc, char** argv) {
         d3d.shutdown();
         };
         try {
+            MainWatchdogPauseScope pauseWatchdog(mainLoopWatchdog ? &*mainLoopWatchdog : nullptr);
             runKeepingWindowAlive(window, rebuild);
         } catch (const std::exception& e) {
             recoveryError = e.what();
@@ -2623,6 +2882,8 @@ int main(int argc, char** argv) {
             running = false;
             return;
         }
+        previousFrameStart.reset();
+        discardFrameStart = true;
         if (rebuilt) return;
         graphicsUnavailable = true;
         runtimeExitCode = 1;
@@ -2689,9 +2950,49 @@ int main(int argc, char** argv) {
     bool fallbackReported = false;
     uint64_t hudInteractionSerial = 0;
     float lastHudMouseX = -1.0f, lastHudMouseY = -1.0f;
-    while (running && window.pumpMessages()) {
+    auto* watchdog = running ? &mainLoopWatchdog.emplace(watchdogActivityTag) : nullptr;
+    struct ModalWatchdogHook {
+        AppWindow& window;
+        MainLoopWatchdog* watchdog;
+        std::optional<std::chrono::steady_clock::time_point>& previousFrameStart;
+        std::optional<std::chrono::steady_clock::time_point> lastModalEnd;
+        ~ModalWatchdogHook() {
+            window.setModalLoopCallback(nullptr);
+            if (watchdog) watchdog->stop();
+        }
+    } modalHook{window, watchdog, previousFrameStart};
+    window.setModalLoopCallback([](void* context, bool entering) noexcept {
+        auto& hook = *static_cast<ModalWatchdogHook*>(context);
+        if (hook.watchdog) hook.watchdog->setPaused(entering);
+        if (!entering) {
+            hook.previousFrameStart.reset();
+            hook.lastModalEnd = std::chrono::steady_clock::now();
+        }
+    }, &modalHook);
+    const auto checkTimedExit = [&] {
+        if (settings.autoExitSeconds <= 0.0 ||
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - wallStart).count() < settings.autoExitSeconds) {
+            return false;
+        }
+        BOO_LOG_INFO("Smoke", "Reached requested --duration-seconds (" +
+                              std::to_string(settings.autoExitSeconds) + " s); exiting cleanly.");
+        running = false;
+        return true;
+    };
+    const std::function<bool()> keepWaitingForFrame = [&] {
+        if (checkTimedExit()) return false;
+        running = window.pumpMessages() && !window.closeRequested();
+        return running;
+    };
+    auto lastLongFrameWarning = wallStart - std::chrono::seconds(2);
+    // Armed here, not earlier: graphics setup before the loop can outlast the 4 s display time.
+    if (lowMemoryLiteStart) {
+        showTransientNotice("notice.lite_low_memory", L"Starting in Lite: this PC has little graphics memory");
+    }
+    while (running && window.pumpMessages() && !checkTimedExit()) {
         auto cpuFrameT0 = std::chrono::steady_clock::now();
         bool manualPresetChanged = false;
+        bool automaticQualityNotice = false;
 
         d3d.beginSimulation(settings.frameGeneration, settings.reflex);
         const auto presentation = d3d.frameGenerationStats();
@@ -2727,7 +3028,7 @@ int main(int argc, char** argv) {
                         settings.mute = false;
                         audio.setMuted(false);
                     }
-                    BOO_LOG_INFO("Audio", "Imported custom soundtrack via drag & drop: '" + audio.externalAudioLabel() + "'");
+                    BOO_LOG_INFO("Audio", "Imported custom soundtrack via drag and drop.");
                 } else {
                     BOO_LOG_WARN("Audio", "Could not decode dropped audio file: " + audErr);
                 }
@@ -2989,7 +3290,13 @@ int main(int argc, char** argv) {
                 }
                 case TransportCommand::CycleQualityPreset: {
                     const uint8_t nextP = (static_cast<uint8_t>(qualityLadder.currentPreset()) + 1u) % 5u;
-                    qualityLadder.setPreset(static_cast<QualityPresetId>(nextP));
+                    qualityLadder.setPreset(static_cast<QualityPresetId>(nextP), QualityChangeCause::Explicit);
+                    if (qualityLadder.lastChange().serial != loggedQualityChangeSerial) {
+                        logQualityChange(qualityLadder.lastChange());
+                        loggedQualityChangeSerial = qualityLadder.lastChange().serial;
+                        lastCompletedPreQualityChange = true;
+                        gpuSampleFresh = false;
+                    }
                     manualPresetChanged = true;
                     break;
                 }
@@ -3050,9 +3357,16 @@ int main(int argc, char** argv) {
                     if (audioClockReady) audio.setPaused(true);
                     // A paused film cannot display the live camera indicator.
                     stopCamera("the film is paused for a graphics benchmark.");
-                    if (openResultsDialog(window.hwnd(), context)) {
+                    bool resetDuringBenchmark = false;
+                    {
+                        MainWatchdogPauseScope pauseWatchdog(watchdog);
+                        resetDuringBenchmark = openResultsDialog(window.hwnd(), context);
+                    }
+                    if (resetDuringBenchmark) {
                         // Driver calls can remain stuck after removal. The native card has closed,
                         // no further frames are submitted, and teardown never owns the UI thread.
+                        if (mainLoopWatchdog) mainLoopWatchdog->stop();
+                        Logger::instance().closeLogFile();
                         window.hide();
                         std::thread cleanup([&] {
                             gpuSensors.stop();
@@ -3158,7 +3472,7 @@ int main(int argc, char** argv) {
                             BOO_LOG_WARN("Spout", "Runtime Spout2 sender [O] unavailable: " + spoutReason);
                         }
                     } else {
-                        d3d.waitForGpu();
+                        d3d.waitForGpu("waitForGpu: Spout sender stop");
                         spoutSender.shutdown();
                         BOO_LOG_INFO("Spout", "Runtime Spout2 sender [O]: OFF");
                     }
@@ -3484,7 +3798,8 @@ int main(int argc, char** argv) {
                         settings.mute = false;
                         audio.setMuted(false);
                     }
-                    BOO_LOG_INFO("Audio", "Soundtrack [Z / TRK]: " + audio.activeSoundtrackTitle());
+                    BOO_LOG_INFO("Audio", "Soundtrack [Z / TRK]: " +
+                        (slot == 5u ? std::string("Custom soundtrack") : audio.activeSoundtrackTitle()));
                     break;
                 }
                 case TransportCommand::PrevMusicTrack: {
@@ -3496,23 +3811,31 @@ int main(int argc, char** argv) {
                         settings.mute = false;
                         audio.setMuted(false);
                     }
-                    BOO_LOG_INFO("Audio", "Soundtrack [Shift+Z / TRK]: " + audio.activeSoundtrackTitle());
+                    BOO_LOG_INFO("Audio", "Soundtrack [Shift+Z / TRK]: " +
+                        (slot == 5u ? std::string("Custom soundtrack") : audio.activeSoundtrackTitle()));
                     break;
                 }
                 case TransportCommand::OpenAudioFileDialog: {
                     std::filesystem::path pickedPath;
-                    if (openNativeAudioFilePicker(window.hwnd(), pickedPath)) {
+                    bool picked = false;
+                    {
+                        MainWatchdogPauseScope pauseWatchdog(watchdog);
+                        picked = openNativeAudioFilePicker(window.hwnd(), pickedPath);
+                    }
+                    if (picked) {
                         std::string audErr;
                         if (audio.loadExternalAudioFile(pickedPath, &audErr)) {
                             if (audio.isMuted()) {
                                 settings.mute = false;
                                 audio.setMuted(false);
                             }
-                            BOO_LOG_INFO("Audio", "Loaded custom soundtrack [MP3]: '" + audio.externalAudioLabel() + "'");
+                            BOO_LOG_INFO("Audio", "Loaded custom soundtrack [MP3].");
                         } else {
                             BOO_LOG_WARN("Audio", "Failed to load selected audio file: " + audErr);
                         }
                     }
+                    cpuFrameT0 = std::chrono::steady_clock::now();
+                    previousFrameStart.reset();
                     break;
                 }
                 case TransportCommand::ClearCustomAudio:
@@ -3557,11 +3880,27 @@ int main(int argc, char** argv) {
         if (!graphicsUnavailable && !d3d.checkDeviceHealthy(&d3dInitErr)) {
             recoverGraphics(d3dInitErr);
         }
+        if (!running || checkTimedExit()) break;
         if (window.consumeResizeFlag() && !graphicsUnavailable && !window.isMinimized()) {
-            if (!d3d.resize(window.clientWidth(), window.clientHeight())) {
-                recoverGraphics("Swapchain resize failed.");
+            const uint32_t width = window.clientWidth(), height = window.clientHeight();
+            if (width != 0 && height != 0 && (width != d3d.width() || height != d3d.height())) {
+                bool resized = false;
+                {
+                    MainWatchdogPauseScope pauseWatchdog(watchdog);
+                    runKeepingWindowAlive(window, [&] { resized = d3d.resize(width, height); });
+                }
+                if (window.closeRequested() || checkTimedExit()) break;
+                if (!resized) {
+                    recoverGraphics("Swapchain resize failed.");
+                } else {
+                    secondPassBySlot.fill(false);
+                    qualitySerialBySlot.fill(qualityLadder.lastChange().serial);
+                    previousFrameStart.reset();
+                    discardFrameStart = true;
+                }
             }
         }
+        if (!running || checkTimedExit()) break;
 
         if (audioClockReady && !audio.deviceHealthy()) {
             audioEndpointFailed = true;
@@ -3615,31 +3954,74 @@ int main(int argc, char** argv) {
             orchestrator.onSceneBoundary(static_cast<uint32_t>(actIdx), tick.filmTimeSeconds, false);
         }
 
-        const uint64_t appVram = settings.injectVramPressure
-                                     ? (15ULL * 1024ULL * 1024ULL * 1024ULL)
-                                     : d3d.queryEstimatedAppVramBytes();
+        const auto videoMemory = d3d.queryLocalVideoMemory();
+        const uint64_t appVram = settings.injectVramPressure ? (15ULL << 30) : videoMemory.usageBytes;
+        const uint64_t localVideoBudgetBytes = videoMemoryBudgetBytes(videoMemory.budgetBytes, settings);
         viewerLocalUsage = appVram;
         peakVramBytes = std::max(peakVramBytes, appVram);
-        const QualityPresetSpec prevSpec = qualityLadder.effectiveSpec(findQualityPresetSpec(presets, qualityLadder.currentPreset()));
+        const QualityPresetSpec prevSpec = applyVideoMemoryBudget(
+            qualityLadder.effectiveSpec(findQualityPresetSpec(presets, qualityLadder.currentPreset())),
+            localVideoBudgetBytes);
         const bool hadSafetyResolution = qualityLadder.safetyResolutionActive();
+        const uint32_t previousDowngradeCount = qualityLadder.downgradeCount();
         const bool comparingDirector = settings.showOverlay && hudMode == 2u && abCompareEngine == AbCompareEngine::NPU;
         const bool excludeComparisonTiming = lastSubmittedHadSecondPass || lastCompletedHadSecondPass;
-        if (excludeComparisonTiming) {
+        if (excludeComparisonTiming || lastCompletedPreQualityChange) {
             // Memory pressure is independent of timing and must still be acted on.
-            qualityLadder.updateMemoryPressure(appVram, prevSpec.softVramLimitBytes);
+            qualityLadder.updateMemoryPressure(appVram, prevSpec.softVramLimitBytes, localVideoBudgetBytes);
         } else {
             const float elapsed = previousFrameStart
                 ? std::chrono::duration<float>(cpuFrameT0 - *previousFrameStart).count() : 0.0f;
-            qualityLadder.pushFrameSample(lastGpuMs, appVram, prevSpec.softVramLimitBytes, sceneChanged, elapsed);
+            qualityLadder.pushFrameSample(
+                lastGpuMs, appVram, prevSpec.softVramLimitBytes, sceneChanged, elapsed, localVideoBudgetBytes,
+                gpuSampleFresh);
+            gpuSampleFresh = false;
+        }
+        if (qualityLadder.lastChange().serial != loggedQualityChangeSerial) {
+            const QualityChangeInfo change = qualityLadder.lastChange();
+            logQualityChange(change);
+            loggedQualityChangeSerial = change.serial;
+            lastCompletedPreQualityChange = true;
+            gpuSampleFresh = false;
+            if (change.cause == QualityChangeCause::SlowFrames ||
+                change.cause == QualityChangeCause::EmergencyWallTime ||
+                change.cause == QualityChangeCause::MemoryPressure) {
+                automaticQualityNotice = true;
+            }
         }
 
-        const QualityPresetSpec activeSpec = qualityLadder.effectiveSpec(findQualityPresetSpec(presets, qualityLadder.currentPreset()));
+        const QualityPresetSpec activeSpec = applyVideoMemoryBudget(
+            qualityLadder.effectiveSpec(findQualityPresetSpec(presets, qualityLadder.currentPreset())),
+            localVideoBudgetBytes);
         const bool allowImmediateCanvasResize =
             manualPresetChanged || sceneChanged || qualityLadder.memoryPressureActive() ||
+            previousDowngradeCount != qualityLadder.downgradeCount() ||
             hadSafetyResolution != qualityLadder.safetyResolutionActive();
         if (!graphicsUnavailable) {
-            orchestrator.syncPresetBeforeFrame(activeSpec, allowImmediateCanvasResize, tick.filmTimeSeconds);
+            const uint32_t prevCanvasW = liveM1Ptr ? liveM1Ptr->canvasWidth() : 0u;
+            const uint32_t prevCanvasH = liveM1Ptr ? liveM1Ptr->canvasHeight() : 0u;
+            MainActivityScope activityTagScope(watchdogActivityTag, "canvas resize / pipeline creation");
+            const auto syncPreset = [&] {
+                orchestrator.syncPresetBeforeFrame(activeSpec, allowImmediateCanvasResize, tick.filmTimeSeconds);
+            };
+            if (allowImmediateCanvasResize && liveM1Ptr && !orchestrator.isUsingFallbackEffect() &&
+                liveM1Ptr->needsCanvasResize(activeSpec)) {
+                MainWatchdogPauseScope pauseWatchdog(watchdog);
+                runKeepingWindowAlive(window, syncPreset);
+                if (window.closeRequested() || checkTimedExit()) break;
+                previousFrameStart.reset();
+                discardFrameStart = true;
+            } else {
+                syncPreset();
+            }
             if (!d3d.checkDeviceHealthy(&d3dInitErr)) recoverGraphics(d3dInitErr);
+            if (liveM1Ptr && (liveM1Ptr->canvasWidth() != prevCanvasW || liveM1Ptr->canvasHeight() != prevCanvasH)) {
+                previousFrameStart.reset();
+                discardFrameStart = true;
+            }
+        }
+        if (automaticQualityNotice) {
+            showTransientNotice("notice.quality_lowered", L"Lowered detail to keep the film smooth on this PC");
         }
         const bool otherHardwareSolo = interactiveCtrl.soloEngine != 0u && interactiveCtrl.soloEngine != 3u;
         const bool inspectDirector = npuViewReturn.has_value() || (comparingDirector && activeCue.allowDirectorModulation &&
@@ -3678,6 +4060,12 @@ int main(int argc, char** argv) {
         fctx.qualityPreset = qualityLadder.currentPreset();
         fctx.showOverlay = settings.showOverlay;
         fctx.showCaptions = settings.showCaptions;
+        const auto noticeNow = std::chrono::steady_clock::now();
+        if (!transientNoticeText.empty() && noticeNow < transientNoticeUntil) {
+            const double remaining = std::chrono::duration<double>(transientNoticeUntil - noticeNow).count();
+            fctx.transientNoticeText = &transientNoticeText;
+            fctx.transientNoticeAlpha = static_cast<float>(std::clamp(remaining / 0.6, 0.0, 1.0));
+        }
         fctx.reducedFlash = settings.reducedFlash;
         fctx.motionScale = settings.motionScale;
         fctx.effectsDetail = settings.effectsDetail;
@@ -3755,7 +4143,8 @@ int main(int argc, char** argv) {
             // Shots with no birds at all (the orbital views, the last seconds) teach it nothing.
             gin.flockVisible = m1Live && !window.isMinimized() && liveM1Ptr->birdCount() > 0u;
             if (!excludeComparisonTiming) workoutGovernor.update(gin);
-            previousFrameStart = cpuFrameT0;
+            if (discardFrameStart) { previousFrameStart.reset(); discardFrameStart = false; }
+            else previousFrameStart = cpuFrameT0;
             if (m1Live && workoutGovernor.released() > liveM1Ptr->workoutBirdCapacity()) {
                 // More birds than the buffers hold: make room now, between frames.
                 if (!liveM1Ptr->reserveWorkoutBirds(workoutGovernor.released())) {
@@ -3825,8 +4214,10 @@ int main(int argc, char** argv) {
         fctx.scriptedDirectorComparison.spectralShift = baseline.spectralShift;
         fctx.scriptedDirectorComparison.cutAccent = baseline.cutAccent;
 
+        const bool canAccumulateExplore = liveM1Ptr && !orchestrator.isUsingFallbackEffect() &&
+                                          liveM1Ptr->canAccumulateExplore();
         interactiveCtrl.updateFrame(
-            winInput, padState, hasGamepad, tick, activeSpec, cueSheet, settings,
+            winInput, padState, hasGamepad, tick, activeSpec, canAccumulateExplore, cueSheet, settings,
             clock, audio, audioClockReady, window, fctx);
         birdCamera.apply(settings.birdCam, liveM1Ptr ? liveM1Ptr->flockFocus() : FlockFocus{},
                          std::clamp(static_cast<float>(tick.unclampedDtSeconds), 0.0005f, 0.100f), fctx);
@@ -3933,9 +4324,11 @@ int main(int argc, char** argv) {
             orchestrator.setHudTelemetry(hud);
 
             d3d.endSimulation();
-            if (d3d.beginFrame()) {
+            if (d3d.beginFrame(keepWaitingForFrame)) {
                 const uint32_t timingSlot = d3d.currentBackBufferIndex();
                 const bool retiredSecondPass = secondPassBySlot[timingSlot];
+                const uint64_t retiredQualitySerial = qualitySerialBySlot[timingSlot];
+                const uint64_t submittedQualitySerial = qualityLadder.lastChange().serial;
                 orchestrator.renderFrame(fctx, false);
                 const bool submittedSecondPass = liveM1Ptr && !orchestrator.isUsingFallbackEffect() &&
                                                  liveM1Ptr->lastRenderHadSecondPass();
@@ -3952,8 +4345,12 @@ int main(int argc, char** argv) {
                 const bool presented = d3d.endFrameAndPresent(settings.vsync, completedGpuMs);
                 if (presented) {
                     secondPassBySlot[timingSlot] = submittedSecondPass;
+                    qualitySerialBySlot[timingSlot] = submittedQualitySerial;
                     lastSubmittedHadSecondPass = submittedSecondPass;
-                    if (completedGpuMs > 0.0) lastCompletedHadSecondPass = retiredSecondPass;
+                    if (completedGpuMs > 0.0) {
+                        lastCompletedHadSecondPass = retiredSecondPass;
+                        lastCompletedPreQualityChange = (retiredQualitySerial != qualityLadder.lastChange().serial);
+                    }
                 }
                 if (!viewerStartupSeconds && presented && d3d.lastPresentationVisible() &&
                     !orchestrator.isUsingFallbackEffect() && IsWindowVisible(window.hwnd())) {
@@ -3981,32 +4378,46 @@ int main(int argc, char** argv) {
                     // The emergency test picture explains itself instead of just pulsing.
                     fallbackReported = true;
                     if (!settings.noActivateWindow && settings.autoExitSeconds <= 0.0) {
-                        offerFallbackReport(window.hwnd(), d3d.adapterName(), orchestrator.primaryFailureReason());
+                        {
+                            MainWatchdogPauseScope pauseWatchdog(watchdog);
+                            offerFallbackReport(window.hwnd(), d3d.adapterName(), orchestrator.primaryFailureReason());
+                        }
+                        cpuFrameT0 = std::chrono::steady_clock::now();
+                        previousFrameStart.reset();
                     }
                 }
                 if (!presented || !published) {
                     recoverGraphics(presented ? "Spout GPU publication did not retire." : "Frame submission or Present failed.");
                 } else if (completedGpuMs > 0.0) {
                     lastGpuMs = completedGpuMs;
+                    gpuSampleFresh = !lastCompletedPreQualityChange;
                     std::move(recentGpuMs.begin() + 1, recentGpuMs.end(), recentGpuMs.begin());
                     recentGpuMs.back() = static_cast<float>(completedGpuMs);
                     if (gpuFrameSamplesMs.size() < 60000) {
                         gpuFrameSamplesMs.push_back(completedGpuMs);
                     }
                 }
-            } else if (!d3d.checkDeviceHealthy(&d3dInitErr)) {
+            } else if (running && !d3d.checkDeviceHealthy(&d3dInitErr)) {
                 recoverGraphics(d3dInitErr);
             }
         } else {
             Sleep(16);
         }
 
+        if (!running) break;
+        if (modalHook.lastModalEnd && *modalHook.lastModalEnd > cpuFrameT0) cpuFrameT0 = *modalHook.lastModalEnd;
         const auto cpuFrameT1 = std::chrono::steady_clock::now();
         const double cpuMs = std::chrono::duration<double, std::milli>(cpuFrameT1 - cpuFrameT0).count();
         if (cpuFrameSamplesMs.size() < 60000) {
             cpuFrameSamplesMs.push_back(cpuMs);
         }
         ++frameCounter;
+        if (watchdog) watchdog->publishFrame();
+        if (cpuMs > 500.0 && cpuFrameT1 - lastLongFrameWarning >= std::chrono::seconds(2)) {
+            lastLongFrameWarning = cpuFrameT1;
+            BOO_LOG_WARN("Watchdog", std::format(
+                "Slow main-loop frame: {:.1f} ms (last completed GPU frame {:.1f} ms).", cpuMs, lastGpuMs));
+        }
 
         if (std::chrono::duration<double>(cpuFrameT1 - lastTitleUpdate).count() >= 0.5) {
             lastTitleUpdate = cpuFrameT1;
@@ -4037,14 +4448,13 @@ int main(int argc, char** argv) {
             window.setTitle(titleBuf);
         }
 
-        const double wallElapsed = std::chrono::duration<double>(cpuFrameT1 - wallStart).count();
-        if (settings.autoExitSeconds > 0.0 && wallElapsed >= settings.autoExitSeconds) {
-            BOO_LOG_INFO("Smoke", "Reached requested --duration-seconds (" +
-                                  std::to_string(settings.autoExitSeconds) + " s); exiting cleanly.");
-            break;
-        }
+        if (checkTimedExit()) break;
     }
 
+    // Shutdown, the results dialog and teardown are not frames: stop watching before they start.
+    window.setModalLoopCallback(nullptr);
+    if (mainLoopWatchdog) mainLoopWatchdog->stop();
+    window.hide();
     benchCancel.store(true, std::memory_order_release);
     if (benchThread.joinable()) {
         benchThread.join();
@@ -4069,7 +4479,7 @@ int main(int argc, char** argv) {
     summary.audioEndpointMigrations = audioEndpointMigrations;
     summary.renderedFrames = retiredPresentCount + d3d.presentCount();
     summary.presentStalls = retiredPresentStalls + d3d.presentStallCount();
-    d3d.waitForGpu();
+    d3d.waitForGpu("waitForGpu: application shutdown");
     summary.deviceRecoveryAttempts = recoveryAttempted ? 1u : 0u;
     summary.deviceRecoverySuccesses = deviceRecoverySuccesses;
     summary.deviceLostInjected = deviceLostInjected;
@@ -4143,7 +4553,7 @@ int main(int argc, char** argv) {
     if (!settings.exportDiagnosticsPath.empty()) {
         std::string expErr;
         if (exportDiagnosticsJson(settings.exportDiagnosticsPath, summary, orchestrator, &expErr)) {
-            BOO_LOG_INFO("Diagnostics", "Exported JSON report to " + redactUserPath(settings.exportDiagnosticsPath.string()));
+            BOO_LOG_INFO("Diagnostics", "Exported JSON report.");
         } else {
             BOO_LOG_ERROR("Diagnostics", expErr);
         }

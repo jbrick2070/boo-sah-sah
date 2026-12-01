@@ -253,7 +253,7 @@ bool FlowSmoke::Impl::initializeD3D(std::string* error) {
 bool FlowSmoke::Impl::bindTargets(ID3D12Resource* hdr, ID3D12Resource* distance) {
     if (hdr == boundHdr && distance == boundDistance) return true;
     // Descriptors in use by frames still in flight must not change under them.
-    if (!d3d.waitForGpu()) return false;
+    if (!d3d.waitForGpu("waitForGpu: smoke resource rebuild")) return false;
     const UINT stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     auto at = heap->GetCPUDescriptorHandleForHeapStart();
     D3D12_SHADER_RESOURCE_VIEW_DESC srv{};

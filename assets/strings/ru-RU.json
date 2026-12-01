@@ -220,6 +220,8 @@
     "win.explore": "Обзор",
     "win.wipe": "Шторка",
     "win.lamp": "Лампы",
-    "win.effects_detail": "Детализация эффектов"
+    "win.effects_detail": "Детализация эффектов",
+    "notice.quality_lowered": "Детализация снижена, чтобы фильм шёл плавно на этом ПК",
+    "notice.lite_low_memory": "Запуск в Lite: на этом ПК мало видеопамяти"
   }
 }

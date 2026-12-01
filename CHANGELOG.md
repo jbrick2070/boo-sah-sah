@@ -2,6 +2,15 @@
 
 All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 
+## 2.2.1.0 — Smooth on low-memory PCs
+
+- **Fixes a freeze on low-memory integrated graphics** (Microsoft Store certification 10.1.2.10, Lenovo ThinkBook 20WE): PCs with built-in graphics and 8 GB of RAM or less, or a small graphics memory budget, start in Lite; the app reads the Windows graphics memory budget and keeps its own use under 85% of it.
+- **Lowers detail within seconds when frames run very slow** on integrated graphics (two frames over 0.4 s, or 2 s of slow frames) instead of after minutes, and resizes the picture at once instead of at the next scene.
+- **The window keeps responding** while it waits on the GPU and while the picture is rebuilt.
+- **A short on-screen notice** says when detail was lowered or when the app started in Lite for low graphics memory (25 languages).
+- **Diagnostics**: an always-on log of the last three runs in LocalAppData\BOO SAH SAH\logs (graphics chip, RAM, memory budget, quality changes and their causes, and any main-loop stall with what it was waiting on), with no personal paths or names.
+- Tested on Intel Iris Xe with simulated 8 GB and 4 GB machines, including the F2-F7 explore presets.
+
 ## 2.2.0.0 — Watch the benchmark
 
 - **Render test**: one path-traced 1920 x 1080 frame of the orchid in the sanctuary builds up tile by tile from the centre (64 x 64 tiles, 24 samples per pixel), with a live counter. The score is render time and Msamples/s; the finished frame is shown in the results and **Save picture…** saves it at full resolution. GPUs without ray tracing run a supersampled raster version, scored separately. RTX 5080 reference: 23.3 s.
