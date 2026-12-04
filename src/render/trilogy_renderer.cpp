@@ -2388,6 +2388,57 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     float glassForward[3],glassRight[3],glassUp[3];
     for (int axis=0; axis<3; ++axis) glassForward[axis]=camera.target[axis]-camera.eye[axis];
     normalize(glassForward);cross(camera.up,glassForward,glassRight);normalize(glassRight);cross(glassForward,glassRight,glassUp);
+    SceneConstants glassCam{};
+    std::copy_n(camera.eye,3,glassCam.eye);
+    std::copy_n(glassForward,3,glassCam.forward);
+    std::copy_n(glassRight,3,glassCam.right);
+    std::copy_n(glassUp,3,glassCam.up);
+    glassCam.fov=camera.fovYRadians;
+    glassCam.aspect=float(width)/float(std::max(height,1u));
+    const MotionRows glassClipRows=cameraClipRows(glassCam);
+    bool glassFullCopy=iv.renderTileEnabled;
+    bool glassHasBounds=false;
+    float glassMinNdcX=std::numeric_limits<float>::max();
+    float glassMaxNdcX=std::numeric_limits<float>::lowest();
+    float glassMinNdcY=std::numeric_limits<float>::max();
+    float glassMaxNdcY=std::numeric_limits<float>::lowest();
+    auto accumulateGlassBounds = [&](const Impl::Part& part, const float* rows) {
+        if (glassFullCopy) return;
+        if (!part.glassBoundsValid) { glassFullCopy=true; return; }
+        if (s.activeDeforming && part.kit==s.activeDeforming->kit &&
+            part.sub.part>=s.activeDeforming->firstPart &&
+            part.sub.part<s.activeDeforming->firstPart+s.activeDeforming->ribbons) {
+            glassFullCopy=true;
+            return;
+        }
+        for (unsigned corner=0; corner<8; ++corner) {
+            const float lp[3]={
+                (corner&1u) ? part.glassBoundsMax[0] : part.glassBoundsMin[0],
+                (corner&2u) ? part.glassBoundsMax[1] : part.glassBoundsMin[1],
+                (corner&4u) ? part.glassBoundsMax[2] : part.glassBoundsMin[2]};
+            const float wx=rows[0]*lp[0]+rows[1]*lp[1]+rows[2]*lp[2]+rows[3];
+            const float wy=rows[4]*lp[0]+rows[5]*lp[1]+rows[6]*lp[2]+rows[7];
+            const float wz=rows[8]*lp[0]+rows[9]*lp[1]+rows[10]*lp[2]+rows[11];
+            const float cx=glassClipRows[0]*wx+glassClipRows[1]*wy+glassClipRows[2]*wz+glassClipRows[3];
+            const float cy=glassClipRows[4]*wx+glassClipRows[5]*wy+glassClipRows[6]*wz+glassClipRows[7];
+            const float cw=glassClipRows[8]*wx+glassClipRows[9]*wy+glassClipRows[10]*wz+glassClipRows[11];
+            if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(cw) || cw<=0.1f) {
+                glassFullCopy=true;
+                return;
+            }
+            const float ndcX=cx/cw;
+            const float ndcY=cy/cw;
+            if (!std::isfinite(ndcX) || !std::isfinite(ndcY)) {
+                glassFullCopy=true;
+                return;
+            }
+            glassMinNdcX=std::min(glassMinNdcX,ndcX);
+            glassMaxNdcX=std::max(glassMaxNdcX,ndcX);
+            glassMinNdcY=std::min(glassMinNdcY,ndcY);
+            glassMaxNdcY=std::max(glassMaxNdcY,ndcY);
+            glassHasBounds=true;
+        }
+    };
     const float glassTanY=std::tan(camera.fovYRadians*.5f)*(1.f+4.f/float(std::max(height,1u)));
     const float glassTanX=std::tan(camera.fovYRadians*.5f)*(float(width)/float(std::max(height,1u)))*(1.f+4.f/float(std::max(width,1u)));
     auto glassInFrustum = [&](const Impl::Part& part,const float* rows) {
@@ -2466,6 +2517,7 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
             // glass. A separate blended pane pass showed glass behind glass but left the skyline behind
             // the dawn windows blurred, so raster glass behind glass is a known limitation instead.
             if (ensureGlassSnapshots()) {
+                accumulateGlassBounds(part, draw.rows);
                 const bool twoSided=part.kit==0u && draw.part==184u;
                 if (!s.glassBatches.empty()) {
                     auto& last=s.glassBatches.back();
@@ -2942,10 +2994,13 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
             bool rasterGlass=!useRt && iv.aovMode==0u && isGlassMaterial(tpl.sub.material);
             if (rasterGlass) {
                 bool anyVisible=false;
-                for (size_t i=b0; i<b1 && !anyVisible; ++i) {
+                for (size_t i=b0; i<b1; ++i) {
                     float rows[12];
                     rowsOf(bodies->poses+8*i,bodies->stretch ? bodies->stretch+3*i : nullptr,rows);
-                    anyVisible=glassInFrustum(tpl,rows);
+                    if (glassInFrustum(tpl,rows)) {
+                        anyVisible=true;
+                        accumulateGlassBounds(tpl,rows);
+                    }
                 }
                 if (!anyVisible) continue;
                 rasterGlass=ensureGlassSnapshots();
@@ -3196,11 +3251,30 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         transition(cmd,dist,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
         transition(cmd,s.glassColor.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
         transition(cmd,s.glassDistance.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
-        const D3D12_BOX box{0,0,0,width,height,1};
+        D3D12_BOX box{0,0,0,width,height,1};
+        if (!glassFullCopy && glassHasBounds) {
+            const float minX=((glassMinNdcX+c.jitter[0])*0.5f+0.5f)*float(width);
+            const float maxX=((glassMaxNdcX+c.jitter[0])*0.5f+0.5f)*float(width);
+            const float minY=(0.5f-(glassMaxNdcY+c.jitter[1])*0.5f)*float(height);
+            const float maxY=(0.5f-(glassMinNdcY+c.jitter[1])*0.5f)*float(height);
+            const float pad=std::ceil(0.114f*float(height))+2.0f;
+            const int64_t l=std::clamp<int64_t>(static_cast<int64_t>(std::floor(minX-pad)),0,static_cast<int64_t>(width));
+            const int64_t t=std::clamp<int64_t>(static_cast<int64_t>(std::floor(minY-pad)),0,static_cast<int64_t>(height));
+            const int64_t r=std::clamp<int64_t>(static_cast<int64_t>(std::ceil(maxX+pad)),0,static_cast<int64_t>(width));
+            const int64_t b=std::clamp<int64_t>(static_cast<int64_t>(std::ceil(maxY+pad)),0,static_cast<int64_t>(height));
+            if (r>l && b>t) {
+                const uint64_t boxArea=static_cast<uint64_t>(r-l)*static_cast<uint64_t>(b-t);
+                const uint64_t frameArea=static_cast<uint64_t>(width)*static_cast<uint64_t>(height);
+                if (boxArea*100ull <= frameArea*60ull) {
+                    box=D3D12_BOX{static_cast<UINT>(l),static_cast<UINT>(t),0u,
+                                  static_cast<UINT>(r),static_cast<UINT>(b),1u};
+                }
+            }
+        }
         auto copy=[&](ID3D12Resource* destination,ID3D12Resource* source) {
             D3D12_TEXTURE_COPY_LOCATION to{};to.pResource=destination;to.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
             D3D12_TEXTURE_COPY_LOCATION from{};from.pResource=source;from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            cmd->CopyTextureRegion(&to,0,0,0,&from,&box);
+            cmd->CopyTextureRegion(&to,box.left,box.top,0,&from,&box);
         };
         copy(s.glassColor.Get(),hdr);copy(s.glassDistance.Get(),dist);
         transition(cmd,hdr,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
