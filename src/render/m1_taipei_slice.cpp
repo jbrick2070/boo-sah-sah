@@ -1908,14 +1908,24 @@ bool M1TaipeiSliceEffect::Impl::allocateStaticPillarResources(D3D12Context& d3d,
         return false;
     }
 
-    // 3. 1280x720 NV12 pack UAV + readback ring + 1280x720 RGBA8 decoded texture + upload ring
+    // 3. 1280x720 NV12 pack UAV + 1280x720 RGBA8 decoded texture (pre-allocated statically so
+    //    shader-visible descriptors [10], [12], [16] are written once before any frame is submitted;
+    //    the CPU-visible readback/upload rings remain lazily allocated with zero descriptor writes).
     constexpr uint64_t kNv12Bytes = 1280ULL * 720ULL * 3ULL / 2ULL; // 1,382,400 bytes
-
+    const D3D12_RESOURCE_DESC nv12GpuDesc = makeBufferDesc(kNv12Bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     const D3D12_RESOURCE_DESC codecTexDesc = makeTex2dDesc(
         LiveAcceleratorOrchestra::kCodecWidth,
         LiveAcceleratorOrchestra::kCodecHeight,
         DXGI_FORMAT_R8G8B8A8_UNORM,
         D3D12_RESOURCE_FLAG_NONE);
+    if (FAILED(dev->CreateCommittedResource(
+            &defaultHeap, D3D12_HEAP_FLAG_NONE, &nv12GpuDesc,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&nv12PackBuf))) ||
+        FAILED(dev->CreateCommittedResource(
+            &defaultHeap, D3D12_HEAP_FLAG_NONE, &codecTexDesc,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&codecDecodedTex)))) {
+        return false;
+    }
     dev->GetCopyableFootprints(&codecTexDesc, 0, 1, 0, &codecFootprint, &numRows, &rowBytes, &codecUploadBytes);
 
     const D3D12_RESOURCE_DESC presentCbDesc = makeBufferDesc(512ULL * kTotalUploadSlots);
@@ -1957,7 +1967,7 @@ bool M1TaipeiSliceEffect::Impl::allocateStaticPillarResources(D3D12Context& d3d,
     uavNv12.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
     uavNv12.Buffer.NumElements = static_cast<UINT>(kNv12Bytes / 4ULL);
     uavNv12.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-    dev->CreateUnorderedAccessView(nullptr, nullptr, &uavNv12, srvCpuAt(12u));
+    dev->CreateUnorderedAccessView(nv12PackBuf.Get(), nullptr, &uavNv12, srvCpuAt(12u));
 
     D3D12_UNORDERED_ACCESS_VIEW_DESC uavParticles{};
     uavParticles.Format = DXGI_FORMAT_UNKNOWN;
@@ -2004,44 +2014,26 @@ bool M1TaipeiSliceEffect::Impl::ensureHardwareUploadResources(D3D12Context& d3d,
 bool M1TaipeiSliceEffect::Impl::ensureCodecReadbackResources(D3D12Context& d3d) {
     if (nv12PackBuf && nv12ReadbackBuf[kTotalUploadSlots - 1u]) return true;
     auto* dev = static_cast<ID3D12Device*>(d3d.deviceRaw());
-    if (!dev) return false;
+    if (!dev || !nv12PackBuf) return false;
     constexpr uint64_t bytes = 1280ULL * 720ULL * 3ULL / 2ULL;
-    D3D12_HEAP_PROPERTIES gpu{}; gpu.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_HEAP_PROPERTIES readback{}; readback.Type = D3D12_HEAP_TYPE_READBACK;
-    const auto gpuDesc = makeBufferDesc(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     const auto rbDesc = makeBufferDesc(bytes);
-    if (!nv12PackBuf && FAILED(dev->CreateCommittedResource(&gpu, D3D12_HEAP_FLAG_NONE, &gpuDesc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&nv12PackBuf)))) return false;
     for (auto& buf : nv12ReadbackBuf) {
         if (!buf && FAILED(dev->CreateCommittedResource(&readback, D3D12_HEAP_FLAG_NONE, &rbDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buf)))) return false;
     }
-    D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
-    uav.Format = DXGI_FORMAT_R32_TYPELESS; uav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-    uav.Buffer.NumElements = static_cast<UINT>(bytes / 4ULL); uav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-    dev->CreateUnorderedAccessView(nv12PackBuf.Get(), nullptr, &uav, srvCpuAt(12u));
     return true;
 }
 
 bool M1TaipeiSliceEffect::Impl::ensureCodecTextureResources(D3D12Context& d3d) {
     if (codecDecodedTex && codecRgbaUploadBuf[kTotalUploadSlots - 1u]) return true;
     auto* dev = static_cast<ID3D12Device*>(d3d.deviceRaw());
-    if (!dev) return false;
-    D3D12_HEAP_PROPERTIES gpu{}; gpu.Type = D3D12_HEAP_TYPE_DEFAULT;
+    if (!dev || !codecDecodedTex) return false;
     D3D12_HEAP_PROPERTIES upload{}; upload.Type = D3D12_HEAP_TYPE_UPLOAD;
-    const auto texDesc = makeTex2dDesc(LiveAcceleratorOrchestra::kCodecWidth, LiveAcceleratorOrchestra::kCodecHeight,
-                                      DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE);
     const auto upDesc = makeBufferDesc(codecUploadBytes);
-    if (!codecDecodedTex && FAILED(dev->CreateCommittedResource(&gpu, D3D12_HEAP_FLAG_NONE, &texDesc,
-        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&codecDecodedTex)))) return false;
     for (auto& buf : codecRgbaUploadBuf) {
         if (!buf && FAILED(dev->CreateCommittedResource(&upload, D3D12_HEAP_FLAG_NONE, &upDesc,
             D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&buf)))) return false;
     }
-    D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
-    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    srv.Format = DXGI_FORMAT_R8G8B8A8_UNORM; srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    srv.Texture2D.MipLevels = 1;
-    dev->CreateShaderResourceView(codecDecodedTex.Get(), &srv, srvCpuAt(10u));
-    dev->CreateShaderResourceView(codecDecodedTex.Get(), &srv, srvCpuAt(16u));
     return true;
 }
 

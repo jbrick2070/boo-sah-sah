@@ -112,7 +112,9 @@ bool testFilmStressGate() {
         if (iteration % 4u == 0u && !d3d.isWarp()) {
             BOO_CHECK(spout.initialize(d3d, senderName, fx->canvasWidth(), fx->canvasHeight(), &error)); ++spoutStarts;
         } else if (iteration % 4u == 2u && spout.isActive()) {
-            BOO_CHECK(d3d.waitForGpu()); spoutFrames += spout.publishedFrameCount(); spout.shutdown(); ++spoutStops;
+            BOO_CHECK(d3d.waitForGpu());
+            BOO_CHECK(spout.completePublish() == SpoutPublishStatus::Complete);
+            spoutFrames += spout.publishedFrameCount(); spout.shutdown(); ++spoutStops;
             SpoutSharedTextureInfo info{}; bool listed = true;
             BOO_CHECK(!querySpoutSenderInfo(senderName, info, &listed) && !listed);
         }
@@ -206,7 +208,11 @@ bool testFilmStressGate() {
     }
     if (media.isActive()) { media.shutdown(); ++mediaStops; }
     fx->clearExternalNv12Frame();
-    if (spout.isActive()) { BOO_CHECK(d3d.waitForGpu()); spoutFrames += spout.publishedFrameCount(); spout.shutdown(); ++spoutStops; }
+    if (spout.isActive()) {
+        BOO_CHECK(d3d.waitForGpu());
+        BOO_CHECK(spout.completePublish() == SpoutPublishStatus::Complete);
+        spoutFrames += spout.publishedFrameCount(); spout.shutdown(); ++spoutStops;
+    }
     director.shutdown();
     BOO_CHECK(mediaStarts >= 25 && mediaStops == mediaStarts);
     BOO_CHECK(d3d.isWarp() || (spoutStarts >= 50 && spoutStarts == spoutStops && spoutFrames >= 100));

@@ -26,7 +26,7 @@ if ($ExpectedVersion -notmatch '^(\d+)\.(\d+)\.(\d+)\.(\d+)$') {
 $verParts = @([uint64]$Matches[1], [uint64]$Matches[2], [uint64]$Matches[3], [uint64]$Matches[4])
 $ExpectedPackedVersion = ($verParts[0] -shl 48) -bor ($verParts[1] -shl 32) -bor ($verParts[2] -shl 16) -bor $verParts[3]
 
-$ResolvedPath = [IO.Path]::GetFullPath($Path)
+$ResolvedPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
 if (-not (Test-Path -LiteralPath $ResolvedPath)) {
     throw "Target path does not exist: $ResolvedPath"
 }
@@ -133,7 +133,7 @@ strict = sys.argv[3] == "1"
 expected_ver_str = sys.argv[4]
 expected_packed_ver = int(sys.argv[5])
 max_msix_bytes = int(sys.argv[6])
-cfg = json.loads(sys.stdin.read().lstrip("\ufeff"))
+cfg = json.loads(Path(sys.argv[7]).read_text(encoding="utf-8"))
 
 errors = []
 if is_msix:
@@ -275,13 +275,16 @@ $cfgJson = @{
 
 $isMsixFlag = if ($IsMsix) { '1' } else { '0' }
 $strictFlag = if ($Strict.IsPresent) { '1' } else { '0' }
-$tmpPy = Join-Path ([IO.Path]::GetTempPath()) ("boo-verify-store-{0}.py" -f [Guid]::NewGuid().ToString('N'))
+$tmpPy  = Join-Path ([IO.Path]::GetTempPath()) ("boo-verify-store-{0}.py" -f [Guid]::NewGuid().ToString('N'))
+$tmpCfg = Join-Path ([IO.Path]::GetTempPath()) ("boo-verify-store-{0}.json" -f [Guid]::NewGuid().ToString('N'))
 try {
     [IO.File]::WriteAllText($tmpPy, $pyScript, (New-Object Text.UTF8Encoding($false)))
-    $cfgJson | & python $tmpPy $ResolvedPath $isMsixFlag $strictFlag $ExpectedVersion $ExpectedPackedVersion $MaxMsixBytes
+    [IO.File]::WriteAllText($tmpCfg, $cfgJson, (New-Object Text.UTF8Encoding($false)))
+    & python -I $tmpPy $ResolvedPath $isMsixFlag $strictFlag $ExpectedVersion $ExpectedPackedVersion $MaxMsixBytes $tmpCfg
     $pyExit = $LASTEXITCODE
 } finally {
-    if (Test-Path -LiteralPath $tmpPy) { Remove-Item -LiteralPath $tmpPy -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $tmpPy)  { Remove-Item -LiteralPath $tmpPy  -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $tmpCfg) { Remove-Item -LiteralPath $tmpCfg -Force -ErrorAction SilentlyContinue }
 }
 if ($pyExit -ne 0) {
     exit $pyExit

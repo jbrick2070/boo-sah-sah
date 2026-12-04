@@ -2164,7 +2164,8 @@ void AudioEngine::audioThreadMain() noexcept {
         std::array<const CustomAudioTrack48k*, AudioSynthesizer48k::kMaxVoices> vTracks{};
         const CustomAudioTrack48k* curTrk = nullptr;
         synth.snapshotReferencedTracks(vTracks, curTrk);
-        voiceAckSeq_.fetch_add(1u, std::memory_order_release);
+        voiceAckSeq_.fetch_add(1u, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
         voiceAckGen_.store(appliedGen, std::memory_order_relaxed);
         voiceAckCurrentTrack_.store(curTrk, std::memory_order_relaxed);
         for (size_t i = 0; i < AudioSynthesizer48k::kMaxVoices; ++i) {

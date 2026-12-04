@@ -264,6 +264,15 @@ void ensureCurrentModulePinned() noexcept {
     });
 }
 
+// Keep mfreadwrite.dll loaded for the process lifetime so an asynchronous reaper thread
+// releasing COM reader/source pointers during shutdown can never outlive the DLL.
+HMODULE loadMfReadWritePinned() noexcept {
+    static HMODULE sMod = []() noexcept -> HMODULE {
+        return LoadLibraryExW(L"mfreadwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }();
+    return sMod;
+}
+
 struct MediaOwnerState;
 struct OpenSession;
 
@@ -421,7 +430,6 @@ struct OpenSession : std::enable_shared_from_this<OpenSession> {
         const bool needCoUninit = SUCCEEDED(hrCo);
 
         bool mfStarted = false;
-        HMODULE hMfRw = nullptr;
         ComPtr<IMFMediaSource> localCameraSource;
         ComPtr<IMFSourceReader> localReader;
 
@@ -441,10 +449,6 @@ struct OpenSession : std::enable_shared_from_this<OpenSession> {
                 MFShutdown();
                 mfStarted = false;
             }
-            if (hMfRw) {
-                FreeLibrary(hMfRw);
-                hMfRw = nullptr;
-            }
             if (needCoUninit) {
                 CoUninitialize();
             }
@@ -459,7 +463,7 @@ struct OpenSession : std::enable_shared_from_this<OpenSession> {
         };
 
         try {
-            hMfRw = LoadLibraryExW(L"mfreadwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            HMODULE hMfRw = loadMfReadWritePinned();
             if (!hMfRw) {
                 signalInitResult(false, "MFREADWRITE_UNAVAILABLE",
                                  "Windows Media Foundation mfreadwrite.dll unavailable (e.g. Windows N without Media Feature Pack).");
