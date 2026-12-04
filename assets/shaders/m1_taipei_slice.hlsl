@@ -7,6 +7,7 @@
 //   - PSRasterTaipeiScene    (ps_6_0, -DBOO_M1_RASTER_PS)
 //   - PSBloomDownsample      (ps_6_0, -DBOO_M1_BLOOM_DOWN_PS)
 //   - PSBloomUpsample        (ps_6_0, -DBOO_M1_BLOOM_UP_PS)
+//   - VSCompositeCanvas      (vs_6_0, -DBOO_M1_COMPOSITE_VS)
 //   - PSCompositeCanvas      (ps_6_0, -DBOO_M1_COMPOSITE_PS)
 //   - PSPresentLetterboxHud  (ps_6_0, -DBOO_M1_PRESENT_PS; plus -DBOO_FRAME_GENERATION_OUTPUTS, and
 //                             -DBOO_PRESENT_CLEAN for frames without the overlay or with hudMode 3)
@@ -1592,7 +1593,14 @@ float4 PSBloomUpsample(VSOut pin) : SV_Target
 //   The live beat envelope (gAudioKick) gently pumps bloom, streaks and chromatic fringing.
 //   Every stochastic term is keyed on (pixel, gDitherSeed) so seeks reproduce identical frames.
 // =============================================================================
-#if defined(BOO_M1_COMPOSITE_PS)
+#if defined(BOO_M1_COMPOSITE_VS) || defined(BOO_M1_COMPOSITE_PS)
+struct VSCompositeOut
+{
+    float4 position : SV_Position;
+    float2 uv       : TEXCOORD0;
+    nointerpolation float autoFocus : TEXCOORD1;
+};
+
 cbuffer M1PostCB : register(b0)
 {
     float2 gCanvasInvSize;
@@ -1613,10 +1621,6 @@ cbuffer M1PostCB : register(b0)
 };
 
 Texture2D<float>  gSceneDistTex : register(t0);
-Texture2D<float4> gSceneHdrTex  : register(t1);
-Texture2D<float4> gBloomMip0    : register(t2);
-Texture2D<float>  gDofDistTex   : register(t3);
-SamplerState      gLinearClamp  : register(s0);
 
 int2 canvasSizePx()
 {
@@ -1626,16 +1630,6 @@ int2 canvasSizePx()
 float loadDistance(int2 p, int2 size)
 {
     return gSceneDistTex.Load(int3(clamp(p, int2(0, 0), size - 1), 0));
-}
-
-float loadDofDistance(int2 p, int2 size)
-{
-    return gDofDistTex.Load(int3(clamp(p, int2(0, 0), size - 1), 0));
-}
-
-float3 loadHdr(int2 p, int2 size)
-{
-    return min(gSceneHdrTex.Load(int3(clamp(p, int2(0, 0), size - 1), 0)).rgb, 64.0.xxx);
 }
 
 float sampleInvDistanceBilinear(float2 uv, int2 size)
@@ -1675,6 +1669,38 @@ float autofocusDistance(int2 size)
         wSum += kWeights[k];
     }
     return wSum / invSum;
+}
+
+#if defined(BOO_M1_COMPOSITE_VS)
+VSCompositeOut VSCompositeCanvas(uint vertexId : SV_VertexID)
+{
+    VSCompositeOut o;
+    float2 uv = float2((vertexId << 1) & 2, vertexId & 2);
+    o.uv = uv;
+    o.position = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    uint aovMode = gIsFirstDownsample & 0xFFu;
+    uint lensFlags = (gIsFirstDownsample >> 8u) & 3u;
+    o.autoFocus = (aovMode == 0u && (lensFlags & 1u) != 0u && gFocusWeight < 1.0)
+        ? autofocusDistance(canvasSizePx())
+        : gFocusDistance;
+    return o;
+}
+#endif
+
+#if defined(BOO_M1_COMPOSITE_PS)
+Texture2D<float4> gSceneHdrTex  : register(t1);
+Texture2D<float4> gBloomMip0    : register(t2);
+Texture2D<float>  gDofDistTex   : register(t3);
+SamplerState      gLinearClamp  : register(s0);
+
+float loadDofDistance(int2 p, int2 size)
+{
+    return gDofDistTex.Load(int3(clamp(p, int2(0, 0), size - 1), 0));
+}
+
+float3 loadHdr(int2 p, int2 size)
+{
+    return min(gSceneHdrTex.Load(int3(clamp(p, int2(0, 0), size - 1), 0)).rgb, 64.0.xxx);
 }
 
 // Thin-lens circle of confusion in canvas pixels: |1 - f/d| / f, scaled to a 1440p reference frame.
@@ -1739,7 +1765,7 @@ float3 applyActPrintGrade(float3 combinedHdr)
                         * lerp(1.0f.xxx, highlightTint, hiMask));
 }
 
-float4 PSCompositeCanvas(VSOut pin) : SV_Target
+float4 PSCompositeCanvas(VSCompositeOut pin) : SV_Target
 {
     uint aovMode = gIsFirstDownsample & 0xFFu;
     uint lensFlags = (gIsFirstDownsample >> 8u) & 3u;
@@ -1774,7 +1800,7 @@ float4 PSCompositeCanvas(VSOut pin) : SV_Target
             if (gFocusWeight < 1.0)
             {
                 // Interpolate in diopters as Explore takes over or the film leaves the aircraft.
-                float autoFocus = autofocusDistance(size);
+                float autoFocus = pin.autoFocus;
                 focus = gFocusWeight > 0.0
                     ? rcp(lerp(rcp(max(autoFocus, 0.05)), rcp(max(gFocusDistance, 0.05)), gFocusWeight))
                     : autoFocus;
@@ -1857,7 +1883,8 @@ float4 PSCompositeCanvas(VSOut pin) : SV_Target
 
     return float4(sdr, 1.0);
 }
-#endif
+#endif // BOO_M1_COMPOSITE_PS
+#endif // BOO_M1_COMPOSITE_VS || BOO_M1_COMPOSITE_PS
 
 // =============================================================================
 // PASS 4: Swapchain 16:9 Letterbox Catmull-Rom Blit + Multi-Engine A/B + Attribution HUD

@@ -78,6 +78,7 @@ set(M1_DXR_SCENE_CSO       "${BOO_OUT_SHADER_DIR}/m1_dxr_scene.cso")
 set(M1_RASTER_SCENE_CSO    "${BOO_OUT_SHADER_DIR}/m1_raster_scene.cso")
 set(M1_BLOOM_DOWN_CSO      "${BOO_OUT_SHADER_DIR}/m1_bloom_down.cso")
 set(M1_BLOOM_UP_CSO        "${BOO_OUT_SHADER_DIR}/m1_bloom_up.cso")
+set(M1_COMPOSITE_VS_CSO    "${BOO_OUT_SHADER_DIR}/m1_composite_vs.cso")
 set(M1_COMPOSITE_CSO       "${BOO_OUT_SHADER_DIR}/m1_composite.cso")
 set(M1_PRESENT_HUD_CSO     "${BOO_OUT_SHADER_DIR}/m1_present_hud.cso")
 set(M1_PRESENT_CLEAN_CSO   "${BOO_OUT_SHADER_DIR}/m1_present_clean.cso")
@@ -194,6 +195,15 @@ add_custom_command(
             "${M1_SLICE_HLSL}" -Fo "${M1_BLOOM_UP_CSO}"
     DEPENDS "${M1_SLICE_HLSL}" "${CMAKE_SOURCE_DIR}/assets/shaders/m1_hud_layout.h"
     COMMENT "Compiling M1 Dual-Kawase HDR Bloom Tent Upsample Shader"
+    VERBATIM
+)
+
+add_custom_command(
+    OUTPUT "${M1_COMPOSITE_VS_CSO}"
+    COMMAND "${BOO_DXC_EXECUTABLE}" -nologo -T vs_6_0 -E VSCompositeCanvas -DBOO_M1_COMPOSITE_VS -Ges -WX -O3
+            "${M1_SLICE_HLSL}" -Fo "${M1_COMPOSITE_VS_CSO}"
+    DEPENDS "${M1_SLICE_HLSL}" "${CMAKE_SOURCE_DIR}/assets/shaders/m1_hud_layout.h"
+    COMMENT "Compiling M1 Composite Fullscreen Vertex Autofocus Shader"
     VERBATIM
 )
 
@@ -488,6 +498,7 @@ add_custom_target(boo_shaders DEPENDS ${BOO_VARIANT_SHADER_OUTPUTS}
     "${M1_RASTER_SCENE_CSO}"
     "${M1_BLOOM_DOWN_CSO}"
     "${M1_BLOOM_UP_CSO}"
+    "${M1_COMPOSITE_VS_CSO}"
     "${M1_COMPOSITE_CSO}"
     "${M1_PRESENT_HUD_CSO}"
     "${M1_PRESENT_CLEAN_CSO}"

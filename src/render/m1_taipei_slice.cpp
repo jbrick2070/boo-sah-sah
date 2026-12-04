@@ -1280,6 +1280,7 @@ struct M1TaipeiSliceEffect::Impl {
     std::vector<uint8_t> psRasterSceneBytes;
     std::vector<uint8_t> psBloomDownBytes;
     std::vector<uint8_t> psBloomUpBytes;
+    std::vector<uint8_t> vsCompositeBytes;
     std::vector<uint8_t> psCompositeBytes;
     std::vector<uint8_t> psPresentHudBytes;
     std::vector<uint8_t> psHudCacheBytes, psHudCacheCleanBytes, psPresentCachedBytes, psPresentCachedFgBytes;
@@ -2883,6 +2884,7 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
         !readShaderCso("assets/shaders/m1_raster_scene.cso", impl_->psRasterSceneBytes) ||
         !readShaderCso("assets/shaders/m1_bloom_down.cso", impl_->psBloomDownBytes) ||
         !readShaderCso("assets/shaders/m1_bloom_up.cso", impl_->psBloomUpBytes) ||
+        !readShaderCso("assets/shaders/m1_composite_vs.cso", impl_->vsCompositeBytes) ||
         !readShaderCso("assets/shaders/m1_composite.cso", impl_->psCompositeBytes) ||
         !readShaderCso("assets/shaders/m1_present_hud.cso", impl_->psPresentHudBytes) ||
         !readShaderCso("assets/shaders/m1_hud_cache.cso", impl_->psHudCacheBytes) ||
@@ -2918,8 +2920,10 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
     ComPtr<ID3DBlob> auxSigBlob;
 
     // 1. Graphics root signature (Raster Scene, Bloom Down/Up): [0]=28 root constants (b0), [1]=1-SRV table (t0)
-    //    Composite gets its own 4-SRV root signature (1b) so Bloom Down/Up never bind an SRV range overlapping a bound RTV.
-    auto buildPostRootSig = [&](uint32_t srvCount, ComPtr<ID3DBlob>& outBlob, ComPtr<ID3D12RootSignature>& outSig) -> bool {
+    //    Composite gets its own 4-SRV root signature (1b) with VISIBILITY_ALL so VSCompositeCanvas can evaluate
+    //    autofocus from sceneDepth (t0) once per vertex while Bloom Down/Up stays pixel-only and disjoint from RTVs.
+    auto buildPostRootSig = [&](uint32_t srvCount, D3D12_SHADER_VISIBILITY visibility,
+                                ComPtr<ID3DBlob>& outBlob, ComPtr<ID3D12RootSignature>& outSig) -> bool {
         D3D12_DESCRIPTOR_RANGE srvRange{};
         srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         srvRange.NumDescriptors = srvCount;
@@ -2929,12 +2933,12 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
         gfxParams[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         gfxParams[0].Constants.ShaderRegister = 0;
         gfxParams[0].Constants.Num32BitValues = sizeof(GpuM1SceneConstants) / 4;
-        gfxParams[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        gfxParams[0].ShaderVisibility = visibility;
 
         gfxParams[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         gfxParams[1].DescriptorTable.NumDescriptorRanges = 1;
         gfxParams[1].DescriptorTable.pDescriptorRanges = &srvRange;
-        gfxParams[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        gfxParams[1].ShaderVisibility = visibility;
 
         D3D12_ROOT_SIGNATURE_DESC rsDesc{};
         rsDesc.NumParameters = 2;
@@ -2949,8 +2953,8 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
         if (deferRs) return true;
         return SUCCEEDED(createRootSignatureForPsdb(dev, 0, outBlob->GetBufferPointer(), outBlob->GetBufferSize(), IID_PPV_ARGS(&outSig))) && outSig;
     };
-    if (!buildPostRootSig(1u, gfxSigBlob, impl_->gfxRootSig) ||
-        !buildPostRootSig(4u, compositeSigBlob, impl_->compositeRootSig)) {
+    if (!buildPostRootSig(1u, D3D12_SHADER_VISIBILITY_PIXEL, gfxSigBlob, impl_->gfxRootSig) ||
+        !buildPostRootSig(4u, D3D12_SHADER_VISIBILITY_ALL, compositeSigBlob, impl_->compositeRootSig)) {
         res.status = BackendStatus::Faulted;
         res.health = HealthState::Faulted;
         res.diagnosticCode = "M1_GFX_ROOTSIG_FAILED";
@@ -3167,7 +3171,7 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
             ok &= makeGfxPso("m1_bloom_up.cso", impl_->gfxRootSig.Get(), gfxSigBlob.Get(), impl_->vsFullscreenBytes, impl_->psBloomUpBytes,
                              DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, true, impl_->psoBloomUpAdditive);
         if (!impl_->psoCompositeCanvas)
-            ok &= makeGfxPso("m1_composite.cso", impl_->compositeRootSig.Get(), compositeSigBlob.Get(), impl_->vsFullscreenBytes, impl_->psCompositeBytes,
+            ok &= makeGfxPso("m1_composite.cso", impl_->compositeRootSig.Get(), compositeSigBlob.Get(), impl_->vsCompositeBytes, impl_->psCompositeBytes,
                              DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_UNKNOWN, false, impl_->psoCompositeCanvas);
         if (!impl_->psoParticles3D)
             ok &= makeGfxPso("m1_particles_ps.cso", impl_->particlesGfxRootSig.Get(), particlesSigBlob.Get(), impl_->vsParticlesBytes, impl_->psParticlesBytes,
@@ -3975,11 +3979,15 @@ void M1TaipeiSliceEffect::Impl::recordBloomAndCompositeToTarget(
         pc.bloomThreshold = audioKick; // Composite reads this slot as gAudioKick (bloom passes use their own constants)
         pc.bloomIntensity *= 1.0f + 0.12f * audioKick + 0.06f * (allowAudioDrive ? std::clamp(ctx.audioReactive.low, 0.0f, 1.0f) : 0.0f);
 
+        constexpr D3D12_RESOURCE_STATES kAllShaderRead =
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        transitionResource(cmd, sceneDepth.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kAllShaderRead);
         cmd->SetGraphicsRootSignature(compositeRootSig.Get());
         cmd->SetPipelineState(psoCompositeCanvas.Get());
         cmd->SetGraphicsRoot32BitConstants(0, sizeof(GpuM1PostConstants) / 4, &pc, 0);
         cmd->SetGraphicsRootDescriptorTable(1, srvGpuAt(19u)); // physical distance, HDR, bloom, DoF distance
         cmd->DrawInstanced(3, 1, 0, 0);
+        transitionResource(cmd, sceneDepth.Get(), kAllShaderRead, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
     transitionResource(cmd, targetCanvas, D3D12_RESOURCE_STATE_RENDER_TARGET, kCanvasReadState);
 

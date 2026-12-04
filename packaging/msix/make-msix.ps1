@@ -58,7 +58,7 @@ function Assert-StorePackage([string]$path) {
       'assets/models/madame_n_director.bin', 'assets/meshes/shenzhen_evtol.bmesh', 'assets/meshes/taipei_basin_relief.bmesh',
       # Required by M1 and trilogy initialization, including the RT-capable hardware paths.
       'assets/shaders/m0_test_vs.cso', 'assets/shaders/m1_dxr_scene.cso', 'assets/shaders/m1_raster_scene.cso',
-      'assets/shaders/m1_bloom_down.cso', 'assets/shaders/m1_bloom_up.cso', 'assets/shaders/m1_composite.cso',
+      'assets/shaders/m1_bloom_down.cso', 'assets/shaders/m1_bloom_up.cso', 'assets/shaders/m1_composite_vs.cso', 'assets/shaders/m1_composite.cso',
       'assets/shaders/m1_present_hud.cso', 'assets/shaders/m1_present_clean.cso',
       'assets/shaders/m1_hud_cache.cso', 'assets/shaders/m1_hud_cache_clean.cso', 'assets/shaders/m1_present_cached.cso',
       'assets/shaders/m1_particles_sub_cs.cso', 'assets/shaders/m1_particles_vs.cso', 'assets/shaders/m1_particles_ps.cso',

@@ -2299,7 +2299,7 @@ bool testShadersRunOnEveryGpu() {
     // shader features. Include the M1 fallback and Explore accumulation paths.
     constexpr const char* rasterShaders[] = {
         "m0_test_vs.cso", "m0_test_ps.cso", "m1_raster_scene.cso",
-        "m1_bloom_down.cso", "m1_bloom_up.cso", "m1_composite.cso",
+        "m1_bloom_down.cso", "m1_bloom_up.cso", "m1_composite_vs.cso", "m1_composite.cso",
         "m1_present_hud.cso", "m1_present_clean.cso", "m1_hud_cache.cso", "m1_hud_cache_clean.cso",
         "m1_present_cached.cso", "m1_present_cached_frame_generation.cso", "m1_present_frame_generation.cso",
         "m1_present_clean_frame_generation.cso", "m1_particles_sub_cs.cso",
