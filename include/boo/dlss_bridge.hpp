@@ -28,7 +28,6 @@ public:
     void reset() noexcept;
     void rejectInputSize() noexcept;
     bool renderNoisyRays() const noexcept;
-    bool lastResolveUsedDlss() const noexcept;
     RendererFeatureState state() const noexcept;
     BenchmarkReason benchmarkAvailability() const noexcept;
     RendererFeatureState rayReconstructionState() const noexcept;

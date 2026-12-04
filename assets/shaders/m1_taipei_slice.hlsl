@@ -2550,35 +2550,16 @@ float sampleUintCompact(float2 px, float2 origin, float scale, uint val, out flo
     return m;
 }
 
-float sampleResolutionLine(float2 px, float2 origin, float scale, uint inW, uint inH, uint outW, uint outH, bool dlssActive)
+float sampleResolutionLine(float2 px, float2 origin, float scale, uint outW, uint outH)
 {
     float stepX = 5.0 * scale;
     float x = origin.x;
-    float m = 0.0;
-    bool upscaled = (inW != outW) || (inH != outH);
-    if (upscaled && dlssActive) {
-        m = max(m, sampleWord4(px, float2(x, origin.y), scale, 68u, 76u, 83u, 83u)); // DLSS
-        x += 5.0 * stepX;
-    }
     float adv = 0.0;
-    m = max(m, sampleUintCompact(px, float2(x, origin.y), scale, inW, adv));
+    float m = sampleUintCompact(px, float2(x, origin.y), scale, outW, adv);
     x += adv;
     m = max(m, textGlyph(px, float2(x, origin.y), scale, 88u)); // X
     x += stepX;
-    m = max(m, sampleUintCompact(px, float2(x, origin.y), scale, inH, adv));
-    x += adv;
-    if (upscaled) {
-        x += 0.5 * stepX;
-        m = max(m, textGlyph(px, float2(x, origin.y), scale, 45u)); // -
-        x += stepX;
-        m = max(m, textGlyph(px, float2(x, origin.y), scale, 62u)); // >
-        x += 1.5 * stepX;
-        m = max(m, sampleUintCompact(px, float2(x, origin.y), scale, outW, adv));
-        x += adv;
-        m = max(m, textGlyph(px, float2(x, origin.y), scale, 88u)); // X
-        x += stepX;
-        m = max(m, sampleUintCompact(px, float2(x, origin.y), scale, outH, adv));
-    }
+    m = max(m, sampleUintCompact(px, float2(x, origin.y), scale, outH, adv));
     return m;
 }
 
@@ -3385,12 +3366,10 @@ void presentHud(VSOut pin, inout float3 sdr, inout float uiAlpha)
         float flockTop = BOO_HUD_FLOCK_TOP(workoutTop); // FLOCK formation (click cycles) and bird camera toggle
         float physxTop = BOO_HUD_PHYSX_TOP(flockTop);   // PHYSX genre (click or Shift+P dials) and its timings
         const float benchmarkTop = BOO_HUD_BENCHMARK_TOP(physxTop);
-        float2 liveSize = float2(compactTable ? 220.0 : 306.0, benchmarkTop + 22.0) * uiScale;
-        // Dashboard panel: 0 full table, 1 mini two-line strip, 2 hidden (a small HUD+ tab brings it back).
-        // The backtick key cycles; main.cpp mirrors every button rectangle below.
         const uint panelMode = min(gNeuralMeta.z, 2u);
-        if (panelMode == 1u) liveSize = float2(228.0, 62.0) * uiScale;
-        if (panelMode == 2u) liveSize = float2(44.0, 16.0) * uiScale;
+        float2 liveSize = float2(
+            BOO_HUD_PANEL_WIDTH(panelMode, compactTable, uiScale),
+            (panelMode == 2u ? 16.0 : (panelMode == 1u ? 62.0 : (benchmarkTop + 22.0))) * uiScale);
         if (panelMode != 0u && px.x >= liveMin.x && px.x <= liveMin.x + liveSize.x &&
             px.y >= liveMin.y && px.y <= liveMin.y + liveSize.y)
         {
@@ -4104,60 +4083,14 @@ void presentHud(VSOut pin, inout float3 sdr, inout float uiAlpha)
 
 
 #ifndef BOO_PRESENT_CLEAN
-    if (showOverlay && hudMode == 1u) {
-        const float uiScale = BOO_HUD_SCALE(res.y);
-        const bool studioShown = studioActive && res.x >= 640.0 && res.y >= 300.0;
-        const float studioX = BOO_HUD_STUDIO_X(res.x, uiScale);
-        const float studioY = BOO_HUD_STUDIO_Y(res.y, hudMode, uiScale);
-        const bool wideStrip = res.x >= 560.0 && (!studioShown || studioX >= 564.0);
-        const float stripW = wideStrip ? 560.0 : 330.0;
-        if (px.x < stripW && px.y > res.y - 42.0) {
-            sdr = hudOver(uiAlpha, sdr, float3(0.015, 0.025, 0.04), 0.85);
-            sdr = hudOver(uiAlpha, sdr, colEnamel, sampleTimecodeMMSS(px, float2(12, res.y - 30), 2.0, gFilmTime));
-            [unroll] for (uint e = 0u; e < 5u; ++e) {
-                if (abs(px.x - (84.0 + (float)e * 17.0)) < 5.0 && abs(px.y - (res.y - 23.0)) < 5.0)
-                    sdr = hudInk(uiAlpha, badgeStatusColor((gEnginePacked >> (e * 4u)) & 15u));
-            }
-            sdr = hudOver(uiAlpha, sdr, colAmber, sampleFixedNumber6(px, float2(190, res.y - 30), 2.0, gGpuMs));
-            if (wideStrip && px.x >= 332.0) {
-                const bool dlssOn = ((gInteractiveMeta.z >> 19u) & 1u) != 0u;
-                const uint inW    = gInteractiveMeta.y & 0xFFFFu;
-                const uint inH    = (gInteractiveMeta.y >> 16u) & 0xFFFFu;
-                const uint outW   = (uint)(canvasRes.x + 0.5);
-                const uint outH   = (uint)(canvasRes.y + 0.5);
-                const uint effInW = inW > 0u ? inW : outW;
-                const uint effInH = inH > 0u ? inH : outH;
-                float resMask = sampleResolutionLine(px, float2(336.0, res.y - 28.0), 1.5, effInW, effInH, outW, outH, dlssOn);
-                sdr = hudOver(uiAlpha, sdr, dlssOn ? colCyan : colEnamel, resMask);
-            }
-        } else if (!wideStrip) {
-            // Place the compact resolution badge cleanly above the bottom strip, Studio dock, and SOLO banner.
-            // When the left dashboard panel is open, dock the badge on the right only if it clears the panel.
-            const bool panelOpen = (min(gNeuralMeta.z, 2u) < 2u) && res.x >= 480.0 && res.y >= 300.0;
-            const float panelRight = BOO_HUD_PANEL_X(uiScale) + 216.0 * uiScale;
-            const bool rightDock = panelOpen;
-            const bool hasRoom = !panelOpen || ((res.x - 252.0) >= (panelRight + 4.0));
-            float rowBottom = studioShown ? min(res.y - 42.0, studioY - 2.0) : (res.y - 42.0);
-            if (curSolo != 0u && res.x >= 480.0 && res.y >= 300.0) {
-                const float soloTop = studioShown ? (res.y - 85.0 * uiScale) : (res.y - 70.0 * uiScale);
-                rowBottom = min(rowBottom, max(12.0 * uiScale, soloTop) - 2.0);
-            }
-            const float rowTop = rowBottom - 26.0;
-            const float rowX0 = rightDock ? (res.x - 252.0) : 0.0;
-            const float rowX1 = rightDock ? res.x : 252.0;
-            if (hasRoom && px.x >= rowX0 && px.x < rowX1 && px.y > rowTop && px.y <= rowBottom) {
-                sdr = hudOver(uiAlpha, sdr, float3(0.015, 0.025, 0.04), 0.85);
-                const bool dlssOn = ((gInteractiveMeta.z >> 19u) & 1u) != 0u;
-                const uint inW    = gInteractiveMeta.y & 0xFFFFu;
-                const uint inH    = (gInteractiveMeta.y >> 16u) & 0xFFFFu;
-                const uint outW   = (uint)(canvasRes.x + 0.5);
-                const uint outH   = (uint)(canvasRes.y + 0.5);
-                const uint effInW = inW > 0u ? inW : outW;
-                const uint effInH = inH > 0u ? inH : outH;
-                float resMask = sampleResolutionLine(px, float2(rowX0 + 12.0, rowTop + 9.0), 1.35, effInW, effInH, outW, outH, dlssOn);
-                sdr = hudOver(uiAlpha, sdr, dlssOn ? colCyan : colEnamel, resMask);
-            }
+    if (showOverlay && hudMode == 1u && px.x < 330.0 && px.y > res.y - 42.0) {
+        sdr = hudOver(uiAlpha, sdr, float3(0.015, 0.025, 0.04), 0.85);
+        sdr = hudOver(uiAlpha, sdr, colEnamel, sampleTimecodeMMSS(px, float2(12, res.y - 30), 2.0, gFilmTime));
+        [unroll] for (uint e = 0u; e < 5u; ++e) {
+            if (abs(px.x - (84.0 + (float)e * 17.0)) < 5.0 && abs(px.y - (res.y - 23.0)) < 5.0)
+                sdr = hudInk(uiAlpha, badgeStatusColor((gEnginePacked >> (e * 4u)) & 15u));
         }
+        sdr = hudOver(uiAlpha, sdr, colAmber, sampleFixedNumber6(px, float2(190, res.y - 30), 2.0, gGpuMs));
     }
 #endif
 #ifndef BOO_PRESENT_CLEAN
@@ -4241,7 +4174,7 @@ void presentHud(VSOut pin, inout float3 sdr, inout float uiAlpha)
             rc0 = 67u; rc1 = 76u; rc2 = 69u; rc3 = 65u; rc4 = 78u; rc5 = 49u; rc6 = 48u; rc7 = 66u; // CLEAN10B
         }
         const bool cpuDirector = gLivePillarMeta.y == 3u && gLivePillarMeta.z > 0u &&
-                                 (gHudFlags & (1u << 20u)) != 0u;
+                                 (gHudFlags & (1u << 25u)) != 0u;
         float lTxt = sampleWord8(px, leftBoxMin + float2(8.0 * uiScale, 8.0 * uiScale), 1.8 * uiScale, lc0, lc1, lc2, lc3, lc4, lc5, lc6, lc7);
         if (directorCompare) {
             float2 at = leftBoxMin + float2(8.0, 8.0) * uiScale;
@@ -4863,6 +4796,51 @@ void presentHud(VSOut pin, inout float3 sdr, inout float uiAlpha)
     }
 
 #ifndef BOO_PRESENT_CLEAN
+    // Always-visible current resolution badge (top-right, below FULL SCREEN pill) in full & compact HUD modes.
+    // Hides automatically if it would collide with the cue codec monitor inset, top-right benchmark card,
+    // left dashboard panel (narrow/portrait windows), or an active Q preset banner.
+    {
+        const float uiScale = BOO_HUD_SCALE(res.y);
+        const float2 rSize = float2(BOO_HUD_RES_BADGE_W(uiScale), BOO_HUD_RES_BADGE_H(uiScale));
+        const float2 rMin  = float2(BOO_HUD_RES_BADGE_X(res.x, uiScale), BOO_HUD_RES_BADGE_Y(uiScale));
+        const bool benchActiveOrDone = (hudMode == 0u) && ((gHudFlags & 0xC0u) != 0u);
+        const bool benchTopRight     = benchActiveOrDone && !BOO_HUD_BENCH_STACK(res.x, uiScale);
+        const bool codecInsetOn      = cueCodecInset && !codecViewActive && lbSize.x >= 640.0 && !benchActiveOrDone;
+        const bool compactTable      = BOO_HUD_PANEL_COMPACT(hudMode, res.x, uiScale, benchActiveOrDone);
+        const float panelRight       = BOO_HUD_PANEL_X(uiScale) + BOO_HUD_PANEL_WIDTH(min(gNeuralMeta.z, 2u), compactTable, uiScale);
+        const bool panelOverlap      = (panelRight >= rMin.x - 4.0);
+        const float qAlpha           = float((gInteractiveMeta.z >> 24u) & 255u) / 255.0;
+        const float qScale           = BOO_HUD_PRESET_BANNER_SCALE(hudMode, res.x, res.y, lbSize.x);
+        const float qRight           = BOO_HUD_PRESET_BANNER_X(res.x, qScale) + BOO_HUD_PRESET_BANNER_W(qScale);
+        const float qTop             = BOO_HUD_PRESET_BANNER_Y(hudMode, gCaptionStyle.w > 0.5, lbMin.y, qScale);
+        const float qBottom          = qTop + BOO_HUD_PRESET_BANNER_H(qScale);
+        const bool qOverlap          = (qAlpha > 0.0) && (qRight >= rMin.x - 4.0) &&
+                                       (qTop < rMin.y + rSize.y + 2.0) && (qBottom > rMin.y - 2.0);
+        if (showOverlay && hudMode < 2u && !benchTopRight && !codecInsetOn && !panelOverlap && !qOverlap &&
+            res.x >= 480.0 && res.y >= 300.0)
+        {
+            if (px.x >= rMin.x && px.x < rMin.x + rSize.x && px.y >= rMin.y && px.y < rMin.y + rSize.y)
+            {
+                const uint outW = min((uint)(canvasRes.x + 0.5), 9999u);
+                const uint outH = min((uint)(canvasRes.y + 0.5), 9999u);
+                const uint digitsW = (outW >= 1000u) ? 4u : ((outW >= 100u) ? 3u : ((outW >= 10u) ? 2u : 1u));
+                const uint digitsH = (outH >= 1000u) ? 4u : ((outH >= 100u) ? 3u : ((outH >= 10u) ? 2u : 1u));
+                const float rTextScale = 1.35 * uiScale;
+                const float textW = (float(digitsW + 1u + digitsH) * 5.0 - 1.0) * rTextScale;
+                const float textH = 6.0 * rTextScale;
+                const float2 textOrg = rMin + 0.5 * (rSize - float2(textW, textH));
+                sdr = hudOver(uiAlpha, sdr, float3(0.015, 0.025, 0.044), 0.84);
+                const bool rb = (px.x - rMin.x < 1.2) || (rMin.x + rSize.x - px.x < 1.2) ||
+                                (px.y - rMin.y < 1.2) || (rMin.y + rSize.y - px.y < 1.2);
+                if (rb) sdr = hudOver(uiAlpha, sdr, lerp(colJade, colCyan, 0.35), 0.85);
+                float rm = sampleResolutionLine(px, textOrg, rTextScale, outW, outH);
+                sdr = hudOver(uiAlpha, sdr, colEnamel, rm);
+            }
+        }
+    }
+#endif
+
+#ifndef BOO_PRESENT_CLEAN
     // Dedicated Q preset + live resolution banner drawn above dashboard/studio, positioned below LIVE CAMERA when active.
     {
         const float presetBannerAlpha = float((gInteractiveMeta.z >> 24u) & 255u) / 255.0;
@@ -4874,15 +4852,11 @@ void presentHud(VSOut pin, inout float3 sdr, inout float uiAlpha)
             const float2 bMin  = float2(BOO_HUD_PRESET_BANNER_X(res.x, uiScale), BOO_HUD_PRESET_BANNER_Y(hudMode, liveCamOn, lbMin.y, uiScale));
             if (px.x >= bMin.x && px.x < bMin.x + bSize.x && px.y >= bMin.y && px.y < bMin.y + bSize.y)
             {
+                // Matches QualityPresetId in include/boo/api.hpp: 0=Safe, 1=Balanced, 2=Showcase, 3=Experimental4K, 4=Lite.
                 const uint presetId = (gInteractiveMeta.z >> 16u) & 7u;
-                const bool dlssOn   = ((gInteractiveMeta.z >> 19u) & 1u) != 0u;
-                const uint inW      = gInteractiveMeta.y & 0xFFFFu;
-                const uint inH      = (gInteractiveMeta.y >> 16u) & 0xFFFFu;
                 const uint outW     = (uint)(canvasRes.x + 0.5);
                 const uint outH     = (uint)(canvasRes.y + 0.5);
-                const uint effInW   = inW > 0u ? inW : outW;
-                const uint effInH   = inH > 0u ? inH : outH;
-                const float3 edge   = presetId == 4u ? colAmber : colJade;
+                const float3 edge   = presetId == 3u ? colAmber : colJade;
 
                 sdr = hudOver(uiAlpha, sdr, float3(0.014, 0.024, 0.044), 0.92 * presetBannerAlpha);
                 const bool bdr = (px.x - bMin.x < 1.5) || (bMin.x + bSize.x - px.x < 1.5) ||
@@ -4904,17 +4878,17 @@ void presentHud(VSOut pin, inout float3 sdr, inout float uiAlpha)
                 const float sc1 = 1.55 * uiScale;
                 const float2 p1 = bMin + float2(10.0 * uiScale, 6.0 * uiScale);
                 float nameMask = 0.0;
-                if (presetId == 0u)      nameMask = sampleWord4(px, p1, sc1, 76u, 73u, 84u, 69u);
-                else if (presetId == 1u) nameMask = sampleWord4(px, p1, sc1, 83u, 65u, 70u, 69u);
-                else if (presetId == 2u) nameMask = sampleWord8(px, p1, sc1, 66u, 65u, 76u, 65u, 78u, 67u, 69u, 68u);
-                else if (presetId == 3u) nameMask = sampleWord8(px, p1, sc1, 83u, 72u, 79u, 87u, 67u, 65u, 83u, 69u);
-                else                     nameMask = sampleWord8(px, p1, sc1, 52u, 75u, 32u, 85u, 76u, 84u, 82u, 65u);
+                if (presetId == 0u)      nameMask = sampleWord4(px, p1, sc1, 83u, 65u, 70u, 69u);                     // SAFE
+                else if (presetId == 1u) nameMask = sampleWord8(px, p1, sc1, 66u, 65u, 76u, 65u, 78u, 67u, 69u, 68u); // BALANCED
+                else if (presetId == 2u) nameMask = sampleWord8(px, p1, sc1, 83u, 72u, 79u, 87u, 67u, 65u, 83u, 69u); // SHOWCASE
+                else if (presetId == 3u) nameMask = sampleWord8(px, p1, sc1, 52u, 75u, 32u, 85u, 76u, 84u, 82u, 65u); // 4K ULTRA
+                else                     nameMask = sampleWord4(px, p1, sc1, 76u, 73u, 84u, 69u);                     // LITE
                 sdr = hudOver(uiAlpha, sdr, colEnamel, nameMask * presetBannerAlpha);
 
-                const float sc2 = 1.35 * uiScale;
+                const float sc2 = 1.45 * uiScale;
                 const float2 p2 = bMin + float2(10.0 * uiScale, 22.0 * uiScale);
-                float resMask = sampleResolutionLine(px, p2, sc2, effInW, effInH, outW, outH, dlssOn);
-                sdr = hudOver(uiAlpha, sdr, dlssOn ? colCyan : colJade, resMask * presetBannerAlpha);
+                float resMask = sampleResolutionLine(px, p2, sc2, outW, outH);
+                sdr = hudOver(uiAlpha, sdr, colJade, resMask * presetBannerAlpha);
             }
         }
     }

@@ -2,6 +2,29 @@
 
 All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 
+## 2.3.1.0 — Clearer resolution HUD, faster startup, and resilience polish
+
+- **Fixed `Q` quality-preset banner labels**: corrected the shader's preset-ID mapping so `SAFE`, `BALANCED`, `SHOWCASE`, `4K ULTRA` (amber accent), and `LITE` all match the live preset exactly (`QualityPresetId`), and simplified the resolution readout to show the clean active output resolution (`WxH`).
+- **Always-visible current resolution badge**: added a compact top-right resolution badge below the full-screen pill in full and compact HUD modes, with centered digits and automatic collision avoidance against the cue codec monitor inset, non-stacked benchmark card, narrow-window dashboard panel, and active `Q` preset banner (with cached-HUD invalidation so it never ghosts).
+- **Fixed `hudFlags` bit 20 collision**: moved the CPU-director non-fallback flag to bit 25 so it no longer collides with the DLSS end-card credit flag on bit 20.
+- **Faster startup asset verification**: replaced bit-at-a-time CRC32 over ~262 MiB of `.btex` textures and `.bmesh` geometry with portable slicing-by-8 IEEE 802.3 CRC32 (`include/boo/crc32.hpp`), cutting cold and warm load CPU time with identical checksums.
+- **WASAPI audio auto-recovery**: replaced permanent give-up after 8 consecutive WASAPI reopen failures with a 5 s slow retry backoff (resetting immediately on Windows audio device notifications) so audio recovers cleanly after sleep/wake or unplug/replug.
+- **Unicode drag-and-drop safety**: stopped converting dropped `std::filesystem::path` values to narrow ANSI strings when inspecting extensions or opening local media files, eliminating `std::system_error` crashes on non-ASCII/CJK filenames and paths.
+- **Removed unused per-frame P95 sort**: eliminated an unused `QualityLadder::recentStats()` vector copy+sort executed on every frame in `main.cpp` and removed dead DLSS resolution HUD plumbing.
+- **Release packaging guards**: `package_release.ps1` and `make-msix.ps1` now reject SQLite `*.psdb-shm`/`*.psdb-wal` sidecars before and after archiving, reject WAL-mode (`journal_mode=WAL`) `.psdb` files before staging (and inside the MSIX under `-RequireAgilitySdk`), and enforce at least 40 `.psdb` caches plus all 3 retail SM 6.10 neural `.cso` blobs whenever `-RequireAgilitySdk` is set.
+- **Read-only Microsoft Store `.psdb` fix**: converted all 40 fresh `2.3.1.0` `.psdb` caches from SQLite WAL mode to `PRAGMA journal_mode=DELETE` so installed `WindowsApps` packages (Read+Execute ACL, no write permission) open bundled precompiled shader caches cleanly with zero `-shm`/`-wal` sidecars instead of falling back with `0x887A0033`.
+
+## 2.3.0.0 — Retail SM 6.10 neural rendering, Benchmark fixes, and `Q` preset HUD
+
+- **Promoted retail SM 6.10 `LinAlg Matrix` neural rendering**: wired retail DirectX 12 Agility SDK `1.621.0` + SHA-256-pinned retail DXC `1.10.2611` (`tools/fetch_dxc_retail.py`) so Tensor Core Cooperative Vector neural shaders (`neural_ntc_decode_tc_cs.cso`, `neural_nrc_infer_tc_cs.cso`, `neural_composite_tc_cs.cso`) build and ship cleanly in Store releases on supported GPUs, with automatic SM 6.0 fallback elsewhere.
+- **Fixed Benchmark chooser 5-radio selection & dark theme**: corrected the `WS_GROUP` boundary in `results_dialog_layout.rcinc` so all five benchmark options (including **Film tour**) behave as one mutually exclusive radio group with full dark-mode styling and click forwarding.
+- **Closed Explore ambience audio leak**: muted Explore ambience while the Benchmark modal is open and restored state cleanly on close.
+- **Added dedicated `Q` preset/resolution banner**: cycling quality with `Q` displays a timed 3.5 s hold + 0.5 s fade banner showing the newly selected preset and resolution.
+
+## 2.2.2.0 — Store certification stability update
+
+- Hardened DirectX 12 precompiled shader cache (`shader_cache\*.psdb`) loading and legacy pipeline creation fallback on constrained GPUs and drivers, verified clean across Microsoft Store certification (`9P07MMBZ5H1H`).
+
 ## 2.2.1.0 — Smooth on low-memory PCs
 
 - **Fixes a freeze on low-memory integrated graphics** (Microsoft Store certification 10.1.2.10, Lenovo ThinkBook 20WE): PCs with built-in graphics and 8 GB of RAM or less, or a small graphics memory budget, start in Lite; the app reads the Windows graphics memory budget and keeps its own use under 85% of it.

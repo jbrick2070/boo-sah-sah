@@ -287,11 +287,28 @@ if ($MustPackageAgility -or (Test-Path -LiteralPath $AgilityDll) -or (Test-Path 
 $PsdbSourceDir = if (-not [string]::IsNullOrWhiteSpace($ShaderCacheDir)) { $ShaderCacheDir } else { Join-Path $BuildDir 'shader_cache' }
 $StagedPsdbCount = 0
 if (Test-Path -LiteralPath $PsdbSourceDir) {
+    $dirtyWal = @(Get-ChildItem -LiteralPath $PsdbSourceDir -File -Filter '*.psdb-wal' | Where-Object { $_.Length -gt 0 })
+    if ($dirtyWal.Count -gt 0) {
+        throw "Refusing to stage shader caches with non-empty SQLite WAL sidecars in '$PsdbSourceDir': $(($dirtyWal | ForEach-Object Name) -join ', ')"
+    }
     $psdbFiles = @(Get-ChildItem -LiteralPath $PsdbSourceDir -File -Filter '*.psdb')
     if ($psdbFiles.Count -gt 0) {
         $PsdbStage = Join-Path $StageDir 'shader_cache'
         New-Item -ItemType Directory -Force -Path $PsdbStage | Out-Null
         foreach ($psdb in $psdbFiles) {
+            $psdbHdr = New-Object byte[] 20
+            $psdbFs = [IO.File]::OpenRead($psdb.FullName)
+            try {
+                $psdbRead = 0
+                while ($psdbRead -lt 20) {
+                    $n = $psdbFs.Read($psdbHdr, $psdbRead, 20 - $psdbRead)
+                    if ($n -le 0) { break }
+                    $psdbRead += $n
+                }
+            } finally { $psdbFs.Dispose() }
+            if ($psdbRead -lt 20 -or $psdbHdr[18] -eq 2 -or $psdbHdr[19] -eq 2) {
+                throw "Refusing to stage WAL-mode SQLite shader cache '$($psdb.Name)' (header bytes 18..19 = $($psdbHdr[18]),$($psdbHdr[19])). Convert with PRAGMA journal_mode=DELETE so read-only installs can open it without -shm sidecars."
+            }
             Copy-Item -LiteralPath $psdb.FullName -Destination (Join-Path $PsdbStage $psdb.Name) -ErrorAction Stop
             $StagedPsdbCount++
         }
@@ -300,6 +317,17 @@ if (Test-Path -LiteralPath $PsdbSourceDir) {
 }
 if ($MustPackagePsdb -and -not (Test-Path -LiteralPath (Join-Path $StageDir 'shader_cache\boo_sah_sah.psdb'))) {
     throw "Required precompiled shader cache shader_cache\boo_sah_sah.psdb was not staged from '$PsdbSourceDir'."
+}
+if ($RequireAgilitySdk) {
+    if ($StagedPsdbCount -lt 40) {
+        throw "Store release (-RequireAgilitySdk) requires at least 40 precompiled .psdb shader caches; staged only $StagedPsdbCount from '$PsdbSourceDir'."
+    }
+    foreach ($tcCso in @('assets\shaders\neural_ntc_decode_tc_cs.cso', 'assets\shaders\neural_nrc_infer_tc_cs.cso', 'assets\shaders\neural_composite_tc_cs.cso')) {
+        $tcPath = Join-Path $StageDir $tcCso
+        if (-not (Test-Path -LiteralPath $tcPath) -or (Get-Item -LiteralPath $tcPath).Length -le 0) {
+            throw "Store release (-RequireAgilitySdk) is missing required retail SM 6.10 neural shader blob: $tcCso"
+        }
+    }
 }
 
 # 6. Documentation, changelog, and licenses
@@ -322,7 +350,7 @@ Copy-Item -Force (Join-Path $RepoRoot "docs\quality_upgrade_report.md") (Join-Pa
 Copy-Item -Force (Join-Path $RepoRoot "docs\quality_timings.json") (Join-Path $StageDir "docs\quality_timings.json")
 
 # Recursive forbidden-file audit across the entire staged payload (before packing Setup or ZIP).
-$ForbiddenPattern = '(?i)(^|[\\/])(D3D12StateObjectCompiler[^\\/]*|d3d12SDKLayers[^\\/]*|d3dconfig[^\\/]*|nvd3d12scx[^\\/]*|PhysX_[^\\/]*|nvflow[^\\/]*|repro-nvd3d12scx)([\\/]|$)|\.sodb$'
+$ForbiddenPattern = '(?i)(^|[\\/])(D3D12StateObjectCompiler[^\\/]*|d3d12SDKLayers[^\\/]*|d3dconfig[^\\/]*|nvd3d12scx[^\\/]*|PhysX_[^\\/]*|nvflow[^\\/]*|repro-nvd3d12scx)([\\/]|$)|\.sodb$|\.psdb-(shm|wal)$'
 $ForbiddenStaged = @(Get-ChildItem -LiteralPath $StageDir -Recurse -File | Where-Object {
     $rel = ($_.FullName.Substring($StageDir.Length).TrimStart('\','/')) -replace '\\','/'
     ($rel -match $ForbiddenPattern) -or ($_.Name -ieq 'D3D12Core.dll' -and $rel -ine 'D3D12/D3D12Core.dll')
@@ -356,6 +384,8 @@ try {
     $foundAgilityDll = $false
     $foundAgilityLic = $false
     $foundPsdb = $false
+    $zipPsdbCount = 0
+    $zipTcBlobs = @{}
     foreach ($entry in $zipVerify.Entries) {
         $norm = $entry.FullName -replace '\\','/'
         $leaf = [IO.Path]::GetFileName($norm)
@@ -374,8 +404,13 @@ try {
             }
         } elseif ($norm -ieq 'D3D12/LICENSE.txt' -and $entry.Length -gt 0) {
             $foundAgilityLic = $true
-        } elseif ($norm -ieq 'shader_cache/boo_sah_sah.psdb' -and $entry.Length -gt 0) {
-            $foundPsdb = $true
+        } elseif ($norm -match '(?i)^shader_cache/[^/]+\.psdb$' -and $entry.Length -gt 0) {
+            $zipPsdbCount++
+            if ($norm -ieq 'shader_cache/boo_sah_sah.psdb') {
+                $foundPsdb = $true
+            }
+        } elseif ($norm -match '(?i)^assets/shaders/neural_(ntc_decode|nrc_infer|composite)_tc_cs\.cso$' -and $entry.Length -gt 0) {
+            $zipTcBlobs[$norm.ToLowerInvariant()] = $true
         }
     }
     if ($MustPackageAgility -and (-not $foundAgilityDll -or -not $foundAgilityLic)) {
@@ -383,6 +418,16 @@ try {
     }
     if ($MustPackagePsdb -and -not $foundPsdb) {
         throw "Portable ZIP is missing required shader_cache/boo_sah_sah.psdb."
+    }
+    if ($RequireAgilitySdk) {
+        if ($zipPsdbCount -lt 40) {
+            throw "Portable ZIP (-RequireAgilitySdk) requires at least 40 shader_cache/*.psdb entries; found $zipPsdbCount."
+        }
+        foreach ($tcNorm in @('assets/shaders/neural_ntc_decode_tc_cs.cso', 'assets/shaders/neural_nrc_infer_tc_cs.cso', 'assets/shaders/neural_composite_tc_cs.cso')) {
+            if (-not $zipTcBlobs.ContainsKey($tcNorm)) {
+                throw "Portable ZIP (-RequireAgilitySdk) is missing required SM 6.10 neural blob: $tcNorm"
+            }
+        }
     }
 } finally {
     $zipVerify.Dispose()

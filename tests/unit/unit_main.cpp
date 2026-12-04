@@ -6,6 +6,7 @@
 #include "boo/city_modules.hpp"
 #include <fstream>
 #include "boo/clock.hpp"
+#include "boo/crc32.hpp"
 #include "boo/cues.hpp"
 #include "boo/director.hpp"
 #include "boo/health.hpp"
@@ -2590,6 +2591,9 @@ int main() {
     runTest("GamepadHandheldLayoutAndConfirmClamping", testGamepadHandheldLayoutAndConfirmClamping);
     runTest("PsdbForcedStreamRejectionLegacyFallback", testPsdbForcedStreamRejectionLegacyFallback);
     runTest("PresetBannerTimer", testPresetBannerTimer);
+    runTest("Crc32Ieee", testCrc32Ieee);
+    runTest("QualityPresetShaderContract", testQualityPresetShaderContract);
+    runTest("UnicodeDropExtensionCheck", testUnicodeDropExtensionCheck);
     runTest("SanctuaryParcelHandoff", testSanctuaryParcelHandoff);
     runTest("CityModuleLodTransitions", testCityModuleLodTransitions);
     runTest("CityModulesPreserveAuthoredKits", testCityModulesPreserveAuthoredKits);

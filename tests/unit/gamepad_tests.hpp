@@ -792,4 +792,80 @@ bool testPresetBannerTimer() {
     return true;
 }
 
+bool testCrc32Ieee() {
+    auto referenceCrc32 = [](const uint8_t* data, size_t len) -> uint32_t {
+        uint32_t crc = 0xFFFFFFFFu;
+        for (size_t i = 0; i < len; ++i) {
+            crc ^= data[i];
+            for (int b = 0; b < 8; ++b) {
+                crc = (crc & 1u) ? ((crc >> 1u) ^ 0xEDB88320u) : (crc >> 1u);
+            }
+        }
+        return crc ^ 0xFFFFFFFFu;
+    };
+
+    BOO_CHECK(boo::computeCrc32Ieee(nullptr, 0) == 0x00000000u);
+    const char* checkVec = "123456789";
+    BOO_CHECK(boo::computeCrc32Ieee(reinterpret_cast<const uint8_t*>(checkVec), 9) == 0xCBF43926u);
+
+    std::vector<uint8_t> buf(4105u);
+    uint32_t rng = 0x13579BDFu;
+    for (uint8_t& b : buf) {
+        rng = rng * 1664525u + 1013904223u;
+        b = static_cast<uint8_t>(rng >> 24u);
+    }
+    for (size_t len = 0; len <= 33; ++len) {
+        BOO_CHECK(boo::computeCrc32Ieee(buf.data(), len) == referenceCrc32(buf.data(), len));
+    }
+    for (size_t off = 0; off < 8; ++off) {
+        const size_t len = 4096u - off;
+        BOO_CHECK(boo::computeCrc32Ieee(buf.data() + off, len) == referenceCrc32(buf.data() + off, len));
+    }
+    return true;
+}
+
+bool testQualityPresetShaderContract() {
+    using boo::QualityPresetId;
+    static_assert(static_cast<uint32_t>(QualityPresetId::Safe) == 0u);
+    static_assert(static_cast<uint32_t>(QualityPresetId::Balanced) == 1u);
+    static_assert(static_cast<uint32_t>(QualityPresetId::Showcase) == 2u);
+    static_assert(static_cast<uint32_t>(QualityPresetId::Experimental4K) == 3u);
+    static_assert(static_cast<uint32_t>(QualityPresetId::Lite) == 4u);
+
+    const auto shaderPath = boo::resolveResourcePath("assets/shaders/m1_taipei_slice.hlsl");
+    std::ifstream in(shaderPath, std::ios::binary);
+    BOO_CHECK(in.good());
+    const std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    BOO_CHECK(src.find("const float3 edge   = presetId == 3u ? colAmber : colJade;") != std::string::npos);
+    BOO_CHECK(src.find("if (presetId == 0u)      nameMask = sampleWord4(px, p1, sc1, 83u, 65u, 70u, 69u);") != std::string::npos);
+    BOO_CHECK(src.find("else if (presetId == 1u) nameMask = sampleWord8(px, p1, sc1, 66u, 65u, 76u, 65u, 78u, 67u, 69u, 68u);") != std::string::npos);
+    BOO_CHECK(src.find("else if (presetId == 2u) nameMask = sampleWord8(px, p1, sc1, 83u, 72u, 79u, 87u, 67u, 65u, 83u, 69u);") != std::string::npos);
+    BOO_CHECK(src.find("else if (presetId == 3u) nameMask = sampleWord8(px, p1, sc1, 52u, 75u, 32u, 85u, 76u, 84u, 82u, 65u);") != std::string::npos);
+    BOO_CHECK(src.find("else                     nameMask = sampleWord4(px, p1, sc1, 76u, 73u, 84u, 69u);") != std::string::npos);
+    // Bit 25 carries non-fallback CPU director so it cannot collide with bit 20 (BOO_HAS_DLSS).
+    BOO_CHECK(src.find("(gHudFlags & (1u << 25u)) != 0u;") != std::string::npos);
+    return true;
+}
+
+bool testUnicodeDropExtensionCheck() {
+    const std::filesystem::path cjkAudio(L"C:\\\u53f0\u5317\\\u862d\u82b1\\\u97f3\u8ecc.MP3");
+    const std::filesystem::path cjkVideo(L"D:\\\u6771\u4eac\\\u6620\u50cf\\\u30c6\u30b9\u30c8.Mp4");
+    const std::filesystem::path nonAsciiExt(L"C:\\test\\clip.\u97f3\u697d");
+    const std::filesystem::path noExt(L"C:\\\u53f0\u5317\\README");
+
+    BOO_CHECK(boo::lowercaseAsciiExtension(cjkAudio) == L".mp3");
+    BOO_CHECK(boo::isAudioFileExtension(cjkAudio));
+    BOO_CHECK(!boo::isVideoFileExtension(cjkAudio));
+
+    BOO_CHECK(boo::lowercaseAsciiExtension(cjkVideo) == L".mp4");
+    BOO_CHECK(boo::isVideoFileExtension(cjkVideo));
+    BOO_CHECK(!boo::isAudioFileExtension(cjkVideo));
+
+    BOO_CHECK(!boo::isAudioFileExtension(nonAsciiExt));
+    BOO_CHECK(!boo::isVideoFileExtension(nonAsciiExt));
+    BOO_CHECK(!boo::isAudioFileExtension(noExt));
+    BOO_CHECK(!boo::isVideoFileExtension(noExt));
+    return true;
+}
+
 } // namespace

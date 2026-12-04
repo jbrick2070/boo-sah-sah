@@ -1,4 +1,5 @@
 #include "boo/bmesh.hpp"
+#include "boo/crc32.hpp"
 #include "boo/startup_progress.hpp"
 #include <algorithm>
 #include <bit>
@@ -18,9 +19,7 @@ float half(const uint8_t* p) {
 }
 float snorm(const uint8_t* p) { return std::max(-1.0f,float(std::bit_cast<int16_t>(u16(p)))/32767.0f); }
 uint32_t crc(const uint8_t* p,size_t size) {
-    uint32_t c=~0u;
-    for(size_t i=0;i<size;++i) { c^=p[i]; for(int b=0;b<8;++b)c=(c>>1)^((0u-(c&1u))&0xedb88320u); }
-    return ~c;
+    return computeCrc32Ieee(p, size);
 }
 }
 bool loadBmesh(const std::filesystem::path& path,Bmesh& output,std::string* error) {

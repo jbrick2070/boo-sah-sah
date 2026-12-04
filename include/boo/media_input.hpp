@@ -56,4 +56,24 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+// Wide-path ASCII extension helpers so drag-and-drop handles non-ANSI/Unicode paths without throwing.
+inline std::wstring lowercaseAsciiExtension(const std::filesystem::path& p) {
+    std::wstring ext = p.extension().wstring();
+    for (wchar_t& ch : ext) {
+        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+    }
+    return ext;
+}
+
+inline bool isAudioFileExtension(const std::filesystem::path& p) {
+    const std::wstring ext = lowercaseAsciiExtension(p);
+    return ext == L".mp3" || ext == L".wav" || ext == L".flac" ||
+           ext == L".m4a" || ext == L".aac" || ext == L".ogg" || ext == L".wma";
+}
+
+inline bool isVideoFileExtension(const std::filesystem::path& p) {
+    const std::wstring ext = lowercaseAsciiExtension(p);
+    return ext == L".mp4" || ext == L".mov" || ext == L".mkv" || ext == L".avi" || ext == L".webm";
+}
+
 } // namespace boo

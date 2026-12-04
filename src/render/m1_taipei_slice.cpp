@@ -1319,9 +1319,6 @@ struct M1TaipeiSliceEffect::Impl {
     uint32_t hudRefreshGroup = 0;
     uint32_t hudLastPillAlpha = 0;
     uint32_t hudLastPresetBannerAlpha = 0;
-    uint32_t lastSceneInputW = 0;
-    uint32_t lastSceneInputH = 0;
-    bool lastDlssPresented = false;
     uint64_t hudLastFrameMs = 0;
     uint64_t hudInteractionSerial = 0;
     float hudLastFilmTime = 0.0f;
@@ -4158,11 +4155,6 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
         if (orbital && ctx.interactive.aovMode == 0 && !ctx.interactive.accumulate) {
             trilogyMesh->recordOrbital(cmd,ctx,sceneHdr.Get(),sceneDepth.Get(),canvasW,canvasH,slot,isCanonicalPass);
             renderedOrbital = true;
-            if (isCanonicalPass) {
-                lastSceneInputW = canvasW;
-                lastSceneInputH = canvasH;
-                lastDlssPresented = false;
-            }
         } else {
             if (sr && !trilogyMesh->resize(dlss.width(), dlss.height())) {
                 dlss.rejectInputSize();
@@ -4182,22 +4174,12 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
             // Both views use the same spatial resolve throughout a solo. Keep evaluating
             // DLSS on canonical frames so its feature and temporal history stay warm.
             if (sr) dlss.resolve(cmd,*trilogyMesh,static_cast<float>(ctx.dtSeconds), solo, isCanonicalPass);
-            if (isCanonicalPass) {
-                lastSceneInputW = width;
-                lastSceneInputH = height;
-                lastDlssPresented = sr && dlss.lastResolveUsedDlss();
-            }
             if (frameGeneration) d3d.setFrameGenerationScene(cam,trilogyMesh->dlssDepthResource(),trilogyMesh->dlssMotionResource(),
                 width,height,jitter,trilogyMesh->dlssHistoryReset());
         }
         ID3D12DescriptorHeap* m1Heaps[] = {srvUavHeap.Get()};
         cmd->SetDescriptorHeaps(1, m1Heaps);
     } else {
-    if (isCanonicalPass) {
-        lastSceneInputW = canvasW;
-        lastSceneInputH = canvasH;
-        lastDlssPresented = false;
-    }
     const bool canAttemptDxr = dxrPipelineReady && !dxrQuarantined && !d3d.isWarp() && useDxr;
     ComPtr<ID3D12GraphicsCommandList4> cmd4;
     bool dispatchedDxr = false;
@@ -4710,7 +4692,7 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
     flags |= ((ctx.hudMode & 3u) << 8u);
     flags |= (abIdx << 10u);
     if (abEngine == AbCompareEngine::NPU) flags |= (1u << 19u);
-    if (!hud.mood.isScriptedFallback)     flags |= (1u << 20u);
+    if (!hud.mood.isScriptedFallback)     flags |= (1u << 25u);
     if (codecHijackActive)                flags |= (1u << 12u);
     if (codecHwTexValid && livePillars[3].hardwareVerified) flags |= (1u << 13u);
     if (abLeftHwVerified)                 flags |= (1u << 14u);
@@ -4880,16 +4862,13 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
     if (ctx.interactive.customAudioActive)       interFlags |= (1u << 28u);
     if (ctx.interactive.audioMuted)              interFlags |= (1u << 29u);
     pc.interactiveMeta[0] = interFlags;
-    const uint32_t inW = lastSceneInputW ? lastSceneInputW : canvasW;
-    const uint32_t inH = lastSceneInputH ? lastSceneInputH : canvasH;
-    pc.interactiveMeta[1] = (inW & 0xFFFFu) | ((inH & 0xFFFFu) << 16u);
+    pc.interactiveMeta[1] = 0u;
     const uint32_t trkSlot = std::min<uint32_t>(ctx.interactive.audioTrackSlot, 5u);
     const uint32_t toastA8 = static_cast<uint32_t>(std::clamp(ctx.interactive.audioToastAlpha, 0.0f, 1.0f) * 255.0f + 0.5f);
     const uint32_t presetBits = static_cast<uint32_t>(hud.preset) & 0x7u;
-    const uint32_t dlssBit = lastDlssPresented ? 1u : 0u;
     const uint32_t presetBannerA8 = static_cast<uint32_t>(std::clamp(hud.presetBannerAlpha, 0.0f, 1.0f) * 255.0f + 0.5f);
     pc.interactiveMeta[2] = (trkSlot & 0xFFu) | ((toastA8 & 0xFFu) << 8u) |
-                            (presetBits << 16u) | (dlssBit << 19u) | ((presetBannerA8 & 0xFFu) << 24u);
+                            (presetBits << 16u) | ((presetBannerA8 & 0xFFu) << 24u);
 
     uint32_t neuralMeta = 0u;
     float neuralGflop = 0.0f, neuralMsTotal = 0.0f;
@@ -5012,11 +4991,11 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
             actIndex(pc.filmTime) != actIndex(old.filmTime) ||
             std::memcmp(pc.letterboxRect, old.letterboxRect, sizeof(pc.letterboxRect)) != 0 ||
             std::memcmp(pc.interactiveState, old.interactiveState, 3 * sizeof(float)) != 0 ||
-            pc.interactiveMeta[0] != old.interactiveMeta[0] || pc.interactiveMeta[1] != old.interactiveMeta[1] ||
+            pc.interactiveMeta[0] != old.interactiveMeta[0] ||
             pc.swapchainAndCanvas[2] != old.swapchainAndCanvas[2] || pc.swapchainAndCanvas[3] != old.swapchainAndCanvas[3] ||
             (pc.interactiveMeta[2] & 255u) != (old.interactiveMeta[2] & 255u) ||
             (((pc.interactiveMeta[2] >> 8u) & 255u) == 0u) != (((old.interactiveMeta[2] >> 8u) & 255u) == 0u) ||
-            ((pc.interactiveMeta[2] >> 16u) & 0xFu) != ((old.interactiveMeta[2] >> 16u) & 0xFu) ||
+            ((pc.interactiveMeta[2] >> 16u) & 0x7u) != ((old.interactiveMeta[2] >> 16u) & 0x7u) ||
             pc.neuralMeta[0] != old.neuralMeta[0] || pc.neuralMeta[2] != old.neuralMeta[2] ||
             (pc.neuralMeta[3] & 1u) != (old.neuralMeta[3] & 1u) ||
             pc.cpuWorkout[2] != old.cpuWorkout[2] || pc.physx[0] != old.physx[0] ||
@@ -5130,6 +5109,17 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
             const float bx = BOO_HUD_PRESET_BANNER_X(w, bu);
             const float by = BOO_HUD_PRESET_BANNER_Y(mode, pc.captionStyle[3] > 0.5f, pc.letterboxRect[1], bu);
             addRect(bx - 2.0f, by - 2.0f, bx + bw + 2.0f, by + bh + 2.0f);
+            // If Q banner visibility transitioned on/off in a narrow window where it overlaps the top-right
+            // resolution badge, invalidate the badge rect too so it hides/reappears without ghosting.
+            if (overlay && mode < 2u && ((presetBannerAlpha == 0u) != (hudLastPresetBannerAlpha == 0u))) {
+                const float rw = BOO_HUD_RES_BADGE_W(u);
+                const float rh = BOO_HUD_RES_BADGE_H(u);
+                const float rx = BOO_HUD_RES_BADGE_X(w, u);
+                const float ry = BOO_HUD_RES_BADGE_Y(u);
+                if (bx + bw >= rx - 4.0f && by < ry + rh + 2.0f && by + bh > ry - 2.0f) {
+                    addRect(rx - 2.0f, ry - 2.0f, rx + rw + 2.0f, ry + rh + 2.0f);
+                }
+            }
         }
         hudLastPresetBannerAlpha = presetBannerAlpha;
         if (!changed && overlay && w >= 480.0f && h >= 300.0f) {

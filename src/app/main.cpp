@@ -480,19 +480,6 @@ bool openNativeAudioFilePicker(void* hwndRaw, std::filesystem::path& outPath) {
     return false;
 }
 
-bool isAudioFileExtension(const std::filesystem::path& p) {
-    std::string ext = p.extension().string();
-    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return ext == ".mp3" || ext == ".wav" || ext == ".flac" ||
-           ext == ".m4a" || ext == ".aac" || ext == ".ogg" || ext == ".wma";
-}
-
-bool isVideoFileExtension(const std::filesystem::path& p) {
-    std::string ext = p.extension().string();
-    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return ext == ".mp4" || ext == ".mov" || ext == ".mkv" || ext == ".avi" || ext == ".webm";
-}
-
 boo::CueSheet makeEmergencyFallbackCueSheet() {
     boo::CueSheet cs{};
     cs.schema = 1;
@@ -3053,7 +3040,7 @@ int main(int argc, char** argv) {
         std::wstring droppedFile;
         while (window.popDroppedFile(droppedFile)) {
             const std::filesystem::path dropPath(droppedFile);
-            if (isAudioFileExtension(dropPath)) {
+            if (boo::isAudioFileExtension(dropPath)) {
                 std::string audErr;
                 if (audio.loadExternalAudioFile(dropPath, &audErr)) {
                     if (audio.isMuted()) {
@@ -3064,8 +3051,8 @@ int main(int argc, char** argv) {
                 } else {
                     BOO_LOG_WARN("Audio", "Could not decode dropped audio file: " + audErr);
                 }
-            } else if (isVideoFileExtension(dropPath)) {
-                if (mediaIngest.openLocalFile(dropPath.string(), false)) {
+            } else if (boo::isVideoFileExtension(dropPath)) {
+                if (mediaIngest.openLocalFile(dropPath, false)) {
                     settings.enableSignalHijack = true;
                     orchestrator.setCodecSignalHijackActive(true);
                     BOO_LOG_INFO("Media", "Imported Signal Hijack video via drag & drop: " + mediaIngest.statusReason());
@@ -4507,7 +4494,7 @@ int main(int argc, char** argv) {
             hud.gpuFrameMs = static_cast<float>(lastGpuMs);
             hud.recentGpuMs = recentGpuMs;
             hud.volumePercent = std::chrono::steady_clock::now() < volumeVisibleUntil ? settings.masterVolume * 100.0f : -1.0f;
-            hud.p95FrameMs = static_cast<float>(qualityLadder.recentStats().p95Ms);
+            hud.p95FrameMs = 0.0f; // Unused in HUD shaders; avoids per-frame QualityLadder vector copy & sort.
             hud.vramUsedMb = static_cast<float>(static_cast<double>(appVram) / (1024.0 * 1024.0));
             hud.vramBudgetMb = static_cast<float>(static_cast<double>(activeSpec.softVramLimitBytes) / (1024.0 * 1024.0));
             hud.audioClockActive = (tick.source == ClockSource::AudioSampleClock);

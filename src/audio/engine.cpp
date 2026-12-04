@@ -1482,19 +1482,21 @@ bool AudioEngine::pollEndpointMigration(uint64_t resumeTimelineSample) {
         }
     }
 
-    if (consecutiveMigrationFailures_ >= 8u) {
-        return false;
-    }
-
+    // Fast 0.5 s retry for the first 8 failures (or on a fresh device-arrival notification);
+    // saturate at 8 and continue polling at a slow 5.0 s backoff so audio recovers after monitor sleep / replug.
+    const double minRetryIntervalSec = (consecutiveMigrationFailures_ >= 8u && !pending) ? 5.0 : 0.50;
     const int64_t nowQpc = queryQpcTicksNow();
     if (lastMigrationAttemptQpc_ != 0) {
         const double sinceLastSec =
             static_cast<double>(nowQpc - lastMigrationAttemptQpc_) / static_cast<double>(std::max<int64_t>(1, qpcFrequency_));
-        if (sinceLastSec < 0.50) {
+        if (sinceLastSec < minRetryIntervalSec) {
             return false;
         }
     }
     lastMigrationAttemptQpc_ = nowQpc;
+    if (pending) {
+        migrationPending_.store(false, std::memory_order_release);
+    }
 
     const int64_t carryCounter = monotonicPresented48k_.load(std::memory_order_acquire);
     if (openDefaultEndpoint(resumeTimelineSample, carryCounter)) {
@@ -1504,7 +1506,9 @@ bool AudioEngine::pollEndpointMigration(uint64_t resumeTimelineSample) {
         return true;
     }
 
-    ++consecutiveMigrationFailures_;
+    if (consecutiveMigrationFailures_ < 8u) {
+        ++consecutiveMigrationFailures_;
+    }
     return false;
 }
 

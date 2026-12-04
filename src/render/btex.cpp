@@ -1,4 +1,5 @@
 #include "boo/btex.hpp"
+#include "boo/crc32.hpp"
 #include "boo/startup_progress.hpp"
 #include <algorithm>
 #include <cmath>
@@ -17,14 +18,7 @@ uint64_t readU64(const uint8_t* p) noexcept {
 }
 
 uint32_t computeCrc32(const uint8_t* p, size_t size) noexcept {
-    uint32_t c = ~0u;
-    for (size_t i = 0; i < size; ++i) {
-        c ^= p[i];
-        for (int b = 0; b < 8; ++b) {
-            c = (c >> 1) ^ ((0u - (c & 1u)) & 0xedb88320u);
-        }
-    }
-    return ~c;
+    return computeCrc32Ieee(p, size);
 }
 
 bool computeMipLayout(uint32_t dxgiFormat, uint32_t mw, uint32_t mh, uint32_t& outRowBytes, uint32_t& outNumRows) noexcept {
