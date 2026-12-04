@@ -25,12 +25,16 @@
 #include "boo/results_card.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <iostream>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -2629,6 +2633,229 @@ bool testLiveCodecSeparationAndIdempotency() {
     return true;
 }
 
+struct FakeMediaConfig {
+    std::mutex mtx;
+    std::condition_variable cv;
+    bool blockActivation = false;
+    bool blockFirstRead = false;
+    bool blockSteadyRead = false;
+    bool ignoreCancel = false;
+    bool releaseAll = false;
+    bool latePublishAfterCancel = false;
+    std::atomic<uint32_t> cancelCalls{0};
+    std::atomic<uint32_t> cancelOnUiThread{0};
+    std::thread::id uiThreadId{};
+};
+
+FakeMediaConfig* gFakeMediaCfg = nullptr;
+
+class FakeBlockingMediaBackend final : public boo::MediaIngestSource::TestSessionBackend {
+public:
+    explicit FakeBlockingMediaBackend(FakeMediaConfig* cfg) : cfg_(cfg) {}
+
+    bool activate(boo::MediaSourceMode, const std::filesystem::path&, const std::atomic<bool>& stopRequested) override {
+        if (!cfg_) return false;
+        if (cfg_->blockActivation) {
+            std::unique_lock<std::mutex> lk(cfg_->mtx);
+            cfg_->cv.wait(lk, [&]() {
+                return cfg_->releaseAll || (!cfg_->ignoreCancel && (cancelled_.load() || stopRequested.load()));
+            });
+            if (!cfg_->latePublishAfterCancel && (cancelled_.load() || stopRequested.load())) return false;
+        }
+        return true;
+    }
+
+    bool readFrame(uint32_t frameIndex, std::vector<uint8_t>& outNv12, const std::atomic<bool>& stopRequested) override {
+        if (!cfg_) return false;
+        const bool shouldBlock = (frameIndex == 0u && cfg_->blockFirstRead) || (frameIndex > 0u && cfg_->blockSteadyRead);
+        if (shouldBlock) {
+            std::unique_lock<std::mutex> lk(cfg_->mtx);
+            cfg_->cv.wait(lk, [&]() {
+                return cfg_->releaseAll || (!cfg_->ignoreCancel && (cancelled_.load() || stopRequested.load()));
+            });
+            if (!cfg_->latePublishAfterCancel && (cancelled_.load() || stopRequested.load())) return false;
+        }
+        outNv12.assign(boo::MediaIngestSource::kNv12ByteSize, static_cast<uint8_t>(64u + (frameIndex & 0x3Fu)));
+        return true;
+    }
+
+    void cancel() noexcept override {
+        cancelled_.store(true, std::memory_order_release);
+        if (cfg_) {
+            cfg_->cancelCalls.fetch_add(1u, std::memory_order_relaxed);
+            if (std::this_thread::get_id() == cfg_->uiThreadId) {
+                cfg_->cancelOnUiThread.fetch_add(1u, std::memory_order_relaxed);
+            }
+            cfg_->cv.notify_all();
+        }
+    }
+
+private:
+    FakeMediaConfig* cfg_ = nullptr;
+    std::atomic<bool> cancelled_{false};
+};
+
+std::shared_ptr<boo::MediaIngestSource::TestSessionBackend> makeFakeBlockingMediaBackend() {
+    return std::make_shared<FakeBlockingMediaBackend>(gFakeMediaCfg);
+}
+
+bool testMediaFoundationBlockingReaperAndCapacity() {
+    using namespace boo;
+    const auto waitZeroLive = [](MediaIngestSource& src, int timeoutMs = 1500) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (src.liveSessionCountForTest() == 0u) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return src.liveSessionCountForTest() == 0u;
+    };
+
+    // 1. Blocked activation: open times out, cancels off UI thread, and reaps cleanly once unblocked.
+    {
+        FakeMediaConfig cfg{};
+        cfg.uiThreadId = std::this_thread::get_id();
+        cfg.blockActivation = true;
+        gFakeMediaCfg = &cfg;
+
+        MediaIngestSource src;
+        src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
+        src.setTimeoutsForTest(60u, 200u);
+        BOO_CHECK(!src.openLiveCamera(false));
+        BOO_CHECK(src.diagnosticCode() == "MEDIA_OPEN_TIMEOUT");
+        BOO_CHECK(!src.isActive() && !src.isLiveCameraActive());
+        BOO_CHECK(waitZeroLive(src));
+        BOO_CHECK(cfg.cancelCalls.load() >= 1u);
+        BOO_CHECK(cfg.cancelOnUiThread.load() == 0u);
+        gFakeMediaCfg = nullptr;
+    }
+
+    // 2. Blocked first read: open times out and cleans up off UI thread.
+    {
+        FakeMediaConfig cfg{};
+        cfg.uiThreadId = std::this_thread::get_id();
+        cfg.blockFirstRead = true;
+        gFakeMediaCfg = &cfg;
+
+        MediaIngestSource src;
+        src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
+        src.setTimeoutsForTest(60u, 200u);
+        BOO_CHECK(!src.openLocalFile("fake_first_read.mp4", false));
+        BOO_CHECK(src.diagnosticCode() == "MEDIA_OPEN_TIMEOUT");
+        BOO_CHECK(!src.isActive());
+        BOO_CHECK(waitZeroLive(src));
+        BOO_CHECK(cfg.cancelOnUiThread.load() == 0u);
+        gFakeMediaCfg = nullptr;
+    }
+
+    // 3. Blocked steady read + late completion after off + shutdown past timeout (process-lifetime registry keeps thread alive safely).
+    {
+        FakeMediaConfig cfg{};
+        cfg.uiThreadId = std::this_thread::get_id();
+        cfg.blockSteadyRead = true;
+        cfg.ignoreCancel = true;
+        cfg.latePublishAfterCancel = true;
+        gFakeMediaCfg = &cfg;
+
+        {
+            MediaIngestSource src;
+            src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
+            src.setTimeoutsForTest(200u, 60u);
+            BOO_CHECK(src.openLiveCamera(false));
+            BOO_CHECK(src.isActive() && src.isLiveCameraActive());
+
+            // Give worker time to enter blocked steady read.
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+
+            // Shutdown revokes immediately and returns after bounded wait without std::terminate.
+            const auto t0 = std::chrono::steady_clock::now();
+            src.shutdown();
+            const double shutdownMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            BOO_CHECK(shutdownMs < 400.0);
+            BOO_CHECK(!src.isActive() && !src.isLiveCameraActive());
+            std::vector<uint8_t> nv12;
+            uint64_t seq = 0;
+            BOO_CHECK(!src.copyLatestNv12Frame(nv12, seq));
+
+            // Now let the blocked steady read finish late: must NOT resurrect status or frames.
+            {
+                std::lock_guard<std::mutex> lk(cfg.mtx);
+                cfg.releaseAll = true;
+            }
+            cfg.cv.notify_all();
+            BOO_CHECK(waitZeroLive(src));
+            BOO_CHECK(!src.isActive() && !src.isLiveCameraActive());
+            BOO_CHECK(!src.copyLatestNv12Frame(nv12, seq));
+            BOO_CHECK(cfg.cancelOnUiThread.load() == 0u);
+        }
+        gFakeMediaCfg = nullptr;
+    }
+
+    // 4. Capacity cap (max 4 live sessions): 5th open fails fast as MEDIA_SESSION_BUSY without blocking.
+    {
+        FakeMediaConfig cfg{};
+        cfg.uiThreadId = std::this_thread::get_id();
+        cfg.blockActivation = true;
+        cfg.ignoreCancel = true;
+        gFakeMediaCfg = &cfg;
+
+        MediaIngestSource src;
+        src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
+        src.setTimeoutsForTest(25u, 40u);
+        for (size_t i = 0; i < MediaIngestSource::kMaxLiveSessions; ++i) {
+            BOO_CHECK(!src.openLocalFile("stuck.mp4", false));
+            BOO_CHECK(src.diagnosticCode() == "MEDIA_OPEN_TIMEOUT");
+        }
+        BOO_CHECK(src.liveSessionCountForTest() == MediaIngestSource::kMaxLiveSessions);
+
+        const auto tBusy0 = std::chrono::steady_clock::now();
+        BOO_CHECK(!src.openLocalFile("fifth_should_fail_fast.mp4", false));
+        const double busyMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tBusy0).count();
+        BOO_CHECK(src.diagnosticCode() == "MEDIA_SESSION_BUSY");
+        BOO_CHECK(busyMs < 50.0);
+
+        {
+            std::lock_guard<std::mutex> lk(cfg.mtx);
+            cfg.releaseAll = true;
+        }
+        cfg.cv.notify_all();
+        BOO_CHECK(waitZeroLive(src));
+        gFakeMediaCfg = nullptr;
+    }
+
+    // 5. 20 rapid replacements: each replacement revokes prior generation within < 50 ms and stays bounded <= 4.
+    {
+        FakeMediaConfig cfg{};
+        cfg.uiThreadId = std::this_thread::get_id();
+        cfg.blockSteadyRead = true;
+        gFakeMediaCfg = &cfg;
+
+        MediaIngestSource src;
+        src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
+        src.setTimeoutsForTest(250u, 250u);
+        for (int i = 0; i < 20; ++i) {
+            const bool asCamera = (i & 1) != 0;
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool opened = asCamera ? src.openLiveCamera(false) : src.openLocalFile("rapid.mp4", false);
+            const double openMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            BOO_CHECK(opened);
+            BOO_CHECK(openMs < 200.0);
+            BOO_CHECK(src.isActive());
+            BOO_CHECK(src.isLiveCameraActive() == asCamera);
+            BOO_CHECK(src.liveSessionCountForTest() <= MediaIngestSource::kMaxLiveSessions);
+        }
+        const auto tStop0 = std::chrono::steady_clock::now();
+        src.shutdown();
+        const double stopMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tStop0).count();
+        BOO_CHECK(stopMs < 200.0);
+        BOO_CHECK(!src.isActive() && !src.isLiveCameraActive());
+        BOO_CHECK(waitZeroLive(src));
+        BOO_CHECK(cfg.cancelOnUiThread.load() == 0u);
+        gFakeMediaCfg = nullptr;
+    }
+
+    return true;
+}
+
 } // namespace
 
 #include "city_module_tests.hpp"
@@ -2651,6 +2878,7 @@ int main() {
     runTest("GamepadAtomicNonOverwritingExport", testGamepadAtomicNonOverwritingExport);
     runTest("GamepadPlaybackSuspendAndLoopPauseSafety", testGamepadPlaybackSuspendAndLoopPauseSafety);
     runTest("GamepadHandheldLayoutAndConfirmClamping", testGamepadHandheldLayoutAndConfirmClamping);
+    runTest("MediaFoundationBlockingReaperAndCapacity", testMediaFoundationBlockingReaperAndCapacity);
     runTest("LiveCodecSeparationAndIdempotency", testLiveCodecSeparationAndIdempotency);
     runTest("PsdbForcedStreamRejectionLegacyFallback", testPsdbForcedStreamRejectionLegacyFallback);
     runTest("PresetBannerTimer", testPresetBannerTimer);

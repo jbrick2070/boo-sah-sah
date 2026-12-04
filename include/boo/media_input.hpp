@@ -28,6 +28,20 @@ public:
     static constexpr uint32_t kTargetWidth  = 1280;
     static constexpr uint32_t kTargetHeight = 720;
     static constexpr size_t   kNv12ByteSize = static_cast<size_t>(kTargetWidth) * kTargetHeight * 3u / 2u;
+    static constexpr size_t   kMaxLiveSessions = 4u;
+    static constexpr uint32_t kDefaultOpenTimeoutMs = 3500u;
+    static constexpr uint32_t kDefaultShutdownWaitMs = 2000u;
+
+    // Optional test seam to simulate blocked Media Foundation activation/reads deterministically.
+    struct TestSessionBackend {
+        virtual ~TestSessionBackend() = default;
+        virtual bool activate(MediaSourceMode mode, const std::filesystem::path& filePath,
+                              const std::atomic<bool>& stopRequested) = 0;
+        virtual bool readFrame(uint32_t frameIndex, std::vector<uint8_t>& outNv12,
+                               const std::atomic<bool>& stopRequested) = 0;
+        virtual void cancel() noexcept = 0;
+    };
+    using TestBackendFactory = std::shared_ptr<TestSessionBackend>(*)();
 
     MediaIngestSource();
     ~MediaIngestSource();
@@ -50,6 +64,11 @@ public:
     uint64_t decodedFrameCount() const noexcept;
     std::string diagnosticCode() const noexcept;
     std::string statusReason() const noexcept; // Describes the source without its filename or path.
+
+    // Test-only hooks for deterministic blocking-source & reaper verification.
+    void setTestBackendFactoryForTest(TestBackendFactory factory) noexcept;
+    void setTimeoutsForTest(uint32_t openTimeoutMs, uint32_t shutdownWaitMs) noexcept;
+    size_t liveSessionCountForTest() const noexcept;
 
 private:
     struct Impl;

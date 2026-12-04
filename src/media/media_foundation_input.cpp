@@ -1,4 +1,5 @@
 #include "boo/media_input.hpp"
+#include "boo/logging.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -20,8 +21,10 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 namespace boo {
 
@@ -248,15 +251,54 @@ bool decodeSampleIntoNv12(
     return ok;
 }
 
-} // namespace
+// Pin the current module once so any timed-out Media Foundation worker thread left in
+// the process-lifetime reaper registry can never execute into unloaded code pages.
+void ensureCurrentModulePinned() noexcept {
+    static std::once_flag once;
+    std::call_once(once, []() {
+        HMODULE pinned = nullptr;
+        (void)GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&ensureCurrentModulePinned),
+            &pinned);
+    });
+}
 
-struct MediaIngestSource::Impl {
+struct MediaOwnerState;
+struct OpenSession;
+
+// Process-lifetime reaper & off-UI-thread canceller for retired/timed-out sessions.
+// Deliberately immortal so a still-blocked joinable std::thread is never destroyed at exit.
+class SessionReaperRegistry {
+public:
+    static SessionReaperRegistry& instance() noexcept {
+        static auto* reg = new SessionReaperRegistry();
+        return *reg;
+    }
+
+    void retireAndCancel(std::shared_ptr<OpenSession> session) noexcept;
+    void notifySessionDone() noexcept;
+    void reapCompletedNonBlocking() noexcept;
+
+private:
+    SessionReaperRegistry() = default;
+    void ensureReaperThreadStartedLocked() noexcept;
+    void reaperLoop() noexcept;
+
+    std::mutex mtx_;
+    std::condition_variable cv_;
+    std::deque<std::shared_ptr<OpenSession>> cancelQueue_;
+    std::vector<std::shared_ptr<OpenSession>> retired_;
+    std::thread reaperThread_;
+    bool threadStarted_ = false;
+};
+
+struct MediaOwnerState {
     mutable std::mutex mtx;
-    std::condition_variable initCv;
-    bool initDone = false;
-    bool initSucceeded = false;
+    uint64_t currentGeneration = 0;
+    std::shared_ptr<OpenSession> activeSession;
+    std::vector<std::weak_ptr<OpenSession>> trackedSessions;
 
-    std::atomic<bool> stopRequested{false};
     std::atomic<bool> active{false};
     std::atomic<bool> liveCamera{false};
     std::atomic<uint8_t> sourceMode{static_cast<uint8_t>(MediaSourceMode::None)};
@@ -265,121 +307,135 @@ struct MediaIngestSource::Impl {
     std::vector<uint8_t> latestNv12;
     std::string diagCode = "MEDIA_IDLE_OPT_IN";
     std::string reason = "Media ingest idle (strictly opt-in via --media-input or --camera-input).";
-    std::thread worker;
 
     void setStatusLocked(const char* code, std::string msg) {
         diagCode = code ? code : "MEDIA_STATUS";
         reason = std::move(msg);
     }
+};
 
-    void stopWorker() noexcept {
-        stopRequested.store(true, std::memory_order_release);
-        if (worker.joinable()) {
+struct OpenSession : std::enable_shared_from_this<OpenSession> {
+    uint64_t generation = 0;
+    MediaSourceMode requestedMode = MediaSourceMode::None;
+    std::filesystem::path filePath;
+    std::string sourceLabel;
+    std::shared_ptr<MediaIngestSource::TestSessionBackend> testBackend;
+    std::weak_ptr<MediaOwnerState> owner;
+
+    std::atomic<bool> stopRequested{false};
+    std::atomic<bool> done{false};
+
+    std::mutex initMtx;
+    std::condition_variable initCv;
+    bool initDone = false;
+    bool initSucceeded = false;
+
+    std::mutex doneMtx;
+    std::condition_variable doneCv;
+    bool doneFlag = false;
+
+    std::mutex cancelMtx;
+    ComPtr<IMFActivate> activeActivate;
+    ComPtr<IMFMediaSource> cameraMediaSource;
+    ComPtr<IMFSourceReader> reader;
+
+    std::mutex joinMtx;
+    std::thread worker; // Never detached; joined only after done == true.
+
+    void markDone() noexcept {
+        done.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lk(doneMtx);
+            doneFlag = true;
+        }
+        doneCv.notify_all();
+        SessionReaperRegistry::instance().notifySessionDone();
+    }
+
+    void joinIfDone() noexcept {
+        if (!done.load(std::memory_order_acquire)) return;
+        std::lock_guard<std::mutex> lk(joinMtx);
+        if (worker.joinable() && worker.get_id() != std::this_thread::get_id()) {
             worker.join();
         }
-        active.store(false, std::memory_order_release);
-        liveCamera.store(false, std::memory_order_release);
-        sourceMode.store(static_cast<uint8_t>(MediaSourceMode::None), std::memory_order_release);
     }
 
-    bool startSource(MediaSourceMode requestedMode, const std::filesystem::path& filePath, bool injectFailure) noexcept {
-        stopWorker();
-
-        const std::string sourceLabel = (requestedMode == MediaSourceMode::LocalVideoFile)
-            ? "selected video file" : "UVC_DEFAULT_CAMERA";
-
-        if (injectFailure) {
-            std::lock_guard<std::mutex> lk(mtx);
-            latestNv12.clear();
-            setStatusLocked(
-                "MEDIA_FAULT_INJECTED",
-                "Simulated media/camera ingest fault (--inject-media-fail) for '" + sourceLabel +
-                    "'; falling back cleanly to procedural Signal Hijack.");
-            return false;
-        }
-
-        if (requestedMode == MediaSourceMode::LocalVideoFile) {
-            std::error_code ec;
-            if (filePath.empty() || !std::filesystem::exists(filePath, ec) || !std::filesystem::is_regular_file(filePath, ec)) {
-                std::lock_guard<std::mutex> lk(mtx);
-                latestNv12.clear();
-                setStatusLocked(
-                    "MEDIA_FILE_NOT_FOUND",
-                    "Opt-in media file not found; falling back cleanly to procedural Signal Hijack.");
-                return false;
-            }
-            const uint64_t fsz = std::filesystem::file_size(filePath, ec);
-            if (ec || fsz == 0 || fsz > kMaxLocalFileBytes) {
-                std::lock_guard<std::mutex> lk(mtx);
-                latestNv12.clear();
-                setStatusLocked(
-                    "MEDIA_FILE_SIZE_REJECTED",
-                    "Opt-in media file rejected by size bounds (0 < size <= 4 GB).");
-                return false;
-            }
-        }
-
-        {
-            std::lock_guard<std::mutex> lk(mtx);
-            initDone = false;
-            initSucceeded = false;
-            latestNv12.clear();
-        }
-        stopRequested.store(false, std::memory_order_release);
-
-        try {
-            worker = std::thread([this, requestedMode, filePath, sourceLabel]() {
-                runWorkerLoop(requestedMode, filePath, sourceLabel);
-            });
-        } catch (...) {
-            std::lock_guard<std::mutex> lk(mtx);
-            setStatusLocked("MEDIA_THREAD_FAILED", "Failed to launch background Media Foundation ingest worker.");
-            return false;
-        }
-
-        std::unique_lock<std::mutex> lk(mtx);
-        initCv.wait_for(lk, std::chrono::milliseconds(3500), [this]() { return initDone; });
-        if (!initDone) {
-            lk.unlock();
-            stopWorker();
-            std::lock_guard<std::mutex> lk2(mtx);
-            setStatusLocked(
-                "MEDIA_OPEN_TIMEOUT",
-                "Timed out opening the " + sourceLabel + "; reverting to procedural Signal Hijack.");
-            return false;
-        }
-        if (!initSucceeded) {
-            lk.unlock();
-            stopWorker();
-            return false;
-        }
-        return true;
+    bool waitUntilDone(std::chrono::steady_clock::time_point deadline) noexcept {
+        std::unique_lock<std::mutex> lk(doneMtx);
+        const bool finished = doneCv.wait_until(lk, deadline, [this]() { return doneFlag; });
+        lk.unlock();
+        if (finished) joinIfDone();
+        return finished;
     }
 
-    void failInit(const char* code, std::string msg) noexcept {
+    void issueCancelOffUiThread() noexcept {
+        ComPtr<IMFSourceReader> localReader;
+        ComPtr<IMFMediaSource> localSource;
+        ComPtr<IMFActivate> localActivate;
+        std::shared_ptr<MediaIngestSource::TestSessionBackend> localTest;
         {
-            std::lock_guard<std::mutex> lk(mtx);
-            setStatusLocked(code, std::move(msg));
-            initSucceeded = false;
+            std::lock_guard<std::mutex> lk(cancelMtx);
+            localReader = reader;
+            localSource = cameraMediaSource;
+            localActivate = activeActivate;
+            localTest = testBackend;
+        }
+        if (localTest) {
+            localTest->cancel();
+        }
+        if (localReader) {
+            (void)localReader->Flush(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS));
+        }
+        if (localSource) {
+            (void)localSource->Shutdown();
+        } else if (localActivate) {
+            (void)localActivate->ShutdownObject();
+        }
+    }
+
+    void signalInitResult(bool succeeded, const char* code, std::string msg) noexcept {
+        if (auto st = owner.lock()) {
+            std::lock_guard<std::mutex> lk(st->mtx);
+            if (st->currentGeneration == generation && !stopRequested.load(std::memory_order_acquire)) {
+                st->setStatusLocked(code, std::move(msg));
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lk(initMtx);
+            initSucceeded = succeeded;
             initDone = true;
         }
         initCv.notify_all();
     }
 
-    void runWorkerLoop(MediaSourceMode reqMode, const std::filesystem::path& filePath, const std::string& sourceLabel) noexcept {
+    void runWorkerLoop() noexcept {
+        ensureCurrentModulePinned();
+
+        if (testBackend) {
+            runTestBackendLoop();
+            markDone();
+            return;
+        }
+
         const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         const bool needCoUninit = SUCCEEDED(hrCo);
 
         bool mfStarted = false;
         HMODULE hMfRw = nullptr;
-        ComPtr<IMFMediaSource> cameraMediaSource;
-        ComPtr<IMFSourceReader> reader;
+        ComPtr<IMFMediaSource> localCameraSource;
+        ComPtr<IMFSourceReader> localReader;
 
         auto cleanupAll = [&]() noexcept {
-            reader.Reset();
-            if (cameraMediaSource) {
-                cameraMediaSource->Shutdown();
+            {
+                std::lock_guard<std::mutex> lk(cancelMtx);
+                reader.Reset();
                 cameraMediaSource.Reset();
+                activeActivate.Reset();
+            }
+            localReader.Reset();
+            if (localCameraSource) {
+                localCameraSource->Shutdown();
+                localCameraSource.Reset();
             }
             if (mfStarted) {
                 MFShutdown();
@@ -392,16 +448,23 @@ struct MediaIngestSource::Impl {
             if (needCoUninit) {
                 CoUninitialize();
             }
-            active.store(false, std::memory_order_release);
-            liveCamera.store(false, std::memory_order_release);
+            if (auto st = owner.lock()) {
+                std::lock_guard<std::mutex> lk(st->mtx);
+                if (st->currentGeneration == generation) {
+                    st->active.store(false, std::memory_order_release);
+                    st->liveCamera.store(false, std::memory_order_release);
+                    st->sourceMode.store(static_cast<uint8_t>(MediaSourceMode::None), std::memory_order_release);
+                }
+            }
         };
 
         try {
             hMfRw = LoadLibraryExW(L"mfreadwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
             if (!hMfRw) {
-                failInit("MFREADWRITE_UNAVAILABLE",
-                         "Windows Media Foundation mfreadwrite.dll unavailable (e.g. Windows N without Media Feature Pack).");
+                signalInitResult(false, "MFREADWRITE_UNAVAILABLE",
+                                 "Windows Media Foundation mfreadwrite.dll unavailable (e.g. Windows N without Media Feature Pack).");
                 cleanupAll();
+                markDone();
                 return;
             }
 
@@ -410,43 +473,48 @@ struct MediaIngestSource::Impl {
             const auto pfnReaderFromSource = reinterpret_cast<PFN_MFCreateSourceReaderFromMediaSource>(
                 GetProcAddress(hMfRw, "MFCreateSourceReaderFromMediaSource"));
             if (!pfnReaderFromUrl || !pfnReaderFromSource) {
-                failInit("MFREADWRITE_ENTRY_MISSING", "mfreadwrite.dll missing MFCreateSourceReader entry points.");
+                signalInitResult(false, "MFREADWRITE_ENTRY_MISSING", "mfreadwrite.dll missing MFCreateSourceReader entry points.");
                 cleanupAll();
+                markDone();
                 return;
             }
 
             if (FAILED(MFStartup(MF_VERSION, MFSTARTUP_LITE))) {
-                failInit("MF_STARTUP_FAILED", "MFStartup failed while opening opt-in media source.");
+                signalInitResult(false, "MF_STARTUP_FAILED", "MFStartup failed while opening opt-in media source.");
                 cleanupAll();
+                markDone();
                 return;
             }
             mfStarted = true;
 
             ComPtr<IMFAttributes> readerAttrs;
             if (FAILED(MFCreateAttributes(&readerAttrs, 2)) || !readerAttrs) {
-                failInit("MF_ATTR_FAILED", "Failed to create Media Foundation source reader attributes.");
+                signalInitResult(false, "MF_ATTR_FAILED", "Failed to create Media Foundation source reader attributes.");
                 cleanupAll();
+                markDone();
                 return;
             }
             readerAttrs->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
             readerAttrs->SetUINT32(MF_READWRITE_DISABLE_CONVERTERS, FALSE);
 
-            if (reqMode == MediaSourceMode::LocalVideoFile) {
+            if (requestedMode == MediaSourceMode::LocalVideoFile) {
                 const std::wstring wideUrl = pathToWide(filePath);
-                const HRESULT hrOpen = pfnReaderFromUrl(wideUrl.c_str(), readerAttrs.Get(), &reader);
-                if (FAILED(hrOpen) || !reader) {
-                    failInit("MEDIA_UNSUPPORTED_OR_CORRUPT",
-                             "Media Foundation rejected '" + sourceLabel +
-                                 "' (unsupported container/codec or corrupt header); falling back to procedural Signal Hijack.");
+                const HRESULT hrOpen = pfnReaderFromUrl(wideUrl.c_str(), readerAttrs.Get(), &localReader);
+                if (FAILED(hrOpen) || !localReader) {
+                    signalInitResult(false, "MEDIA_UNSUPPORTED_OR_CORRUPT",
+                                     "Media Foundation rejected '" + sourceLabel +
+                                         "' (unsupported container/codec or corrupt header); falling back to procedural Signal Hijack.");
                     cleanupAll();
+                    markDone();
                     return;
                 }
             } else {
                 ComPtr<IMFAttributes> devAttrs;
                 if (FAILED(MFCreateAttributes(&devAttrs, 1)) ||
                     FAILED(devAttrs->SetGUID(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID))) {
-                    failInit("CAMERA_ENUM_ATTR_FAILED", "Failed to configure video-only UVC capture enumeration.");
+                    signalInitResult(false, "CAMERA_ENUM_ATTR_FAILED", "Failed to configure video-only UVC capture enumeration.");
                     cleanupAll();
+                    markDone();
                     return;
                 }
                 IMFActivate** devices = nullptr;
@@ -454,32 +522,63 @@ struct MediaIngestSource::Impl {
                 const HRESULT hrEnum = MFEnumDeviceSources(devAttrs.Get(), &devices, &deviceCount);
                 if (FAILED(hrEnum) || deviceCount == 0 || !devices) {
                     if (devices) CoTaskMemFree(devices);
-                    failInit("CAMERA_UNAVAILABLE",
-                             "No UVC video capture camera available or OS camera privacy access disabled; continuing procedural Signal Hijack.");
+                    signalInitResult(false, "CAMERA_UNAVAILABLE",
+                                     "No UVC video capture camera available or OS camera privacy access disabled; continuing procedural Signal Hijack.");
                     cleanupAll();
+                    markDone();
                     return;
                 }
-                const HRESULT hrAct = devices[0]->ActivateObject(IID_PPV_ARGS(&cameraMediaSource));
+                ComPtr<IMFActivate> firstDev = devices[0];
                 for (UINT32 i = 0; i < deviceCount; ++i) {
                     if (devices[i]) devices[i]->Release();
                 }
                 CoTaskMemFree(devices);
-
-                if (FAILED(hrAct) || !cameraMediaSource ||
-                    FAILED(pfnReaderFromSource(cameraMediaSource.Get(), readerAttrs.Get(), &reader)) || !reader) {
-                    failInit("CAMERA_ACTIVATE_FAILED",
-                             "Failed to open UVC video capture device (in use or denied); continuing procedural Signal Hijack.");
+                {
+                    std::lock_guard<std::mutex> lk(cancelMtx);
+                    activeActivate = firstDev;
+                }
+                if (stopRequested.load(std::memory_order_acquire)) {
+                    signalInitResult(false, "MEDIA_CANCELLED", "Media activation cancelled before opening device.");
                     cleanupAll();
+                    markDone();
+                    return;
+                }
+                const HRESULT hrAct = firstDev->ActivateObject(IID_PPV_ARGS(&localCameraSource));
+                {
+                    std::lock_guard<std::mutex> lk(cancelMtx);
+                    activeActivate.Reset();
+                    cameraMediaSource = localCameraSource;
+                }
+
+                if (stopRequested.load(std::memory_order_acquire) ||
+                    FAILED(hrAct) || !localCameraSource ||
+                    FAILED(pfnReaderFromSource(localCameraSource.Get(), readerAttrs.Get(), &localReader)) || !localReader) {
+                    signalInitResult(false, "CAMERA_ACTIVATE_FAILED",
+                                     "Failed to open UVC video capture device (in use or denied); continuing procedural Signal Hijack.");
+                    cleanupAll();
+                    markDone();
                     return;
                 }
             }
 
-            // Strictly deselect ALL audio/metadata streams; select ONLY first video stream (SPEC_v4 Section 11)
-            reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
-            if (FAILED(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE))) {
-                failInit("MEDIA_NO_VIDEO_STREAM",
-                         "No decodable video stream found in '" + sourceLabel + "'.");
+            {
+                std::lock_guard<std::mutex> lk(cancelMtx);
+                reader = localReader;
+            }
+            if (stopRequested.load(std::memory_order_acquire)) {
+                signalInitResult(false, "MEDIA_CANCELLED", "Media open cancelled before stream selection.");
                 cleanupAll();
+                markDone();
+                return;
+            }
+
+            // Strictly deselect ALL audio/metadata streams; select ONLY first video stream (SPEC_v4 Section 11)
+            localReader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+            if (FAILED(localReader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), TRUE))) {
+                signalInitResult(false, "MEDIA_NO_VIDEO_STREAM",
+                                 "No decodable video stream found in '" + sourceLabel + "'.");
+                cleanupAll();
+                markDone();
                 return;
             }
 
@@ -489,16 +588,17 @@ struct MediaIngestSource::Impl {
                 MFCreateMediaType(&outType);
                 outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
                 outType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
-                if (FAILED(reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, outType.Get()))) {
+                if (FAILED(localReader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, outType.Get()))) {
                     sourceIsRgb32 = false;
                     ComPtr<IMFMediaType> nv12Type;
                     MFCreateMediaType(&nv12Type);
                     nv12Type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
                     nv12Type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
-                    if (FAILED(reader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, nv12Type.Get()))) {
-                        failInit("MEDIA_FORMAT_UNSUPPORTED",
-                                 "Unsupported video pixel format in '" + sourceLabel + "'.");
+                    if (FAILED(localReader->SetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), nullptr, nv12Type.Get()))) {
+                        signalInitResult(false, "MEDIA_FORMAT_UNSUPPORTED",
+                                         "Unsupported video pixel format in '" + sourceLabel + "'.");
                         cleanupAll();
+                        markDone();
                         return;
                     }
                 }
@@ -509,7 +609,7 @@ struct MediaIngestSource::Impl {
             INT32 defaultStride = 0;
             auto refreshMediaDimensions = [&]() -> bool {
                 ComPtr<IMFMediaType> curType;
-                if (FAILED(reader->GetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), &curType)) || !curType) {
+                if (FAILED(localReader->GetCurrentMediaType(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), &curType)) || !curType) {
                     return false;
                 }
                 UINT32 w = 0, h = 0;
@@ -531,9 +631,10 @@ struct MediaIngestSource::Impl {
             };
 
             if (!refreshMediaDimensions()) {
-                failInit("MEDIA_DIMENSIONS_REJECTED",
-                         "Rejected invalid or out-of-bounds frame dimensions (valid: 16..4096) in '" + sourceLabel + "'.");
+                signalInitResult(false, "MEDIA_DIMENSIONS_REJECTED",
+                                 "Rejected invalid or out-of-bounds frame dimensions (valid: 16..4096) in '" + sourceLabel + "'.");
                 cleanupAll();
+                markDone();
                 return;
             }
 
@@ -545,7 +646,7 @@ struct MediaIngestSource::Impl {
                 DWORD flags = 0;
                 LONGLONG ts = 0;
                 ComPtr<IMFSample> sample;
-                const HRESULT hrRead = reader->ReadSample(
+                const HRESULT hrRead = localReader->ReadSample(
                     static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM),
                     0, &streamIdx, &flags, &ts, &sample);
                 if (FAILED(hrRead) || (flags & MF_SOURCE_READERF_ERROR) != 0) {
@@ -563,32 +664,45 @@ struct MediaIngestSource::Impl {
                 }
             }
 
-            if (!gotInitialFrame) {
-                failInit("MEDIA_DECODE_FAILED",
-                         "Failed to decode a valid video frame from '" + sourceLabel +
-                             "'; falling back cleanly to procedural Signal Hijack.");
+            if (!gotInitialFrame || stopRequested.load(std::memory_order_acquire)) {
+                signalInitResult(false, "MEDIA_DECODE_FAILED",
+                                 "Failed to decode a valid video frame from '" + sourceLabel +
+                                     "'; falling back cleanly to procedural Signal Hijack.");
                 cleanupAll();
+                markDone();
                 return;
             }
 
-            sourceMode.store(static_cast<uint8_t>(reqMode), std::memory_order_release);
-            liveCamera.store(reqMode == MediaSourceMode::LiveCamera, std::memory_order_release);
-            active.store(true, std::memory_order_release);
+            bool publishedInitial = false;
+            if (auto st = owner.lock()) {
+                std::lock_guard<std::mutex> lk(st->mtx);
+                if (st->currentGeneration == generation && !stopRequested.load(std::memory_order_acquire)) {
+                    st->latestNv12 = stagingNv12;
+                    st->frameSeq.store(1ULL, std::memory_order_release);
+                    st->sourceMode.store(static_cast<uint8_t>(requestedMode), std::memory_order_release);
+                    st->liveCamera.store(requestedMode == MediaSourceMode::LiveCamera, std::memory_order_release);
+                    st->active.store(true, std::memory_order_release);
+                    st->setStatusLocked(
+                        (requestedMode == MediaSourceMode::LiveCamera) ? "MEDIA_LIVE_CAMERA_ACTIVE" : "MEDIA_LOCAL_FILE_ACTIVE",
+                        (requestedMode == MediaSourceMode::LiveCamera)
+                            ? ("Opt-in UVC camera active (" + std::to_string(srcW) + "x" + std::to_string(srcH) +
+                               " -> 1280x720 NV12, LIVE CAMERA indicator illuminated).")
+                            : ("Opt-in local video active (" +
+                               std::to_string(srcW) + "x" + std::to_string(srcH) + " -> 1280x720 NV12)."));
+                    publishedInitial = true;
+                }
+            }
             {
-                std::lock_guard<std::mutex> lk(mtx);
-                latestNv12 = stagingNv12;
-                frameSeq.store(1ULL, std::memory_order_release);
-                setStatusLocked(
-                    (reqMode == MediaSourceMode::LiveCamera) ? "MEDIA_LIVE_CAMERA_ACTIVE" : "MEDIA_LOCAL_FILE_ACTIVE",
-                    (reqMode == MediaSourceMode::LiveCamera)
-                        ? ("Opt-in UVC camera active (" + std::to_string(srcW) + "x" + std::to_string(srcH) +
-                           " -> 1280x720 NV12, LIVE CAMERA indicator illuminated).")
-                        : ("Opt-in local video active (" +
-                           std::to_string(srcW) + "x" + std::to_string(srcH) + " -> 1280x720 NV12)."));
-                initSucceeded = true;
+                std::lock_guard<std::mutex> lk(initMtx);
+                initSucceeded = publishedInitial;
                 initDone = true;
             }
             initCv.notify_all();
+            if (!publishedInitial) {
+                cleanupAll();
+                markDone();
+                return;
+            }
 
             // Non-blocking <=30 fps decode loop (SPEC_v4 Section 5.3)
             constexpr auto kFramePeriod = std::chrono::milliseconds(33);
@@ -600,16 +714,22 @@ struct MediaIngestSource::Impl {
                 DWORD flags = 0;
                 LONGLONG ts = 0;
                 ComPtr<IMFSample> sample;
-                const HRESULT hrRead = reader->ReadSample(
+                const HRESULT hrRead = localReader->ReadSample(
                     static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM),
                     0, &streamIdx, &flags, &ts, &sample);
 
+                if (stopRequested.load(std::memory_order_acquire)) break;
+
                 if (FAILED(hrRead) || (flags & MF_SOURCE_READERF_ERROR) != 0) {
                     if (++consecutiveErrors >= 4u) {
-                        std::lock_guard<std::mutex> lk(mtx);
-                        setStatusLocked(
-                            "MEDIA_RUNTIME_STREAM_LOST",
-                            "Media stream interrupted on '" + sourceLabel + "'; reverting to procedural Signal Hijack.");
+                        if (auto st = owner.lock()) {
+                            std::lock_guard<std::mutex> lk(st->mtx);
+                            if (st->currentGeneration == generation) {
+                                st->setStatusLocked(
+                                    "MEDIA_RUNTIME_STREAM_LOST",
+                                    "Media stream interrupted on '" + sourceLabel + "'; reverting to procedural Signal Hijack.");
+                            }
+                        }
                         break;
                     }
                     std::this_thread::sleep_for(std::chrono::milliseconds(15));
@@ -623,20 +743,28 @@ struct MediaIngestSource::Impl {
                     }
                 }
 
-                if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0 && reqMode == MediaSourceMode::LocalVideoFile) {
+                if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0 && requestedMode == MediaSourceMode::LocalVideoFile) {
                     PROPVARIANT varZero;
                     PropVariantInit(&varZero);
                     varZero.vt = VT_I8;
                     varZero.hVal.QuadPart = 0;
-                    reader->SetCurrentPosition(GUID_NULL, varZero);
+                    localReader->SetCurrentPosition(GUID_NULL, varZero);
                     PropVariantClear(&varZero);
                     continue;
                 }
 
                 if (sample && decodeSampleIntoNv12(sample.Get(), sourceIsRgb32, srcW, srcH, defaultStride, stagingNv12)) {
-                    std::lock_guard<std::mutex> lk(mtx);
-                    latestNv12 = stagingNv12;
-                    frameSeq.fetch_add(1ULL, std::memory_order_release);
+                    if (auto st = owner.lock()) {
+                        std::lock_guard<std::mutex> lk(st->mtx);
+                        if (st->currentGeneration == generation && !stopRequested.load(std::memory_order_acquire)) {
+                            st->latestNv12 = stagingNv12;
+                            st->frameSeq.fetch_add(1ULL, std::memory_order_release);
+                        } else {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
                 }
 
                 const auto elapsed = std::chrono::steady_clock::now() - tickStart;
@@ -646,11 +774,376 @@ struct MediaIngestSource::Impl {
             }
         } catch (...) {
             if (!initDone) {
-                failInit("MEDIA_EXCEPTION_CAUGHT", "Caught unexpected exception inside media boundary; continuing safely.");
+                signalInitResult(false, "MEDIA_EXCEPTION_CAUGHT", "Caught unexpected exception inside media boundary; continuing safely.");
             }
         }
 
         cleanupAll();
+        markDone();
+    }
+
+    void runTestBackendLoop() noexcept {
+        try {
+            if (!testBackend->activate(requestedMode, filePath, stopRequested) ||
+                stopRequested.load(std::memory_order_acquire)) {
+                signalInitResult(false, "MEDIA_TEST_ACTIVATE_FAILED", "Fake media source failed or cancelled during activation.");
+                return;
+            }
+            std::vector<uint8_t> stagingNv12;
+            if (!testBackend->readFrame(0u, stagingNv12, stopRequested) ||
+                stagingNv12.size() != MediaIngestSource::kNv12ByteSize ||
+                stopRequested.load(std::memory_order_acquire)) {
+                signalInitResult(false, "MEDIA_DECODE_FAILED", "Fake media source failed or cancelled on initial frame.");
+                return;
+            }
+
+            bool publishedInitial = false;
+            if (auto st = owner.lock()) {
+                std::lock_guard<std::mutex> lk(st->mtx);
+                if (st->currentGeneration == generation && !stopRequested.load(std::memory_order_acquire)) {
+                    st->latestNv12 = stagingNv12;
+                    st->frameSeq.store(1ULL, std::memory_order_release);
+                    st->sourceMode.store(static_cast<uint8_t>(requestedMode), std::memory_order_release);
+                    st->liveCamera.store(requestedMode == MediaSourceMode::LiveCamera, std::memory_order_release);
+                    st->active.store(true, std::memory_order_release);
+                    st->setStatusLocked(
+                        (requestedMode == MediaSourceMode::LiveCamera) ? "MEDIA_LIVE_CAMERA_ACTIVE" : "MEDIA_LOCAL_FILE_ACTIVE",
+                        "Opt-in test media active (1280x720 NV12).");
+                    publishedInitial = true;
+                }
+            }
+            {
+                std::lock_guard<std::mutex> lk(initMtx);
+                initSucceeded = publishedInitial;
+                initDone = true;
+            }
+            initCv.notify_all();
+            if (!publishedInitial) return;
+
+            uint32_t frameIdx = 1u;
+            while (!stopRequested.load(std::memory_order_acquire)) {
+                if (!testBackend->readFrame(frameIdx++, stagingNv12, stopRequested)) {
+                    break;
+                }
+                if (stopRequested.load(std::memory_order_acquire)) break;
+                if (stagingNv12.size() == MediaIngestSource::kNv12ByteSize) {
+                    if (auto st = owner.lock()) {
+                        std::lock_guard<std::mutex> lk(st->mtx);
+                        if (st->currentGeneration == generation && !stopRequested.load(std::memory_order_acquire)) {
+                            st->latestNv12 = stagingNv12;
+                            st->frameSeq.fetch_add(1ULL, std::memory_order_release);
+                        } else {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+        } catch (...) {
+            if (!initDone) {
+                signalInitResult(false, "MEDIA_EXCEPTION_CAUGHT", "Caught exception inside fake media backend.");
+            }
+        }
+        if (auto st = owner.lock()) {
+            std::lock_guard<std::mutex> lk(st->mtx);
+            if (st->currentGeneration == generation) {
+                st->active.store(false, std::memory_order_release);
+                st->liveCamera.store(false, std::memory_order_release);
+                st->sourceMode.store(static_cast<uint8_t>(MediaSourceMode::None), std::memory_order_release);
+            }
+        }
+    }
+};
+
+void SessionReaperRegistry::ensureReaperThreadStartedLocked() noexcept {
+    if (threadStarted_) return;
+    ensureCurrentModulePinned();
+    try {
+        reaperThread_ = std::thread([this]() { reaperLoop(); });
+        threadStarted_ = true;
+    } catch (...) {
+        threadStarted_ = false;
+    }
+}
+
+void SessionReaperRegistry::retireAndCancel(std::shared_ptr<OpenSession> session) noexcept {
+    if (!session) return;
+    session->stopRequested.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        ensureReaperThreadStartedLocked();
+        if (std::find(retired_.begin(), retired_.end(), session) == retired_.end()) {
+            retired_.push_back(session);
+        }
+        cancelQueue_.push_back(std::move(session));
+    }
+    cv_.notify_all();
+}
+
+void SessionReaperRegistry::notifySessionDone() noexcept {
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+    }
+    cv_.notify_all();
+}
+
+void SessionReaperRegistry::reapCompletedNonBlocking() noexcept {
+    std::vector<std::shared_ptr<OpenSession>> readyToJoin;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        auto it = retired_.begin();
+        while (it != retired_.end()) {
+            if (!(*it) || (*it)->done.load(std::memory_order_acquire)) {
+                if (*it) readyToJoin.push_back(std::move(*it));
+                it = retired_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (auto& s : readyToJoin) {
+        s->joinIfDone();
+    }
+}
+
+void SessionReaperRegistry::reaperLoop() noexcept {
+    for (;;) {
+        std::shared_ptr<OpenSession> toCancel;
+        std::vector<std::shared_ptr<OpenSession>> readyToJoin;
+        {
+            std::unique_lock<std::mutex> lk(mtx_);
+            cv_.wait(lk, [this]() {
+                if (!cancelQueue_.empty()) return true;
+                for (const auto& s : retired_) {
+                    if (!s || s->done.load(std::memory_order_acquire)) return true;
+                }
+                return false;
+            });
+            if (!cancelQueue_.empty()) {
+                toCancel = std::move(cancelQueue_.front());
+                cancelQueue_.pop_front();
+            }
+            auto it = retired_.begin();
+            while (it != retired_.end()) {
+                if (!(*it) || (*it)->done.load(std::memory_order_acquire)) {
+                    if (*it) readyToJoin.push_back(std::move(*it));
+                    it = retired_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        if (toCancel) {
+            toCancel->issueCancelOffUiThread();
+            if (toCancel->done.load(std::memory_order_acquire)) {
+                toCancel->joinIfDone();
+            }
+        }
+        for (auto& s : readyToJoin) {
+            s->joinIfDone();
+        }
+    }
+}
+
+} // namespace
+
+struct MediaIngestSource::Impl {
+    std::shared_ptr<MediaOwnerState> state = std::make_shared<MediaOwnerState>();
+    MediaIngestSource::TestBackendFactory testBackendFactory = nullptr;
+    uint32_t openTimeoutMs = MediaIngestSource::kDefaultOpenTimeoutMs;
+    uint32_t shutdownWaitMs = MediaIngestSource::kDefaultShutdownWaitMs;
+
+    size_t reapAndCountLiveSessionsLocked() noexcept {
+        SessionReaperRegistry::instance().reapCompletedNonBlocking();
+        size_t live = 0;
+        auto it = state->trackedSessions.begin();
+        while (it != state->trackedSessions.end()) {
+            auto sp = it->lock();
+            if (!sp) {
+                it = state->trackedSessions.erase(it);
+            } else if (sp->done.load(std::memory_order_acquire)) {
+                sp->joinIfDone();
+                it = state->trackedSessions.erase(it);
+            } else {
+                ++live;
+                ++it;
+            }
+        }
+        return live;
+    }
+
+    // Revokes the active generation immediately (<50 ms) and retires the prior session off-thread.
+    void revokeCurrentSession(const char* idleCode, std::string idleReason) noexcept {
+        std::shared_ptr<OpenSession> prev;
+        {
+            std::lock_guard<std::mutex> lk(state->mtx);
+            ++state->currentGeneration;
+            prev = std::move(state->activeSession);
+            state->active.store(false, std::memory_order_release);
+            state->liveCamera.store(false, std::memory_order_release);
+            state->sourceMode.store(static_cast<uint8_t>(MediaSourceMode::None), std::memory_order_release);
+            state->latestNv12.clear();
+            if (idleCode) {
+                state->setStatusLocked(idleCode, std::move(idleReason));
+            }
+        }
+        if (prev) {
+            SessionReaperRegistry::instance().retireAndCancel(std::move(prev));
+        }
+        SessionReaperRegistry::instance().reapCompletedNonBlocking();
+    }
+
+    void stopAllWithBoundedWait() noexcept {
+        revokeCurrentSession(
+            "MEDIA_IDLE_OPT_IN",
+            "Media ingest idle (strictly opt-in via --media-input or --camera-input).");
+
+        std::vector<std::shared_ptr<OpenSession>> pending;
+        {
+            std::lock_guard<std::mutex> lk(state->mtx);
+            for (const auto& wp : state->trackedSessions) {
+                if (auto sp = wp.lock()) {
+                    pending.push_back(std::move(sp));
+                }
+            }
+        }
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(shutdownWaitMs);
+        size_t stillBlocked = 0;
+        for (auto& s : pending) {
+            if (!s->done.load(std::memory_order_acquire)) {
+                SessionReaperRegistry::instance().retireAndCancel(s);
+                if (!s->waitUntilDone(deadline)) {
+                    ++stillBlocked;
+                }
+            } else {
+                s->joinIfDone();
+            }
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(state->mtx);
+            (void)reapAndCountLiveSessionsLocked();
+        }
+        if (stillBlocked > 0) {
+            BOO_LOG_WARN(
+                "Media",
+                "Media shutdown timed out with " + std::to_string(stillBlocked) +
+                    " blocked session(s); retained in process-lifetime reaper registry.");
+        }
+    }
+
+    bool startSource(MediaSourceMode requestedMode, const std::filesystem::path& filePath, bool injectFailure) noexcept {
+        // 1. Immediately revoke prior generation's frames, status, and camera eligibility (<50 ms)
+        //    and move any prior session to off-thread cancellation + reaping.
+        revokeCurrentSession(nullptr, {});
+
+        const std::string sourceLabel = (requestedMode == MediaSourceMode::LocalVideoFile)
+            ? "selected video file" : "UVC_DEFAULT_CAMERA";
+
+        if (injectFailure) {
+            std::lock_guard<std::mutex> lk(state->mtx);
+            state->latestNv12.clear();
+            state->setStatusLocked(
+                "MEDIA_FAULT_INJECTED",
+                "Simulated media/camera ingest fault (--inject-media-fail) for '" + sourceLabel +
+                    "'; falling back cleanly to procedural Signal Hijack.");
+            return false;
+        }
+
+        if (requestedMode == MediaSourceMode::LocalVideoFile && !testBackendFactory) {
+            std::error_code ec;
+            if (filePath.empty() || !std::filesystem::exists(filePath, ec) || !std::filesystem::is_regular_file(filePath, ec)) {
+                std::lock_guard<std::mutex> lk(state->mtx);
+                state->latestNv12.clear();
+                state->setStatusLocked(
+                    "MEDIA_FILE_NOT_FOUND",
+                    "Opt-in media file not found; falling back cleanly to procedural Signal Hijack.");
+                return false;
+            }
+            const uint64_t fsz = std::filesystem::file_size(filePath, ec);
+            if (ec || fsz == 0 || fsz > kMaxLocalFileBytes) {
+                std::lock_guard<std::mutex> lk(state->mtx);
+                state->latestNv12.clear();
+                state->setStatusLocked(
+                    "MEDIA_FILE_SIZE_REJECTED",
+                    "Opt-in media file rejected by size bounds (0 < size <= 4 GB).");
+                return false;
+            }
+        }
+
+        auto session = std::make_shared<OpenSession>();
+        session->requestedMode = requestedMode;
+        session->filePath = filePath;
+        session->sourceLabel = sourceLabel;
+        session->owner = state;
+        if (testBackendFactory) {
+            session->testBackend = testBackendFactory();
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(state->mtx);
+            const size_t liveCount = reapAndCountLiveSessionsLocked();
+            if (liveCount >= MediaIngestSource::kMaxLiveSessions) {
+                state->setStatusLocked(
+                    "MEDIA_SESSION_BUSY",
+                    "Media ingest busy (" + std::to_string(liveCount) +
+                        " sessions still shutting down); falling back cleanly to procedural Signal Hijack.");
+                return false;
+            }
+            session->generation = ++state->currentGeneration;
+            state->activeSession = session;
+            state->trackedSessions.push_back(session);
+        }
+
+        try {
+            std::lock_guard<std::mutex> jlk(session->joinMtx);
+            session->worker = std::thread([session]() {
+                session->runWorkerLoop();
+            });
+        } catch (...) {
+            session->markDone();
+            revokeCurrentSession("MEDIA_THREAD_FAILED", "Failed to launch background Media Foundation ingest worker.");
+            return false;
+        }
+
+        bool initDone = false;
+        bool initSucceeded = false;
+        {
+            std::unique_lock<std::mutex> lk(session->initMtx);
+            session->initCv.wait_for(lk, std::chrono::milliseconds(openTimeoutMs), [&]() { return session->initDone; });
+            initDone = session->initDone;
+            initSucceeded = session->initSucceeded;
+        }
+
+        if (!initDone) {
+            revokeCurrentSession(
+                "MEDIA_OPEN_TIMEOUT",
+                "Timed out opening the " + sourceLabel + "; reverting to procedural Signal Hijack.");
+            return false;
+        }
+        if (!initSucceeded) {
+            // Preserve the failure diagnostic set by the session while retiring it cleanly.
+            std::shared_ptr<OpenSession> failed;
+            {
+                std::lock_guard<std::mutex> lk(state->mtx);
+                if (state->activeSession == session) {
+                    ++state->currentGeneration;
+                    failed = std::move(state->activeSession);
+                    state->active.store(false, std::memory_order_release);
+                    state->liveCamera.store(false, std::memory_order_release);
+                    state->sourceMode.store(static_cast<uint8_t>(MediaSourceMode::None), std::memory_order_release);
+                    state->latestNv12.clear();
+                }
+            }
+            if (failed) {
+                SessionReaperRegistry::instance().retireAndCancel(std::move(failed));
+            }
+            SessionReaperRegistry::instance().reapCompletedNonBlocking();
+            return false;
+        }
+        return true;
     }
 };
 
@@ -671,48 +1164,70 @@ bool MediaIngestSource::openLiveCamera(bool injectFailure) noexcept {
 
 void MediaIngestSource::shutdown() noexcept {
     if (!impl_) return;
-    impl_->stopWorker();
+    impl_->stopAllWithBoundedWait();
 }
 
 bool MediaIngestSource::isActive() const noexcept {
-    return impl_ && impl_->active.load(std::memory_order_acquire);
+    SessionReaperRegistry::instance().reapCompletedNonBlocking();
+    return impl_ && impl_->state->active.load(std::memory_order_acquire);
 }
 
 bool MediaIngestSource::isLiveCameraActive() const noexcept {
-    return impl_ && impl_->liveCamera.load(std::memory_order_acquire);
+    SessionReaperRegistry::instance().reapCompletedNonBlocking();
+    return impl_ && impl_->state->liveCamera.load(std::memory_order_acquire);
 }
 
 MediaSourceMode MediaIngestSource::mode() const noexcept {
-    return impl_ ? static_cast<MediaSourceMode>(impl_->sourceMode.load(std::memory_order_acquire)) : MediaSourceMode::None;
+    return impl_ ? static_cast<MediaSourceMode>(impl_->state->sourceMode.load(std::memory_order_acquire)) : MediaSourceMode::None;
 }
 
 bool MediaIngestSource::copyLatestNv12Frame(std::vector<uint8_t>& outNv12, uint64_t& outFrameSeq) const noexcept {
-    if (!impl_ || !impl_->active.load(std::memory_order_acquire)) {
+    SessionReaperRegistry::instance().reapCompletedNonBlocking();
+    if (!impl_ || !impl_->state->active.load(std::memory_order_acquire)) {
         return false;
     }
-    std::lock_guard<std::mutex> lk(impl_->mtx);
-    if (impl_->latestNv12.size() != kNv12ByteSize) {
+    std::lock_guard<std::mutex> lk(impl_->state->mtx);
+    if (!impl_->state->active.load(std::memory_order_acquire) || impl_->state->latestNv12.size() != kNv12ByteSize) {
         return false;
     }
-    outNv12 = impl_->latestNv12;
-    outFrameSeq = impl_->frameSeq.load(std::memory_order_acquire);
+    outNv12 = impl_->state->latestNv12;
+    outFrameSeq = impl_->state->frameSeq.load(std::memory_order_acquire);
     return true;
 }
 
 uint64_t MediaIngestSource::decodedFrameCount() const noexcept {
-    return impl_ ? impl_->frameSeq.load(std::memory_order_acquire) : 0ULL;
+    return impl_ ? impl_->state->frameSeq.load(std::memory_order_acquire) : 0ULL;
 }
 
 std::string MediaIngestSource::diagnosticCode() const noexcept {
     if (!impl_) return "MEDIA_UNINITIALIZED";
-    std::lock_guard<std::mutex> lk(impl_->mtx);
-    return impl_->diagCode;
+    SessionReaperRegistry::instance().reapCompletedNonBlocking();
+    std::lock_guard<std::mutex> lk(impl_->state->mtx);
+    return impl_->state->diagCode;
 }
 
 std::string MediaIngestSource::statusReason() const noexcept {
     if (!impl_) return {};
-    std::lock_guard<std::mutex> lk(impl_->mtx);
-    return impl_->reason;
+    SessionReaperRegistry::instance().reapCompletedNonBlocking();
+    std::lock_guard<std::mutex> lk(impl_->state->mtx);
+    return impl_->state->reason;
+}
+
+void MediaIngestSource::setTestBackendFactoryForTest(TestBackendFactory factory) noexcept {
+    if (!impl_) return;
+    impl_->testBackendFactory = factory;
+}
+
+void MediaIngestSource::setTimeoutsForTest(uint32_t openTimeoutMs, uint32_t shutdownWaitMs) noexcept {
+    if (!impl_) return;
+    impl_->openTimeoutMs = std::max<uint32_t>(10u, openTimeoutMs);
+    impl_->shutdownWaitMs = std::max<uint32_t>(10u, shutdownWaitMs);
+}
+
+size_t MediaIngestSource::liveSessionCountForTest() const noexcept {
+    if (!impl_) return 0u;
+    std::lock_guard<std::mutex> lk(impl_->state->mtx);
+    return impl_->reapAndCountLiveSessionsLocked();
 }
 
 } // namespace boo
