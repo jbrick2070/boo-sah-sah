@@ -8,6 +8,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <dxgi1_4.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mftransform.h>
@@ -24,6 +25,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -843,6 +845,104 @@ bool allocateMftOutputSample(DWORD byteCount, ComPtr<IMFSample>& sample) {
            SUCCEEDED(sample->AddBuffer(buffer.Get()));
 }
 
+bool resolveDefaultHardwareAdapterLuid(int32_t& outLow, int32_t& outHigh) noexcept {
+    outLow = 0;
+    outHigh = 0;
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || !factory) {
+        return false;
+    }
+    for (UINT idx = 0; ; ++idx) {
+        ComPtr<IDXGIAdapter1> adapter;
+        if (factory->EnumAdapters1(idx, &adapter) == DXGI_ERROR_NOT_FOUND) break;
+        if (!adapter) continue;
+        DXGI_ADAPTER_DESC1 desc{};
+        if (FAILED(adapter->GetDesc1(&desc))) continue;
+        if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u) continue;
+        if (desc.AdapterLuid.LowPart == 0u && desc.AdapterLuid.HighPart == 0) continue;
+        outLow = static_cast<int32_t>(desc.AdapterLuid.LowPart);
+        outHigh = static_cast<int32_t>(desc.AdapterLuid.HighPart);
+        return true;
+    }
+    return false;
+}
+
+// Event-driven IMFAsyncCallback waiter for asynchronous H.264 encoder MFT events (replaces GetEvent(NO_WAIT)/Sleep(0) spin loops).
+struct CodecEventChannel {
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::deque<ComPtr<IMFMediaEvent>> queue;
+    ComPtr<IMFMediaEventGenerator> gen;
+    HRESULT terminalHr = S_OK;
+    bool inFlight = false;
+    bool closed = false;
+};
+
+class CodecAsyncEventCallback final : public IMFAsyncCallback {
+public:
+    explicit CodecAsyncEventCallback(std::shared_ptr<CodecEventChannel> ch) : ch_(std::move(ch)) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IMFAsyncCallback)) {
+            *ppv = static_cast<IMFAsyncCallback*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(refCount_.fetch_add(1u, std::memory_order_relaxed) + 1u);
+    }
+
+    ULONG STDMETHODCALLTYPE Release() override {
+        const uint32_t remaining = refCount_.fetch_sub(1u, std::memory_order_acq_rel) - 1u;
+        if (remaining == 0u) delete this;
+        return static_cast<ULONG>(remaining);
+    }
+
+    HRESULT STDMETHODCALLTYPE GetParameters(DWORD* pdwFlags, DWORD* pdwQueue) override {
+        if (pdwFlags) *pdwFlags = 0;
+        if (pdwQueue) *pdwQueue = MFASYNC_CALLBACK_QUEUE_MULTITHREADED;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Invoke(IMFAsyncResult* pAsyncResult) override {
+        if (!ch_) return S_OK;
+        ComPtr<IMFMediaEventGenerator> localGen;
+        {
+            std::lock_guard<std::mutex> lk(ch_->mtx);
+            if (ch_->closed || !ch_->gen) {
+                ch_->inFlight = false;
+                ch_->cv.notify_all();
+                return S_OK;
+            }
+            localGen = ch_->gen;
+        }
+        ComPtr<IMFMediaEvent> ev;
+        const HRESULT hr = localGen->EndGetEvent(pAsyncResult, &ev);
+        {
+            std::lock_guard<std::mutex> lk(ch_->mtx);
+            ch_->inFlight = false;
+            if (!ch_->closed) {
+                if (SUCCEEDED(hr) && ev) {
+                    ch_->queue.push_back(std::move(ev));
+                } else if (SUCCEEDED(ch_->terminalHr)) {
+                    ch_->terminalHr = FAILED(hr) ? hr : E_FAIL;
+                }
+            }
+        }
+        ch_->cv.notify_all();
+        return S_OK;
+    }
+
+private:
+    std::atomic<uint32_t> refCount_{1u};
+    std::shared_ptr<CodecEventChannel> ch_;
+};
+
 class LiveCodecSession {
 public:
     LiveCodecSession() = default;
@@ -1005,6 +1105,9 @@ public:
                 shutdown();
                 return false;
             }
+            encEvChannel_ = std::make_shared<CodecEventChannel>();
+            encEvChannel_->gen = encEvGen_;
+            encEvCallback_.Attach(new CodecAsyncEventCallback(encEvChannel_));
         }
 
         // 2. Activate inbox synchronous H.264 Video Decoder MFT for real bitstream reconstruction
@@ -1090,6 +1193,19 @@ public:
 
     void shutdown() noexcept {
         ready_ = false;
+        if (encEvChannel_) {
+            ComPtr<IMFMediaEventGenerator> staleGen;
+            {
+                std::lock_guard<std::mutex> lk(encEvChannel_->mtx);
+                encEvChannel_->closed = true;
+                encEvChannel_->queue.clear();
+                staleGen = std::move(encEvChannel_->gen);
+            }
+            encEvChannel_->cv.notify_all();
+            staleGen.Reset();
+            encEvChannel_.reset();
+        }
+        encEvCallback_.Reset();
         decReusableSample_.Reset();
         decReusableBuffer_.Reset();
         encEvGen_.Reset();
@@ -1197,11 +1313,10 @@ public:
 
             while (std::chrono::steady_clock::now() < deadline) {
                 ComPtr<IMFMediaEvent> ev;
-                const HRESULT hrEv = encEvGen_->GetEvent(MF_EVENT_FLAG_NO_WAIT, &ev);
+                const HRESULT hrEv = nextEncoderEvent(deadline, !bitstream.empty(), ev);
                 if (hrEv == MF_E_NO_EVENTS_AVAILABLE) {
                     if (!bitstream.empty()) break;
-                    Sleep(0);
-                    continue;
+                    break;
                 }
                 if (FAILED(hrEv) || !ev) break;
 
@@ -1341,9 +1456,9 @@ public:
                     const auto wDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(40);
                     while (std::chrono::steady_clock::now() < wDeadline && bitstream.empty()) {
                         ComPtr<IMFMediaEvent> ev;
-                        if (FAILED(encEvGen_->GetEvent(MF_EVENT_FLAG_NO_WAIT, &ev)) || !ev) {
-                            Sleep(0);
-                            continue;
+                        const HRESULT hrEv = nextEncoderEvent(wDeadline, false, ev);
+                        if (FAILED(hrEv) || !ev) {
+                            break;
                         }
                         MediaEventType met = MEUnknown;
                         ev->GetType(&met);
@@ -1407,6 +1522,50 @@ public:
     }
 
 private:
+    HRESULT nextEncoderEvent(
+        std::chrono::steady_clock::time_point deadline,
+        bool nonBlockingPoll,
+        ComPtr<IMFMediaEvent>& outEv) noexcept {
+        outEv.Reset();
+        if (!encEvChannel_ || !encEvCallback_) return MF_E_NOT_INITIALIZED;
+        std::unique_lock<std::mutex> lk(encEvChannel_->mtx);
+        if (!encEvChannel_->queue.empty()) {
+            outEv = std::move(encEvChannel_->queue.front());
+            encEvChannel_->queue.pop_front();
+            return S_OK;
+        }
+        if (encEvChannel_->closed) return MF_E_SHUTDOWN;
+        if (FAILED(encEvChannel_->terminalHr)) return encEvChannel_->terminalHr;
+        if (nonBlockingPoll) return MF_E_NO_EVENTS_AVAILABLE;
+
+        if (!encEvChannel_->inFlight) {
+            ComPtr<IMFMediaEventGenerator> localGen = encEvChannel_->gen;
+            if (!localGen) return MF_E_SHUTDOWN;
+            encEvChannel_->inFlight = true;
+            lk.unlock();
+            const HRESULT hrBegin = localGen->BeginGetEvent(encEvCallback_.Get(), nullptr);
+            lk.lock();
+            if (FAILED(hrBegin)) {
+                encEvChannel_->inFlight = false;
+                if (SUCCEEDED(encEvChannel_->terminalHr)) encEvChannel_->terminalHr = hrBegin;
+                encEvChannel_->cv.notify_all();
+                return hrBegin;
+            }
+        }
+
+        encEvChannel_->cv.wait_until(lk, deadline, [&]() {
+            return !encEvChannel_->queue.empty() || encEvChannel_->closed || FAILED(encEvChannel_->terminalHr);
+        });
+        if (!encEvChannel_->queue.empty()) {
+            outEv = std::move(encEvChannel_->queue.front());
+            encEvChannel_->queue.pop_front();
+            return S_OK;
+        }
+        if (encEvChannel_->closed) return MF_E_SHUTDOWN;
+        if (FAILED(encEvChannel_->terminalHr)) return encEvChannel_->terminalHr;
+        return MF_E_NO_EVENTS_AVAILABLE;
+    }
+
     bool configureDecoderNv12Output() {
         for (DWORD idx = 0; idx < 32; ++idx) {
             ComPtr<IMFMediaType> cand;
@@ -1560,6 +1719,8 @@ private:
 
     ComPtr<IMFTransform> encoder_;
     ComPtr<IMFMediaEventGenerator> encEvGen_;
+    std::shared_ptr<CodecEventChannel> encEvChannel_;
+    ComPtr<CodecAsyncEventCallback> encEvCallback_;
     ComPtr<IMFTransform> decoder_;
     ComPtr<IMFSample> decReusableSample_;
     ComPtr<IMFMediaBuffer> decReusableBuffer_;
@@ -1610,6 +1771,7 @@ struct LiveAcceleratorOrchestra::Impl {
     bool hasTensorSample = false;
 
     // Live Hardware Codec worker + synchronous access
+    bool isWarp = false;
     bool codecAllowed = false;
     int32_t luidLow = 0;
     int32_t luidHigh = 0;
@@ -1632,75 +1794,145 @@ struct LiveAcceleratorOrchestra::Impl {
 
     bool codecInitDoneFlag = false;
 
-    void ensureCodecStartedLocked() {
-        if (codecInitAttempted.load(std::memory_order_relaxed)) return;
-        codecInitAttempted.store(true, std::memory_order_release);
-        if (!codecAllowed) return;
+    void shutdownCoreOnly() noexcept {
+        if (cudaCtx && cuda.lib) {
+            cuda.cuCtxSetCurrent(cudaCtx);
+            if (cudaStream) {
+                cuda.cuStreamSynchronize(cudaStream);
+            }
+            if (hParticlesPinned && cuda.cuMemFreeHost) {
+                cuda.cuMemFreeHost(hParticlesPinned);
+                hParticlesPinned = nullptr;
+            }
+            if (hParticleVerifyPinned && cuda.cuMemFreeHost) {
+                cuda.cuMemFreeHost(hParticleVerifyPinned);
+                hParticleVerifyPinned = nullptr;
+            }
+            if (hTensorPinned && cuda.cuMemFreeHost) {
+                cuda.cuMemFreeHost(hTensorPinned);
+                hTensorPinned = nullptr;
+            }
+            if (hTensorVerifyPinned && cuda.cuMemFreeHost) {
+                cuda.cuMemFreeHost(hTensorVerifyPinned);
+                hTensorVerifyPinned = nullptr;
+            }
+            if (dParticles) { cuda.cuMemFree(dParticles); dParticles = 0; }
+            if (dParticleVerify) { cuda.cuMemFree(dParticleVerify); dParticleVerify = 0; }
+            if (dTensorOut) { cuda.cuMemFree(dTensorOut); dTensorOut = 0; }
+            if (dTensorWeights) { cuda.cuMemFree(dTensorWeights); dTensorWeights = 0; }
+            if (dTensorVerify) { cuda.cuMemFree(dTensorVerify); dTensorVerify = 0; }
+            if (particleMod) { cuda.cuModuleUnload(particleMod); particleMod = nullptr; }
+            if (tensorMod) { cuda.cuModuleUnload(tensorMod); tensorMod = nullptr; }
+            if (evParticleStart) { cuda.cuEventDestroy(evParticleStart); evParticleStart = nullptr; }
+            if (evParticleEnd) { cuda.cuEventDestroy(evParticleEnd); evParticleEnd = nullptr; }
+            if (evTensorStart) { cuda.cuEventDestroy(evTensorStart); evTensorStart = nullptr; }
+            if (evTensorEnd) { cuda.cuEventDestroy(evTensorEnd); evTensorEnd = nullptr; }
+            if (cudaStream) { cuda.cuStreamDestroy(cudaStream); cudaStream = nullptr; }
+            if (cudaDev >= 0) {
+                cuda.cuDevicePrimaryCtxRelease(cudaDev);
+                cudaDev = -1;
+            }
+            cudaCtx = nullptr;
+        }
+        cudaReady = false;
+        tensorReady = false;
+        hasCudaSample = false;
+        hasTensorSample = false;
+        particleFn = nullptr;
+        tensorFn = nullptr;
+        cudaName = "HLSL Compute Substitute (8,192 Linear)";
+        tensorName = "HLSL Scalar Field Substitute (320x180)";
+    }
 
+    void ensureCodecStartedLocked() noexcept {
+        if (codecInitAttempted.load(std::memory_order_acquire)) return;
+        codecInitAttempted.store(true, std::memory_order_release);
+        if (!codecAllowed || isWarp) {
+            codecInitDoneFlag = true;
+            codecCv.notify_all();
+            return;
+        }
+        if (luidLow == 0 && luidHigh == 0) {
+            if (!resolveDefaultHardwareAdapterLuid(luidLow, luidHigh)) {
+                codecInitDoneFlag = true;
+                codecCv.notify_all();
+                return;
+            }
+        }
+
+        const int32_t targetLow = luidLow;
+        const int32_t targetHigh = luidHigh;
         codecStop = false;
         codecInitDoneFlag = false;
         codecWorkerRunning = true;
-        codecWorker = std::thread([this]() {
-          try {
-            LiveCodecSession session;
-            std::string bname;
-            const bool ok = session.initialize(luidLow, luidHigh, bname);
-            {
-                std::lock_guard<std::mutex> lk(codecMutex);
-                if (ok) {
-                    codecName = bname;
-                    codecReady.store(true, std::memory_order_release);
-                }
-                codecInitDoneFlag = true;
-            }
-            codecCv.notify_all();
-            if (!ok) {
-                return;
-            }
-
-            std::vector<uint8_t> localNv12;
-            std::vector<uint8_t> localRgba;
-            while (true) {
-                uint64_t targetSeq = 0;
-                {
-                    std::unique_lock<std::mutex> lk(codecMutex);
-                    codecCv.wait(lk, [&]() { return codecStop || pendingNv12Seq > processedNv12Seq; });
-                    if (codecStop) break;
-                    targetSeq = pendingNv12Seq;
-                    localNv12 = pendingNv12;
-                }
-
-                LivePillarTelemetry tel{};
-                const bool decOk = session.encodeAndDecodeOneFrame(localNv12.data(), localNv12.size(), localRgba, tel);
+        try {
+            codecWorker = std::thread([this, targetLow, targetHigh]() {
+              try {
+                LiveCodecSession session;
+                std::string bname;
+                const bool ok = session.initialize(targetLow, targetHigh, bname);
                 {
                     std::lock_guard<std::mutex> lk(codecMutex);
-                    if (decOk) {
-                        latestDecodedRgba = localRgba;
-                        latestCodecTelemetry = tel;
-                        decodedNv12Seq = targetSeq;
+                    if (ok) {
+                        codecName = bname;
+                        codecReady.store(true, std::memory_order_release);
                     }
-                    processedNv12Seq = targetSeq;
+                    codecInitDoneFlag = true;
                 }
                 codecCv.notify_all();
-            }
-            session.shutdown();
-          } catch (const std::exception& e) {
-            BOO_LOG_WARN("Codec", std::string("Codec worker failed; selecting shader substitute: ") + e.what());
-            std::lock_guard<std::mutex> lk(codecMutex);
-            codecReady.store(false, std::memory_order_release);
+                if (!ok) {
+                    return;
+                }
+
+                std::vector<uint8_t> localNv12;
+                std::vector<uint8_t> localRgba;
+                while (true) {
+                    uint64_t targetSeq = 0;
+                    {
+                        std::unique_lock<std::mutex> lk(codecMutex);
+                        codecCv.wait(lk, [&]() { return codecStop || pendingNv12Seq > processedNv12Seq; });
+                        if (codecStop) break;
+                        targetSeq = pendingNv12Seq;
+                        localNv12 = pendingNv12;
+                    }
+
+                    LivePillarTelemetry tel{};
+                    const bool decOk = session.encodeAndDecodeOneFrame(localNv12.data(), localNv12.size(), localRgba, tel);
+                    {
+                        std::lock_guard<std::mutex> lk(codecMutex);
+                        if (decOk) {
+                            latestDecodedRgba = localRgba;
+                            latestCodecTelemetry = tel;
+                            decodedNv12Seq = targetSeq;
+                        }
+                        processedNv12Seq = targetSeq;
+                    }
+                    codecCv.notify_all();
+                }
+                session.shutdown();
+              } catch (const std::exception& e) {
+                BOO_LOG_WARN("Codec", std::string("Codec worker failed; selecting shader substitute: ") + e.what());
+                std::lock_guard<std::mutex> lk(codecMutex);
+                codecReady.store(false, std::memory_order_release);
+                codecInitDoneFlag = true;
+                codecStop = true;
+                latestDecodedRgba.clear();
+              } catch (...) {
+                BOO_LOG_WARN("Codec", "Codec worker failed; selecting shader substitute.");
+                std::lock_guard<std::mutex> lk(codecMutex);
+                codecReady.store(false, std::memory_order_release);
+                codecInitDoneFlag = true;
+                codecStop = true;
+                latestDecodedRgba.clear();
+              }
+              codecCv.notify_all();
+            });
+        } catch (...) {
+            codecWorkerRunning = false;
             codecInitDoneFlag = true;
-            codecStop = true;
-            latestDecodedRgba.clear();
-          } catch (...) {
-            BOO_LOG_WARN("Codec", "Codec worker failed; selecting shader substitute.");
-            std::lock_guard<std::mutex> lk(codecMutex);
             codecReady.store(false, std::memory_order_release);
-            codecInitDoneFlag = true;
-            codecStop = true;
-            latestDecodedRgba.clear();
-          }
-          codecCv.notify_all();
-        });
+            codecCv.notify_all();
+        }
     }
 };
 
@@ -1740,12 +1972,38 @@ void LiveAcceleratorOrchestra::initialize(
     shutdown();
     if (isWarpAdapter) {
         // Hard invariant: never claim hardware acceleration on WARP software adapter!
+        std::lock_guard<std::mutex> lk(impl_->codecMutex);
+        impl_->isWarp = true;
         return;
     }
 
-    impl_->luidLow = adapterLuidLow;
-    impl_->luidHigh = adapterLuidHigh;
-    impl_->codecAllowed = allowCodec;
+    initializeCore(adapterLuidLow, adapterLuidHigh, false, allowCuda, allowTensor);
+    if (allowCodec) {
+        startCodec(adapterLuidLow, adapterLuidHigh, false);
+    }
+}
+
+void LiveAcceleratorOrchestra::initializeCore(
+    int32_t adapterLuidLow,
+    int32_t adapterLuidHigh,
+    bool isWarpAdapter,
+    bool allowCuda,
+    bool allowTensor) {
+    if (!impl_) return;
+    impl_->shutdownCoreOnly();
+    if (isWarpAdapter) {
+        std::lock_guard<std::mutex> lk(impl_->codecMutex);
+        impl_->isWarp = true;
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(impl_->codecMutex);
+        impl_->isWarp = false;
+        if (impl_->luidLow == 0 && impl_->luidHigh == 0) {
+            impl_->luidLow = adapterLuidLow;
+            impl_->luidHigh = adapterLuidHigh;
+        }
+    }
 
     if ((allowCuda || allowTensor) && impl_->cuda.load()) {
         std::string gpuName;
@@ -1755,8 +2013,7 @@ void LiveAcceleratorOrchestra::initialize(
         if (dev >= 0 && impl_->cuda.cuDevicePrimaryCtxRetain(&impl_->cudaCtx, dev) == 0) {
             impl_->cudaDev = dev;
             if (impl_->cuda.cuCtxSetCurrent(impl_->cudaCtx) != 0) {
-                shutdown();
-                impl_->codecAllowed = allowCodec;
+                impl_->shutdownCoreOnly();
                 return;
             }
             // CU_STREAM_NON_BLOCKING = 0x1
@@ -1765,8 +2022,7 @@ void LiveAcceleratorOrchestra::initialize(
                 impl_->cuda.cuEventCreate(&impl_->evParticleEnd, 0u) != 0 ||
                 impl_->cuda.cuEventCreate(&impl_->evTensorStart, 0u) != 0 ||
                 impl_->cuda.cuEventCreate(&impl_->evTensorEnd, 0u) != 0) {
-                shutdown();
-                impl_->codecAllowed = allowCodec;
+                impl_->shutdownCoreOnly();
                 return;
             }
 
@@ -1859,6 +2115,39 @@ void LiveAcceleratorOrchestra::initialize(
     }
 }
 
+void LiveAcceleratorOrchestra::startCodec(int32_t adapterLuidLow, int32_t adapterLuidHigh, bool isWarpAdapter) noexcept {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lk(impl_->codecMutex);
+    if (impl_->codecInitAttempted.load(std::memory_order_acquire)) return;
+    impl_->isWarp = isWarpAdapter;
+    if (isWarpAdapter) {
+        impl_->codecAllowed = false;
+        impl_->codecInitAttempted.store(true, std::memory_order_release);
+        impl_->codecInitDoneFlag = true;
+        impl_->codecCv.notify_all();
+        return;
+    }
+    impl_->luidLow = adapterLuidLow;
+    impl_->luidHigh = adapterLuidHigh;
+    impl_->codecAllowed = true;
+    impl_->ensureCodecStartedLocked();
+}
+
+void LiveAcceleratorOrchestra::startCodec() noexcept {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lk(impl_->codecMutex);
+    if (impl_->codecInitAttempted.load(std::memory_order_acquire)) return;
+    if (impl_->isWarp) {
+        impl_->codecAllowed = false;
+        impl_->codecInitAttempted.store(true, std::memory_order_release);
+        impl_->codecInitDoneFlag = true;
+        impl_->codecCv.notify_all();
+        return;
+    }
+    impl_->codecAllowed = true;
+    impl_->ensureCodecStartedLocked();
+}
+
 void LiveAcceleratorOrchestra::shutdown() noexcept {
     if (!impl_) return;
 
@@ -1871,68 +2160,28 @@ void LiveAcceleratorOrchestra::shutdown() noexcept {
     if (impl_->codecWorker.joinable()) {
         impl_->codecWorker.join();
     }
-    impl_->codecWorkerRunning = false;
-    impl_->codecStop = false;
-    impl_->codecInitDoneFlag = false;
-    impl_->codecReady.store(false, std::memory_order_release);
-    impl_->codecInitAttempted.store(false, std::memory_order_release);
-    impl_->pendingNv12.clear();
-    impl_->latestDecodedRgba.clear();
-    impl_->pendingNv12Seq = 0;
-    impl_->processedNv12Seq = 0;
-    impl_->decodedNv12Seq = 0;
-    impl_->codecAllowed = false;
-    impl_->latestCodecTelemetry = {};
+    {
+        std::lock_guard<std::mutex> lk(impl_->codecMutex);
+        impl_->codecWorkerRunning = false;
+        impl_->codecStop = false;
+        impl_->codecInitDoneFlag = false;
+        impl_->codecReady.store(false, std::memory_order_release);
+        impl_->codecInitAttempted.store(false, std::memory_order_release);
+        impl_->pendingNv12.clear();
+        impl_->latestDecodedRgba.clear();
+        impl_->pendingNv12Seq = 0;
+        impl_->processedNv12Seq = 0;
+        impl_->decodedNv12Seq = 0;
+        impl_->codecAllowed = false;
+        impl_->isWarp = false;
+        impl_->luidLow = 0;
+        impl_->luidHigh = 0;
+        impl_->latestCodecTelemetry = {};
+        impl_->codecName = "HLSL Block Quantization Substitute (8x8)";
+    }
 
     // 2. Shut down CUDA & Tensor resources cleanly
-    if (impl_->cudaCtx && impl_->cuda.lib) {
-        impl_->cuda.cuCtxSetCurrent(impl_->cudaCtx);
-        if (impl_->cudaStream) {
-            impl_->cuda.cuStreamSynchronize(impl_->cudaStream);
-        }
-        if (impl_->hParticlesPinned && impl_->cuda.cuMemFreeHost) {
-            impl_->cuda.cuMemFreeHost(impl_->hParticlesPinned);
-            impl_->hParticlesPinned = nullptr;
-        }
-        if (impl_->hParticleVerifyPinned && impl_->cuda.cuMemFreeHost) {
-            impl_->cuda.cuMemFreeHost(impl_->hParticleVerifyPinned);
-            impl_->hParticleVerifyPinned = nullptr;
-        }
-        if (impl_->hTensorPinned && impl_->cuda.cuMemFreeHost) {
-            impl_->cuda.cuMemFreeHost(impl_->hTensorPinned);
-            impl_->hTensorPinned = nullptr;
-        }
-        if (impl_->hTensorVerifyPinned && impl_->cuda.cuMemFreeHost) {
-            impl_->cuda.cuMemFreeHost(impl_->hTensorVerifyPinned);
-            impl_->hTensorVerifyPinned = nullptr;
-        }
-        if (impl_->dParticles) { impl_->cuda.cuMemFree(impl_->dParticles); impl_->dParticles = 0; }
-        if (impl_->dParticleVerify) { impl_->cuda.cuMemFree(impl_->dParticleVerify); impl_->dParticleVerify = 0; }
-        if (impl_->dTensorOut) { impl_->cuda.cuMemFree(impl_->dTensorOut); impl_->dTensorOut = 0; }
-        if (impl_->dTensorWeights) { impl_->cuda.cuMemFree(impl_->dTensorWeights); impl_->dTensorWeights = 0; }
-        if (impl_->dTensorVerify) { impl_->cuda.cuMemFree(impl_->dTensorVerify); impl_->dTensorVerify = 0; }
-        if (impl_->particleMod) { impl_->cuda.cuModuleUnload(impl_->particleMod); impl_->particleMod = nullptr; }
-        if (impl_->tensorMod) { impl_->cuda.cuModuleUnload(impl_->tensorMod); impl_->tensorMod = nullptr; }
-        if (impl_->evParticleStart) { impl_->cuda.cuEventDestroy(impl_->evParticleStart); impl_->evParticleStart = nullptr; }
-        if (impl_->evParticleEnd) { impl_->cuda.cuEventDestroy(impl_->evParticleEnd); impl_->evParticleEnd = nullptr; }
-        if (impl_->evTensorStart) { impl_->cuda.cuEventDestroy(impl_->evTensorStart); impl_->evTensorStart = nullptr; }
-        if (impl_->evTensorEnd) { impl_->cuda.cuEventDestroy(impl_->evTensorEnd); impl_->evTensorEnd = nullptr; }
-        if (impl_->cudaStream) { impl_->cuda.cuStreamDestroy(impl_->cudaStream); impl_->cudaStream = nullptr; }
-        if (impl_->cudaDev >= 0) {
-            impl_->cuda.cuDevicePrimaryCtxRelease(impl_->cudaDev);
-            impl_->cudaDev = -1;
-        }
-        impl_->cudaCtx = nullptr;
-    }
-    impl_->cudaReady = false;
-    impl_->tensorReady = false;
-    impl_->hasCudaSample = false;
-    impl_->hasTensorSample = false;
-    impl_->particleFn = nullptr;
-    impl_->tensorFn = nullptr;
-    impl_->cudaName = "HLSL Compute Substitute (8,192 Linear)";
-    impl_->tensorName = "HLSL Scalar Field Substitute (320x180)";
-    impl_->codecName = "HLSL Block Quantization Substitute (8x8)";
+    impl_->shutdownCoreOnly();
 }
 
 bool LiveAcceleratorOrchestra::cudaHardwareAvailable() const noexcept {
@@ -1943,14 +2192,29 @@ bool LiveAcceleratorOrchestra::tensorHardwareAvailable() const noexcept {
     return impl_ && impl_->tensorReady;
 }
 
-bool LiveAcceleratorOrchestra::codecHardwareAvailable() const noexcept {
-    if (!impl_ || !impl_->codecAllowed) return false;
-    {
-        std::unique_lock<std::mutex> lk(impl_->codecMutex);
-        impl_->ensureCodecStartedLocked();
-        impl_->codecCv.wait_for(lk, std::chrono::milliseconds(1500), [&]() { return impl_->codecInitDoneFlag; });
-    }
+bool LiveAcceleratorOrchestra::codecReadyNoWait() const noexcept {
+    return impl_ && impl_->codecReady.load(std::memory_order_acquire);
+}
+
+bool LiveAcceleratorOrchestra::waitForCodecReady(uint32_t timeoutMs) noexcept {
+    if (!impl_) return false;
+    std::unique_lock<std::mutex> lk(impl_->codecMutex);
+    if (!impl_->codecAllowed || impl_->isWarp) return false;
+    impl_->ensureCodecStartedLocked();
+    impl_->codecCv.wait_for(lk, std::chrono::milliseconds(timeoutMs), [&]() { return impl_->codecInitDoneFlag; });
     return impl_->codecReady.load(std::memory_order_acquire);
+}
+
+bool LiveAcceleratorOrchestra::codecHardwareAvailable() const noexcept {
+    return codecReadyNoWait();
+}
+
+uintptr_t LiveAcceleratorOrchestra::coreHandleIdentityForTest() const noexcept {
+    if (!impl_) return 0u;
+    const uintptr_t h0 = reinterpret_cast<uintptr_t>(impl_->cudaCtx);
+    const uintptr_t h1 = reinterpret_cast<uintptr_t>(impl_->particleMod);
+    const uintptr_t h2 = reinterpret_cast<uintptr_t>(impl_->tensorMod);
+    return h0 ^ (h1 * 0x9E3779B97F4A7C15ULL) ^ (h2 * 0xBF58476D1CE4E5B9ULL);
 }
 
 const std::string& LiveAcceleratorOrchestra::cudaBackendName() const noexcept {
@@ -2176,7 +2440,7 @@ bool LiveAcceleratorOrchestra::processCodecRoundTrip(
     outTelemetry = {};
     outRgba8.clear();
     constexpr size_t kExpectedNv12 = (static_cast<size_t>(kCodecWidth) * kCodecHeight * 3u) / 2u;
-    if (!impl_ || !impl_->codecAllowed || !nv12FrameBytes || nv12ByteCount < kExpectedNv12) {
+    if (!impl_ || !nv12FrameBytes || nv12ByteCount < kExpectedNv12) {
         outTelemetry.status = BackendStatus::Substituted;
         return false;
     }
@@ -2184,9 +2448,13 @@ bool LiveAcceleratorOrchestra::processCodecRoundTrip(
     uint64_t submittedSeq = 0;
     {
         std::unique_lock<std::mutex> lk(impl_->codecMutex);
+        if (!impl_->codecAllowed || impl_->isWarp) {
+            outTelemetry.status = BackendStatus::Substituted;
+            return false;
+        }
         impl_->ensureCodecStartedLocked();
         if (waitForExactFrame) {
-            impl_->codecCv.wait_for(lk, std::chrono::milliseconds(1500), [&]() { return impl_->codecInitDoneFlag; });
+            impl_->codecCv.wait_for(lk, std::chrono::milliseconds(kCodecInitWaitMs), [&]() { return impl_->codecInitDoneFlag; });
         }
         if (!impl_->codecReady.load(std::memory_order_acquire)) {
             outTelemetry.status = BackendStatus::Substituted;
@@ -2203,7 +2471,7 @@ bool LiveAcceleratorOrchestra::processCodecRoundTrip(
         }
 
         if (waitForExactFrame) {
-            impl_->codecCv.wait_for(lk, std::chrono::milliseconds(400), [&]() {
+            impl_->codecCv.wait_for(lk, std::chrono::milliseconds(kCodecExactFrameWaitMs), [&]() {
                 return impl_->processedNv12Seq >= submittedSeq || impl_->codecStop;
             });
         }

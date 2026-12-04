@@ -11,6 +11,7 @@
 #include "boo/director.hpp"
 #include "boo/health.hpp"
 #include "boo/json.hpp"
+#include "boo/live_accelerators.hpp"
 #include "boo/localization.hpp"
 #include "boo/logging.hpp"
 #include "boo/m1_scene.hpp"
@@ -2567,6 +2568,67 @@ bool testUiStringCatalogs() {
     return true;
 }
 
+bool testLiveCodecSeparationAndIdempotency() {
+    using namespace boo;
+    static_assert(LiveAcceleratorOrchestra::kCodecInitWaitMs == 1500u);
+    static_assert(LiveAcceleratorOrchestra::kCodecExactFrameWaitMs == 400u);
+
+    // 1. WARP adapter must never start or report hardware codec readiness.
+    {
+        LiveAcceleratorOrchestra warp;
+        warp.initialize(0, 0, true, true, true, true);
+        BOO_CHECK(!warp.cudaHardwareAvailable());
+        BOO_CHECK(!warp.tensorHardwareAvailable());
+        BOO_CHECK(!warp.codecReadyNoWait());
+        BOO_CHECK(!warp.waitForCodecReady(200u));
+        warp.startCodec(0, 0, true);
+        BOO_CHECK(!warp.codecReadyNoWait());
+        warp.shutdown();
+    }
+
+    // 2. Invalid/non-existent adapter LUID fails init cleanly without hanging and keeps codecReadyNoWait false.
+    {
+        LiveAcceleratorOrchestra bad;
+        bad.startCodec(0x7FFFFFFF, 0x7FFFFFFF, false);
+        BOO_CHECK(!bad.waitForCodecReady(LiveAcceleratorOrchestra::kCodecInitWaitMs));
+        BOO_CHECK(!bad.codecReadyNoWait());
+        bad.shutdown();
+    }
+
+    // 3. Core + codec together, and calling startCodec() twice leaves CUDA/Tensor core handles unchanged.
+    {
+        LiveAcceleratorOrchestra both;
+        both.initializeCore(0, 0, false, true, true);
+        const uintptr_t coreBefore = both.coreHandleIdentityForTest();
+        const auto t0 = std::chrono::steady_clock::now();
+        both.startCodec();
+        both.startCodec(); // Idempotent second call must not touch core or restart worker.
+        const bool nonBlockingProbe = both.codecReadyNoWait();
+        (void)nonBlockingProbe;
+        const double callMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        BOO_CHECK(callMs < 200.0);
+        BOO_CHECK(both.coreHandleIdentityForTest() == coreBefore);
+        (void)both.waitForCodecReady(LiveAcceleratorOrchestra::kCodecInitWaitMs);
+        BOO_CHECK(both.coreHandleIdentityForTest() == coreBefore);
+        both.shutdown();
+    }
+
+    // 4. Cold codec-first start (zero LUID resolved automatically), then initializeCore() does not stop codec.
+    {
+        LiveAcceleratorOrchestra codecFirst;
+        codecFirst.startCodec();
+        const bool hadCodec = codecFirst.waitForCodecReady(LiveAcceleratorOrchestra::kCodecInitWaitMs);
+        codecFirst.initializeCore(0, 0, false, true, true);
+        BOO_CHECK(codecFirst.codecReadyNoWait() == hadCodec);
+        const uintptr_t coreAfter = codecFirst.coreHandleIdentityForTest();
+        codecFirst.startCodec();
+        BOO_CHECK(codecFirst.coreHandleIdentityForTest() == coreAfter);
+        BOO_CHECK(codecFirst.codecReadyNoWait() == hadCodec);
+        codecFirst.shutdown();
+    }
+    return true;
+}
+
 } // namespace
 
 #include "city_module_tests.hpp"
@@ -2589,6 +2651,7 @@ int main() {
     runTest("GamepadAtomicNonOverwritingExport", testGamepadAtomicNonOverwritingExport);
     runTest("GamepadPlaybackSuspendAndLoopPauseSafety", testGamepadPlaybackSuspendAndLoopPauseSafety);
     runTest("GamepadHandheldLayoutAndConfirmClamping", testGamepadHandheldLayoutAndConfirmClamping);
+    runTest("LiveCodecSeparationAndIdempotency", testLiveCodecSeparationAndIdempotency);
     runTest("PsdbForcedStreamRejectionLegacyFallback", testPsdbForcedStreamRejectionLegacyFallback);
     runTest("PresetBannerTimer", testPresetBannerTimer);
     runTest("Crc32Ieee", testCrc32Ieee);

@@ -57,6 +57,8 @@ public:
     static constexpr uint32_t kCodecWidth         = 1280u;
     static constexpr uint32_t kCodecHeight        = 720u;
     static constexpr uint32_t kCodecTargetBitrate = 950000u; // 0.95 Mbps low-latency H.264 showcase stream
+    static constexpr uint32_t kCodecInitWaitMs    = 1500u;   // Bounded exact-frame wait for hardware codec MFT init
+    static constexpr uint32_t kCodecExactFrameWaitMs = 400u; // Bounded exact-frame wait for synchronous capture
 
     LiveAcceleratorOrchestra();
     ~LiveAcceleratorOrchestra();
@@ -72,11 +74,31 @@ public:
         bool allowTensor,
         bool allowCodec);
 
+    // Initializes CUDA/Tensor core handles without disturbing any already-running codec worker.
+    void initializeCore(
+        int32_t adapterLuidLow,
+        int32_t adapterLuidHigh,
+        bool isWarpAdapter,
+        bool allowCuda,
+        bool allowTensor);
+
+    // Idempotent async hardware codec worker start (runs under codecMutex, never touches CUDA/Tensor).
+    // On a cold codec-first start with a zero LUID, resolves a valid non-WARP adapter LUID first.
+    void startCodec(int32_t adapterLuidLow, int32_t adapterLuidHigh, bool isWarpAdapter) noexcept;
+    void startCodec() noexcept;
+
     void shutdown() noexcept;
 
     bool cudaHardwareAvailable() const noexcept;
     bool tensorHardwareAvailable() const noexcept;
+    // Non-blocking readiness probe only — never blocks and never starts initialization.
+    bool codecReadyNoWait() const noexcept;
+    // Bounded wait for explicit exact-frame/headless paths (never call on live playback render/status paths).
+    bool waitForCodecReady(uint32_t timeoutMs = kCodecInitWaitMs) noexcept;
     bool codecHardwareAvailable() const noexcept;
+
+    // Test-only opaque identity of live CUDA/Tensor handles to verify startCodec() never disturbs core state.
+    uintptr_t coreHandleIdentityForTest() const noexcept;
 
     const std::string& cudaBackendName() const noexcept;
     const std::string& tensorBackendName() const noexcept;

@@ -2001,7 +2001,7 @@ bool M1TaipeiSliceEffect::Impl::ensureHardwareUploadResources(D3D12Context& d3d,
 bool M1TaipeiSliceEffect::Impl::ensureCodecReadbackResources(D3D12Context& d3d) {
     if (nv12PackBuf && nv12ReadbackBuf[kTotalUploadSlots - 1u]) return true;
     auto* dev = static_cast<ID3D12Device*>(d3d.deviceRaw());
-    if (!dev || !d3d.waitForGpu("waitForGpu: codec readback buffers")) return false;
+    if (!dev) return false;
     constexpr uint64_t bytes = 1280ULL * 720ULL * 3ULL / 2ULL;
     D3D12_HEAP_PROPERTIES gpu{}; gpu.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_HEAP_PROPERTIES readback{}; readback.Type = D3D12_HEAP_TYPE_READBACK;
@@ -2021,7 +2021,7 @@ bool M1TaipeiSliceEffect::Impl::ensureCodecReadbackResources(D3D12Context& d3d) 
 bool M1TaipeiSliceEffect::Impl::ensureCodecTextureResources(D3D12Context& d3d) {
     if (codecDecodedTex && codecRgbaUploadBuf[kTotalUploadSlots - 1u]) return true;
     auto* dev = static_cast<ID3D12Device*>(d3d.deviceRaw());
-    if (!dev || !d3d.waitForGpu("waitForGpu: codec texture buffers")) return false;
+    if (!dev) return false;
     D3D12_HEAP_PROPERTIES gpu{}; gpu.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_HEAP_PROPERTIES upload{}; upload.Type = D3D12_HEAP_TYPE_UPLOAD;
     const auto texDesc = makeTex2dDesc(LiveAcceleratorOrchestra::kCodecWidth, LiveAcceleratorOrchestra::kCodecHeight,
@@ -2048,15 +2048,12 @@ void M1TaipeiSliceEffect::Impl::ensureLiveAccelerators(
     bool needTensor,
     bool needCodec) {
     if (d3d.isWarp()) return;
-    const bool wantCore  = needCuda || needTensor || accelCoreInited;
-    const bool wantCodec = needCodec || accelCodecInited;
     if ((needCuda || needTensor) && !accelCoreInited) {
-        liveAccel.initialize(d3d.adapterLuidLow(), d3d.adapterLuidHigh(), false, true, true, wantCodec);
+        liveAccel.initializeCore(d3d.adapterLuidLow(), d3d.adapterLuidHigh(), false, true, true);
         accelCoreInited = true;
-        accelCodecInited = wantCodec;
-    } else if (needCodec && !accelCodecInited) {
-        liveAccel.initialize(d3d.adapterLuidLow(), d3d.adapterLuidHigh(), false, wantCore, wantCore, true);
-        accelCoreInited = wantCore;
+    }
+    if (needCodec && !accelCodecInited) {
+        liveAccel.startCodec(d3d.adapterLuidLow(), d3d.adapterLuidHigh(), false);
         accelCodecInited = true;
     }
 }
@@ -2755,7 +2752,7 @@ void M1TaipeiSliceEffect::Impl::updateLiveAuxiliaryStatuses(
         HardwareResult v{};
         v.engine = EngineKind::Codec;
         v.requestedBackend = "MF_Hardware_H264_RoundTrip_720p";
-        v.capabilityDetected = !isWarp && liveAccel.codecHardwareAvailable();
+        v.capabilityDetected = !isWarp && liveAccel.codecReadyNoWait();
         if (!codecViewActive) {
             v.status = v.capabilityDetected ? BackendStatus::Substituted : BackendStatus::Unavailable;
             v.health = v.capabilityDetected ? HealthState::ActiveSubstitute : HealthState::Unavailable;
@@ -5281,10 +5278,11 @@ void M1TaipeiSliceEffect::render(const FrameContext& frame) {
 
     if (codecViewActive && !disableCodec_) {
         impl_->ensureLiveAccelerators(d3d_, false, false, true);
-        if (!impl_->externalNv12Active && !d3d_.isWarp() && impl_->liveAccel.codecHardwareAvailable() &&
-            !impl_->ensureCodecReadbackResources(d3d_)) throw std::runtime_error("Could not allocate codec readback resources");
     }
-    if (codecViewActive && (impl_->externalNv12Active || (!disableCodec_ && !d3d_.isWarp() && impl_->liveAccel.codecHardwareAvailable())) &&
+    const bool liveCodecReady = codecViewActive && !disableCodec_ && !d3d_.isWarp() && impl_->liveAccel.codecReadyNoWait();
+    if (liveCodecReady && !impl_->externalNv12Active &&
+        !impl_->ensureCodecReadbackResources(d3d_)) throw std::runtime_error("Could not allocate codec readback resources");
+    if (codecViewActive && (impl_->externalNv12Active || liveCodecReady) &&
         !impl_->ensureCodecTextureResources(d3d_)) throw std::runtime_error("Could not allocate codec texture resources");
 
     const ActGrade frameGrade = evalFrameGrade(impl_->visualMode, ctx);
@@ -5303,7 +5301,7 @@ void M1TaipeiSliceEffect::render(const FrameContext& frame) {
     if (codecViewActive) {
         constexpr size_t kNv12Bytes = 1280u * 720u * 3u / 2u;
         if (impl_->externalNv12Active && impl_->externalNv12Buf.size() == kNv12Bytes) {
-            if (!disableCodec_ && !d3d_.isWarp() && impl_->liveAccel.codecHardwareAvailable()) {
+            if (liveCodecReady) {
                 LivePillarTelemetry vTel{};
                 if (impl_->liveAccel.processCodecRoundTrip(
                         impl_->externalNv12Buf.data(), kNv12Bytes, false, impl_->codecStagingRgba, vTel)) {
@@ -5322,7 +5320,7 @@ void M1TaipeiSliceEffect::render(const FrameContext& frame) {
             }
         } else {
             impl_->externalTexUploaded = false;
-            if (!disableCodec_ && !d3d_.isWarp() && impl_->liveAccel.codecHardwareAvailable()) {
+            if (liveCodecReady) {
                 if (impl_->nv12SlotReady[slot]) {
                     D3D12_RANGE rr{0, kNv12Bytes};
                     const uint8_t* nv12Ptr = nullptr;
@@ -5995,15 +5993,18 @@ bool M1TaipeiSliceEffect::renderHeadlessPresentedFrameForTest(
     const bool effectiveCodecHijack = codecHijackActive_ || impl_->isCueSignalHijackAt(ctx.filmTimeSeconds);
     const bool codecViewActive = effectiveCodecHijack || (abSplitActive && abEngine == AbCompareEngine::Codec);
 
+    // Headless exact-frame path: wait once for hardware codec init before deciding allocation, pack, and submit.
     if (codecViewActive && !disableCodec_) {
         impl_->ensureLiveAccelerators(d3d_, false, false, true);
-        if (!impl_->externalNv12Active && !d3d_.isWarp() && impl_->liveAccel.codecHardwareAvailable() &&
-            !impl_->ensureCodecReadbackResources(d3d_)) {
-            if (outError) *outError = "Could not allocate codec readback resources";
-            return false;
-        }
     }
-    if (codecViewActive && (impl_->externalNv12Active || (!disableCodec_ && !d3d_.isWarp() && impl_->liveAccel.codecHardwareAvailable())) &&
+    const bool useHwCodec = codecViewActive && !disableCodec_ && !d3d_.isWarp() &&
+                            impl_->liveAccel.waitForCodecReady(LiveAcceleratorOrchestra::kCodecInitWaitMs);
+    if (useHwCodec && !impl_->externalNv12Active &&
+        !impl_->ensureCodecReadbackResources(d3d_)) {
+        if (outError) *outError = "Could not allocate codec readback resources";
+        return false;
+    }
+    if (codecViewActive && (impl_->externalNv12Active || useHwCodec) &&
         !impl_->ensureCodecTextureResources(d3d_)) {
         if (outError) *outError = "Could not allocate codec texture resources";
         return false;
@@ -6035,7 +6036,7 @@ bool M1TaipeiSliceEffect::renderHeadlessPresentedFrameForTest(
                 kHeadlessSlot, false, false, abEngine == AbCompareEngine::NPU, soloVerified, soloVerified && abEngine == AbCompareEngine::Tensor);
         }
 
-        if (codecViewActive && !impl_->externalNv12Active && !disableCodec_ && !d3d_.isWarp() && impl_->liveAccel.codecHardwareAvailable()) {
+        if (useHwCodec && !impl_->externalNv12Active) {
             impl_->recordNv12PackAndReadback(cmd, kHeadlessSlot);
         }
     }, outError);
@@ -6054,16 +6055,18 @@ bool M1TaipeiSliceEffect::renderHeadlessPresentedFrameForTest(
     if (codecViewActive) {
         constexpr size_t kNv12Bytes = 1280u * 720u * 3u / 2u;
         if (impl_->externalNv12Active && impl_->externalNv12Buf.size() == kNv12Bytes) {
-            if (!disableCodec_ && !d3d_.isWarp() && impl_->liveAccel.codecHardwareAvailable()) {
+            if (useHwCodec) {
                 LivePillarTelemetry vTel{};
-                if (impl_->liveAccel.processCodecRoundTrip(
+                if (!impl_->liveAccel.processCodecRoundTrip(
                         impl_->externalNv12Buf.data(), kNv12Bytes, true, impl_->codecStagingRgba, vTel)) {
-                    impl_->livePillars[3] = vTel;
-                    impl_->codecHwTexValid = true;
-                    impl_->externalTexUploaded = true;
-                    needCodecUpload = true;
-                    uploadMarksHwVerified = true;
+                    if (outError) *outError = "Exact-frame hardware codec round-trip failed on external NV12 input";
+                    return false;
                 }
+                impl_->livePillars[3] = vTel;
+                impl_->codecHwTexValid = true;
+                impl_->externalTexUploaded = true;
+                needCodecUpload = true;
+                uploadMarksHwVerified = true;
             } else {
                 impl_->convertExternalNv12ToRgba8(impl_->codecStagingRgba);
                 impl_->codecHwTexValid = false;
@@ -6073,13 +6076,14 @@ bool M1TaipeiSliceEffect::renderHeadlessPresentedFrameForTest(
             }
         } else {
             impl_->externalTexUploaded = false;
-            if (!disableCodec_ && !d3d_.isWarp() && impl_->liveAccel.codecHardwareAvailable()) {
+            if (useHwCodec) {
                 D3D12_RANGE rr{0, kNv12Bytes};
                 const uint8_t* nv12Ptr = nullptr;
+                bool ok = false;
                 if (SUCCEEDED(impl_->nv12ReadbackBuf[kHeadlessSlot]->Map(
                         0, &rr, reinterpret_cast<void**>(const_cast<uint8_t**>(&nv12Ptr)))) && nv12Ptr) {
                     LivePillarTelemetry vTel{};
-                    const bool ok = impl_->liveAccel.processCodecRoundTrip(
+                    ok = impl_->liveAccel.processCodecRoundTrip(
                         nv12Ptr, kNv12Bytes, true, impl_->codecStagingRgba, vTel);
                     D3D12_RANGE wr{0, 0};
                     impl_->nv12ReadbackBuf[kHeadlessSlot]->Unmap(0, &wr);
@@ -6089,6 +6093,10 @@ bool M1TaipeiSliceEffect::renderHeadlessPresentedFrameForTest(
                         needCodecUpload = true;
                         uploadMarksHwVerified = true;
                     }
+                }
+                if (!ok) {
+                    if (outError) *outError = "Exact-frame hardware codec round-trip failed on CanvasClean NV12 readback";
+                    return false;
                 }
             }
         }
