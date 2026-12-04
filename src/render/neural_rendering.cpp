@@ -172,6 +172,7 @@ struct NeuralRenderingSuite::Impl {
 
     ID3D12Resource* boundHdr = nullptr;
     ID3D12Resource* boundDepth = nullptr;
+    uint64_t boundGeneration = 0;
     uint32_t nrcW = 0, nrcH = 0;
     bool cacheNeedsInit = true;
     uint32_t adamStep = 0;
@@ -233,7 +234,7 @@ struct NeuralRenderingSuite::Impl {
     bool supportsRetailLinAlg() noexcept;
     bool buildTensorPipelines(ID3DBlob* rsBlob, bool deferRs);
     bool initTensorBuffers(const char* weightsSrc, bool& syncFailed, std::string& syncError);
-    bool bindTargets(ID3D12Resource* hdr, ID3D12Resource* depth, uint32_t w, uint32_t h);
+    bool bindTargets(ID3D12Resource* hdr, ID3D12Resource* depth, uint32_t w, uint32_t h, uint64_t canvasGeneration);
     void collect(uint32_t slot);
 };
 
@@ -575,9 +576,10 @@ bool enableNeuralPreviewFeatures() noexcept {
     return false;
 }
 
-bool NeuralRenderingSuite::Impl::bindTargets(ID3D12Resource* hdr, ID3D12Resource* depth, uint32_t w, uint32_t h) {
+bool NeuralRenderingSuite::Impl::bindTargets(ID3D12Resource* hdr, ID3D12Resource* depth, uint32_t w, uint32_t h, uint64_t canvasGeneration) {
     const uint32_t halfW = (w + 1u) / 2u, halfH = (h + 1u) / 2u;
-    if (hdr == boundHdr && depth == boundDepth && halfW == nrcW && halfH == nrcH) return true;
+    if (canvasGeneration != 0u && canvasGeneration == boundGeneration &&
+        hdr == boundHdr && depth == boundDepth && halfW == nrcW && halfH == nrcH) return true;
     // Descriptors in use by frames still in flight must not change under them.
     if (!d3d.waitForGpu("waitForGpu: neural resource rebuild")) return false;
     if (halfW != nrcW || halfH != nrcH) {
@@ -587,6 +589,7 @@ bool NeuralRenderingSuite::Impl::bindTargets(ID3D12Resource* hdr, ID3D12Resource
         if (FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                                                    nullptr, IID_PPV_ARGS(&nrcOut)))) {
             nrcW = nrcH = 0;
+            boundGeneration = 0;
             return false;
         }
         textureUav(nrcOut.Get(), kDescNrcOut, DXGI_FORMAT_R16G16B16A16_FLOAT);
@@ -602,6 +605,7 @@ bool NeuralRenderingSuite::Impl::bindTargets(ID3D12Resource* hdr, ID3D12Resource
     textureUav(hdr, kDescHdr, DXGI_FORMAT_R16G16B16A16_FLOAT);
     boundHdr = hdr;
     boundDepth = depth;
+    boundGeneration = canvasGeneration;
     return true;
 }
 
@@ -687,6 +691,7 @@ void NeuralRenderingSuite::clearActiveForSkippedFrame() noexcept {
 }
 
 void NeuralRenderingSuite::record(void* commandList, void* hdrRaw, void* depthRaw, uint32_t width, uint32_t height,
+                                  uint64_t canvasGeneration,
                                   const NeuralRenderingControls& controls, uint64_t frameIndex, uint32_t slot, bool canonical) {
     Impl& m = *impl_;
     const bool runShading = controls.runs(NeuralFeature::Shading);
@@ -711,7 +716,7 @@ void NeuralRenderingSuite::record(void* commandList, void* hdrRaw, void* depthRa
     auto* depth = static_cast<ID3D12Resource*>(depthRaw);
     const bool timed = canonical && slot < kSlots;
     if (timed) m.collect(slot);
-    if (!m.bindTargets(hdr, depth, width, height)) return;
+    if (!m.bindTargets(hdr, depth, width, height, canvasGeneration)) return;
 
     if (canonical) {
         m.published.features[0].state = runShading ? RendererFeatureState::Active : RendererFeatureState::Off;

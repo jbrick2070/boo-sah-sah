@@ -119,6 +119,7 @@ struct FlowSmoke::Impl {
     ComPtr<ID3D12DescriptorHeap> heap; // [0] scene distance SRV, [1] SceneHDR UAV
     ID3D12Resource* boundHdr = nullptr;
     ID3D12Resource* boundDistance = nullptr;
+    uint64_t boundGeneration = 0;
     struct GridSlot {
         ComPtr<ID3D12Resource> buffer; // the NanoVDB grid as a structured buffer of words
         uint8_t* mapped = nullptr;
@@ -187,7 +188,7 @@ struct FlowSmoke::Impl {
 #endif
 
     bool initializeD3D(std::string* error);
-    bool bindTargets(ID3D12Resource* hdr, ID3D12Resource* distance);
+    bool bindTargets(ID3D12Resource* hdr, ID3D12Resource* distance, uint64_t canvasGeneration);
     void collect(uint32_t slot);
 };
 
@@ -250,8 +251,9 @@ bool FlowSmoke::Impl::initializeD3D(std::string* error) {
 #endif
 }
 
-bool FlowSmoke::Impl::bindTargets(ID3D12Resource* hdr, ID3D12Resource* distance) {
-    if (hdr == boundHdr && distance == boundDistance) return true;
+bool FlowSmoke::Impl::bindTargets(ID3D12Resource* hdr, ID3D12Resource* distance, uint64_t canvasGeneration) {
+    if (canvasGeneration != 0u && canvasGeneration == boundGeneration &&
+        hdr == boundHdr && distance == boundDistance) return true;
     // Descriptors in use by frames still in flight must not change under them.
     if (!d3d.waitForGpu("waitForGpu: smoke resource rebuild")) return false;
     const UINT stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -269,6 +271,7 @@ bool FlowSmoke::Impl::bindTargets(ID3D12Resource* hdr, ID3D12Resource* distance)
     device->CreateUnorderedAccessView(hdr, nullptr, &uav, at);
     boundHdr = hdr;
     boundDistance = distance;
+    boundGeneration = canvasGeneration;
     return true;
 }
 
@@ -578,6 +581,7 @@ void FlowSmoke::simulate(bool enabled, float dtSeconds, const FlowSmokeSource* s
 }
 
 void FlowSmoke::record(void* commandList, void* sceneHdr, void* sceneDistance, uint32_t width, uint32_t height,
+                       uint64_t canvasGeneration,
                        const M1CameraState& camera, const float lightDir[3], const float lightColor[3], const float ambient[3],
                        uint64_t frameIndex, uint32_t slot, bool canonical) {
     Impl& m = *impl_;
@@ -613,7 +617,7 @@ void FlowSmoke::record(void* commandList, void* sceneHdr, void* sceneDistance, u
         std::memcpy(gridSlot.mapped, m.grid.data(), static_cast<size_t>(bytes));
         gridSlot.serial = m.gridSerial;
     }
-    if (!m.bindTargets(hdr, distance)) return;
+    if (!m.bindTargets(hdr, distance, canvasGeneration)) return;
 
     SmokeConstants c{};
     float forward[3], right[3], up[3];

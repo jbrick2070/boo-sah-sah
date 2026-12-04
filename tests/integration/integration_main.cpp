@@ -577,6 +577,57 @@ bool testNativeCanvasModesAndCapture() {
     return true;
 }
 
+bool testCanvasGenerationRebuildSweep() {
+    using namespace boo;
+    D3D12Context d3d;
+    std::string error;
+    BOO_CHECK(initializeTestD3D(d3d, nullptr, 640, 360, false, true, &error));
+    const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
+    const auto safe = findQualityPresetSpec(presets, QualityPresetId::Safe);
+    const auto balanced = findQualityPresetSpec(presets, QualityPresetId::Balanced);
+    const auto showcase = findQualityPresetSpec(presets, QualityPresetId::Showcase);
+    auto liteFallback = safe;
+    liteFallback.softVramLimitBytes = 1;
+
+    M1TaipeiSliceEffect fx(d3d, balanced, false);
+    BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+
+    auto ctx = makeM1TestContext(960000, 0);
+    std::vector<uint8_t> rgba;
+    uint32_t w = 0, h = 0;
+
+    // 1. Run neural shading once so descriptors are bound to generation 1.
+    ctx.neural.enabled = true;
+    ctx.neural.shading = true;
+    BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error));
+
+    // 2. Keep neural idle across 4 canvas rebuilds (including an accepted Lite fallback), then re-enable.
+    ctx.neural.enabled = false;
+    const QualityPresetSpec idleCycle[] = {safe, liteFallback, showcase, balanced};
+    for (const auto& sp : idleCycle) {
+        BOO_CHECK(fx.syncPresetBeforeFrame(sp, true));
+        BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error));
+    }
+    ctx.neural.enabled = true;
+    ctx.neural.shading = true;
+    BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error));
+    uint64_t nonFinite = 0;
+    BOO_CHECK(fx.readSceneHdrFiniteForTest(nonFinite, &error) && nonFinite == 0);
+
+    // 3. 20-step resize/preset sweep with neural active.
+    const QualityPresetSpec sweepCycle[] = {safe, balanced, showcase, liteFallback};
+    for (int i = 0; i < 20; ++i) {
+        const auto& sp = sweepCycle[i % 4];
+        BOO_CHECK(fx.syncPresetBeforeFrame(sp, true));
+        BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error));
+    }
+    BOO_CHECK(fx.readSceneHdrFiniteForTest(nonFinite, &error) && nonFinite == 0);
+    BOO_CHECK(d3d.checkDeviceHealthy());
+    fx.shutdown();
+    BOO_CHECK(d3d.debugErrorCount() == 0);
+    return true;
+}
+
 bool testNoActivateWindowTransitions() {
     using namespace boo;
     const HWND foreground = GetForegroundWindow();
@@ -2794,6 +2845,7 @@ int main(int argc, char** argv) {
     runTest("SignalHijackMediaIngestCameraPrivacyAndFallback", testSignalHijackMediaIngestCameraPrivacyAndFallback);
     runTest("InteractiveExploreLightingAndNrdConvergence", testInteractiveExploreLightingAndNrdConvergence);
     runTest("NativeCanvasModesAndCapture", testNativeCanvasModesAndCapture);
+    runTest("CanvasGenerationRebuildSweep", testCanvasGenerationRebuildSweep);
     if (noActivate) {
         runTest("NoActivateWindowTransitions", testNoActivateWindowTransitions);
         runTest("LiveNoActivateSwapchainDeterminism", testLiveNoActivateSwapchainDeterminism);

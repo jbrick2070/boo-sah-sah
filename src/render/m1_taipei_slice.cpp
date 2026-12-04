@@ -1363,6 +1363,7 @@ struct M1TaipeiSliceEffect::Impl {
     uint32_t canvasH = 0;
     uint32_t canvasBloomCount = kNumBloomMips;
     QualityPresetId canvasPreset = QualityPresetId::Balanced;
+    uint64_t canvasGeneration = 0;
     uint64_t currentCanvasBundleBytes = 0;
     ComPtr<ID3D12Resource> sceneHdr;
     ComPtr<ID3D12Resource> sceneDepth;
@@ -2247,6 +2248,7 @@ bool M1TaipeiSliceEffect::Impl::buildCanvasBundle(
     dev->CreateShaderResourceView(canvasClean.Get(), &srvClean, srvCpuAt(14u));
     dev->CreateShaderResourceView(canvasAbCompare.Get(), &srvClean, srvCpuAt(15u));
 
+    ++canvasGeneration;
     return true;
 }
 
@@ -4451,14 +4453,14 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
         // In the scene's own HDR units: the night city is dim, and the vapour must not outshine it.
         const float lightColor[3] = {0.075f, 0.084f, 0.105f};
         const float ambientLight[3] = {0.010f, 0.012f, 0.017f};
-        smoke->record(cmd, sceneHdr.Get(), sceneDepth.Get(), canvasW, canvasH, cam, lightDir, lightColor, ambientLight,
+        smoke->record(cmd, sceneHdr.Get(), sceneDepth.Get(), canvasW, canvasH, canvasGeneration, cam, lightDir, lightColor, ambientLight,
                       ctx.presentationFrame, slot, isCanonicalPass);
         cmd->SetDescriptorHeaps(1, heaps);
     }
 
     // Neural rendering suite: cache training, texture decode, neural shading and solo views, in place on SceneHDR.
     if (neural && ctx.interactive.aovMode == 0u && !orbital) {
-        neural->record(cmd, sceneHdr.Get(), sceneDepth.Get(), canvasW, canvasH, ctx.neural,
+        neural->record(cmd, sceneHdr.Get(), sceneDepth.Get(), canvasW, canvasH, canvasGeneration, ctx.neural,
                        ctx.presentationFrame, slot, isCanonicalPass);
         cmd->SetDescriptorHeaps(1, heaps);
     } else if (neural && isCanonicalPass) {

@@ -65,6 +65,7 @@ public:
 
     // March the latest smoke over SceneHDR. Both targets must be in PIXEL_SHADER_RESOURCE state.
     void record(void* commandList, void* sceneHdr, void* sceneDistance, uint32_t width, uint32_t height,
+                uint64_t canvasGeneration,
                 const M1CameraState& camera, const float lightDir[3], const float lightColor[3], const float ambient[3],
                 uint64_t frameIndex, uint32_t slot, bool canonical);
 

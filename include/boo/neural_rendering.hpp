@@ -71,6 +71,7 @@ public:
     // and are returned in it. Leaves the descriptor heap binding changed; the caller rebinds its own.
     // Canonical passes train the cache and record timings; other passes only apply shading and solo views.
     void record(void* commandList, void* hdr, void* depth, uint32_t width, uint32_t height,
+                uint64_t canvasGeneration,
                 const NeuralRenderingControls& controls, uint64_t frameIndex, uint32_t slot, bool canonical);
     void clearActiveForSkippedFrame() noexcept;
 
