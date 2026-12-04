@@ -555,7 +555,19 @@ struct AudioSynthesizer48k::StereoHallState {
 
 AudioSynthesizer48k::AudioSynthesizer48k() noexcept
     : hall_(std::shared_ptr<StereoHallState>(new (std::nothrow) StereoHallState())) {
+    setDurationSamples(durationSamples_);
     reset(0, 0.0f);
+}
+
+void AudioSynthesizer48k::setDurationSamples(int64_t samples) noexcept {
+    durationSamples_ = samples;
+    durSec_ = std::max(1.0, static_cast<double>(samples) * kInvSr);
+    if (samples == 17280000)      durationMode_ = DurationMapMode::Full360s;
+    else if (samples == 8640000)  durationMode_ = DurationMapMode::Trilogy180s;
+    else if (samples == 2640000)  durationMode_ = DurationMapMode::SoloRt;
+    else if (samples == 2400000)  durationMode_ = DurationMapMode::SoloCuda;
+    else if (samples == 2160000)  durationMode_ = DurationMapMode::SoloNpu;
+    else                          durationMode_ = DurationMapMode::M1_60s;
 }
 
 uint32_t AudioSynthesizer48k::seedLfsrForSample(uint64_t sample) noexcept {
@@ -739,14 +751,16 @@ void AudioSynthesizer48k::evaluateVoiceSample(
     //    Crystal Bell Arpeggiator + Cantabile Lead + Analog Sub-Bass & Heartbeat Pulse)
     const double t = static_cast<double>(v.phaseSample) * kInvSr;
     auto fade = [](double x) noexcept {
-        return 0.5 - 0.5 * std::cos(kPi * std::clamp(x, 0.0, 1.0));
+        if (x <= 0.0) return 0.0;
+        if (x >= 1.0) return 1.0;
+        return 0.5 - 0.5 * std::cos(kPi * x);
     };
     auto osc = [](double hz, double timeSec) noexcept {
         const double cyc = timeSec * hz;
         return std::sin(kTwoPi * (cyc - std::floor(cyc)));
     };
 
-    const double durSec = std::max(1.0, static_cast<double>(durationSamples_) * kInvSr);
+    const double durSec = durSec_;
     const double localU = std::fmod(t, durSec);
     const double seam = fade(localU / 0.050) * fade((durSec - localU) / 0.050);
 
@@ -755,20 +769,18 @@ void AudioSynthesizer48k::evaluateVoiceSample(
 
     // Map M1 60s, M2 180s, Solo loops, and FullFilm 360s onto unified 360s 7-act orchestration envelope
     double u = localU;
-    if (durationSamples_ == 2640000) {
-        u = 45.0 + localU;  // SoloRT [45..100s)
-    } else if (durationSamples_ == 2400000) {
-        u = 195.0 + localU; // SoloCUDA / SoloTensor 50s loop
-    } else if (durationSamples_ == 2160000) {
-        u = 150.0 + localU; // SoloNPU [150..195s)
-    } else if (durationSamples_ == 8640000) {
-        // M2 180s Trilogy -> Shanghai (Act 0..1), Shenzhen (Act 2..4), Taipei Sanctuary (Act 6)
-        u = localU * 2.0;
-    } else if (durationSamples_ != 17280000) {
-        // M1 60s Taipei Slice -> Rain Noir -> Architectural Bass -> Glass Orchid Dawn Finale
-        const double m1a = fade((localU - 18.0) / 4.0);
-        const double m1b = fade((localU - 38.0) / 4.0);
-        u = localU * (1.0 - m1a) + (55.0 + localU) * m1a * (1.0 - m1b) + (300.0 + localU) * m1b;
+    switch (durationMode_) {
+        case DurationMapMode::Full360s:    break;
+        case DurationMapMode::SoloRt:      u = 45.0 + localU; break;
+        case DurationMapMode::SoloCuda:    u = 195.0 + localU; break;
+        case DurationMapMode::SoloNpu:     u = 150.0 + localU; break;
+        case DurationMapMode::Trilogy180s: u = localU * 2.0; break;
+        case DurationMapMode::M1_60s: {
+            const double m1a = fade((localU - 18.0) / 4.0);
+            const double m1b = fade((localU - 38.0) / 4.0);
+            u = localU * (1.0 - m1a) + (55.0 + localU) * m1a * (1.0 - m1b) + (300.0 + localU) * m1b;
+            break;
+        }
     }
 
     // Smooth 4.0s raised-cosine crossfades across all 7 film acts
@@ -930,9 +942,9 @@ void AudioSynthesizer48k::evaluateVoiceSample(
     };
     const double fRhodesFam = kFamArp[arpChord][kArpPatFam[step8 & 15u]];
     const double fRhodesMid = kMidArp[arpChord][kArpPatMid[step8 & 15u]];
-    const double rhodesSample =
-        0.135 * rhodesAmt * env8 *
-        (famMix * evalRhodes(fRhodesFam) + midMix * evalRhodes(fRhodesMid));
+    const double rhodesFam = (famMix != 0.0) ? (famMix * evalRhodes(fRhodesFam)) : 0.0;
+    const double rhodesMid = (midMix != 0.0) ? (midMix * evalRhodes(fRhodesMid)) : 0.0;
+    const double rhodesSample = 0.135 * rhodesAmt * env8 * (rhodesFam + rhodesMid);
     const double arpPan = ((step8 & 1u) != 0u) ? 0.36 : -0.36;
 
     // D. 16th-Note Crystal Celesta Shimmer (0.125s notes, gentle sparkling upper harmonic halo)
@@ -943,9 +955,9 @@ void AudioSynthesizer48k::evaluateVoiceSample(
     const double env16 = fade(local16 / 0.012) * std::exp(-local16 * 15.0) * fade((0.125 - local16) / 0.016);
     const double fCrysFam = kFamArp[crysChord][kCrysPat[step16 & 7u]] * 2.0;
     const double fCrysMid = kMidArp[crysChord][kCrysPat[(step16 + 3u) & 7u]] * 2.0;
-    const double crystalSample =
-        0.048 * crystalAmt * env16 *
-        (famMix * std::sin(kTwoPi * fCrysFam * local16) + midMix * std::sin(kTwoPi * fCrysMid * local16));
+    const double crysFam = (famMix != 0.0) ? (famMix * std::sin(kTwoPi * fCrysFam * local16)) : 0.0;
+    const double crysMid = (midMix != 0.0) ? (midMix * std::sin(kTwoPi * fCrysMid * local16)) : 0.0;
+    const double crystalSample = 0.048 * crystalAmt * env16 * (crysFam + crysMid);
     const double crysPan = ((step16 & 1u) != 0u) ? -0.42 : 0.42;
 
     // E. Expressive Cantabile Synth Lead (2.0s lyrical phrasing with delayed ribbon vibrato)
@@ -969,9 +981,9 @@ void AudioSynthesizer48k::evaluateVoiceSample(
         const double ph = kTwoPi * fHz * localLead + leadVib;
         return 0.76 * std::sin(ph) + 0.24 * std::sin(2.0 * ph);
     };
-    const double leadSample =
-        0.088 * leadAmt * leadEnv *
-        (famMix * evalLead(kLeadFam[leadStep & 15u]) + midMix * evalLead(kLeadMid[leadStep & 15u]));
+    const double leadFam = (famMix != 0.0) ? (famMix * evalLead(kLeadFam[leadStep & 15u])) : 0.0;
+    const double leadMid = (midMix != 0.0) ? (midMix * evalLead(kLeadMid[leadStep & 15u])) : 0.0;
+    const double leadSample = 0.088 * leadAmt * leadEnv * (leadFam + leadMid);
     const double leadPan = 0.18 * osc(0.12, t);
 
     // F. Silky Filtered Taipei Rain Atmosphere in Act 0 Opening

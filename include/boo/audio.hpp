@@ -59,7 +59,7 @@ public:
 
     AudioSynthesizer48k() noexcept;
 
-    void setDurationSamples(int64_t samples) noexcept { durationSamples_ = samples; }
+    void setDurationSamples(int64_t samples) noexcept;
     void setEdition(Edition edition) noexcept;
     Edition edition() const noexcept { return targetEdition_; }
     void setCustomTrack(const CustomAudioTrack48k* track) noexcept { customTrack_ = track; }
@@ -96,8 +96,11 @@ private:
         const CustomAudioTrack48k* voiceTrack = nullptr;
     };
 
+    enum class DurationMapMode : uint8_t { Full360s, Trilogy180s, SoloRt, SoloCuda, SoloNpu, M1_60s };
     static uint32_t seedLfsrForSample(uint64_t sample) noexcept;
     int64_t durationSamples_ = 2880000;
+    double durSec_ = 60.0;
+    DurationMapMode durationMode_ = DurationMapMode::M1_60s;
     Edition targetEdition_ = Edition::Family;
     float editionMidnightMix_ = 0.0f;
     void evaluateVoiceSample(VoiceSlot& v, float& outLeft, float& outRight) noexcept;
