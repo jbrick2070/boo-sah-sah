@@ -2,11 +2,13 @@
 #include "boo/wind_banner.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <initializer_list>
 #include <limits>
 #include <map>
 #include <numeric>
+#include <tuple>
 #include <unordered_map>
 
 namespace boo {
@@ -1770,6 +1772,9 @@ void appendCityModules(CityModuleLayout& layout,uint32_t kit,Bmesh& authored) {
             std::abs(placement.center[1])+std::abs(placement.center[2])+1.f);
         placement.chunk={int32_t(std::floor((originX+e.x*scale)/44.f)),int32_t(std::floor((originZ+e.z*scale)/44.f))};
         layout.placements.push_back(placement);
+        if(e.style==kStreetLamp) {
+            layout.streetLamps.push_back(CityStreetLampSource{kit, e.seed, placement.rows});
+        }
     }
     // Legacy districts extend the scene around an intact authored footprint.
     if(legacy) return;
@@ -1805,5 +1810,420 @@ void appendCityModules(CityModuleLayout& layout,uint32_t kit,Bmesh& authored) {
     authored.indices=std::move(indices);
     authored.vertices=std::move(vertices);
     authored.submeshes=std::move(submeshes);
+}
+
+CityPracticalLightTable buildCityPracticalLights(
+    const CityModuleLayout& layout,
+    const Bmesh* shanghai,
+    const Bmesh* shenzhen,
+    const Bmesh* taipei)
+{
+    struct Candidate {
+        uint32_t set = 0; // 0 = Taipei (0.080 u/m), 1 = Shanghai (1.0 u/m), 2 = Shenzhen (world space)
+        CityPracticalLight light{};
+        float score = 0.0f;           // intensity * rangeMeters^2 (metric-normalized for fair cross-set cap)
+        uint16_t stableId = 0;        // 16-bit fixture id stored in flags[8..23]
+        std::array<int32_t, 3> qPos{}; // quantized set-space centre for deterministic collision tie-break
+        uint32_t buildIndex = 0;      // monotonic construction index (final tie-break)
+    };
+
+    std::vector<Candidate> candidates;
+    candidates.reserve(256);
+    uint32_t nextBuildIndex = 0u;
+
+    auto addCandidate = [&](uint32_t set,
+                            const Point& a,
+                            const Point& b,
+                            float radius,
+                            float range,
+                            const Point& color,
+                            bool isTube,
+                            bool unitScaleOneToOne,
+                            uint32_t stableHash) {
+        if (!std::isfinite(range) || range <= 1e-4f) return;
+        const float luma = 0.2126f * color[0] + 0.7152f * color[1] + 0.0722f * color[2];
+        if (!std::isfinite(luma) || luma <= 1e-6f) return;
+
+        const float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+        const bool tube = isTube && (dx * dx + dy * dy + dz * dz > 1e-8f);
+        const uint16_t sid = static_cast<uint16_t>(mixBits(stableHash) & 0xFFFFu);
+        const float unitsPerMeter = unitScaleOneToOne ? 1.0f : 0.080f;
+        const float rangeMeters = range / unitsPerMeter;
+        // Scale color intensity to physical metric wattage so Taipei (0.080 u/m) and Shanghai (1.0 u/m)
+        // compare fairly under the global 128-light budget.
+        const float metricIntensity = luma / (unitsPerMeter * unitsPerMeter);
+
+        Candidate c{};
+        c.set = set;
+        c.light.posA[0] = a[0]; c.light.posA[1] = a[1]; c.light.posA[2] = a[2];
+        c.light.radius = radius;
+        c.light.posB[0] = tube ? b[0] : a[0];
+        c.light.posB[1] = tube ? b[1] : a[1];
+        c.light.posB[2] = tube ? b[2] : a[2];
+        c.light.range = range;
+        c.light.color[0] = color[0]; c.light.color[1] = color[1]; c.light.color[2] = color[2];
+        c.light.flags = (tube ? 1u : 0u) | (unitScaleOneToOne ? 4u : 0u) | (static_cast<uint32_t>(sid) << 8u);
+        c.score = metricIntensity * rangeMeters * rangeMeters;
+        c.stableId = sid;
+        const float mx = 0.5f * (c.light.posA[0] + c.light.posB[0]);
+        const float my = 0.5f * (c.light.posA[1] + c.light.posB[1]);
+        const float mz = 0.5f * (c.light.posA[2] + c.light.posB[2]);
+        c.qPos = {
+            static_cast<int32_t>(std::lround(mx * 100.0f)),
+            static_cast<int32_t>(std::lround(my * 100.0f)),
+            static_cast<int32_t>(std::lround(mz * 100.0f))
+        };
+        c.buildIndex = nextBuildIndex++;
+        candidates.push_back(c);
+    };
+
+    // Helper: extract connected fixture shells from a specific (part, material) submesh and emit
+    // tube lights along each shell's longest horizontal axis (or point lights for compact fixtures).
+    auto extractAuthoredShells = [&](const Bmesh* mesh,
+                                     uint32_t set,
+                                     uint32_t wantPart,
+                                     uint32_t wantMat,
+                                     float coordScale,
+                                     bool unitScaleOneToOne,
+                                     float radius,
+                                     float range,
+                                     const Point& color,
+                                     auto&& acceptShell) {
+        if (!mesh || mesh->proceduralFallback) return;
+        for (size_t si = 0; si < mesh->submeshes.size(); ++si) {
+            const auto& sub = mesh->submeshes[si];
+            if (sub.part != wantPart || sub.material != wantMat) continue;
+            auto shells = connectedShells(*mesh, sub);
+            struct ShellBox {
+                Point lo, hi, ctr;
+                float sx, sy, sz;
+            };
+            std::vector<ShellBox> boxes;
+            boxes.reserve(shells.size());
+            for (const auto& sh : shells) {
+                if (sh.points.empty()) continue;
+                Point lo{1e20f, 1e20f, 1e20f}, hi{-1e20f, -1e20f, -1e20f};
+                for (const auto& p : sh.points) {
+                    for (int a = 0; a < 3; ++a) {
+                        lo[a] = std::min(lo[a], p[a]);
+                        hi[a] = std::max(hi[a], p[a]);
+                    }
+                }
+                const Point ctr{0.5f * (lo[0] + hi[0]), 0.5f * (lo[1] + hi[1]), 0.5f * (lo[2] + hi[2])};
+                const float sx = hi[0] - lo[0], sy = hi[1] - lo[1], sz = hi[2] - lo[2];
+                if (!acceptShell(ctr, sx, sy, sz)) continue;
+                boxes.push_back(ShellBox{lo, hi, ctr, sx, sy, sz});
+            }
+            // Sort deterministically by quantized shell centre before emitting.
+            std::sort(boxes.begin(), boxes.end(), [](const ShellBox& a, const ShellBox& b) {
+                const auto key = [](const ShellBox& x) {
+                    return std::tuple<int32_t, int32_t, int32_t>{
+                        static_cast<int32_t>(std::lround(x.ctr[0] * 100.0f)),
+                        static_cast<int32_t>(std::lround(x.ctr[1] * 100.0f)),
+                        static_cast<int32_t>(std::lround(x.ctr[2] * 100.0f))};
+                };
+                return key(a) < key(b);
+            });
+            for (const auto& box : boxes) {
+                const float cx = box.ctr[0] * coordScale;
+                const float cy = box.ctr[1] * coordScale;
+                const float cz = box.ctr[2] * coordScale;
+                const float halfX = 0.5f * box.sx * coordScale;
+                const float halfZ = 0.5f * box.sz * coordScale;
+                const float minTubeHalf = unitScaleOneToOne ? 0.08f : 0.008f;
+                Point pA{cx, cy, cz}, pB{cx, cy, cz};
+                bool isTube = false;
+                if (halfX >= halfZ && halfX > minTubeHalf) {
+                    pA[0] = cx - halfX; pB[0] = cx + halfX; isTube = true;
+                } else if (halfZ > halfX && halfZ > minTubeHalf) {
+                    pA[2] = cz - halfZ; pB[2] = cz + halfZ; isTube = true;
+                }
+                const uint32_t h = mixBits(set * 0x9E3779B9u ^ wantPart * 2654435761u ^ wantMat * 40503u)
+                                 ^ mixBits(static_cast<uint32_t>(std::lround(box.ctr[0] * 16.0f)) * 73856093u
+                                         ^ static_cast<uint32_t>(std::lround(box.ctr[2] * 16.0f)) * 19349663u
+                                         ^ static_cast<uint32_t>(std::lround(box.ctr[1] * 16.0f)) * 83492791u);
+                addCandidate(set, pA, pB, radius, range, color, isTube, unitScaleOneToOne, h);
+            }
+        }
+    };
+
+    // -------------------------------------------------------------------------
+    // Set 0: Taipei district (0.080 units/m canonical district space)
+    // Sources: procedural kStreetLamp luminaires (city_modules.cpp:784/1745) and
+    // authored Xinyi avenue luminaires (taipei_101_hero part=5 mat=16).
+    // -------------------------------------------------------------------------
+    {
+        constexpr float kTaipeiScale = 0.080f;
+        constexpr float kTaipeiTubeRadius = 0.18f * kTaipeiScale; // 0.0144 units
+        // Procedural kStreetLamp placements: luminaire box at local x in [0.095, 0.225], y = 0.9275, z = 0.
+        for (size_t i = 0; i < layout.streetLamps.size(); ++i) {
+            const auto& lamp = layout.streetLamps[i];
+            if (lamp.kit != 2u) continue;
+            auto toDistrict = [&](float ux, float uy, float uz) -> Point {
+                const float mx = lamp.rows[0] * ux + lamp.rows[1] * uy + lamp.rows[2] * uz + lamp.rows[3];
+                const float my = lamp.rows[4] * ux + lamp.rows[5] * uy + lamp.rows[6] * uz + lamp.rows[7];
+                const float mz = lamp.rows[8] * ux + lamp.rows[9] * uy + lamp.rows[10] * uz + lamp.rows[11];
+                return {mx * kTaipeiScale, my * kTaipeiScale, mz * kTaipeiScale};
+            };
+            const Point a = toDistrict(0.095f, 0.9275f, 0.0f);
+            const Point b = toDistrict(0.225f, 0.9275f, 0.0f);
+            const float cx = 0.5f * (a[0] + b[0]), cz = 0.5f * (a[2] + b[2]);
+            // Prioritize Xinyi arterial lamps surrounding Taipei 101 / Sanctuary sightlines.
+            const float coreDist = std::hypot(cx + 12.0f, cz + 28.0f);
+            const float tier = (coreDist < 28.0f) ? 1.25f : ((coreDist < 55.0f) ? 0.92f : 0.65f);
+            const float range = (24.0f * (coreDist < 28.0f ? 1.15f : 0.95f)) * kTaipeiScale;
+            const Point col{0.44f * tier, 0.26f * tier, 0.11f * tier};
+            const uint32_t h = mixBits(lamp.seed ^ (static_cast<uint32_t>(i) * 0x45D9F3Bu) ^ 0x11000001u);
+            addCandidate(0u, a, b, kTaipeiTubeRadius, range, col, true, false, h);
+        }
+        // Authored Taipei avenue streetlamps (part=5, mat=16, in Taipei metres -> scaled by 0.080).
+        extractAuthoredShells(
+            taipei, 0u, 5u, 16u, kTaipeiScale, false, kTaipeiTubeRadius, 28.0f * kTaipeiScale,
+            Point{0.50f, 0.30f, 0.13f},
+            [](const Point& ctr, float sx, float sy, float sz) {
+                (void)sy;
+                return std::max(sx, sz) < 12.0f && ctr[1] > 2.0f && ctr[1] < 20.0f;
+            });
+    }
+
+    // -------------------------------------------------------------------------
+    // Set 1: Shanghai bridge & Bund waterfront (1.0 units/m world space)
+    // Fixtures sit at their exact authored bridge truss, sconce, bollard and quay elevations.
+    // -------------------------------------------------------------------------
+    {
+        constexpr float kShanghaiRadius = 0.18f;
+        // Bridge steel-truss lamps (part=1 mat=16, y=1.42m / 4.66m)
+        extractAuthoredShells(
+            shanghai, 1u, 1u, 16u, 1.0f, true, kShanghaiRadius, 16.0f,
+            Point{2.1f, 1.20f, 0.48f},
+            [](const Point&, float sx, float, float sz) { return std::max(sx, sz) < 4.0f; });
+        // Bridge upper walkway sconces (part=1 mat=15, y=2.28m)
+        extractAuthoredShells(
+            shanghai, 1u, 1u, 15u, 1.0f, true, kShanghaiRadius, 15.0f,
+            Point{1.85f, 1.22f, 0.62f},
+            [](const Point&, float sx, float, float sz) { return std::max(sx, sz) < 4.0f; });
+        // Open river span deck bollards (part=2 mat=16, y=0.88m)
+        extractAuthoredShells(
+            shanghai, 1u, 2u, 16u, 1.0f, true, kShanghaiRadius, 12.0f,
+            Point{1.65f, 0.92f, 0.36f},
+            [](const Point&, float sx, float, float sz) { return std::max(sx, sz) < 4.0f; });
+        // Bund waterfront promenade lamps (part=0 mat=16, y=0.54m, z=66.8m; skip submerged buoys y<0)
+        extractAuthoredShells(
+            shanghai, 1u, 0u, 16u, 1.0f, true, kShanghaiRadius, 16.0f,
+            Point{1.75f, 1.00f, 0.42f},
+            [](const Point& ctr, float sx, float, float sz) {
+                return ctr[1] > 0.0f && std::max(sx, sz) < 4.0f;
+            });
+    }
+
+    // -------------------------------------------------------------------------
+    // Set 2: Shenzhen district & harbor seawall/apron (world space)
+    // Explicitly excludes the terminal lounge 18.4-unit strip (m2_mesh.hlsl:3571)
+    // and immediate vertiport pad deck so no duplicate practical overlaps it.
+    // -------------------------------------------------------------------------
+    {
+        constexpr float kShenzhenRadius = 0.18f;
+        // Harbor seawall promenade lamps (part=0 mat=16, y=0.42..4.72)
+        extractAuthoredShells(
+            shenzhen, 2u, 0u, 16u, 1.0f, true, kShenzhenRadius, 15.0f,
+            Point{3.4f, 1.95f, 0.85f},
+            [](const Point&, float sx, float, float sz) { return std::max(sx, sz) < 4.0f; });
+        // Outer apron perimeter lamps (part=1 mat=16, z=-17.50) — exclude terminal strip & pad core
+        extractAuthoredShells(
+            shenzhen, 2u, 1u, 16u, 1.0f, true, kShenzhenRadius, 15.0f,
+            Point{3.6f, 2.10f, 0.92f},
+            [](const Point& ctr, float sx, float, float sz) {
+                if (std::max(sx, sz) >= 4.0f) return false; // skip long pad edge strips
+                // Exclude terminal lounge strip & vertiport pad region around X=[-16,10], Z=[-14,4]
+                if (ctr[0] >= -16.0f && ctr[0] <= 10.0f && ctr[2] >= -14.0f && ctr[2] <= 4.0f) return false;
+                return true;
+            });
+    }
+
+    // Enforce global <= 128 light budget: keep descending score (intensity * range^2),
+    // tie-breaking deterministically by ascending stableId16, quantized position, then buildIndex.
+    auto rankCandidate = [](const Candidate& a, const Candidate& b) {
+        if (a.score != b.score) return a.score > b.score;
+        if (a.stableId != b.stableId) return a.stableId < b.stableId;
+        if (a.qPos != b.qPos) return a.qPos < b.qPos;
+        return a.buildIndex < b.buildIndex;
+    };
+    if (candidates.size() > kCityLightMaxCount) {
+        // Reserve fair per-city headroom while ranking strictly by score within each set,
+        // then fill remaining global slots by overall score.
+        std::sort(candidates.begin(), candidates.end(), rankCandidate);
+        std::array<uint32_t, kCityLightSetCount> keptPerSet{};
+        constexpr std::array<uint32_t, kCityLightSetCount> kMinQuota{56u, 36u, 28u};
+        std::vector<Candidate> selected;
+        selected.reserve(kCityLightMaxCount);
+        std::vector<uint8_t> taken(candidates.size(), 0u);
+        for (size_t i = 0; i < candidates.size() && selected.size() < kCityLightMaxCount; ++i) {
+            const uint32_t set = candidates[i].set;
+            if (set < kCityLightSetCount && keptPerSet[set] < kMinQuota[set]) {
+                selected.push_back(candidates[i]);
+                ++keptPerSet[set];
+                taken[i] = 1u;
+            }
+        }
+        for (size_t i = 0; i < candidates.size() && selected.size() < kCityLightMaxCount; ++i) {
+            if (!taken[i]) selected.push_back(candidates[i]);
+        }
+        candidates = std::move(selected);
+    }
+
+    // Group kept lights contiguously by set (0, 1, 2) with deterministic intra-set order.
+    std::sort(candidates.begin(), candidates.end(), [&](const Candidate& a, const Candidate& b) {
+        if (a.set != b.set) return a.set < b.set;
+        return rankCandidate(a, b);
+    });
+
+    CityPracticalLightTable table{};
+    table.cells.assign(kCityLightCellBufferUints, 0xFFFFFFFFu);
+    for (uint32_t s = 0; s < kCityLightSetCount; ++s) {
+        table.cells[s * 4u + 0u] = 0u;
+        table.cells[s * 4u + 1u] = 0u;
+        table.cells[s * 4u + 2u] = 0u;
+        table.cells[s * 4u + 3u] = 0u;
+    }
+
+    table.lights.reserve(std::max<size_t>(candidates.size(), 1u));
+    std::array<uint32_t, kCityLightSetCount> setFirst{};
+    std::array<uint32_t, kCityLightSetCount> setCount{};
+    for (const auto& c : candidates) {
+        const uint32_t idx = static_cast<uint32_t>(table.lights.size());
+        if (setCount[c.set] == 0u) setFirst[c.set] = idx;
+        ++setCount[c.set];
+        table.lights.push_back(c.light);
+    }
+    table.setCounts = setCount;
+
+    // Grid origin & pitch derivation per set (explicit contract):
+    //   For each non-empty set s in {0 (Taipei), 1 (Shanghai), 2 (Shenzhen)}:
+    //     1. Compute the tight XZ bounding box over all kept lights in set s, padded on every side
+    //        by each light's falloff range:
+    //          minX = min_i(min(posA.x, posB.x) - range_i), maxX = max_i(max(posA.x, posB.x) + range_i),
+    //          minZ = min_i(min(posA.z, posB.z) - range_i), maxZ = max_i(max(posA.z, posB.z) + range_i).
+    //     2. Form a uniform square grid of 32x32 cells:
+    //          span     = max(maxX - minX, maxZ - minZ, 1.0f)
+    //          pitch    = span / 32.0f
+    //          invPitch = 1.0f / pitch
+    //          originX  = 0.5f * (minX + maxX - span)
+    //          originZ  = 0.5f * (minZ + maxZ - span)
+    //   Every cell stores up to 4 global light indices ranked by peak windowed irradiance over the
+    //   cell's centre and four corners (plus projected light XZ when inside the cell) at ground height,
+    //   breaking ties deterministically by ascending stableId16 -> ascending quantized position ->
+    //   ascending global light index.
+    auto evalPeakIrradianceAt = [](const CityPracticalLight& lt, float px, float py, float pz) -> float {
+        const float safeRange = std::max(lt.range, 1e-4f);
+        const float abx = lt.posB[0] - lt.posA[0];
+        const float aby = lt.posB[1] - lt.posA[1];
+        const float abz = lt.posB[2] - lt.posA[2];
+        const float ab2 = abx * abx + aby * aby + abz * abz;
+        const float l0x = lt.posA[0] - px, l0y = lt.posA[1] - py, l0z = lt.posA[2] - pz;
+        const float t = (ab2 > 1e-8f) ? std::clamp(-(l0x * abx + l0y * aby + l0z * abz) / ab2, 0.0f, 1.0f) : 0.0f;
+        const float dx = l0x + abx * t, dy = l0y + aby * t, dz = l0z + abz * t;
+        const float dist = std::max(std::sqrt(dx * dx + dy * dy + dz * dz), 1e-3f * safeRange);
+        if (dist >= safeRange) return 0.0f;
+        const float r = dist / safeRange;
+        const float r2 = r * r;
+        const float win = std::clamp(1.0f - r2 * r2, 0.0f, 1.0f);
+        const float softStandOff = std::max(lt.radius, 0.075f * safeRange);
+        const float atten = (win * win) / (dist * dist + softStandOff * softStandOff + 1e-5f);
+        const float luma = 0.2126f * lt.color[0] + 0.7152f * lt.color[1] + 0.0722f * lt.color[2];
+        return luma * atten;
+    };
+
+    for (uint32_t s = 0; s < kCityLightSetCount; ++s) {
+        const uint32_t count = setCount[s];
+        const uint32_t first = setFirst[s];
+        if (count == 0u) continue;
+
+        float minX = std::numeric_limits<float>::max(), maxX = std::numeric_limits<float>::lowest();
+        float minZ = std::numeric_limits<float>::max(), maxZ = std::numeric_limits<float>::lowest();
+        for (uint32_t i = first; i < first + count; ++i) {
+            const auto& lt = table.lights[i];
+            minX = std::min(minX, std::min(lt.posA[0], lt.posB[0]) - lt.range);
+            maxX = std::max(maxX, std::max(lt.posA[0], lt.posB[0]) + lt.range);
+            minZ = std::min(minZ, std::min(lt.posA[2], lt.posB[2]) - lt.range);
+            maxZ = std::max(maxZ, std::max(lt.posA[2], lt.posB[2]) + lt.range);
+        }
+        const float span = std::max({maxX - minX, maxZ - minZ, 1.0f});
+        const float pitch = span / static_cast<float>(kCityLightGridDim);
+        const float invPitch = 1.0f / pitch;
+        const float originX = 0.5f * (minX + maxX - span);
+        const float originZ = 0.5f * (minZ + maxZ - span);
+
+        table.cells[s * 4u + 0u] = (first & 0xFFFFu) | ((count & 0xFFFFu) << 16u);
+        table.cells[s * 4u + 1u] = std::bit_cast<uint32_t>(originX);
+        table.cells[s * 4u + 2u] = std::bit_cast<uint32_t>(originZ);
+        table.cells[s * 4u + 3u] = std::bit_cast<uint32_t>(invPitch);
+
+        struct CellRank {
+            float rank = 0.0f;
+            uint16_t stableId = 0;
+            std::array<int32_t, 3> qPos{};
+            uint32_t globalIdx = 0;
+        };
+        std::vector<CellRank> ranked;
+        ranked.reserve(count);
+
+        for (uint32_t cz = 0; cz < kCityLightGridDim; ++cz) {
+            const float z0 = originZ + static_cast<float>(cz) * pitch;
+            const float z1 = z0 + pitch;
+            const float zMid = 0.5f * (z0 + z1);
+            for (uint32_t cx = 0; cx < kCityLightGridDim; ++cx) {
+                const float x0 = originX + static_cast<float>(cx) * pitch;
+                const float x1 = x0 + pitch;
+                const float xMid = 0.5f * (x0 + x1);
+                ranked.clear();
+                for (uint32_t i = first; i < first + count; ++i) {
+                    const auto& lt = table.lights[i];
+                    // Quick AABB reject in XZ
+                    const float lMinX = std::min(lt.posA[0], lt.posB[0]) - lt.range;
+                    const float lMaxX = std::max(lt.posA[0], lt.posB[0]) + lt.range;
+                    const float lMinZ = std::min(lt.posA[2], lt.posB[2]) - lt.range;
+                    const float lMaxZ = std::max(lt.posA[2], lt.posB[2]) + lt.range;
+                    if (lMaxX < x0 || lMinX > x1 || lMaxZ < z0 || lMinZ > z1) continue;
+
+                    // Ground height for this set's decks/streets is y = 0.0 in set space.
+                    constexpr float kGroundY = 0.0f;
+                    float peak = 0.0f;
+                    peak = std::max(peak, evalPeakIrradianceAt(lt, xMid, kGroundY, zMid));
+                    peak = std::max(peak, evalPeakIrradianceAt(lt, x0, kGroundY, z0));
+                    peak = std::max(peak, evalPeakIrradianceAt(lt, x1, kGroundY, z0));
+                    peak = std::max(peak, evalPeakIrradianceAt(lt, x0, kGroundY, z1));
+                    peak = std::max(peak, evalPeakIrradianceAt(lt, x1, kGroundY, z1));
+                    // Also check clamped closest XZ inside the cell so small-range fixtures centred
+                    // within a cell are never dropped between the centre and corners.
+                    const float lx = std::clamp(0.5f * (lt.posA[0] + lt.posB[0]), x0, x1);
+                    const float lz = std::clamp(0.5f * (lt.posA[2] + lt.posB[2]), z0, z1);
+                    peak = std::max(peak, evalPeakIrradianceAt(lt, lx, kGroundY, lz));
+                    if (peak <= 0.0f) continue;
+
+                    ranked.push_back(CellRank{peak, candidates[i].stableId, candidates[i].qPos, i});
+                }
+                std::sort(ranked.begin(), ranked.end(), [](const CellRank& a, const CellRank& b) {
+                    if (a.rank != b.rank) return a.rank > b.rank;
+                    if (a.stableId != b.stableId) return a.stableId < b.stableId;
+                    if (a.qPos != b.qPos) return a.qPos < b.qPos;
+                    return a.globalIdx < b.globalIdx;
+                });
+                uint32_t packed = 0xFFFFFFFFu;
+                for (uint32_t k = 0; k < 4u && k < ranked.size(); ++k) {
+                    packed &= ~(0xFFu << (k * 8u));
+                    packed |= (ranked[k].globalIdx & 0xFFu) << (k * 8u);
+                }
+                const uint32_t cellOffset = kCityLightHeaderUints
+                                          + s * (kCityLightGridDim * kCityLightGridDim)
+                                          + cz * kCityLightGridDim + cx;
+                table.cells[cellOffset] = packed;
+            }
+        }
+    }
+
+    if (table.lights.empty()) {
+        table.lights.push_back(CityPracticalLight{});
+    }
+    return table;
 }
 } // namespace boo

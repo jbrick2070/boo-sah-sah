@@ -4,6 +4,17 @@
   "milestone": "M10",
   "assets": [
     {
+      "id": "shader_city_lights_header",
+      "path": "assets/shaders/city_lights.hlsli",
+      "kind": "shader",
+      "provenance": "Original shared HLSL header for city practical light cell lookup and Karis tube evaluation",
+      "source_url": "https://github.com/jbrick2070/boo-sah-sah/blob/main/assets/shaders/city_lights.hlsli",
+      "author": "Jeffrey A Brick",
+      "license": "MIT",
+      "attribution_required": true,
+      "sha256": "29e0c85ae885bb982c65cc92b34dfb5b1c6b6f71d706b2de235091fe4fba447d"
+    },
+    {
       "id": "shader_dlss_depth_resolve",
       "path": "assets/shaders/dlss_resolve.hlsl",
       "kind": "shader",
@@ -158,7 +169,7 @@
       "upstream_sources": [
         "https://github.com/NVIDIA-RTX/RTXDI"
       ],
-      "sha256": "ad1bac08f6769c5f049bd5791908f9a925b51e3b87c5d17969e1fde9412bbe1e"
+      "sha256": "c5ae2b81b43b536733ca0f1e15317482ef5f2e3d5d84cad75f7e4ac7e036ffe3"
     },
     {
       "id": "model_madame_n_director_xml",

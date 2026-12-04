@@ -60,6 +60,10 @@ public:
     bool hasAllAuthoredSceneAssets() const noexcept;
     void setGraphicsFeatureSwitches(const GraphicsFeatureSwitches& switches) noexcept;
     GraphicsFeatureSwitches graphicsFeatureSwitches() const noexcept;
+    uint64_t cityLightsGpuVa() const noexcept;
+    uint64_t cityLightCellsGpuVa() const noexcept;
+    uint64_t tlasGpuVa() const noexcept;
+    std::array<uint32_t, 3> cityPracticalLightCounts() const noexcept;
     void retire(uint32_t slot);
     bool resize(uint32_t width, uint32_t height);
 private:

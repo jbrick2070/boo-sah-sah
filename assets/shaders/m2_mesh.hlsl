@@ -63,6 +63,10 @@ Texture2D<float4> gSceneColorCopy : register(t13);
 Texture2D<float> gSceneDepthCopy : register(t14);
 #endif
 
+#include "city_lights.hlsli"
+StructuredBuffer<CityPracticalLight> gCityLights : register(t15);
+StructuredBuffer<uint> gCityLightCells : register(t16);
+
 SamplerState linearClamp     : register(s0);
 SamplerState anisoWrap       : register(s1);
 SamplerState equirectSampler : register(s2);
@@ -73,6 +77,7 @@ static const float kTwoPi = 6.28318530;
 static const float kSceneFar = 3200.0; // Includes Taipei's surveyed northern mountain range.
 
 bool liteMode() { return (interFlags & (1u << 20u)) != 0u; }
+bool practicalLightsEnabled() { return (interFlags & (1u << 23u)) != 0u; }
 
 float3 norm(float3 v) {
     return v * rsqrt(max(dot(v, v), 1e-10));
@@ -3584,6 +3589,21 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         float3 warm = float3(2.6, 1.52, 0.68) * falloff;
         directSunOnly += evalGgxDirect(n, v, l, base, max(rough, 0.20), metallic, 0.0) * warm * combinedAO;
         terminalHighlight = warm * (0.32 * pow(saturate(dot(mirrorDir, l)), 96.0));
+    }
+    // City practical lights (Phase 2A): evaluated once on the primary surface after final roughness/normal edits
+    // and accumulated directly into directSunOnly so color, RR input, and split-denoise nonIndirectColor all receive it.
+    if (practicalLightsEnabled() && !inBath && !lampsOff() && !isGlass && ((showFlags & 128u) == 0u) &&
+        !(act == 2u && (partId == 1u || (partId >= 10u && partId <= 35u) ||
+                        (partId >= 173u && partId <= 175u) || partId == 191u || partId >= 200u))) {
+        float nightWeight = cityNightAmount();
+        if (nightWeight > 0.001f) {
+            uint lightSet = cityLightSetForAct(act);
+            float3 lightSpacePos = worldToCityLightSpace(i.world, lightSet, taipeiKit);
+            float3 practical = cityPracticalSpill(
+                gCityLights, gCityLightCells, lightSet, lightSpacePos, n, v,
+                diffConservBase, rough, metallic, clearcoat, wetPuddle);
+            directSunOnly += practical * (nightWeight * combinedAO);
+        }
     }
 
     // 4. Image-Based Lighting + Ray-Traced Bathroom Hemisphere GI + Ray-Traced Specular Blend

@@ -3147,8 +3147,71 @@ bool testSynthGoldenPcmHash() {
 #include "last_light_tests.hpp"
 #include "gamepad_tests.hpp"
 
+bool testCityPracticalLightTable() {
+    using namespace boo;
+    Bmesh shanghai, shenzhen, taipei;
+    BOO_CHECK(loadBmesh(resolveResourcePath("assets/meshes/shanghai_trestle.bmesh"), shanghai));
+    BOO_CHECK(loadBmesh(resolveResourcePath("assets/meshes/shenzhen_evtol.bmesh"), shenzhen));
+    BOO_CHECK(loadBmesh(resolveResourcePath("assets/meshes/taipei_101_hero.bmesh"), taipei));
+    CityModuleLayout layout;
+    Bmesh szCopy = shenzhen;
+    Bmesh tpCopy = taipei;
+    appendCityModules(layout, 1u, szCopy);
+    appendCityModules(layout, 2u, tpCopy);
+    BOO_CHECK(!layout.streetLamps.empty());
+
+    const auto a = buildCityPracticalLights(layout, &shanghai, &szCopy, &tpCopy);
+    const auto b = buildCityPracticalLights(layout, &shanghai, &szCopy, &tpCopy);
+    BOO_CHECK(a.lights.size() >= 1u && a.lights.size() <= kCityLightMaxCount);
+    BOO_CHECK(a.cells.size() == kCityLightCellBufferUints);
+    BOO_CHECK(a.setCounts[0] > 0u && a.setCounts[1] > 0u && a.setCounts[2] > 0u);
+    BOO_CHECK(a.setCounts[0] + a.setCounts[1] + a.setCounts[2] == a.lights.size());
+    // Exact determinism across repeated builds
+    BOO_CHECK(a.lights.size() == b.lights.size());
+    BOO_CHECK(std::memcmp(a.lights.data(), b.lights.data(), a.lights.size() * sizeof(CityPracticalLight)) == 0);
+    BOO_CHECK(a.cells == b.cells);
+
+    // Every set header must have positive invPitch and valid [first, first+count) bounds,
+    // and every non-empty packed cell slot must reference a light in its own set.
+    for (uint32_t s = 0; s < kCityLightSetCount; ++s) {
+        const uint32_t fc = a.cells[s * 4u + 0u];
+        const uint32_t first = fc & 0xFFFFu;
+        const uint32_t count = fc >> 16u;
+        const float invPitch = std::bit_cast<float>(a.cells[s * 4u + 3u]);
+        BOO_CHECK(count == a.setCounts[s]);
+        BOO_CHECK(first + count <= a.lights.size());
+        BOO_CHECK(std::isfinite(invPitch) && invPitch > 0.0f);
+        uint32_t nonEmptyCells = 0u;
+        for (uint32_t c = 0; c < kCityLightGridDim * kCityLightGridDim; ++c) {
+            const uint32_t packed = a.cells[kCityLightHeaderUints + s * (kCityLightGridDim * kCityLightGridDim) + c];
+            if (packed != 0xFFFFFFFFu) ++nonEmptyCells;
+            bool sawEmpty = false;
+            for (uint32_t k = 0; k < 4u; ++k) {
+                const uint32_t idx = (packed >> (k * 8u)) & 0xFFu;
+                if (idx == 255u) {
+                    sawEmpty = true;
+                } else {
+                    BOO_CHECK(!sawEmpty);
+                    BOO_CHECK(idx >= first && idx < first + count);
+                }
+            }
+        }
+        BOO_CHECK(nonEmptyCells > 0u);
+    }
+
+    // Empty / fallback kit produces a valid 1-element dummy light buffer and all-empty cell grid
+    CityModuleLayout emptyLayout;
+    const auto emptyTbl = buildCityPracticalLights(emptyLayout, nullptr, nullptr, nullptr);
+    BOO_CHECK(emptyTbl.lights.size() == 1u);
+    BOO_CHECK(emptyTbl.setCounts[0] == 0u && emptyTbl.setCounts[1] == 0u && emptyTbl.setCounts[2] == 0u);
+    BOO_CHECK(emptyTbl.cells.size() == kCityLightCellBufferUints);
+    return true;
+}
+
 int main() {
     boo::Logger::instance().setConsoleEnabled(false);
+
+    runTest("CityPracticalLightTable", testCityPracticalLightTable);
 
     runTest("GamepadSlotSelectionAndArbitration", testGamepadSlotSelectionAndArbitration);
     runTest("GamepadAnalogNormalization", testGamepadAnalogNormalization);

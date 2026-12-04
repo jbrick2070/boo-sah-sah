@@ -517,6 +517,9 @@ struct TrilogyMeshRenderer::Impl {
     std::array<Part,6> marbleTemplates{};
     size_t maxTlasInstances=0;
     ComPtr<ID3D12Resource> vb,ib,scratch,tlas,tlasScratch,instances,depth;
+    ComPtr<ID3D12Resource> cityLightBuf, cityLightCellBuf;
+    std::array<uint32_t, 3> cityLightSetCounts{};
+    bool tlasBuiltLastPass = false;
     ComPtr<ID3D12Resource> albedoTex,normalTex,ormtTex,envIblTex,roomTex,fallbackTensorTex;
     ComPtr<ID3D12Resource> gbufNormRough,gbufDiffRadHit,gbufSpecRadHit,gbufModViewZ,nrdMv;
     ComPtr<ID3D12Resource> nrdNormRough,nrdViewZ,nrdDiffIn,nrdSpecIn;
@@ -1424,6 +1427,7 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         };
         startupStage(StartupWork::Files);
         const char* names[]={"shanghai_trestle","shenzhen_evtol","taipei_101_hero","glass_orchid_hero"};
+        std::array<Bmesh, 3> lightSourceMeshes{};
         for(uint32_t k=0;k<4;++k) {
             Bmesh mesh;std::string why;
             if(fault||!loadBmesh(resolveResourcePath(std::string("assets/meshes/")+names[k]+".bmesh"),mesh,&why)) {
@@ -1471,7 +1475,17 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
                 for (auto part : {kParcelCase,kParcelLine,kParcelDock}) appendKit(buildParcelHardware(part));
                 for (auto part : {kBannerMast,kBannerCloth}) appendKit(buildWindBanner(part)); // "Last Light"
             }
+            if (k < 3u) lightSourceMeshes[k] = std::move(mesh);
         }
+        const CityPracticalLightTable cityLights = buildCityPracticalLights(
+            s.city, &lightSourceMeshes[0], &lightSourceMeshes[1], &lightSourceMeshes[2]);
+        lightSourceMeshes = {};
+        s.cityLightSetCounts = cityLights.setCounts;
+        BOO_LOG_INFO("M2Lights",
+                     "City practical lights built: total=" + std::to_string(cityLights.lights.size())
+                         + " (Taipei=" + std::to_string(cityLights.setCounts[0])
+                         + ", Shanghai=" + std::to_string(cityLights.setCounts[1])
+                         + ", Shenzhen=" + std::to_string(cityLights.setCounts[2]) + ")");
         if(visualMode!=ShowVisualMode::M2Trilogy180s) {
             const char* heroes[]={"enamel_cathedral","microbial_sanctuary","dawn_alcove"};
             for(uint32_t k=0;k<3;++k) {
@@ -1591,19 +1605,31 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         s.prepareDeforming(s.banner, vertices, indices);
         const size_t vbBytes = vertices.size() * sizeof(BmeshVertex);
         const size_t ibBytes = indices.size() * sizeof(uint32_t);
+        const size_t lightBytes = cityLights.lights.size() * sizeof(CityPracticalLight);
+        const size_t cellBytes = cityLights.cells.size() * sizeof(uint32_t);
         auto vbUpload = buffer(d, vbBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
         auto ibUpload = buffer(d, ibBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto lightUpload = buffer(d, lightBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+        auto cellUpload = buffer(d, cellBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
         upload(vbUpload.Get(), vertices.data(), vbBytes);
         upload(ibUpload.Get(), indices.data(), ibBytes);
+        upload(lightUpload.Get(), cityLights.lights.data(), lightBytes);
+        upload(cellUpload.Get(), cityLights.cells.data(), cellBytes);
         s.vb = buffer(d, vbBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
         s.ib = buffer(d, ibBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+        s.cityLightBuf = buffer(d, lightBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+        s.cityLightCellBuf = buffer(d, cellBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
         if (!s.context.executeSingleCommandListAndWait([&](void* raw) {
             auto* copyCmd = static_cast<ID3D12GraphicsCommandList*>(raw);
             copyCmd->CopyBufferRegion(s.vb.Get(), 0, vbUpload.Get(), 0, vbBytes);
             copyCmd->CopyBufferRegion(s.ib.Get(), 0, ibUpload.Get(), 0, ibBytes);
+            copyCmd->CopyBufferRegion(s.cityLightBuf.Get(), 0, lightUpload.Get(), 0, lightBytes);
+            copyCmd->CopyBufferRegion(s.cityLightCellBuf.Get(), 0, cellUpload.Get(), 0, cellBytes);
             const auto srvState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
             transition(copyCmd, s.vb.Get(), D3D12_RESOURCE_STATE_COPY_DEST, srvState);
             transition(copyCmd, s.ib.Get(), D3D12_RESOURCE_STATE_COPY_DEST, srvState);
+            transition(copyCmd, s.cityLightBuf.Get(), D3D12_RESOURCE_STATE_COPY_DEST, srvState);
+            transition(copyCmd, s.cityLightCellBuf.Get(), D3D12_RESOURCE_STATE_COPY_DEST, srvState);
         }, error)) {
             return false;
         }
@@ -1698,7 +1724,27 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         // The table is bound on every path, including frames before glass is allocated.
         d->CreateShaderResourceView(s.glassPlaceholder.Get(), &srvT3, srvAt(roomIndex+1u));
         d->CreateShaderResourceView(s.glassPlaceholder.Get(), &srvT3, srvAt(roomIndex+2u));
-        D3D12_DESCRIPTOR_RANGE ranges[3]{};
+        // Static city practical light buffers bound at slots 88 (t15) and 89 (t16) on every path.
+        {
+            D3D12_SHADER_RESOURCE_VIEW_DESC lightSrv{};
+            lightSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            lightSrv.Format = DXGI_FORMAT_UNKNOWN;
+            lightSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            lightSrv.Buffer.FirstElement = 0;
+            lightSrv.Buffer.NumElements = static_cast<UINT>(cityLights.lights.size());
+            lightSrv.Buffer.StructureByteStride = sizeof(CityPracticalLight);
+            d->CreateShaderResourceView(s.cityLightBuf.Get(), &lightSrv, srvAt(roomIndex + 3u));
+
+            D3D12_SHADER_RESOURCE_VIEW_DESC cellSrv{};
+            cellSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            cellSrv.Format = DXGI_FORMAT_UNKNOWN;
+            cellSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            cellSrv.Buffer.FirstElement = 0;
+            cellSrv.Buffer.NumElements = static_cast<UINT>(cityLights.cells.size());
+            cellSrv.Buffer.StructureByteStride = sizeof(uint32_t);
+            d->CreateShaderResourceView(s.cityLightCellBuf.Get(), &cellSrv, srvAt(roomIndex + 4u));
+        }
+        D3D12_DESCRIPTOR_RANGE ranges[5]{};
         ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         ranges[0].NumDescriptors = 5;
         ranges[0].BaseShaderRegister = 3;
@@ -1710,10 +1756,22 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         ranges[2].NumDescriptors = 2;
         ranges[2].BaseShaderRegister = 13;
         ranges[2].OffsetInDescriptorsFromTableStart = roomIndex+1u;
+        ranges[3].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        ranges[3].NumDescriptors = 1;
+        ranges[3].BaseShaderRegister = 15;
+        ranges[3].OffsetInDescriptorsFromTableStart = roomIndex+3u;
+        ranges[4].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        ranges[4].NumDescriptors = 1;
+        ranges[4].BaseShaderRegister = 16;
+        ranges[4].OffsetInDescriptorsFromTableStart = roomIndex+4u;
+        static_assert(roomIndex + 4u < 96u, "City light SRV slots 88/89 must fit inside 96-descriptor M2 srvHeap");
+        // M2 graphics root signature cost budget: must remain exactly 64 DWORDs (0 extra root DWORDs for t15/t16).
+        constexpr UINT kM2RootCostDwords = kSceneDwords + 5u + 3u * 2u + 1u + 2u + 3u * 2u + 2u + 2u;
+        static_assert(kM2RootCostDwords == 64u, "M2 root signature cost must remain exactly 64 DWORDs");
         D3D12_ROOT_PARAMETER params[12]{};
         for(UINT i=0;i<2;++i) {params[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;params[i].Constants.ShaderRegister=i;params[i].Constants.Num32BitValues=i?5:kSceneDwords;}
         for(UINT i=0;i<3;++i) {params[2+i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[2+i].Descriptor.ShaderRegister=i;}
-        params[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;params[5].DescriptorTable={3,ranges};
+        params[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;params[5].DescriptorTable={5,ranges};
         params[6].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;params[6].Descriptor.ShaderRegister=0;
         params[7].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[7].Descriptor.ShaderRegister=8;
         params[8].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[8].Descriptor.ShaderRegister=9;
@@ -3048,10 +3106,12 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         stats.rasterBatches=static_cast<uint32_t>(s.batches.size());
         s.lastStats=stats;
     }
+    s.tlasBuiltLastPass = false;
     if(useRt && rayCount) {
         if (!inst.empty()) upload(rayResource,inst.data(),inst.size()*sizeof(inst[0]),rayOffset);
         ComPtr<ID3D12GraphicsCommandList4> c4;check(cmd->QueryInterface(IID_PPV_ARGS(&c4)));
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};build.Inputs.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;build.Inputs.Flags=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;build.Inputs.NumDescs=static_cast<UINT>(rayCount);build.Inputs.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;build.Inputs.InstanceDescs=rayResource->GetGPUVirtualAddress()+rayOffset;build.DestAccelerationStructureData=s.tlas->GetGPUVirtualAddress();build.ScratchAccelerationStructureData=s.tlasScratch->GetGPUVirtualAddress();uav(cmd,s.tlas.Get());uav(cmd,s.tlasScratch.Get());c4->BuildRaytracingAccelerationStructure(&build,0,nullptr);uav(cmd,s.tlas.Get());
+        s.tlasBuiltLastPass = true;
     }
     cmd->CopyBufferRegion(s.counters[slot].Get(),0,s.zero.Get(),0,12);transition(cmd,s.counters[slot].Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     transition(cmd,hdr,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);transition(cmd,dist,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -3125,6 +3185,12 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     if (f.qualityPreset == QualityPresetId::Lite) c.interFlags |= 1u << 20u;
     if (integratedTensorSubstitute) c.interFlags |= 1u << 21u;
     if (iv.renderTileEnabled) c.interFlags |= 1u << 22u;
+    const bool isPtBenchmark = s.context.benchmark() && s.context.benchmark()->mode == BenchmarkMode::PathTracing;
+    if (f.qualityPreset != QualityPresetId::Lite && !iv.lampsOff && !orbital &&
+        std::min<uint32_t>(iv.aovMode, 7u) == 0u && !s.graphicsSwitches.noPracticalLights && !isPtBenchmark &&
+        (act <= 2u && s.cityLightSetCounts[act == 2u ? 0u : (act == 0u ? 1u : 2u)] > 0u)) {
+        c.interFlags |= 1u << 23u;
+    }
     if (canonical && s.context.benchmark()) c.interFlags |= 1u << 19u;
     if (traceIndirect) c.interFlags |= static_cast<uint32_t>(f.pathTracing) << 15u;
     if (f.reducedFlash || f.motionScale < 0.99f) c.interFlags |= 1u << 14u;
@@ -3717,6 +3783,18 @@ void TrilogyMeshRenderer::setGraphicsFeatureSwitches(const GraphicsFeatureSwitch
 }
 GraphicsFeatureSwitches TrilogyMeshRenderer::graphicsFeatureSwitches() const noexcept {
     return impl_ ? impl_->graphicsSwitches : GraphicsFeatureSwitches{};
+}
+uint64_t TrilogyMeshRenderer::cityLightsGpuVa() const noexcept {
+    return (impl_ && impl_->cityLightBuf) ? impl_->cityLightBuf->GetGPUVirtualAddress() : 0ull;
+}
+uint64_t TrilogyMeshRenderer::cityLightCellsGpuVa() const noexcept {
+    return (impl_ && impl_->cityLightCellBuf) ? impl_->cityLightCellBuf->GetGPUVirtualAddress() : 0ull;
+}
+uint64_t TrilogyMeshRenderer::tlasGpuVa() const noexcept {
+    return (impl_ && impl_->tlasBuiltLastPass && impl_->tlas) ? impl_->tlas->GetGPUVirtualAddress() : 0ull;
+}
+std::array<uint32_t, 3> TrilogyMeshRenderer::cityPracticalLightCounts() const noexcept {
+    return impl_ ? impl_->cityLightSetCounts : std::array<uint32_t, 3>{};
 }
 bool TrilogyMeshRenderer::hasAllAuthoredSceneAssets() const noexcept {
     return impl_->fallbacks == 0 && !impl_->usedFallbackTexture;

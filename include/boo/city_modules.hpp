@@ -17,10 +17,48 @@ struct CityModulePlacement {
     std::array<int32_t, 2> chunk{};
 };
 
+struct CityStreetLampSource {
+    uint32_t kit = 0, seed = 0;
+    std::array<float, 12> rows{}; // Module-to-kit affine transform (unit lamp pole -> kit coordinates).
+};
+
 struct CityModuleLayout {
     std::vector<Bmesh> modules;
     std::vector<CityModulePlacement> placements;
+    std::vector<CityStreetLampSource> streetLamps;
 };
+
+// Shared 48-byte GPU practical light layout (matches assets/shaders/city_lights.hlsli).
+struct CityPracticalLight {
+    float posA[3]{};
+    float radius = 0.0f;
+    float posB[3]{};
+    float range = 0.0f;
+    float color[3]{};
+    uint32_t flags = 0; // bits 0..1: type (0=point, 1=tube); bit 2: 1=1.0u/m, 0=0.080u/m; bits 8..23: stable 16-bit id
+};
+static_assert(sizeof(CityPracticalLight) == 48, "CityPracticalLight must match HLSL 48-byte stride");
+
+inline constexpr uint32_t kCityLightMaxCount = 128u;
+inline constexpr uint32_t kCityLightSetCount = 3u;
+inline constexpr uint32_t kCityLightGridDim = 32u;
+inline constexpr uint32_t kCityLightHeaderUints = kCityLightSetCount * 4u;
+inline constexpr uint32_t kCityLightCellBufferUints =
+    kCityLightHeaderUints + kCityLightSetCount * kCityLightGridDim * kCityLightGridDim;
+
+struct CityPracticalLightTable {
+    std::vector<CityPracticalLight> lights; // Always >= 1 element (dummy zero-range sentinel if empty), <= 128
+    std::vector<uint32_t> cells;            // Exact size kCityLightCellBufferUints (3084)
+    std::array<uint32_t, kCityLightSetCount> setCounts{};
+};
+
+// Deterministically builds the static city practical light list (<= 128 total across Taipei/Shanghai/Shenzhen)
+// and per-set 32x32 XZ lookup cell grid.
+CityPracticalLightTable buildCityPracticalLights(
+    const CityModuleLayout& layout,
+    const Bmesh* shanghai,
+    const Bmesh* shenzhen,
+    const Bmesh* taipei);
 
 // Convert the two procedural district partitions into placements at their original
 // block coordinates. Retain authored structures, hero kits and unrecognized geometry.
