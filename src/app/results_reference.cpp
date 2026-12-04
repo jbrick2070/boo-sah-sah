@@ -10,14 +10,7 @@ namespace {
 using E = BenchmarkEvidence;
 using F = BenchmarkFeature;
 constexpr std::string_view referenceBuild = "2.1.0.0";
-// Builds whose benchmark protocols match the recorded references (fixed-shot tests unchanged since 2.1.0.0;
-// the render test and film tour were measured on the 2.2 code).
-bool referenceAppliesToThisBuild() noexcept {
-    const std::string_view build(BOO_RELEASE_VERSION);
-    return build == "2.1.0.0" || build == "2.1.1.0" || build == "2.2.0.0" ||
-           build == "2.2.1.0" || build == "2.2.2.0" || build == "2.3.0.0" ||
-           build == "2.3.1.0";
-}
+constexpr uint32_t referenceProtocol = 1u;
 constexpr double referenceColdStartupSeconds = 36.7; // 35.8 and 37.7 s with --cold-shader-cache, 2026-11-28
 constexpr double referenceWarmStartupSeconds = 7.4;  // 7.25 and 7.52 s, 2026-11-28
 constexpr uint64_t referenceDriver = (32ull << 48) | (16ull << 16) | 2140ull;
@@ -30,6 +23,7 @@ constexpr ResultsReference reference(BenchmarkMode mode, unsigned inputWidth, un
     s.mode = mode;
     s.stage = BenchmarkStage::Finished;
     s.outcome = ResultsOutcome::Completed;
+    s.protocol = referenceProtocol;
     s.warmupCount = kResultsWarmupCount;
     s.measuredCount = kResultsMeasuredCount;
     s.width = 1280;
@@ -60,6 +54,7 @@ constexpr ResultsReference renderReference() {
     s.mode = BenchmarkMode::RenderTest;
     s.stage = BenchmarkStage::Finished;
     s.outcome = ResultsOutcome::Completed;
+    s.protocol = referenceProtocol;
     s.width = s.inputWidth = 1920;
     s.height = s.inputHeight = 1080;
     s.vendorId = 0x10de;
@@ -81,6 +76,7 @@ constexpr ResultsReference tourReference() {
     s.mode = BenchmarkMode::FilmTour;
     s.stage = BenchmarkStage::Finished;
     s.outcome = ResultsOutcome::Completed;
+    s.protocol = referenceProtocol;
     s.width = s.inputWidth = 1280;
     s.height = s.inputHeight = 720;
     s.vendorId = 0x10de;
@@ -108,7 +104,7 @@ const ResultsReference* resultsReferenceFor(const BenchmarkSnapshot& s) noexcept
         return nullptr;
     if (s.mode == BenchmarkMode::FilmTour) {
         const auto& r = tourReferenceData.snapshot;
-        if (!referenceAppliesToThisBuild() ||
+        if (s.protocol != r.protocol ||
             s.width != r.width || s.height != r.height || s.inputWidth != r.inputWidth ||
             s.inputHeight != r.inputHeight || s.tourFramesDone != r.tourFramesDone ||
             !std::isfinite(s.medianMs) || s.medianMs <= 0 ||
@@ -120,10 +116,9 @@ const ResultsReference* resultsReferenceFor(const BenchmarkSnapshot& s) noexcept
                 !std::isfinite(s.tourWorstMs[i]) || s.tourWorstMs[i] < s.tourMediansMs[i]) return nullptr;
         return &tourReferenceData;
     }
-    if (!referenceAppliesToThisBuild()) return nullptr;
     if (s.mode == BenchmarkMode::RenderTest) {
         const auto& r = renderReferenceData.snapshot;
-        if (s.renderPathTraced &&
+        if (s.protocol == r.protocol && s.renderPathTraced &&
             s.width == r.width && s.height == r.height && s.inputWidth == r.inputWidth &&
             s.inputHeight == r.inputHeight && s.power == r.power && s.tilesTotal == r.tilesTotal &&
             s.tilesDone == s.tilesTotal && s.samplesPerPixel == r.samplesPerPixel &&
@@ -137,7 +132,7 @@ const ResultsReference* resultsReferenceFor(const BenchmarkSnapshot& s) noexcept
         return nullptr;
     for (const auto& measured : references) {
         const auto& r = measured.snapshot;
-        if (s.mode == r.mode && s.width == r.width && s.height == r.height &&
+        if (s.protocol == r.protocol && s.mode == r.mode && s.width == r.width && s.height == r.height &&
             s.inputWidth == r.inputWidth && s.inputHeight == r.inputHeight && s.power == r.power &&
             s.evidence[static_cast<size_t>(F::Film)] == r.evidence[static_cast<size_t>(F::Film)] &&
             s.evidence[static_cast<size_t>(F::Lighting)] == r.evidence[static_cast<size_t>(F::Lighting)] &&

@@ -3146,10 +3146,9 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     }
 
     if (s.context.benchmark() && s.context.benchmark()->mode == BenchmarkMode::PathTracing) {
-        constexpr uint32_t openingFlags = (1u << 19u) | (static_cast<uint32_t>(PathTracingLevel::High) << 15u) | 16u;
-        if (!useRt || c.time < 7.f || c.time >= 14.f || c.act != 2 || c.canonical != 1 ||
-            c.showFlags != 65 || packedAudio != 0 || (c.interFlags & ~(1u << 21u)) != openingFlags || c.accumFrame != 0)
-            throw BenchmarkWorkloadChanged{};
+        static_assert(static_cast<uint32_t>(PathTracingLevel::High) == 3u);
+        checkPathTracingBenchmarkWorkload(useRt, c.time, c.act, c.canonical,
+                                          c.showFlags, packedAudio, c.interFlags, c.accumFrame);
     }
     (void)tensor;
     ID3D12DescriptorHeap* m2Heaps[] = {s.srvHeap.Get()};

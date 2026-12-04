@@ -19,6 +19,7 @@ void runResultsBenchmark(const BenchmarkRequest& request, BenchmarkReporter& rep
     snap.measuredCount = 9;
     if (!reporter.publish(snap)) return;
     if (request.luidLow == 2) {
+        snap.protocol = 1u;
         snap.outcome=ResultsOutcome::Completed;
         snap.stage=BenchmarkStage::Finished;
         snap.width=snap.inputWidth=1280;

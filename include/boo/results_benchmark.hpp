@@ -26,11 +26,14 @@ struct BenchmarkRequest {
     uint64_t viewerLocalUsage = 0;
     std::uintptr_t ownerWindow = 0; // Used only to select the progress window's monitor.
 };
+inline constexpr uint32_t kBenchmarkProtocol = 1u;
+
 struct BenchmarkSnapshot {
     BenchmarkMode mode = BenchmarkMode::Raster;
     BenchmarkStage stage = BenchmarkStage::Preparing;
     BenchmarkReason reason = BenchmarkReason::None;
     ResultsOutcome outcome = ResultsOutcome::Unavailable;
+    uint32_t protocol = kBenchmarkProtocol;
     uint32_t warmupCount = 0, measuredCount = 0;
     uint32_t width = 0, height = 0;
     uint32_t inputWidth = 0, inputHeight = 0;
@@ -80,8 +83,19 @@ constexpr ResultsProgress resultsProgress(const BenchmarkSnapshot& state) noexce
 
 static_assert(std::is_trivially_copyable_v<BenchmarkRequest> && std::is_trivially_copyable_v<BenchmarkSnapshot>);
 
-// Raised during command recording before a changed PT1 frame can be submitted.
+// Raised during command recording before a changed PT benchmark frame can be submitted.
 struct BenchmarkWorkloadChanged {};
+
+inline constexpr uint32_t kPathTracingBenchmarkOpeningInterFlags = (1u << 19u) | (3u << 15u) | 16u;
+
+inline void checkPathTracingBenchmarkWorkload(
+    bool useRt, float time, uint32_t act, uint32_t canonical,
+    uint32_t showFlags, uint32_t packedAudio, uint32_t interFlags, uint32_t accumFrame) {
+    if (!useRt || time < 7.f || time >= 14.f || act != 2 || canonical != 1 ||
+        showFlags != 65 || packedAudio != 0 ||
+        (interFlags & ~(1u << 21u)) != kPathTracingBenchmarkOpeningInterFlags || accumFrame != 0)
+        throw BenchmarkWorkloadChanged{};
+}
 
 class BenchmarkReporter {
 public:

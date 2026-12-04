@@ -133,6 +133,10 @@ int main() {
     viewer.startup.thisLaunchCold = true;
     viewer.startup.measuredThisLaunch = true;
     BenchmarkSnapshot s;
+    CHECK(s.protocol == kBenchmarkProtocol);
+    // Explicitly stamp protocol 1 for the historical compatibility fixture so all
+    // reference-comparison assertions remain valid even when kBenchmarkProtocol advances.
+    s.protocol = 1u;
     s.stage = BenchmarkStage::Finished;
     s.warmupCount = kResultsWarmupCount;
     s.measuredCount = kResultsMeasuredCount;
@@ -388,6 +392,81 @@ int main() {
     }
     viewer.startup.coldSeconds.reset();
     CHECK(field(render(), T::ColdStart) == resultText(T::NotMeasuredYet));
+    {
+        // Protocol mismatch: protocol-2 runs must never compare against protocol-1 references
+        // across all five benchmark modes, and fixed-shot labels must reflect the run's protocol.
+        for (const auto& cfg : {std::tuple{BenchmarkMode::Raster, 1280u, 720u, L"RC2"},
+                                std::tuple{BenchmarkMode::PathTracing, 1280u, 720u, L"PT2"},
+                                std::tuple{BenchmarkMode::DlssQuality, 853u, 480u, L"DLSS-Q2"}}) {
+            const auto [mode, iw, ih, expectedTag] = cfg;
+            auto p2 = matchingSnapshot;
+            p2.protocol = 2u;
+            p2.mode = mode;
+            p2.inputWidth = iw;
+            p2.inputHeight = ih;
+            p2.evidence[static_cast<size_t>(BenchmarkFeature::Lighting)] =
+                mode == BenchmarkMode::PathTracing ? BenchmarkEvidence::PathTracingGpu : BenchmarkEvidence::RasterGpu;
+            p2.evidence[static_cast<size_t>(BenchmarkFeature::Upscaling)] =
+                mode == BenchmarkMode::DlssQuality ? BenchmarkEvidence::DlssGpu : BenchmarkEvidence::Off;
+            CHECK(resultsReferenceFor(p2) == nullptr);
+            CHECK(resultsComparisonForRun(p2).empty());
+            const auto p2Card = makeResultsCard(viewer, p2);
+            CHECK(field(p2Card, T::Workload).find(expectedTag) != std::wstring::npos);
+            CHECK(field(p2Card, T::Typical, 1) == L"\u2014");
+            CHECK(p2Card.note.find(resultText(T::NoReference)) != std::wstring::npos);
+            auto p0 = p2;
+            p0.protocol = 0u;
+            CHECK(resultsReferenceFor(p0) == nullptr);
+        }
+        {
+            auto tourP2 = matchingSnapshot;
+            tourP2.protocol = 2u;
+            tourP2.mode = BenchmarkMode::FilmTour;
+            tourP2.tourFramesDone = kFilmTourSceneCount * (kFilmTourWarmupCount + kFilmTourMeasuredCount);
+            tourP2.medianMs = 2.0;
+            for (size_t i = 0; i < kFilmTourSceneCount; ++i) {
+                tourP2.tourMediansMs[i] = double(i + 1);
+                tourP2.tourWorstMs[i] = double(i + 2);
+            }
+            CHECK(resultsReferenceFor(tourP2) == nullptr);
+            CHECK(resultsComparisonForRun(tourP2).empty());
+            const auto tourP2Card = makeResultsCard(viewer, tourP2);
+            CHECK(field(tourP2Card, T::TourScore, 1) == L"\u2014");
+        }
+        {
+            auto shotP2 = matchingSnapshot;
+            shotP2.protocol = 2u;
+            shotP2.mode = BenchmarkMode::RenderTest;
+            shotP2.width = shotP2.inputWidth = 1920;
+            shotP2.height = shotP2.inputHeight = 1080;
+            shotP2.tilesTotal = shotP2.tilesDone = 510;
+            shotP2.samplesPerPixel = 24;
+            shotP2.renderSeconds = 19.0;
+            shotP2.megaSamplesPerSecond = 6.63552;
+            shotP2.renderPathTraced = true;
+            CHECK(resultsReferenceFor(shotP2) == nullptr);
+            CHECK(resultsComparisonForRun(shotP2).empty());
+            const auto shotP2Card = makeResultsCard(viewer, shotP2);
+            CHECK(field(shotP2Card, T::RenderTime, 1) == L"\u2014");
+        }
+        // Exact-value path-tracing benchmark guard must pass on opening flags (with or without bit 21)
+        // and throw BenchmarkWorkloadChanged if any of interFlags bits 23, 24, or 25 is set.
+        {
+            auto guardThrew = [](uint32_t interFlags) {
+                try {
+                    checkPathTracingBenchmarkWorkload(true, 8.0f, 2u, 1u, 65u, 0u, interFlags, 0u);
+                    return false;
+                } catch (const BenchmarkWorkloadChanged&) {
+                    return true;
+                }
+            };
+            CHECK(!guardThrew(kPathTracingBenchmarkOpeningInterFlags));
+            CHECK(!guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 21u)));
+            CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 23u)));
+            CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 24u)));
+            CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 25u)));
+        }
+    }
     {
         auto withPsdb = viewer;
         withPsdb.startup.shaderCacheKnown = true;

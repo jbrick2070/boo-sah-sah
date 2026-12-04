@@ -547,6 +547,7 @@ bool resultsDlssInBuild() noexcept {
 void runResultsBenchmark(const BenchmarkRequest& request, BenchmarkReporter& reporter) {
     BenchmarkSnapshot state{};
     state.mode = request.mode;
+    state.protocol = kBenchmarkProtocol;
     state.power = readPower();
     if (!reporter.publish(state)) return;
     ResultsMeasurements timings;

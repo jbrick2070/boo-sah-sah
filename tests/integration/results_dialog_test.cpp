@@ -233,8 +233,9 @@ void run(HDESK desktop, const std::wstring& desktopName, const std::filesystem::
     openDetails(dialog);
     std::wstring card;
     for (const auto& row : readRows(dialog)) card+=row+L"\n";
+    const std::wstring expectedProtocol = L"RC" + std::to_wstring(boo::kBenchmarkProtocol);
     require(card.find(L"0 / 180") != card.npos && card.find(L"Typical GPU frame (ms)\r\nThis run  —  Unavailable") != card.npos &&
-            card.find(L"Worst GPU frame (ms)\r\nThis run  —  Unavailable") != card.npos && card.find(L"RC1") != card.npos,
+            card.find(L"Worst GPU frame (ms)\r\nThis run  —  Unavailable") != card.npos && card.find(expectedProtocol) != card.npos,
             "Missing score-free card fields");
     require(card.find(raster ? L"Cancelled" : L"Unavailable") != card.npos, "Wrong outcome on card");
     require(textOf(control(IDCANCEL)) == L"Back to film" && focused(dialog) == control(IDC_RESULTS_TABLE), "Card navigation inaccessible");

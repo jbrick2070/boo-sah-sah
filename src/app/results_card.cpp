@@ -322,7 +322,12 @@ std::vector<ResultCardRow> runRows(const ResultsDialogContext& context, const Be
     field(T::Build, std::wstring(build), true);
     field(T::Architecture, reference ? L"x64 / x64" : architecture());
     field(T::Power, resultText(powerText(s.power)));
-    const auto protocol = s.mode == BenchmarkMode::Raster ? L"RC1" : s.mode == BenchmarkMode::PathTracing ? L"PT1" : L"DLSS-Q1";
+    const uint32_t proto = s.protocol ? s.protocol : kBenchmarkProtocol;
+    const std::wstring protocol = s.mode == BenchmarkMode::Raster
+        ? std::format(L"RC{}", proto)
+        : s.mode == BenchmarkMode::PathTracing
+            ? std::format(L"PT{}", proto)
+            : std::format(L"DLSS-Q{}", proto);
     const auto canvas = rtl ? L"\u202d1280 × 720\u202c" : L"1280 × 720";
     const auto interval = rtl ? L"\u202d00:08–00:14\u202c" : L"00:08–00:14";
     field(T::Workload, std::format(L"{} · {} · {} · {} · taipei_intro · {}",
