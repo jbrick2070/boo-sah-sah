@@ -531,6 +531,7 @@ struct TrilogyMeshRenderer::Impl {
     ComPtr<ID3D12Resource> glassColor, glassDistance, glassPlaceholder;
     uint32_t glassWidth=0, glassHeight=0;
     bool glassAllocationFailed=false;
+    GraphicsFeatureSwitches graphicsSwitches{};
     ComPtr<ID3D12PipelineState> motionOpaque,motionCutout,motionSky;
     ComPtr<ID3D12Resource> dlssMotion,previousTransforms,motionCamera;
     struct PreviousInstance { MotionRows rows{}; uint64_t frame=0; };
@@ -1401,11 +1402,14 @@ struct TrilogyMeshRenderer::Impl {
         dc.first=p.sub.firstIndex;dc.mat=p.sub.material;dc.part=p.sub.part;return dc;
     }
 };
-TrilogyMeshRenderer::TrilogyMeshRenderer(D3D12Context& c):impl_(std::make_unique<Impl>(c)){}
+TrilogyMeshRenderer::TrilogyMeshRenderer(D3D12Context& c):impl_(std::make_unique<Impl>(c)){
+    impl_->graphicsSwitches = c.graphicsFeatureSwitches();
+}
 TrilogyMeshRenderer::~TrilogyMeshRenderer() {impl_->context.waitForGpu("waitForGpu: trilogy renderer shutdown");}
 bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMode visualMode,void* tensorTexture) {
     try {
         auto next=std::make_unique<Impl>(impl_->context);
+        next->graphicsSwitches = impl_->graphicsSwitches;
         auto& s=*next;s.visualMode=visualMode;auto* d=static_cast<ID3D12Device*>(s.context.deviceRaw());
         std::vector<BmeshVertex> vertices;std::vector<uint32_t> indices;
         auto appendMesh = [&](const Bmesh& source, uint32_t kit, std::vector<Impl::Part>& destination) {
@@ -3708,6 +3712,12 @@ void TrilogyMeshRenderer::resetTemporalHistory() noexcept {
     impl_->accumValid = false;
 }
 CityDrawStats TrilogyMeshRenderer::lastCityDrawStats() const noexcept {return impl_->lastStats;}
+void TrilogyMeshRenderer::setGraphicsFeatureSwitches(const GraphicsFeatureSwitches& switches) noexcept {
+    if (impl_) impl_->graphicsSwitches = switches;
+}
+GraphicsFeatureSwitches TrilogyMeshRenderer::graphicsFeatureSwitches() const noexcept {
+    return impl_ ? impl_->graphicsSwitches : GraphicsFeatureSwitches{};
+}
 bool TrilogyMeshRenderer::hasAllAuthoredSceneAssets() const noexcept {
     return impl_->fallbacks == 0 && !impl_->usedFallbackTexture;
 }

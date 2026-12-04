@@ -406,6 +406,7 @@ bool exportDiagnosticsJson(
     JsonValue passObj = JsonValue::Object{};
     passObj["total_ms"] = summary.lastGpuPassTimings.totalMs;
     passObj["scene_ms"] = summary.lastGpuPassTimings.sceneMs;
+    passObj["fog_ms"] = summary.lastGpuPassTimings.fogMs;
     passObj["bloom_ms"] = summary.lastGpuPassTimings.bloomMs;
     passObj["composite_ms"] = summary.lastGpuPassTimings.compositeMs;
     passObj["present_pass_ms"] = summary.lastGpuPassTimings.presentPassMs;

@@ -760,6 +760,13 @@ bool testSettingsAndPathRedaction() {
     BOO_CHECK(rig.frameGeneration == FrameGenerationMode::X6 && rig.reflex == ReflexMode::Boost);
     BOO_CHECK(rig.neural.enabled && rig.neural.runs(NeuralFeature::Shading) &&
               rig.neural.runs(NeuralFeature::Textures) && rig.neural.runs(NeuralFeature::RadianceCache));
+    {
+        AppSettings sw{};
+        std::string swErr;
+        BOO_CHECK(parseCommandLineArgs({"--no-froxel-fog", "--no-practical-lights", "--no-wetness-v2", "--force-froxel-fog"}, sw, &swErr));
+        BOO_CHECK(sw.graphicsSwitches.noFroxelFog && sw.graphicsSwitches.noPracticalLights &&
+                  sw.graphicsSwitches.noWetnessV2 && sw.graphicsSwitches.forceFroxelFog);
+    }
     return true;
 }
 

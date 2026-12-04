@@ -99,8 +99,8 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
             gpuMs.at(frame) = timing.totalMs;
             peakVram = std::max(peakVram, vram);
             samples << shot.name << ',' << frame << ',' << anchor + frame * step << ','
-                    << timing.totalMs << ',' << timing.sceneMs << ',' << timing.bloomMs << ','
-                    << timing.compositeMs << ',' << timing.presentPassMs << ',' << vram << '\n';
+                    << timing.totalMs << ',' << timing.sceneMs << ',' << timing.fogMs << ','
+                    << timing.bloomMs << ',' << timing.compositeMs << ',' << timing.presentPassMs << ',' << vram << '\n';
             ++retired;
         }
         pending[slot] = i < count ? i : -1;
@@ -310,7 +310,7 @@ bool testCityBaseline() {
     summary << std::fixed << std::setprecision(6)
             << "shot,cue,film_id,scene,seconds,sample,frame_count,gpu_p50_ms,gpu_p95_ms,peak_process_local_bytes\n";
     samples << std::fixed << std::setprecision(6)
-            << "shot,frame,sample,gpu_ms,scene_ms,bloom_ms,composite_ms,presentation_pass_ms,process_local_bytes\n";
+            << "shot,frame,sample,gpu_ms,scene_ms,fog_ms,bloom_ms,composite_ms,presentation_pass_ms,process_local_bytes\n";
 
     struct Sequence { const char* file; std::vector<CityBaselineShot> shots; };
     Sequence sequences[] = {

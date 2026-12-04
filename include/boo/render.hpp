@@ -32,6 +32,7 @@ namespace boo {
 struct GpuPassTimingsMs {
     double totalMs = 0.0;
     double sceneMs = 0.0;
+    double fogMs = 0.0; // Subinterval of sceneMs when froxel volumetric fog runs
     double bloomMs = 0.0;
     double compositeMs = 0.0;
     double presentPassMs = 0.0;
@@ -246,7 +247,10 @@ public:
     bool bindFrameGenerationTargets();
     void finishFrameGenerationInputs();
     void bindSwapchainRenderTarget() noexcept;
-    void writePassTimestamp(uint32_t passSlot1To3) noexcept;
+    // Slots: 1=sceneEnd, 2=bloomEnd, 3=compositeEnd, 5=fogBegin, 6=fogEnd (0=start, 4=presentEnd are automatic).
+    void writePassTimestamp(uint32_t passSlot) noexcept;
+    void setGraphicsFeatureSwitches(const GraphicsFeatureSwitches& switches) noexcept { graphicsSwitches_ = switches; }
+    GraphicsFeatureSwitches graphicsFeatureSwitches() const noexcept { return graphicsSwitches_; }
     bool endFrameAndPresent(bool vsync, double& outLastCompletedGpuMs);
     bool lastPresentationVisible() const noexcept;
     bool executeSingleCommandListAndWait(
@@ -306,6 +310,7 @@ private:
     std::unique_ptr<Impl> impl_;
     uint32_t width_ = 0;
     uint32_t height_ = 0;
+    GraphicsFeatureSwitches graphicsSwitches_{};
     std::string adapterName_;
     int32_t luidLow_ = 0;
     int32_t luidHigh_ = 0;
@@ -393,6 +398,8 @@ public:
     void setDisableCodec(bool disable) noexcept override;
     void setCodecSignalHijackActive(bool active) noexcept override;
     void setAbCompareEngine(AbCompareEngine engine) noexcept override;
+    void setGraphicsFeatureSwitches(const GraphicsFeatureSwitches& switches) noexcept;
+    GraphicsFeatureSwitches graphicsFeatureSwitches() const noexcept { return graphicsSwitches_; }
 
     bool isRtDisabled() const noexcept { return disableRT_; }
     bool isCudaDisabled() const noexcept { return disableCUDA_; }
@@ -501,6 +508,7 @@ private:
     bool disableCodec_ = false;
     bool codecHijackActive_ = false;
     AbCompareEngine abCompareEngine_ = AbCompareEngine::RT;
+    GraphicsFeatureSwitches graphicsSwitches_{};
     bool lastRenderHadSecondPass_ = false;
     bool simulateInitFailure_ = false;
     HudTelemetrySnapshot hud_{};

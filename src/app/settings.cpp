@@ -532,6 +532,14 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.injectMediaFail = true;
         } else if (a == "--d3d-debug") {
             ioSettings.enableD3DDebug = true;
+        } else if (a == "--no-froxel-fog") {
+            ioSettings.graphicsSwitches.noFroxelFog = true;
+        } else if (a == "--no-practical-lights") {
+            ioSettings.graphicsSwitches.noPracticalLights = true;
+        } else if (a == "--no-wetness-v2") {
+            ioSettings.graphicsSwitches.noWetnessV2 = true;
+        } else if (a == "--force-froxel-fog") {
+            ioSettings.graphicsSwitches.forceFroxelFog = true;
         } else if (a == "--start-seconds") {
             const auto* v = requireNext(i, a); if (!v) return false;
             ioSettings.startSeconds = std::max(0.0, std::atof(v->c_str()));
@@ -667,6 +675,10 @@ std::string buildCliHelpText() {
         "  --cold-shader-cache         Start as after an update: the driver ignores its shader caches\n"
         "                              (needs Windows Developer Mode)\n"
         "  --no-shader-cache           Skip attaching any bundled precompiled .psdb shader cache\n"
+        "  --no-froxel-fog             Disable stateless froxel volumetric fog (use analytic haze)\n"
+        "  --no-practical-lights       Disable city practical light spill and fog practical injection\n"
+        "  --no-wetness-v2             Disable wetness v2, specular AA, rivulets, and floor clusters\n"
+        "  --force-froxel-fog          Test only: request froxel fog on eligible DXR adapters\n"
         "  --inject-shader-fail        Force fallback to embedded precompiled safe shader\n"
         "  --inject-audio-fail         Simulate missing audio endpoint\n"
         "  --simulate-video-budget-mb <N>  Test only: override the DXGI local video-memory budget\n"

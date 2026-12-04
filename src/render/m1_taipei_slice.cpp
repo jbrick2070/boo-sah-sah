@@ -1606,6 +1606,7 @@ M1TaipeiSliceEffect::M1TaipeiSliceEffect(
       disableTensor_(disableTensor),
       disableCodec_(disableCodec),
       codecHijackActive_(enableCodecHijack),
+      graphicsSwitches_(d3d.graphicsFeatureSwitches()),
       simulateInitFailure_(simulateInitFailure),
       impl_(std::make_unique<Impl>()) {
     if (trilogy && visualMode == ShowVisualMode::M1Slice60s) {
@@ -3325,6 +3326,7 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
 
     if (impl_->trilogy && !impl_->trilogyMesh) {
         impl_->trilogyMesh=std::make_unique<TrilogyMeshRenderer>(d3d_);
+        impl_->trilogyMesh->setGraphicsFeatureSwitches(graphicsSwitches_);
         std::string error;
         if(!impl_->trilogyMesh->initialize(impl_->injectMeshFailure,&error,impl_->visualMode,impl_->tensorFieldTex.Get())) {
             // A graphics chip that cannot build the full city still gets this renderer's built-in scene, with its
@@ -3499,6 +3501,7 @@ bool M1TaipeiSliceEffect::syncPresetBeforeFrame(const QualityPresetSpec& spec, b
     }
     if (impl_->trilogy && !impl_->trilogyMesh) {
         impl_->trilogyMesh=std::make_unique<TrilogyMeshRenderer>(d3d_);
+        impl_->trilogyMesh->setGraphicsFeatureSwitches(graphicsSwitches_);
         std::string error;
         if(!impl_->trilogyMesh->initialize(impl_->injectMeshFailure,&error,impl_->visualMode,impl_->tensorFieldTex.Get())) throw std::runtime_error(error);
     }
@@ -3510,6 +3513,13 @@ bool M1TaipeiSliceEffect::syncPresetBeforeFrame(const QualityPresetSpec& spec, b
         disableTensor_, activeSpec_.allowTensor,
         disableCodec_, codecHijackActive_);
     return true;
+}
+
+void M1TaipeiSliceEffect::setGraphicsFeatureSwitches(const GraphicsFeatureSwitches& switches) noexcept {
+    graphicsSwitches_ = switches;
+    if (impl_ && impl_->trilogyMesh) {
+        impl_->trilogyMesh->setGraphicsFeatureSwitches(switches);
+    }
 }
 
 void M1TaipeiSliceEffect::setDisableRt(bool disable) noexcept {

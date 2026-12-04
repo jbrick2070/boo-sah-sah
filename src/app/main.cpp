@@ -571,6 +571,7 @@ boo::M1TaipeiSliceEffect* createAndRegisterShowEffects(
             settings.injectMeshFail,
             showMode);
         auto* rawM1 = primaryM1.get();
+        rawM1->setGraphicsFeatureSwitches(settings.graphicsSwitches);
         orchestrator.setPrimaryAndFallbackEffects(std::move(primaryM1), std::move(fallbackVisual));
         return rawM1;
     } else {
@@ -2020,6 +2021,7 @@ int main(int argc, char** argv) {
     if (settings.runBenchCliOnly) {
         D3D12Context headlessD3D;
         headlessD3D.preferLowPowerAdapter(settings.lowPowerGpu);
+        headlessD3D.setGraphicsFeatureSwitches(settings.graphicsSwitches);
         headlessD3D.setDisablePsdb(settings.disablePsdb);
         std::string d3dErr;
         if (!headlessD3D.initialize(nullptr, 1920, 1080, settings.forceWarp, settings.enableD3DDebug, &d3dErr)) {
@@ -2242,6 +2244,7 @@ int main(int argc, char** argv) {
     });
     std::string d3dInitErr;
     d3d.preferLowPowerAdapter(settings.lowPowerGpu);
+    d3d.setGraphicsFeatureSwitches(settings.graphicsSwitches);
     d3d.setDisablePsdb(settings.disablePsdb);
     if (settings.disablePsdb) {
         SetEnvironmentVariableW(L"BOO_DISABLE_PSDB", L"1");

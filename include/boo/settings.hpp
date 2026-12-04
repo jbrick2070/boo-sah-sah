@@ -113,6 +113,7 @@ struct AppSettings {
     bool injectNpuTimeout = false;
     bool injectDeviceLost = false;
     bool enableD3DDebug = false;
+    GraphicsFeatureSwitches graphicsSwitches{};
 
     // Optional live-show integrations (Milestone M8 Spout2 clean sender & M9 Opt-In Media Ingest)
     bool enableSpout = false;

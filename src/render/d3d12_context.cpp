@@ -32,7 +32,7 @@ namespace boo {
 using Microsoft::WRL::ComPtr;
 
 namespace {
-constexpr uint32_t kTimestampsPerFrame = 5;
+constexpr uint32_t kTimestampsPerFrame = 7;
 constexpr ULONGLONG kGpuWaitTimeoutMs = 5000;
 constexpr ULONGLONG kWarpGpuWaitTimeoutMs = 60000;
 // Every shader is built for Shader Model 6.0, which a feature level 11 adapter need not have.
@@ -133,7 +133,8 @@ struct D3D12Context::Impl {
     uint64_t nextFenceValue = 1;
     std::array<uint64_t, kFrameCount> frameFenceValues{0, 0, 0};
 
-    // 5 GPU timestamp queries per buffered frame: [0]=start, [1]=scene, [2]=bloom, [3]=composite, [4]=presentPass
+    // 7 GPU timestamp queries per buffered frame:
+    // [0]=start, [1]=scene, [2]=bloom, [3]=composite, [4]=presentPass, [5]=fogBegin, [6]=fogEnd (subinterval of scene)
     ComPtr<ID3D12QueryHeap> timestampHeap;
     ComPtr<ID3D12Resource> timestampReadback;
     uint64_t gpuTimestampFreq = 0;
@@ -1222,7 +1223,7 @@ bool D3D12Context::beginFrame(const std::function<bool()>& keepWaiting) {
 
     // A missing timestamp must not repeat the preceding slot's measurement.
     impl_->lastPassTimings = {};
-    // Read resolved 5-point GPU timestamps from this retired frame slot (zero GPU stall)
+    // Read resolved 7-point GPU timestamps from this retired frame slot (zero GPU stall)
     if (requiredFence > 0 && impl_->timestampReadback && impl_->gpuTimestampFreq > 0) {
         const uint32_t slot = impl_->frameIndex;
         const size_t base = static_cast<size_t>(slot) * kTimestampsPerFrame;
@@ -1237,6 +1238,8 @@ bool D3D12Context::beginFrame(const std::function<bool()>& keepWaiting) {
             const uint64_t t2 = stamps[base + 2];
             const uint64_t t3 = stamps[base + 3];
             const uint64_t t4 = stamps[base + 4];
+            const uint64_t t5 = stamps[base + 5];
+            const uint64_t t6 = stamps[base + 6];
             D3D12_RANGE emptyWrite{0, 0};
             impl_->timestampReadback->Unmap(0, &emptyWrite);
 
@@ -1249,6 +1252,9 @@ bool D3D12Context::beginFrame(const std::function<bool()>& keepWaiting) {
             }
             if ((mask & (1u << 1)) != 0 && t1 >= t0) {
                 pt.sceneMs = static_cast<double>(t1 - t0) * invFreqMs;
+            }
+            if ((mask & (1u << 5)) != 0 && (mask & (1u << 6)) != 0 && t6 >= t5) {
+                pt.fogMs = static_cast<double>(t6 - t5) * invFreqMs;
             }
             if ((mask & (1u << 2)) != 0 && (mask & (1u << 1)) != 0 && t2 >= t1) {
                 pt.bloomMs = static_cast<double>(t2 - t1) * invFreqMs;
@@ -1389,12 +1395,12 @@ void D3D12Context::finishFrameGenerationInputs() {
     s.frameGeneration.tag(s.commandList.Get(),s.fgHudless.Get(),s.fgUiAlpha.Get());
 }
 
-void D3D12Context::writePassTimestamp(uint32_t passSlot1To3) noexcept {
+void D3D12Context::writePassTimestamp(uint32_t passSlot) noexcept {
     if (!impl_ || !impl_->frameOpen || !impl_->timestampHeap) return;
-    if (passSlot1To3 < 1 || passSlot1To3 > 3) return;
-    const UINT idx = impl_->frameIndex * kTimestampsPerFrame + passSlot1To3;
+    if (!((passSlot >= 1 && passSlot <= 3) || (passSlot >= 5 && passSlot <= 6))) return;
+    const UINT idx = impl_->frameIndex * kTimestampsPerFrame + passSlot;
     impl_->commandList->EndQuery(impl_->timestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, idx);
-    impl_->currentRecordedMask = static_cast<uint8_t>(impl_->currentRecordedMask | (1u << passSlot1To3));
+    impl_->currentRecordedMask = static_cast<uint8_t>(impl_->currentRecordedMask | (1u << passSlot));
 }
 
 bool D3D12Context::endFrameAndPresent(bool vsync, double& outLastCompletedGpuMs) {
@@ -1413,9 +1419,9 @@ bool D3D12Context::endFrameAndPresent(bool vsync, double& outLastCompletedGpuMs)
     impl_->frameRecordedMask[impl_->frameIndex] = impl_->currentRecordedMask;
     if (impl_->timestampHeap && impl_->timestampReadback) {
         const UINT baseIdx = impl_->frameIndex * kTimestampsPerFrame;
-        // Record EndQuery for any unrecorded intermediate pass slots so ResolveQueryData(base, 5)
+        // Record EndQuery for any unrecorded intermediate pass slots so ResolveQueryData(base, 7)
         // never triggers RESOLVE_QUERY_INVALID_QUERY_STATE under D3D12 debug validation.
-        for (UINT s = 1; s <= 3; ++s) {
+        for (const UINT s : {1u, 2u, 3u, 5u, 6u}) {
             if ((impl_->currentRecordedMask & (1u << s)) == 0) {
                 impl_->commandList->EndQuery(impl_->timestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, baseIdx + s);
             }

@@ -63,6 +63,14 @@ FrameGenerationMode availableFrameGenerationMode(FrameGenerationMode request, ui
 FrameGenerationMode nextFrameGenerationMode(FrameGenerationMode current, uint32_t maxGenerated) noexcept;
 enum class ReflexMode : uint8_t { Off, On, Boost };
 
+// Phase 0..3 graphics feature switches (parsed in both main app and integration harness).
+struct GraphicsFeatureSwitches {
+    bool noFroxelFog = false;
+    bool noPracticalLights = false;
+    bool noWetnessV2 = false;
+    bool forceFroxelFog = false;
+};
+
 // Neural rendering suite (include/boo/neural_rendering.hpp). Solo shows one feature on its own.
 enum class NeuralFeature : uint8_t { Shading = 0, Textures = 1, RadianceCache = 2 };
 inline constexpr size_t kNeuralFeatureCount = 3;

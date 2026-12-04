@@ -58,6 +58,8 @@ public:
     CityDrawStats lastCityDrawStats() const noexcept;
     void resetTemporalHistory() noexcept;
     bool hasAllAuthoredSceneAssets() const noexcept;
+    void setGraphicsFeatureSwitches(const GraphicsFeatureSwitches& switches) noexcept;
+    GraphicsFeatureSwitches graphicsFeatureSwitches() const noexcept;
     void retire(uint32_t slot);
     bool resize(uint32_t width, uint32_t height);
 private:

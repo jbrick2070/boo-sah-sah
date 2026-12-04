@@ -607,16 +607,33 @@ bool testInteractiveShowcaseCaptureGate() {
     report["height"] = 1440;
     report["adapter"] = d3d.adapterName();
     report["driver_version"] = captureDriverVersion(d3d);
+    report["clean_bits"] = 10;
+    report["png_bits"] = 8;
+    report["pixel_hash"] = "FNV-1a64 over little-endian RGB10A2; regression identity, not cryptographic integrity";
     report["frames"] = JsonValue::Array{};
 
-    auto renderConvergedView = [&](FrameContext ctx, uint32_t targetSpp, std::vector<uint8_t>& outClean, uint32_t& outW, uint32_t& outH) -> bool {
+    auto recordInteractiveFrame = [&](const std::string& file, const std::vector<uint8_t>& rgba,
+                                      const std::vector<uint32_t>& rgb10, const char* pass) {
+        const auto metrics = computeRgba8LumaMetrics(rgba);
+        JsonValue entry(JsonValue::Object{});
+        entry["file"] = file;
+        entry["pass"] = pass;
+        entry["rgb10_hash"] = capturePixelHash(rgb10);
+        entry["mean_luma"] = metrics.meanLuma;
+        entry["p10_luma"] = metrics.p10Luma;
+        entry["p99_luma"] = metrics.p99Luma;
+        report["frames"].asArrayMut().push_back(std::move(entry));
+    };
+
+    auto renderConvergedView = [&](FrameContext ctx, uint32_t targetSpp, std::vector<uint8_t>& outClean,
+                                   uint32_t& outW, uint32_t& outH, std::vector<uint32_t>* outRgb10 = nullptr) -> bool {
         fx.resetTo(ctx.filmTimeSeconds);
         for (uint32_t s = 0; s < targetSpp; ++s) {
             ctx.presentationFrame = s;
             ctx.interactive.accumulate = (targetSpp > 1u);
             ctx.interactive.accumFrame = s;
             if (s + 1u == targetSpp) {
-                BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, outClean, outW, outH, &error));
+                BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, outClean, outW, outH, &error, outRgb10));
             } else {
                 // Pump accumulation without slow CPU readback on intermediate samples
                 std::vector<uint8_t> tmp;
@@ -652,12 +669,15 @@ bool testInteractiveShowcaseCaptureGate() {
         ctx.interactive.fovYRadians = 0.44f;
 
         std::vector<uint8_t> spp1, spp64, studioPres;
+        std::vector<uint32_t> spp1Rgb10, spp64Rgb10;
         uint32_t w = 0, h = 0;
-        BOO_CHECK(renderConvergedView(ctx, 1u, spp1, w, h));
+        BOO_CHECK(renderConvergedView(ctx, 1u, spp1, w, h, &spp1Rgb10));
         BOO_CHECK(writeCapturePng(outDir / "interactive_preset2_faucet_1spp_clean.png", spp1, w, h));
+        recordInteractiveFrame("interactive_preset2_faucet_1spp_clean.png", spp1, spp1Rgb10, "CanvasClean");
 
-        BOO_CHECK(renderConvergedView(ctx, 64u, spp64, w, h));
+        BOO_CHECK(renderConvergedView(ctx, 64u, spp64, w, h, &spp64Rgb10));
         BOO_CHECK(writeCapturePng(outDir / "interactive_preset2_faucet_64spp_clean.png", spp64, w, h));
+        recordInteractiveFrame("interactive_preset2_faucet_64spp_clean.png", spp64, spp64Rgb10, "CanvasClean");
         sheet.add(spp64, w, h, "Preset [2] Faucet & Porcelain Macro | 64 SPP NRD PT");
 
         ctx.showOverlay = true;
@@ -682,9 +702,11 @@ bool testInteractiveShowcaseCaptureGate() {
         ctx.interactive.fovYRadians = 0.48f;
 
         std::vector<uint8_t> spp64;
+        std::vector<uint32_t> spp64Rgb10;
         uint32_t w = 0, h = 0;
-        BOO_CHECK(renderConvergedView(ctx, 64u, spp64, w, h));
+        BOO_CHECK(renderConvergedView(ctx, 64u, spp64, w, h, &spp64Rgb10));
         BOO_CHECK(writeCapturePng(outDir / "interactive_preset3_calathea_64spp_clean.png", spp64, w, h));
+        recordInteractiveFrame("interactive_preset3_calathea_64spp_clean.png", spp64, spp64Rgb10, "CanvasClean");
         sheet.add(spp64, w, h, "Preset [3] Calathea Subsurface Veins | 64 SPP NRD PT");
         std::cout << "Captured Preset 3 Calathea Subsurface Macro (64 SPP NRD)\n" << std::flush;
     }
@@ -700,9 +722,11 @@ bool testInteractiveShowcaseCaptureGate() {
         ctx.interactive.fovYRadians = 0.44f;
 
         std::vector<uint8_t> spp64;
+        std::vector<uint32_t> spp64Rgb10;
         uint32_t w = 0, h = 0;
-        BOO_CHECK(renderConvergedView(ctx, 64u, spp64, w, h));
+        BOO_CHECK(renderConvergedView(ctx, 64u, spp64, w, h, &spp64Rgb10));
         BOO_CHECK(writeCapturePng(outDir / "interactive_preset4_orchid_vase_64spp_clean.png", spp64, w, h));
+        recordInteractiveFrame("interactive_preset4_orchid_vase_64spp_clean.png", spp64, spp64Rgb10, "CanvasClean");
         sheet.add(spp64, w, h, "Preset [4] Keepsake Glass Orchid & Celadon Vase | 64 SPP NRD");
         std::cout << "Captured Preset 4 Keepsake Glass Orchid Macro (64 SPP NRD)\n" << std::flush;
     }
@@ -718,31 +742,36 @@ bool testInteractiveShowcaseCaptureGate() {
         wide.interactive.fovYRadians = 0.56f;
 
         std::vector<uint8_t> golden32, highDay32, nightLampsOn32, nightLampsOff32;
+        std::vector<uint32_t> golden32Rgb10, highDay32Rgb10, nightLampsOn32Rgb10, nightLampsOff32Rgb10;
         uint32_t w = 0, h = 0;
 
         FrameContext golden = wide;
         setSunSpherical(golden.interactive, 0.31f, 0.14f);
-        BOO_CHECK(renderConvergedView(golden, 32u, golden32, w, h));
+        BOO_CHECK(renderConvergedView(golden, 32u, golden32, w, h, &golden32Rgb10));
         BOO_CHECK(writeCapturePng(outDir / "interactive_bathroom_golden_dawn_32spp.png", golden32, w, h));
+        recordInteractiveFrame("interactive_bathroom_golden_dawn_32spp.png", golden32, golden32Rgb10, "CanvasClean");
         sheet.add(golden32, w, h, "Interactive Sun: Low Golden Dawn | 32 SPP NRD");
 
         FrameContext highDay = wide;
         setSunSpherical(highDay.interactive, 0.72f, 0.22f);
-        BOO_CHECK(renderConvergedView(highDay, 32u, highDay32, w, h));
+        BOO_CHECK(renderConvergedView(highDay, 32u, highDay32, w, h, &highDay32Rgb10));
         BOO_CHECK(writeCapturePng(outDir / "interactive_bathroom_high_day_32spp.png", highDay32, w, h));
+        recordInteractiveFrame("interactive_bathroom_high_day_32spp.png", highDay32, highDay32Rgb10, "CanvasClean");
         sheet.add(highDay32, w, h, "Interactive Sun: Crisp High Day | 32 SPP NRD");
 
         FrameContext nightOn = wide;
         setSunSpherical(nightOn.interactive, 0.04f, 0.14f);
         nightOn.interactive.lampsOff = false;
-        BOO_CHECK(renderConvergedView(nightOn, 32u, nightLampsOn32, w, h));
+        BOO_CHECK(renderConvergedView(nightOn, 32u, nightLampsOn32, w, h, &nightLampsOn32Rgb10));
         BOO_CHECK(writeCapturePng(outDir / "interactive_bathroom_midnight_rtxdi_lamps_on_32spp.png", nightLampsOn32, w, h));
+        recordInteractiveFrame("interactive_bathroom_midnight_rtxdi_lamps_on_32spp.png", nightLampsOn32, nightLampsOn32Rgb10, "CanvasClean");
         sheet.add(nightLampsOn32, w, h, "Midnight + RTXDI ReSTIR Practical Sconces ON | 32 SPP");
 
         FrameContext nightOff = nightOn;
         nightOff.interactive.lampsOff = true;
-        BOO_CHECK(renderConvergedView(nightOff, 32u, nightLampsOff32, w, h));
+        BOO_CHECK(renderConvergedView(nightOff, 32u, nightLampsOff32, w, h, &nightLampsOff32Rgb10));
         BOO_CHECK(writeCapturePng(outDir / "interactive_bathroom_midnight_lamps_off_32spp.png", nightLampsOff32, w, h));
+        recordInteractiveFrame("interactive_bathroom_midnight_lamps_off_32spp.png", nightLampsOff32, nightLampsOff32Rgb10, "CanvasClean");
         sheet.add(nightLampsOff32, w, h, "Midnight + Practical Lamps OFF [J] | 32 SPP");
         std::cout << "Captured Interactive Sun & RTXDI Practical Lamp sweep (4 lighting states)\n" << std::flush;
     }
@@ -860,8 +889,10 @@ bool testInteractiveShowcaseCaptureGate() {
             sheet.add(marblesReblurPres, 2560, 1440, "Live Motion NRD REBLUR [RBLR] | Rolling Marbles Cascade");
         }
 
-        BOO_CHECK(renderConvergedView(mCtx, 64u, marblesClean, w, h));
+        std::vector<uint32_t> marblesCleanRgb10;
+        BOO_CHECK(renderConvergedView(mCtx, 64u, marblesClean, w, h, &marblesCleanRgb10));
         BOO_CHECK(writeCapturePng(outDir / "interactive_marbles_rtx_basin_64spp_clean.png", marblesClean, w, h));
+        recordInteractiveFrame("interactive_marbles_rtx_basin_64spp_clean.png", marblesClean, marblesCleanRgb10, "CanvasClean");
 
         mCtx.showOverlay = true;
         mCtx.hudMode = 1u;

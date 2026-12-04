@@ -47,8 +47,13 @@ int gTestsFailed = 0;
 bool gLowPowerGpu = false;
 
 bool initializeTestD3D(boo::D3D12Context& d3d, HWND hwnd, uint32_t width, uint32_t height,
-                       bool forceWarp, bool enableDebugLayer, std::string* error = nullptr) {
+                       bool forceWarp, bool enableDebugLayer, std::string* error = nullptr);
+boo::GraphicsFeatureSwitches gGraphicsSwitches{};
+
+bool initializeTestD3D(boo::D3D12Context& d3d, HWND hwnd, uint32_t width, uint32_t height,
+                       bool forceWarp, bool enableDebugLayer, std::string* error) {
     d3d.preferLowPowerAdapter(gLowPowerGpu);
+    d3d.setGraphicsFeatureSwitches(gGraphicsSwitches);
     if (!d3d.initialize(hwnd, width, height, forceWarp, enableDebugLayer, error)) return false;
     static bool reported = false;
     if (!forceWarp && !reported) {
@@ -2799,9 +2804,14 @@ int main(int argc, char** argv) {
                       << "  --room-baseline-raster | --show-baseline | --show-baseline-raster\n"
                       << "  --graphics-features | --require-ngx | --baseline-4k\n"
                       << "  --capture-dir <folder> | --film-capture-seconds <seconds>\n"
-                      << "  --capture-start-seconds <seconds> | --stress-iterations <count>\n";
+                      << "  --capture-start-seconds <seconds> | --stress-iterations <count>\n"
+                      << "  --no-froxel-fog | --no-practical-lights | --no-wetness-v2 | --force-froxel-fog\n";
             return 0;
         }
+        else if (option == "--no-froxel-fog") gGraphicsSwitches.noFroxelFog = true;
+        else if (option == "--no-practical-lights") gGraphicsSwitches.noPracticalLights = true;
+        else if (option == "--no-wetness-v2") gGraphicsSwitches.noWetnessV2 = true;
+        else if (option == "--force-froxel-fog") gGraphicsSwitches.forceFroxelFog = true;
         else if (option == "--require-debug-layer") gRequireDebugLayer = true;
         else if (option == "--trilogy-captures") trilogyCaptures = true;
         else if (option == "--city-baseline") cityBaseline = true;
