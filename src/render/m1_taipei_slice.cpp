@@ -1318,6 +1318,10 @@ struct M1TaipeiSliceEffect::Impl {
     uint64_t hudCacheUpdatedMs = 0;
     uint32_t hudRefreshGroup = 0;
     uint32_t hudLastPillAlpha = 0;
+    uint32_t hudLastPresetBannerAlpha = 0;
+    uint32_t lastSceneInputW = 0;
+    uint32_t lastSceneInputH = 0;
+    bool lastDlssPresented = false;
     uint64_t hudLastFrameMs = 0;
     uint64_t hudInteractionSerial = 0;
     float hudLastFilmTime = 0.0f;
@@ -4154,6 +4158,11 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
         if (orbital && ctx.interactive.aovMode == 0 && !ctx.interactive.accumulate) {
             trilogyMesh->recordOrbital(cmd,ctx,sceneHdr.Get(),sceneDepth.Get(),canvasW,canvasH,slot,isCanonicalPass);
             renderedOrbital = true;
+            if (isCanonicalPass) {
+                lastSceneInputW = canvasW;
+                lastSceneInputH = canvasH;
+                lastDlssPresented = false;
+            }
         } else {
             if (sr && !trilogyMesh->resize(dlss.width(), dlss.height())) {
                 dlss.rejectInputSize();
@@ -4173,12 +4182,22 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
             // Both views use the same spatial resolve throughout a solo. Keep evaluating
             // DLSS on canonical frames so its feature and temporal history stay warm.
             if (sr) dlss.resolve(cmd,*trilogyMesh,static_cast<float>(ctx.dtSeconds), solo, isCanonicalPass);
+            if (isCanonicalPass) {
+                lastSceneInputW = width;
+                lastSceneInputH = height;
+                lastDlssPresented = sr && dlss.lastResolveUsedDlss();
+            }
             if (frameGeneration) d3d.setFrameGenerationScene(cam,trilogyMesh->dlssDepthResource(),trilogyMesh->dlssMotionResource(),
                 width,height,jitter,trilogyMesh->dlssHistoryReset());
         }
         ID3D12DescriptorHeap* m1Heaps[] = {srvUavHeap.Get()};
         cmd->SetDescriptorHeaps(1, m1Heaps);
     } else {
+    if (isCanonicalPass) {
+        lastSceneInputW = canvasW;
+        lastSceneInputH = canvasH;
+        lastDlssPresented = false;
+    }
     const bool canAttemptDxr = dxrPipelineReady && !dxrQuarantined && !d3d.isWarp() && useDxr;
     ComPtr<ID3D12GraphicsCommandList4> cmd4;
     bool dispatchedDxr = false;
@@ -4463,6 +4482,8 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
         neural->record(cmd, sceneHdr.Get(), sceneDepth.Get(), canvasW, canvasH, ctx.neural,
                        ctx.presentationFrame, slot, isCanonicalPass);
         cmd->SetDescriptorHeaps(1, heaps);
+    } else if (neural && isCanonicalPass) {
+        neural->clearActiveForSkippedFrame();
     }
 
     if (recordTimestamps) {
@@ -4812,6 +4833,7 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
         if (capText && uiFrame.captionValid) {
             captionLocalized = true;
             pc.hudFlags |= (1u << 17u);
+            if (transientNotice) pc.hudFlags |= (1u << 24u);
             pc.captionPacked[0] = uiFrame.captionWidth;
             pc.captionPacked[1] = uiFrame.captionHeight;
             pc.captionStyle[0] = textAlpha;
@@ -4858,9 +4880,16 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
     if (ctx.interactive.customAudioActive)       interFlags |= (1u << 28u);
     if (ctx.interactive.audioMuted)              interFlags |= (1u << 29u);
     pc.interactiveMeta[0] = interFlags;
+    const uint32_t inW = lastSceneInputW ? lastSceneInputW : canvasW;
+    const uint32_t inH = lastSceneInputH ? lastSceneInputH : canvasH;
+    pc.interactiveMeta[1] = (inW & 0xFFFFu) | ((inH & 0xFFFFu) << 16u);
     const uint32_t trkSlot = std::min<uint32_t>(ctx.interactive.audioTrackSlot, 5u);
     const uint32_t toastA8 = static_cast<uint32_t>(std::clamp(ctx.interactive.audioToastAlpha, 0.0f, 1.0f) * 255.0f + 0.5f);
-    pc.interactiveMeta[2] = (trkSlot & 0xFFu) | ((toastA8 & 0xFFu) << 8u);
+    const uint32_t presetBits = static_cast<uint32_t>(hud.preset) & 0x7u;
+    const uint32_t dlssBit = lastDlssPresented ? 1u : 0u;
+    const uint32_t presetBannerA8 = static_cast<uint32_t>(std::clamp(hud.presetBannerAlpha, 0.0f, 1.0f) * 255.0f + 0.5f);
+    pc.interactiveMeta[2] = (trkSlot & 0xFFu) | ((toastA8 & 0xFFu) << 8u) |
+                            (presetBits << 16u) | (dlssBit << 19u) | ((presetBannerA8 & 0xFFu) << 24u);
 
     uint32_t neuralMeta = 0u;
     float neuralGflop = 0.0f, neuralMsTotal = 0.0f;
@@ -4984,8 +5013,10 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
             std::memcmp(pc.letterboxRect, old.letterboxRect, sizeof(pc.letterboxRect)) != 0 ||
             std::memcmp(pc.interactiveState, old.interactiveState, 3 * sizeof(float)) != 0 ||
             pc.interactiveMeta[0] != old.interactiveMeta[0] || pc.interactiveMeta[1] != old.interactiveMeta[1] ||
+            pc.swapchainAndCanvas[2] != old.swapchainAndCanvas[2] || pc.swapchainAndCanvas[3] != old.swapchainAndCanvas[3] ||
             (pc.interactiveMeta[2] & 255u) != (old.interactiveMeta[2] & 255u) ||
-            ((pc.interactiveMeta[2] >> 8u) == 0u) != ((old.interactiveMeta[2] >> 8u) == 0u) ||
+            (((pc.interactiveMeta[2] >> 8u) & 255u) == 0u) != (((old.interactiveMeta[2] >> 8u) & 255u) == 0u) ||
+            ((pc.interactiveMeta[2] >> 16u) & 0xFu) != ((old.interactiveMeta[2] >> 16u) & 0xFu) ||
             pc.neuralMeta[0] != old.neuralMeta[0] || pc.neuralMeta[2] != old.neuralMeta[2] ||
             (pc.neuralMeta[3] & 1u) != (old.neuralMeta[3] & 1u) ||
             pc.cpuWorkout[2] != old.cpuWorkout[2] || pc.physx[0] != old.physx[0] ||
@@ -5033,7 +5064,7 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
         const float previousCaptionAlpha = hudLastCaptionAlpha;
         const bool captionAlphaChanged = pc.captionStyle[0] != previousCaptionAlpha;
         hudLastCaptionAlpha = pc.captionStyle[0];
-        if (!changed && captionAlphaChanged && mode != 2u) {
+        if (!changed && captionAlphaChanged && (mode != 2u || (pc.hudFlags & (1u << 24u)) != 0u)) {
             const float* liveLb = pc.letterboxRect;
             const float lx = liveLb[0], ly = liveLb[1], lw = (std::max)(liveLb[2], 1.0f), lh = (std::max)(liveLb[3], 1.0f);
             const bool endCard = pc.captionStyle[2] > 0.5f;
@@ -5091,6 +5122,16 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
             addRect(pillX, pillY, pillX + pillWidth, pillY + 18.0f * u);
         }
         hudLastPillAlpha = pillAlpha;
+        const uint32_t presetBannerAlpha = (pc.interactiveMeta[2] >> 24u) & 255u;
+        if (!changed && presetBannerAlpha != hudLastPresetBannerAlpha && w >= 480.0f && h >= 300.0f) {
+            const float bu = BOO_HUD_PRESET_BANNER_SCALE(mode, w, h, (std::max)(pc.letterboxRect[2], 1.0f));
+            const float bw = BOO_HUD_PRESET_BANNER_W(bu);
+            const float bh = BOO_HUD_PRESET_BANNER_H(bu);
+            const float bx = BOO_HUD_PRESET_BANNER_X(w, bu);
+            const float by = BOO_HUD_PRESET_BANNER_Y(mode, pc.captionStyle[3] > 0.5f, pc.letterboxRect[1], bu);
+            addRect(bx - 2.0f, by - 2.0f, bx + bw + 2.0f, by + bh + 2.0f);
+        }
+        hudLastPresetBannerAlpha = presetBannerAlpha;
         if (!changed && overlay && w >= 480.0f && h >= 300.0f) {
             if (mode == 0u || mode == 2u) {
                 // Thumb can extend beyond both ends of the timeline.

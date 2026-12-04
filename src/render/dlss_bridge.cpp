@@ -39,6 +39,7 @@ struct DlssBridge::Impl {
     float pixelJitter[2]{};
     bool historyReset = true;
     bool primePresentation = false;
+    bool lastResolvedWithDlss = false;
 #ifdef BOO_HAS_DLSS
     D3D12Context* context = nullptr;
     NVSDK_NGX_Parameter* params = nullptr;
@@ -73,6 +74,7 @@ BenchmarkReason DlssBridge::benchmarkAvailability() const noexcept { return impl
 RendererFeatureState DlssBridge::state() const noexcept { return impl_->status; }
 RendererFeatureState DlssBridge::rayReconstructionState() const noexcept { return impl_->rrStatus; }
 bool DlssBridge::renderNoisyRays() const noexcept { return impl_->configuredRR; }
+bool DlssBridge::lastResolveUsedDlss() const noexcept { return impl_->lastResolvedWithDlss; }
 uint32_t DlssBridge::width() const noexcept { return impl_->inputW; }
 uint32_t DlssBridge::height() const noexcept { return impl_->inputH; }
 ID3D12Resource* DlssBridge::color() const noexcept { return impl_->inputColor.Get(); }
@@ -82,9 +84,11 @@ const float* DlssBridge::jitter() const noexcept { return impl_->pixelJitter; }
 void DlssBridge::reset() noexcept {
     impl_->historyReset = true;
     impl_->primePresentation = true;
+    impl_->lastResolvedWithDlss = false;
     impl_->sample = 0;
 }
 void DlssBridge::rejectInputSize() noexcept {
+    impl_->lastResolvedWithDlss = false;
 #ifdef BOO_HAS_DLSS
     impl_->failed = impl_->configured;
     impl_->status = RendererFeatureState::Unavailable;
@@ -458,6 +462,7 @@ void DlssBridge::resolve(ID3D12GraphicsCommandList* cmd, const TrilogyMeshRender
     }
     const bool success = evaluateDlss && NVSDK_NGX_SUCCEED(result);
     const bool spatialColor = spatialOnly || !success || s.primePresentation;
+    s.lastResolvedWithDlss = !spatialColor;
     if (evaluateDlss) {
         s.status = !success ? RendererFeatureState::Unavailable :
             (s.primePresentation ? RendererFeatureState::Idle : RendererFeatureState::Active);

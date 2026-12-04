@@ -2589,6 +2589,7 @@ int main() {
     runTest("GamepadPlaybackSuspendAndLoopPauseSafety", testGamepadPlaybackSuspendAndLoopPauseSafety);
     runTest("GamepadHandheldLayoutAndConfirmClamping", testGamepadHandheldLayoutAndConfirmClamping);
     runTest("PsdbForcedStreamRejectionLegacyFallback", testPsdbForcedStreamRejectionLegacyFallback);
+    runTest("PresetBannerTimer", testPresetBannerTimer);
     runTest("SanctuaryParcelHandoff", testSanctuaryParcelHandoff);
     runTest("CityModuleLodTransitions", testCityModuleLodTransitions);
     runTest("CityModulesPreserveAuthoredKits", testCityModulesPreserveAuthoredKits);

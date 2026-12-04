@@ -1805,14 +1805,9 @@ struct BirdCamera {
     }
 };
 
-#ifdef BOO_HAS_LINALG
-// Load the bundled D3D12 Agility SDK runtime (preview 1.721, Shader Model 6.10) from .\D3D12\.
-// Only test-rig builds configured with ENABLE_LINALG_PREVIEW carry it; Store builds use the in-box runtime.
-extern "C" { __declspec(dllexport) extern const UINT D3D12SDKVersion = 721; }
-extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
-#elif defined(BOO_HAS_AGILITY_SDK)
-// Load the redistributable retail D3D12 Agility SDK runtime (1.621.0) from .\D3D12\ for Advanced Shader Delivery.
-// If .\D3D12\D3D12Core.dll is absent, Windows falls back cleanly to the inbox OS runtime.
+#ifdef BOO_HAS_AGILITY_SDK
+// Load the redistributable retail D3D12 Agility SDK runtime (1.621.0) from .\D3D12\ for Advanced Shader Delivery
+// and retail Shader Model 6.10 LinAlg neural rendering. If .\D3D12\D3D12Core.dll is absent, Windows falls back cleanly.
 extern "C" { __declspec(dllexport) extern const UINT D3D12SDKVersion = BOO_AGILITY_SDK_VERSION; }
 extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
 #endif
@@ -2025,8 +2020,6 @@ int main(int argc, char** argv) {
     pflags.enableSignalHijack = settings.enableSignalHijack;
     pflags.forceWarp = settings.forceWarp;
 
-    // Tensor-core neural rendering (ENABLE_LINALG_PREVIEW builds) must opt in before any device exists.
-    enableNeuralPreviewFeatures();
     SystemCapabilities probed{};
     runWhilePainting(StartupWork::Device, "hardware check", [&] { probed = probeSystemCapabilities(pflags); });
     const SystemCapabilities& caps = probed;
@@ -2567,6 +2560,7 @@ int main(int argc, char** argv) {
     auto lastTitleUpdate = wallStart;
     std::wstring transientNoticeText;
     auto transientNoticeUntil = std::chrono::steady_clock::time_point{};
+    PresetBannerTimer presetBannerTimer{};
     const auto showTransientNotice = [&](std::string_view key, std::wstring_view english) {
         transientNoticeText = UiStrings::instance().textOr(key, english);
         transientNoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(4);
@@ -3459,6 +3453,7 @@ int main(int argc, char** argv) {
                 case TransportCommand::CycleQualityPreset: {
                     const uint8_t nextP = (static_cast<uint8_t>(qualityLadder.currentPreset()) + 1u) % 5u;
                     qualityLadder.setPreset(static_cast<QualityPresetId>(nextP), QualityChangeCause::Explicit);
+                    presetBannerTimer.arm();
                     if (qualityLadder.lastChange().serial != loggedQualityChangeSerial) {
                         logQualityChange(qualityLadder.lastChange());
                         loggedQualityChangeSerial = qualityLadder.lastChange().serial;
@@ -3539,7 +3534,8 @@ int main(int argc, char** argv) {
                     }
                     const uint64_t suspendBeforeModal = window.suspendSerial();
                     const bool resume = pauseTransportForModalOrSuspend(clock);
-                    if (audioClockReady) audio.setPaused(true);
+                    audio.setExploreAmbient(false);
+                    audio.setPaused(true);
                     // A paused film cannot display the live camera indicator.
                     stopCamera("the film is paused for a graphics benchmark.");
                     // Recheck live foreground + generation right after stopCamera() joins, so focus changes
@@ -3549,11 +3545,14 @@ int main(int argc, char** argv) {
                         viewerGamepad.resetForContextChange();
                         padOut = {};
                         const bool suspendedDuringStop = (window.suspendSerial() != suspendBeforeModal);
+                        if (suspendedDuringStop) interactiveCtrl.exploreAmbientHeldBySuspend = true;
                         restoreTransportAfterModal(clock, resume, suspendedDuringStop);
+                        audio.setExploreAmbient(shouldPlayExploreAmbient(
+                            interactiveCtrl.exploreActive, interactiveCtrl.exploreAmbientHeldBySuspend));
                         if (audioClockReady) {
                             audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
-                            audio.setPaused(!isTransportActivelyPlaying(clock.state()));
                         }
+                        audio.setPaused(!isTransportActivelyPlaying(clock.state()));
                         cpuFrameT0 = std::chrono::steady_clock::now();
                         previousFrameStart.reset();
                         break;
@@ -3586,17 +3585,21 @@ int main(int argc, char** argv) {
                         std::_Exit(1);
                     }
                     const bool suspendedDuringBench = (window.suspendSerial() != suspendBeforeModal);
+                    if (suspendedDuringBench) interactiveCtrl.exploreAmbientHeldBySuspend = true;
                     restoreTransportAfterModal(clock, resume, suspendedDuringBench);
+                    audio.setExploreAmbient(shouldPlayExploreAmbient(
+                        interactiveCtrl.exploreActive, interactiveCtrl.exploreAmbientHeldBySuspend));
                     if (audioClockReady) {
                         audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
-                        audio.setPaused(!isTransportActivelyPlaying(clock.state()));
                     }
+                    audio.setPaused(!isTransportActivelyPlaying(clock.state()));
                     cpuFrameT0 = std::chrono::steady_clock::now();
                     previousFrameStart.reset();
                     break;
                 }
                 case TransportCommand::TriggerBenchSweep:
                     appliedBenchBadges = false;
+                    showTransientNotice("notice.background_sweep", L"Background hardware sweep \u00b7 film continues (Ctrl+B pauses film for full benchmark)");
                     startBackgroundBenchSweep();
                     break;
                 case TransportCommand::ToggleRtRuntime:
@@ -4544,6 +4547,8 @@ int main(int argc, char** argv) {
             hud.physx = physxStatsFor(fctx.physxGenre, liveM1Ptr ? liveM1Ptr->physxSmokeStats() : FlowSmokeStats{}, physxRuntime.info(),
                                       physxRigid.get(), physxFluid.get(), physxSoft.get());
             hud.fullscreenPill = interactiveCtrl.fullscreenPillOpacity;
+            const double bannerNowSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - wallStart).count();
+            hud.presetBannerAlpha = presetBannerTimer.previewAlpha(bannerNowSec);
             hud.workoutFloorFps = static_cast<uint32_t>(std::lround(settings.workoutFloorFps));
             hud.workoutState = fctx.gpuWorkout == 0u ? 0u : workoutGovernor.atFloor() ? 2u
                 : (workoutGovernor.releasing() || workoutGovernor.released() < workoutBirdCount(fctx.gpuWorkout)) ? 1u : 0u;
@@ -4611,6 +4616,11 @@ int main(int argc, char** argv) {
                     }
                 }
                 const bool frameVisible = presented && d3d.lastPresentationVisible() && IsWindowVisible(window.hwnd());
+                if (frameVisible && liveM1Ptr && !orchestrator.isUsingFallbackEffect() && settings.showOverlay && hudMode < 3u &&
+                    d3d.width() >= 480u && d3d.height() >= 300u) {
+                    const double visibleNowSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - wallStart).count();
+                    presetBannerTimer.commitVisibleStart(visibleNowSec);
+                }
                 auto syncViewerStartupCache = [&](const std::optional<D3D12Context::ShaderCacheStats>& cacheStats) {
                     if (cacheStats && isCacheOutcomeKnown(*cacheStats)) {
                         viewerStartup.shaderCacheKnown = true;

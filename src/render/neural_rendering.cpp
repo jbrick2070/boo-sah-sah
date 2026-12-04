@@ -51,11 +51,13 @@ constexpr const char* kEntryFiles[kPsoCount] = {
     "assets/shaders/neural_nrc_update_cs.cso", "assets/shaders/neural_nrc_infer_cs.cso",
     "assets/shaders/neural_composite_cs.cso", "assets/shaders/neural_nrc_pack_cs.cso"};
 
-// Tensor-core variants (SM 6.10 LinAlg, built only with ENABLE_LINALG_PREVIEW).
+// Optional retail SM 6.10 LinAlg variants (built with retail Agility SDK 1.621.0 + retail DXC 1.10.2611).
 enum : uint32_t { kTcNtc, kTcInfer, kTcComposite, kTcCount };
+#ifdef BOO_HAS_LINALG
 constexpr const char* kTensorFiles[kTcCount] = {
     "assets/shaders/neural_ntc_decode_tc_cs.cso", "assets/shaders/neural_nrc_infer_tc_cs.cso",
     "assets/shaders/neural_composite_tc_cs.cso"};
+#endif
 constexpr uint32_t kF16NetBytes = 3328u; // W1 32x16 @0, W2 32x32 @1024, W3 4x32 @3072
 
 // Descriptor slots: SRV t0..t5 then UAV u0..u7, one table.
@@ -65,6 +67,7 @@ enum : uint32_t { kDescDepth, kDescWeights, kDescLatents, kDescReference, kDescM
 constexpr uint32_t kSrvCount = kDescHdr;
 constexpr uint32_t kUavCount = kDescCount - kDescHdr;
 
+#ifdef BOO_HAS_LINALG
 uint16_t halfBits(float f) {
     uint32_t x;
     std::memcpy(&x, &f, 4);
@@ -85,6 +88,7 @@ void packF16Net(const float* w, uint16_t* out) {
     const float* w3 = w2 + kHidden * kHidden + kHidden;
     for (uint32_t i = 0; i < 4u * kHidden; ++i) out[1536 + i] = i < 3u * kHidden ? halfBits(w3[i]) : 0;
 }
+#endif
 
 struct NeuralConstants {
     uint32_t canvasW, canvasH, frame, flags, adamStep;
@@ -156,11 +160,12 @@ struct NeuralRenderingSuite::Impl {
     ComPtr<ID3D12Resource> params, adam, grads, stats, ntcOut;    // UNORDERED_ACCESS
     ComPtr<ID3D12Resource> nrcOut;                                // UNORDERED_ACCESS, half canvas size
     ComPtr<ID3D12Resource> mlpF16;                                // static FP16 matrices, NON_PIXEL_SHADER_RESOURCE
+    ComPtr<ID3D12Resource> mlpF16Upload;                          // retained on fence timeout until GPU retirement
     ComPtr<ID3D12Resource> nrcF16;                                // cache FP16 matrices, packed every frame
     D3D12_RESOURCE_STATES nrcF16State = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     std::array<ComPtr<ID3D12PipelineState>, kTcCount> tensorPso;
     bool tensorReady = false;
-    std::string tensorReason = "Built without the D3D12 Agility SDK preview";
+    std::string tensorReason = "Built without retail SM 6.10 LinAlg neural shaders";
     ComPtr<ID3D12QueryHeap> queries;
     ComPtr<ID3D12Resource> readback;                              // per slot: timestamps then stats words
     uint64_t timestampHz = 0;
@@ -225,7 +230,9 @@ struct NeuralRenderingSuite::Impl {
     }
 
     bool initialize(std::string* error);
-    void probeTensorCores();
+    bool supportsRetailLinAlg() noexcept;
+    bool buildTensorPipelines(ID3DBlob* rsBlob, bool deferRs);
+    bool initTensorBuffers(const char* weightsSrc, bool& syncFailed, std::string& syncError);
     bool bindTargets(ID3D12Resource* hdr, ID3D12Resource* depth, uint32_t w, uint32_t h);
     void collect(uint32_t slot);
 };
@@ -303,6 +310,11 @@ bool NeuralRenderingSuite::Impl::initialize(std::string* error) {
         }
         streamOk = compiler.waitAll();
     }
+    const bool tensorCapable = supportsRetailLinAlg();
+    bool tensorPipelinesOk = false;
+    if (tensorCapable) {
+        tensorPipelinesOk = buildTensorPipelines(rsBlob.Get(), deferRs);
+    }
     if (!root && FAILED(createRootSignatureForPsdb(device.Get(), 0, rsBlob->GetBufferPointer(), rsBlob->GetBufferSize(), IID_PPV_ARGS(&root))))
         return fail("Root signature creation failed", error);
     if (!streamOk && deferRs && root) {
@@ -320,6 +332,10 @@ bool NeuralRenderingSuite::Impl::initialize(std::string* error) {
     for (uint32_t i = 0; i < kPsoCount; ++i) {
         if (!pso[i]) return fail(std::string("Pipeline creation failed for ") + kEntryFiles[i], error);
     }
+    if (tensorCapable && !tensorPipelinesOk && deferRs && root) {
+        // Retry optional SM 6.10 PSOs once via ordinary CreateComputePipelineState if the PSDB stream rejected them.
+        tensorPipelinesOk = buildTensorPipelines(nullptr, false);
+    }
 
     D3D12_DESCRIPTOR_HEAP_DESC hd{};
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
@@ -328,7 +344,7 @@ bool NeuralRenderingSuite::Impl::initialize(std::string* error) {
     if (FAILED(device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)))) return fail("Descriptor heap creation failed", error);
     descSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
-    // Resources
+    // Baseline FP32 resources (required for SM 6.0 suite)
     const auto defaultHeap = heapProps(D3D12_HEAP_TYPE_DEFAULT);
     const auto ntcDesc = textureDesc(kTex, kTex, DXGI_FORMAT_R8G8B8A8_UNORM);
     const D3D12_RESOURCE_STATES uavState = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -339,8 +355,6 @@ bool NeuralRenderingSuite::Impl::initialize(std::string* error) {
         !createBuffer(adam, kCacheParams * 8ull, true, uavState) ||
         !createBuffer(grads, kCacheParams * 4ull, true, uavState) ||
         !createBuffer(stats, kStatWords * 4ull, true, uavState) ||
-        !createBuffer(mlpF16, 2ull * kF16NetBytes, false, D3D12_RESOURCE_STATE_COPY_DEST) ||
-        !createBuffer(nrcF16, kF16NetBytes, true, uavState) ||
         !createBuffer(readback, kSlots * (kTimestamps * 8ull + kStatWords * 4ull), false, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_HEAP_TYPE_READBACK) ||
         FAILED(device->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &ntcDesc, uavState, nullptr, IID_PPV_ARGS(&ntcOut))))
         return fail("GPU buffer allocation failed", error);
@@ -350,34 +364,24 @@ bool NeuralRenderingSuite::Impl::initialize(std::string* error) {
     if (FAILED(device->CreateQueryHeap(&qd, IID_PPV_ARGS(&queries)))) return fail("Timestamp query heap creation failed", error);
     if (auto* queue = static_cast<ID3D12CommandQueue*>(d3d.commandQueueRaw())) queue->GetTimestampFrequency(&timestampHz);
 
-    std::vector<uint16_t> f16(kF16NetBytes); // two networks x kF16NetBytes / 2 halves
-    std::vector<float> floats(2u * kMlpParams);
-    std::memcpy(floats.data(), weightsSrc, floats.size() * 4u);
-    packF16Net(floats.data(), f16.data());
-    packF16Net(floats.data() + kMlpParams, f16.data() + kF16NetBytes / 2u);
-
     ComPtr<ID3D12Resource> upload;
     const uint64_t blobBytes = kWeightsBytes + kLatentBytes + kReferenceBytes;
-    const uint64_t uploadBytes = blobBytes + 2ull * kF16NetBytes;
-    if (!createBuffer(upload, uploadBytes, false, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD))
+    if (!createBuffer(upload, blobBytes, false, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD))
         return fail("Upload buffer allocation failed", error);
     uint8_t* mapped = nullptr;
     D3D12_RANGE none{0, 0};
     if (FAILED(upload->Map(0, &none, reinterpret_cast<void**>(&mapped))) || !mapped) return fail("Upload map failed", error);
     const bool blobFits = BOO_MAPPED_WRITE_OK(upload.Get(), "Neural weights upload", 0, blobBytes);
-    const bool f16Fits = BOO_MAPPED_WRITE_OK(upload.Get(), "Neural weights upload", blobBytes, 2ull * kF16NetBytes);
     if (blobFits) std::memcpy(mapped, weightsSrc, blobBytes);
-    if (f16Fits) std::memcpy(mapped + blobBytes, f16.data(), 2ull * kF16NetBytes);
     upload->Unmap(0, nullptr);
-    if (!blobFits || !f16Fits) return fail("Weight upload exceeds buffer", error);
+    if (!blobFits) return fail("Weight upload exceeds buffer", error);
     std::string copyError;
     const bool copied = d3d.executeSingleCommandListAndWait([&](void* raw) {
         auto* cmd = static_cast<ID3D12GraphicsCommandList*>(raw);
         cmd->CopyBufferRegion(weights.Get(), 0, upload.Get(), 0, kWeightsBytes);
         cmd->CopyBufferRegion(latents.Get(), 0, upload.Get(), kWeightsBytes, kLatentBytes);
         cmd->CopyBufferRegion(reference.Get(), 0, upload.Get(), kWeightsBytes + kLatentBytes, kReferenceBytes);
-        cmd->CopyBufferRegion(mlpF16.Get(), 0, upload.Get(), blobBytes, 2ull * kF16NetBytes);
-        for (ID3D12Resource* r : {weights.Get(), latents.Get(), reference.Get(), mlpF16.Get()})
+        for (ID3D12Resource* r : {weights.Get(), latents.Get(), reference.Get()})
             transition(cmd, r, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     }, &copyError);
     if (!copied) return fail("Weight upload failed: " + copyError, error);
@@ -390,10 +394,26 @@ bool NeuralRenderingSuite::Impl::initialize(std::string* error) {
     bufferUav(grads.Get(), kDescGrad, kCacheParams, 4u, false);
     textureUav(ntcOut.Get(), kDescNtcOut, DXGI_FORMAT_R8G8B8A8_UNORM);
     bufferUav(stats.Get(), kDescStats, kStatWords, 0u, true);
-    bufferSrv(mlpF16.Get(), kDescMlpF16, 2u * kF16NetBytes / 4u, 0u, true);
-    bufferSrv(nrcF16.Get(), kDescNrcF16, kF16NetBytes / 4u, 0u, true);
-    bufferUav(nrcF16.Get(), kDescNrcF16Out, kF16NetBytes / 4u, 0u, true);
-    probeTensorCores();
+
+    // Optional SM 6.10 FP16 matrix resources: all-or-nothing, never fails the baseline FP32 suite
+    // unless GPU queue synchronization itself faults (which must route through graphics recovery).
+    bool f16SyncFailed = false;
+    std::string f16SyncError;
+    if (tensorPipelinesOk && initTensorBuffers(weightsSrc, f16SyncFailed, f16SyncError)) {
+        bufferSrv(mlpF16.Get(), kDescMlpF16, 2u * kF16NetBytes / 4u, 0u, true);
+        bufferSrv(nrcF16.Get(), kDescNrcF16, kF16NetBytes / 4u, 0u, true);
+        bufferUav(nrcF16.Get(), kDescNrcF16Out, kF16NetBytes / 4u, 0u, true);
+        tensorReady = true;
+    } else {
+        if (f16SyncFailed) return fail("FP16 weight upload synchronization failed: " + f16SyncError, error);
+        for (auto& tp : tensorPso) tp.Reset();
+        mlpF16.Reset();
+        nrcF16.Reset();
+        bufferSrv(nullptr, kDescMlpF16, 1u, 0u, true);
+        bufferSrv(nullptr, kDescNrcF16, 1u, 0u, true);
+        bufferUav(nullptr, kDescNrcF16Out, 1u, 0u, true);
+        tensorReady = false;
+    }
 
     published.available = true;
     published.backend = d3d.isWarp() ? "HLSL SM 6.0 FP32 (WARP software)" : "HLSL SM 6.0 FP32 shader cores";
@@ -415,61 +435,144 @@ bool NeuralRenderingSuite::Impl::initialize(std::string* error) {
     return true;
 }
 
-void NeuralRenderingSuite::Impl::probeTensorCores() {
+bool NeuralRenderingSuite::Impl::supportsRetailLinAlg() noexcept {
 #ifdef BOO_HAS_LINALG
-    if (d3d.isWarp()) { tensorReason = "WARP has no tensor cores"; return; }
+    if (d3d.isWarp()) { tensorReason = "WARP software renderer uses SM 6.0 FP32"; return false; }
     D3D12_FEATURE_DATA_SHADER_MODEL sm{D3D_SHADER_MODEL_6_10};
     if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))) || sm.HighestShaderModel < D3D_SHADER_MODEL_6_10) {
-        tensorReason = "Shader Model 6.10 unavailable (needs Windows Developer Mode and a preview driver)";
-        return;
+        tensorReason = "GPU/driver does not report Shader Model 6.10 (using SM 6.0 FP32 fallback)";
+        return false;
+    }
+    D3D12_FEATURE_DATA_D3D12_OPTIONS4 opt4{};
+    if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &opt4, sizeof(opt4))) || !opt4.Native16BitShaderOpsSupported) {
+        tensorReason = "GPU/driver lacks native 16-bit shader ops (using SM 6.0 FP32 fallback)";
+        return false;
     }
     D3D12_FEATURE_DATA_LINEAR_ALGEBRA_SUPPORT tier{};
     if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_LINEAR_ALGEBRA_SUPPORT, &tier, sizeof(tier))) ||
         tier.LinearAlgebraTier < D3D12_LINEAR_ALGEBRA_TIER_1_0) {
-        tensorReason = "Driver reports no D3D12 linear algebra support";
-        return;
+        tensorReason = "Driver does not report D3D12 Linear Algebra Tier 1.0 (using SM 6.0 FP32 fallback)";
+        return false;
     }
     D3D12_FEATURE_DATA_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT op{};
     op.OperationType = D3D12_LINEAR_ALGEBRA_OPERATION_TYPE_THREAD_VECTOR_MATRIX_MULTIPLY;
     op.ThreadVectorMatrixMultiply.VectorInputType = D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT16;
     op.ThreadVectorMatrixMultiply.MatrixInputType = D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT16;
-    op.ThreadVectorMatrixMultiply.BiasInputType = D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT16;
+    op.ThreadVectorMatrixMultiply.BiasInputType = D3D12_LINEAR_ALGEBRA_DATATYPE_NONE;
     op.ThreadVectorMatrixMultiply.VectorResultType = D3D12_LINEAR_ALGEBRA_DATATYPE_FLOAT16;
-    if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_LINEAR_ALGEBRA_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT, &op, sizeof(op))) ||
+    if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_LINEAR_ALGEBRA_MATRIX_OPERATION_SUPPORT, &op, sizeof(op))) ||
         !(op.ThreadVectorMatrixMultiply.SupportFlags & D3D12_LINEAR_ALGEBRA_MULTIPLICATION_SUPPORT_FLAG_SUPPORTED)) {
-        tensorReason = "Driver does not support FP16 thread vector x matrix multiply";
-        return;
+        tensorReason = "Driver does not support FP16 thread vector x matrix multiply (using SM 6.0 FP32 fallback)";
+        return false;
     }
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool NeuralRenderingSuite::Impl::buildTensorPipelines(ID3DBlob* rsBlob, bool deferRs) {
+#ifdef BOO_HAS_LINALG
     for (uint32_t i = 0; i < kTcCount; ++i) {
+        if (tensorPso[i]) continue;
         std::ifstream cso(resolveResourcePath(kTensorFiles[i]), std::ios::binary);
         const std::vector<char> code((std::istreambuf_iterator<char>(cso)), {});
         startupAssetLoaded(resolveResourcePath(kTensorFiles[i]));
+        if (code.empty()) {
+            tensorReason = std::string("Optional SM 6.10 shader missing: ") + kTensorFiles[i];
+            for (auto& tp : tensorPso) tp.Reset();
+            return false;
+        }
         D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
         d.pRootSignature = root.Get();
         d.CS = {code.data(), code.size()};
-        if (code.empty() || FAILED(compileWhilePainting(kTensorFiles[i], code.size(), [&] {
-                return device->CreateComputePipelineState(&d, IID_PPV_ARGS(&tensorPso[i]));
-            }))) {
-            tensorReason = std::string("Tensor pipeline failed for ") + kTensorFiles[i];
-            return;
+        HRESULT hr = E_FAIL;
+        if (deferRs && rsBlob) {
+            hr = compileWhilePainting(kTensorFiles[i], code.size(), [&] {
+                return createComputePipelineStateWithSerializedRootSig(
+                    device.Get(), &d, rsBlob->GetBufferPointer(), rsBlob->GetBufferSize(),
+                    IID_PPV_ARGS(tensorPso[i].ReleaseAndGetAddressOf()));
+            });
+        } else if (root) {
+            hr = compileWhilePainting(kTensorFiles[i], code.size(), [&] {
+                return device->CreateComputePipelineState(&d, IID_PPV_ARGS(tensorPso[i].ReleaseAndGetAddressOf()));
+            });
+        }
+        if (FAILED(hr) || !tensorPso[i]) {
+            tensorReason = std::string("Optional SM 6.10 pipeline failed for ") + kTensorFiles[i];
+            for (auto& tp : tensorPso) tp.Reset();
+            return false;
         }
     }
-    tensorReady = true;
+    return true;
+#else
+    (void)rsBlob;
+    (void)deferRs;
+    return false;
+#endif
+}
+
+bool NeuralRenderingSuite::Impl::initTensorBuffers(const char* weightsSrc, bool& syncFailed, std::string& syncError) {
+#ifdef BOO_HAS_LINALG
+    syncFailed = false;
+    syncError.clear();
+    if (!createBuffer(mlpF16, 2ull * kF16NetBytes, false, D3D12_RESOURCE_STATE_COPY_DEST) ||
+        !createBuffer(nrcF16, kF16NetBytes, true, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)) {
+        tensorReason = "Optional FP16 matrix buffer allocation failed (using SM 6.0 FP32 fallback)";
+        return false;
+    }
+    std::vector<uint16_t> f16(kF16NetBytes); // two networks x kF16NetBytes / 2 halves
+    std::vector<float> floats(2u * kMlpParams);
+    std::memcpy(floats.data(), weightsSrc, floats.size() * 4u);
+    packF16Net(floats.data(), f16.data());
+    packF16Net(floats.data() + kMlpParams, f16.data() + kF16NetBytes / 2u);
+
+    const uint64_t f16Bytes = 2ull * kF16NetBytes;
+    if (!createBuffer(mlpF16Upload, f16Bytes, false, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD)) {
+        tensorReason = "Optional FP16 matrix upload buffer allocation failed";
+        return false;
+    }
+    uint8_t* mapped = nullptr;
+    D3D12_RANGE none{0, 0};
+    if (FAILED(mlpF16Upload->Map(0, &none, reinterpret_cast<void**>(&mapped))) || !mapped) {
+        mlpF16Upload.Reset();
+        tensorReason = "Optional FP16 matrix upload map failed";
+        return false;
+    }
+    const bool f16Fits = BOO_MAPPED_WRITE_OK(mlpF16Upload.Get(), "Neural FP16 weights upload", 0, f16Bytes);
+    if (f16Fits) std::memcpy(mapped, f16.data(), f16Bytes);
+    mlpF16Upload->Unmap(0, nullptr);
+    if (!f16Fits) {
+        mlpF16Upload.Reset();
+        tensorReason = "Optional FP16 matrix upload exceeds buffer";
+        return false;
+    }
+    std::string copyError;
+    const bool copied = d3d.executeSingleCommandListAndWait([&](void* raw) {
+        auto* cmd = static_cast<ID3D12GraphicsCommandList*>(raw);
+        cmd->CopyBufferRegion(mlpF16.Get(), 0, mlpF16Upload.Get(), 0, f16Bytes);
+        transition(cmd, mlpF16.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }, &copyError);
+    if (!copied) {
+        // Keep mlpF16Upload alive on Impl until GPU queue retirement during graphics recovery/shutdown.
+        syncFailed = true;
+        syncError = copyError;
+        tensorReason = "Optional FP16 matrix upload failed: " + copyError;
+        return false;
+    }
+    mlpF16Upload.Reset();
+    return true;
+#else
+    (void)weightsSrc;
+    syncFailed = false;
+    syncError.clear();
+    return false;
 #endif
 }
 
 bool enableNeuralPreviewFeatures() noexcept {
-#ifdef BOO_HAS_LINALG
-    // Must run before any D3D12 device exists. Without Developer Mode this fails and the
-    // shader-core path is used.
-    UUID features[] = {D3D12ExperimentalShaderModels};
-    const HRESULT hr = D3D12EnableExperimentalFeatures(1, features, nullptr, nullptr);
-    BOO_LOG_INFO("Neural", SUCCEEDED(hr) ? std::string("D3D12 experimental shader models enabled (SM 6.10 preview)")
-                                         : "D3D12 experimental shader models refused; enable Windows Developer Mode for tensor cores");
-    return SUCCEEDED(hr);
-#else
+    // Retail Shader Model 6.10 LinAlg in Agility SDK 1.621.0 requires no experimental features or Developer Mode.
     return false;
-#endif
 }
 
 bool NeuralRenderingSuite::Impl::bindTargets(ID3D12Resource* hdr, ID3D12Resource* depth, uint32_t w, uint32_t h) {
@@ -575,6 +678,14 @@ void NeuralRenderingSuite::shutdown() noexcept {
 
 NeuralRenderingStats NeuralRenderingSuite::stats() const { return impl_->published; }
 
+void NeuralRenderingSuite::clearActiveForSkippedFrame() noexcept {
+    Impl& m = *impl_;
+    if (!m.ready) return;
+    m.published.tensorCoresActive = false;
+    m.published.backend = m.d3d.isWarp() ? "HLSL SM 6.0 FP32 (WARP software)" : "HLSL SM 6.0 FP32 shader cores";
+    for (auto& f : m.published.features) f.state = RendererFeatureState::Off;
+}
+
 void NeuralRenderingSuite::record(void* commandList, void* hdrRaw, void* depthRaw, uint32_t width, uint32_t height,
                                   const NeuralRenderingControls& controls, uint64_t frameIndex, uint32_t slot, bool canonical) {
     Impl& m = *impl_;
@@ -582,17 +693,18 @@ void NeuralRenderingSuite::record(void* commandList, void* hdrRaw, void* depthRa
     const bool runTextures = controls.runs(NeuralFeature::Textures);
     const bool runCache = controls.runs(NeuralFeature::RadianceCache);
     const uint32_t solo = static_cast<uint32_t>(controls.solo);
+    const bool anyWork = runShading || runTextures || runCache;
     const bool tensor = m.tensorReady && controls.tensorCores;
     if (m.ready && canonical) {
-        m.published.tensorCoresActive = tensor;
-        m.published.backend = tensor ? "SM 6.10 LinAlg FP16 tensor cores (D3D12 preview)"
-                                     : (m.d3d.isWarp() ? "HLSL SM 6.0 FP32 (WARP software)" : "HLSL SM 6.0 FP32 shader cores");
-        m.published.features[0].state = runShading ? RendererFeatureState::Active : RendererFeatureState::Off;
-        m.published.features[1].state = runTextures ? RendererFeatureState::Active : RendererFeatureState::Off;
-        m.published.features[2].state = runCache ? RendererFeatureState::Active : RendererFeatureState::Off;
+        // Default to inactive until targets bind and a tensor dispatch actually runs.
+        m.published.tensorCoresActive = false;
+        m.published.backend = m.d3d.isWarp() ? "HLSL SM 6.0 FP32 (WARP software)" : "HLSL SM 6.0 FP32 shader cores";
+        m.published.features[0].state = RendererFeatureState::Off;
+        m.published.features[1].state = RendererFeatureState::Off;
+        m.published.features[2].state = RendererFeatureState::Off;
     }
     if (!m.ready || !commandList || !hdrRaw || !depthRaw || width == 0 || height == 0) return;
-    if (!runShading && !runTextures && !runCache) return;
+    if (!anyWork) return;
 
     auto* cmd = static_cast<ID3D12GraphicsCommandList*>(commandList);
     auto* hdr = static_cast<ID3D12Resource*>(hdrRaw);
@@ -600,6 +712,16 @@ void NeuralRenderingSuite::record(void* commandList, void* hdrRaw, void* depthRa
     const bool timed = canonical && slot < kSlots;
     if (timed) m.collect(slot);
     if (!m.bindTargets(hdr, depth, width, height)) return;
+
+    if (canonical) {
+        m.published.features[0].state = runShading ? RendererFeatureState::Active : RendererFeatureState::Off;
+        m.published.features[1].state = runTextures ? RendererFeatureState::Active : RendererFeatureState::Off;
+        m.published.features[2].state = runCache ? RendererFeatureState::Active : RendererFeatureState::Off;
+        if (tensor) {
+            m.published.tensorCoresActive = true;
+            m.published.backend = "SM 6.10 LinAlg FP16 tensor cores";
+        }
+    }
 
     ID3D12DescriptorHeap* heaps[] = {m.heap.Get()};
     cmd->SetDescriptorHeaps(1, heaps);

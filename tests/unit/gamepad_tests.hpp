@@ -771,4 +771,25 @@ bool testPsdbForcedStreamRejectionLegacyFallback() {
     return true;
 }
 
+bool testPresetBannerTimer() {
+    boo::PresetBannerTimer timer{};
+    BOO_CHECK(timer.alpha(10.0) == 0.0f);
+
+    // Arm on Q press: hold starts on the first displayable frame (t = 12.0s).
+    timer.arm();
+    BOO_CHECK(timer.alpha(12.0) == 1.0f);
+    BOO_CHECK(timer.alpha(15.49) == 1.0f); // full opacity through 3.5 s hold
+    const float midFade = timer.alpha(15.75);
+    BOO_CHECK(midFade > 0.45f && midFade < 0.55f); // halfway through 0.5 s fade
+    BOO_CHECK(timer.alpha(16.0) == 0.0f);          // expired cleanly at 4.0 s
+    BOO_CHECK(timer.alpha(20.0) == 0.0f);
+
+    // Second Q press restarts the full 3.5 s hold immediately.
+    timer.arm();
+    BOO_CHECK(timer.alpha(20.5) == 1.0f);
+    BOO_CHECK(timer.alpha(23.99) == 1.0f);
+    BOO_CHECK(timer.alpha(24.50) == 0.0f);
+    return true;
+}
+
 } // namespace

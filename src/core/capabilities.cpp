@@ -113,7 +113,10 @@ const char* featureLevelToString(D3D_FEATURE_LEVEL fl) noexcept {
 }
 
 const char* shaderModelToString(D3D_SHADER_MODEL sm) noexcept {
-    switch (sm) {
+    switch (static_cast<unsigned int>(sm)) {
+        case 0x6Au: return "6_10";
+        case 0x69u: return "6_9";
+        case 0x68u: return "6_8";
         case D3D_SHADER_MODEL_6_7: return "6_7";
         case D3D_SHADER_MODEL_6_6: return "6_6";
         case D3D_SHADER_MODEL_6_5: return "6_5";
@@ -468,8 +471,10 @@ SystemCapabilities probeSystemCapabilities(const ProbeFlags& flags) {
                     info.dxrTier = dxrTierToString(opt5.RaytracingTier);
                 }
 
-                D3D12_FEATURE_DATA_SHADER_MODEL sm{D3D_SHADER_MODEL_6_7};
+                D3D12_FEATURE_DATA_SHADER_MODEL sm{static_cast<D3D_SHADER_MODEL>(0x6Au)};
                 const D3D_SHADER_MODEL smTry[] = {
+                    static_cast<D3D_SHADER_MODEL>(0x6Au), static_cast<D3D_SHADER_MODEL>(0x69u),
+                    static_cast<D3D_SHADER_MODEL>(0x68u),
                     D3D_SHADER_MODEL_6_7, D3D_SHADER_MODEL_6_6, D3D_SHADER_MODEL_6_5,
                     D3D_SHADER_MODEL_6_4, D3D_SHADER_MODEL_6_3, D3D_SHADER_MODEL_6_0};
                 for (D3D_SHADER_MODEL candidate : smTry) {

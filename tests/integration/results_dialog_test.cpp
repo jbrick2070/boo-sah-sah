@@ -192,6 +192,23 @@ void run(HDESK desktop, const std::wstring& desktopName, const std::filesystem::
         key(focused(dialog), VK_RETURN);
     } else {
         require(focused(dialog) == control(IDC_RESULTS_RASTER), "Enabled raster choice did not receive focus");
+        // Verify all five chooser radios belong to one mutually exclusive radio group
+        // (regression test for LTEXT WS_GROUP splitting the group and leaving Raster checked).
+        const int allRadios[] = {IDC_RESULTS_RASTER, IDC_RESULTS_PT, IDC_RESULTS_DLSS, IDC_RESULTS_RENDER_TEST, IDC_RESULTS_FILM_TOUR};
+        auto assertOnlyChecked = [&](int expectedId, const char* context) {
+            for (int id : allRadios) {
+                const LRESULT st = SendMessageW(control(id), BM_GETCHECK, 0, 0);
+                if (id == expectedId) require(st == BST_CHECKED, context);
+                else require(st == BST_UNCHECKED, context);
+            }
+        };
+        assertOnlyChecked(IDC_RESULTS_RASTER, "Initial chooser did not check only Raster");
+        for (int id : {IDC_RESULTS_RENDER_TEST, IDC_RESULTS_FILM_TOUR, IDC_RESULTS_RASTER}) {
+            if (!IsWindowEnabled(control(id))) continue;
+            SendMessageW(control(id), BM_CLICK, 0, 0);
+            assertOnlyChecked(id, "Clicking a benchmark radio button did not uncheck the previous choice");
+        }
+        require(focused(dialog) == control(IDC_RESULTS_RASTER), "Re-selecting Raster did not return focus to Raster");
         key(focused(dialog), VK_TAB);
         require(until(1s, [&] { return focused(dialog) != control(IDC_RESULTS_RASTER); }), "Tab did not leave test choices");
         for (int i=0; i<4 && focused(dialog)!=control(IDOK); ++i) {

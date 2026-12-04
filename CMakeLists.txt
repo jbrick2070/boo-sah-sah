@@ -385,31 +385,52 @@ if(ENABLE_AGILITY_SDK AND EXISTS "${BOO_AGILITY_RETAIL_SDK}/build/native/include
     message(STATUS "DirectX 12 Agility SDK (retail 1.621.0): ON (verified SHA-256 redistributable D3D12Core.dll + explicit PSDBs)")
 endif()
 
-# Tensor-core neural rendering: D3D12 Agility SDK 1.721 preview + DXC preview (Shader Model 6.10 LinAlg).
-# Test-rig builds only: the preview runtime needs Windows Developer Mode and is not allowed in Store packages.
-# tools/fetch_neural_sdk.py downloads both into build/dependencies.
-option(ENABLE_LINALG_PREVIEW "Tensor-core neural rendering via the D3D12 Agility SDK preview (not for Store builds)" OFF)
-set(BOO_AGILITY_SDK "${CMAKE_SOURCE_DIR}/build/dependencies/d3d12_agility" CACHE PATH "D3D12 Agility SDK 1.721 preview")
-set(BOO_DXC_PREVIEW "${CMAKE_SOURCE_DIR}/build/dependencies/dxc_preview" CACHE PATH "DXC with Shader Model 6.10")
+# Retail Shader Model 6.10 LinAlg neural rendering (cross-vendor hardware matrix acceleration):
+# Uses our already-verified retail DirectX 12 Agility SDK 1.621.0 + pinned retail DXC 1.10.2611.
+# Zero Windows Developer Mode or preview SDK required; older GPUs/drivers/WARP automatically fall back to SM 6.0 FP32.
+# tools/fetch_dxc_retail.py downloads and hash-verifies DXC 1.10.2611 into build/dependencies/dxc_retail.
+option(ENABLE_SM610_LINALG "Build optional retail SM 6.10 LinAlg neural shaders via pinned retail DXC 1.10.2611" ON)
+set(BOO_DXC_RETAIL "${CMAKE_SOURCE_DIR}/build/dependencies/dxc_retail" CACHE PATH "Retail DXC 1.10.2611 with Shader Model 6.10")
+set(BOO_DXC_RETAIL_EXE_SHA256 "b72f208e5df4d40c7eb52a241942f49f88dccc377af6701b4b575f80a8b1cc0c")
+set(BOO_DXC_RETAIL_COMPILER_SHA256 "518cca724267f5d89e1ab5610b70cdcb29311ed65bb9f20ce956f451e7245238")
+set(BOO_DXC_RETAIL_DXIL_SHA256 "5f85c590a2580c261c8969d1667b8ffeb9bd4bb4e983e067ec880ae4e7039b85")
 set(BOO_HAS_LINALG OFF)
-if(ENABLE_LINALG_PREVIEW)
-    if(EXISTS "${BOO_AGILITY_SDK}/build/native/include/d3d12.h" AND EXISTS "${BOO_AGILITY_SDK}/build/native/bin/x64/D3D12Core.dll"
-       AND EXISTS "${BOO_DXC_PREVIEW}/bin/x64/dxc.exe" AND EXISTS "${BOO_DXC_PREVIEW}/inc/hlsl/dx/linalg.h")
+if(ENABLE_SM610_LINALG AND BOO_HAS_AGILITY_SDK)
+    if(EXISTS "${BOO_DXC_RETAIL}/bin/x64/dxc.exe" AND EXISTS "${BOO_DXC_RETAIL}/bin/x64/dxcompiler.dll"
+       AND EXISTS "${BOO_DXC_RETAIL}/bin/x64/dxil.dll")
+        file(SHA256 "${BOO_DXC_RETAIL}/bin/x64/dxc.exe" _boo_dxc_exe_sha)
+        file(SHA256 "${BOO_DXC_RETAIL}/bin/x64/dxcompiler.dll" _boo_dxc_comp_sha)
+        file(SHA256 "${BOO_DXC_RETAIL}/bin/x64/dxil.dll" _boo_dxc_dxil_sha)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${BOO_DXC_RETAIL}/bin/x64/dxc.exe"
+            "${BOO_DXC_RETAIL}/bin/x64/dxcompiler.dll"
+            "${BOO_DXC_RETAIL}/bin/x64/dxil.dll")
+        if(NOT _boo_dxc_exe_sha STREQUAL "${BOO_DXC_RETAIL_EXE_SHA256}"
+           OR NOT _boo_dxc_comp_sha STREQUAL "${BOO_DXC_RETAIL_COMPILER_SHA256}"
+           OR NOT _boo_dxc_dxil_sha STREQUAL "${BOO_DXC_RETAIL_DXIL_SHA256}")
+            message(FATAL_ERROR "BOO_DXC_RETAIL binary SHA-256 mismatch (expected pinned retail DXC 1.10.2611). Run python tools/fetch_dxc_retail.py.")
+        endif()
         set(BOO_HAS_LINALG ON)
-        message(STATUS "Tensor-core neural rendering: ON (Agility SDK preview + DXC preview)")
+        message(STATUS "Retail SM 6.10 LinAlg neural rendering: ON (Agility SDK 1.621.0 + SHA-256 verified retail DXC 1.10.2611)")
         foreach(pair "neural_ntc_decode_tc_cs;CSNtcDecode" "neural_nrc_infer_tc_cs;CSNrcInfer" "neural_composite_tc_cs;CSNeuralComposite")
             list(GET pair 0 tc_name)
             list(GET pair 1 tc_entry)
             set(tc_out "${BOO_OUT_SHADER_DIR}/${tc_name}.cso")
             add_custom_command(OUTPUT "${tc_out}"
-                COMMAND "${BOO_DXC_PREVIEW}/bin/x64/dxc.exe" -nologo -I "${BOO_DXC_PREVIEW}/inc/hlsl" -T cs_6_10 -enable-16bit-types
+                COMMAND "${BOO_DXC_RETAIL}/bin/x64/dxc.exe" -nologo -T cs_6_10 -enable-16bit-types
                     -DBOO_NEURAL_LINALG=1 -E ${tc_entry} -Ges -WX -O3 "${CMAKE_SOURCE_DIR}/assets/shaders/neural_rendering.hlsl" -Fo "${tc_out}"
-                DEPENDS "${CMAKE_SOURCE_DIR}/assets/shaders/neural_rendering.hlsl" VERBATIM)
+                DEPENDS "${CMAKE_SOURCE_DIR}/assets/shaders/neural_rendering.hlsl" "${BOO_DXC_RETAIL}/bin/x64/dxc.exe" VERBATIM)
             list(APPEND BOO_VARIANT_SHADER_OUTPUTS "${tc_out}")
         endforeach()
     else()
-        message(WARNING "ENABLE_LINALG_PREVIEW is ON but the preview SDKs are missing; run tools/fetch_neural_sdk.py")
+        message(STATUS "Retail SM 6.10 LinAlg neural rendering: OFF (run python tools/fetch_dxc_retail.py to enable)")
     endif()
+endif()
+if(NOT BOO_HAS_LINALG)
+    # Remove any stale optional SM 6.10 blobs from prior incremental builds so packaging only ships active outputs.
+    foreach(tc_name neural_ntc_decode_tc_cs neural_nrc_infer_tc_cs neural_composite_tc_cs)
+        file(REMOVE "${BOO_OUT_SHADER_DIR}/${tc_name}.cso")
+    endforeach()
 endif()
 
 # NVIDIA PhysX suite. Part one is smoke: NVIDIA Flow, built from the PhysX SDK checkout by
@@ -585,22 +606,16 @@ if(ENABLE_DLSS AND EXISTS "${BOO_DLSS_DLL}" AND EXISTS "${BOO_DLSS_SDK}/include/
     target_link_libraries(boo_core PUBLIC optimized "${ngx_lib_dir}/nvsdk_ngx_s.lib" debug "${ngx_lib_dir}/nvsdk_ngx_s_dbg.lib")
 endif()
 
-if(BOO_HAS_LINALG)
-    target_compile_definitions(boo_core PRIVATE BOO_HAS_LINALG=1)
-    # Only the neural suite sees the preview d3d12.h; the rest of the engine keeps the Windows SDK headers.
-    set_source_files_properties(src/render/neural_rendering.cpp PROPERTIES
-        INCLUDE_DIRECTORIES "${BOO_AGILITY_SDK}/build/native/include")
-    add_custom_target(boo_stage_agility
-        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/D3D12"
-        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "${BOO_AGILITY_SDK}/build/native/bin/x64/D3D12Core.dll" "${BOO_AGILITY_SDK}/build/native/bin/x64/d3d12SDKLayers.dll"
-            "${BOO_AGILITY_SDK}/LICENSE.txt" "${CMAKE_BINARY_DIR}/D3D12" VERBATIM)
-    add_dependencies(boo_core boo_stage_agility)
-elseif(BOO_HAS_AGILITY_SDK)
+if(BOO_HAS_AGILITY_SDK)
     target_compile_definitions(boo_core PRIVATE BOO_HAS_AGILITY_SDK=1 BOO_AGILITY_SDK_VERSION=621)
-    # Only d3d12_context.cpp sees the retail Agility 1.621.0 d3d12.h for ID3D12Device16/ID3D12Device17 explicit PSDBs.
+    # Only d3d12_context.cpp (and neural_rendering.cpp when SM 6.10 LinAlg is enabled) see retail Agility 1.621.0 d3d12.h.
     set_source_files_properties(src/render/d3d12_context.cpp PROPERTIES
         INCLUDE_DIRECTORIES "${BOO_AGILITY_RETAIL_SDK}/build/native/include")
+    if(BOO_HAS_LINALG)
+        target_compile_definitions(boo_core PRIVATE BOO_HAS_LINALG=1)
+        set_source_files_properties(src/render/neural_rendering.cpp PROPERTIES
+            INCLUDE_DIRECTORIES "${BOO_AGILITY_RETAIL_SDK}/build/native/include")
+    endif()
     add_custom_target(boo_stage_agility
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/D3D12"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -700,9 +715,7 @@ target_compile_definitions(boo_sah_sah PRIVATE
     BOO_VER_TWEAK=${PROJECT_VERSION_TWEAK}
     BOO_VER_STR="${PROJECT_VERSION}"
 )
-if(BOO_HAS_LINALG)
-    target_compile_definitions(boo_sah_sah PRIVATE BOO_HAS_LINALG=1) # exports D3D12SDKVersion=721 / D3D12SDKPath
-elseif(BOO_HAS_AGILITY_SDK)
+if(BOO_HAS_AGILITY_SDK)
     target_compile_definitions(boo_sah_sah PRIVATE BOO_HAS_AGILITY_SDK=1 BOO_AGILITY_SDK_VERSION=621) # exports D3D12SDKVersion=621 / D3D12SDKPath
 endif()
 target_link_options(boo_sah_sah PRIVATE "/ENTRY:mainCRTStartup")

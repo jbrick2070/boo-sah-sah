@@ -230,17 +230,18 @@ The **Neural rendering** section sits beneath Real-time graphics. It runs three 
 
 Each row shows GPU milliseconds measured with timestamps, plus a quality score in dB. For Neural Shading the score compares the network with the analytic grade. For Neural Textures it compares the decode with the original texture. For Radiance Cache it measures how closely the network fits the live frame. The heading shows the combined throughput in TFLOPS. `--export-diagnostics` writes the same figures under `runtime.neural_rendering`.
 
-All three networks run as standard Shader Model 6.0 compute shaders using the shader cores, on GPUs that can read typed images in compute shaders. A light start on integrated graphics leaves them out, and their rows read N/A. Test-rig builds can also run the network inference on **Tensor Cores** through Shader Model 6.10 LinAlg in FP16. The heading shows `TC` when Tensor Cores do the work and `SC` when shader cores do. Shift-click the heading to switch between them and compare the timings. On an RTX 5080 Laptop GPU at 1080p, neural shading took 1.43 ms on shader cores and 0.25 ms on Tensor Cores at the same quality. Cache training stays on shader cores in FP32.
+All three networks run as standard Shader Model 6.0 compute shaders using the shader cores, on GPUs that can read typed images in compute shaders. A light start on integrated graphics leaves them out, and their rows read N/A. Retail builds using DirectX 12 Agility SDK 1.621.0 + retail DXC 1.10.2611 also bundle optional **Shader Model 6.10 LinAlg** inference shaders in FP16 for hardware-accelerated cross-vendor neural rendering (no Windows Developer Mode required). The heading shows `TC` when hardware matrix acceleration is active and `SC` when shader cores do the work; any GPU or driver that does not report SM 6.10 Linear Algebra Tier 1.0 automatically falls back to the SM 6.0 FP32 shader-core path. Shift-click the heading to compare them. Cache training stays on shader cores in FP32.
 
-Tensor Cores need a test-rig build and Windows Developer Mode, because Shader Model 6.10 is still a Microsoft preview:
+To build with retail Agility SDK 1.621.0 and the optional SM 6.10 LinAlg shaders:
 
 ```bash
-python tools/fetch_neural_sdk.py
-cmake -S . -B build/x64-testrig -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_LINALG_PREVIEW=ON
-cmake --build build/x64-testrig
+python tools/fetch_agility_sdk.py
+python tools/fetch_dxc_retail.py
+cmake --preset x64-base-release
+cmake --build --preset x64-base-release
 ```
 
-The fetch script downloads the pinned D3D12 Agility SDK 1.721.3 preview and DXC v1.10.2605.24 and verifies their hashes. Release and Store builds leave the preview out and always use shader cores.
+Both fetch scripts verify pinned hashes before extraction, and CMake re-verifies the binary hashes on every configure. Pass `-DENABLE_SM610_LINALG=OFF` to build without the optional SM 6.10 shaders.
 
 To retrain the networks, run `python tools/train_neural_weights.py`, which rewrites `assets/neural/neural_networks.bin`.
 

@@ -72,6 +72,7 @@ public:
     // Canonical passes train the cache and record timings; other passes only apply shading and solo views.
     void record(void* commandList, void* hdr, void* depth, uint32_t width, uint32_t height,
                 const NeuralRenderingControls& controls, uint64_t frameIndex, uint32_t slot, bool canonical);
+    void clearActiveForSkippedFrame() noexcept;
 
     NeuralRenderingStats stats() const;
     void resetCache() noexcept;

@@ -114,10 +114,10 @@ inline LRESULT CALLBACK rowProc(HWND dialog, UINT message, WPARAM wParam, LPARAM
     if (message == WM_NCDESTROY) {
         RemoveWindowSubclass(dialog, rowProc, 2);
     } else if (message == WM_LBUTTONUP) {
-        constexpr int radios[]{IDC_RESULTS_RASTER, IDC_RESULTS_PT, IDC_RESULTS_DLSS, IDC_RESULTS_RENDER_TEST};
-        constexpr int descriptions[]{IDC_RESULTS_RASTER_DESC, IDC_RESULTS_PT_DESC, IDC_RESULTS_DLSS_DESC, IDC_RESULTS_RENDER_DESC};
+        constexpr int radios[]{IDC_RESULTS_RASTER, IDC_RESULTS_PT, IDC_RESULTS_DLSS, IDC_RESULTS_RENDER_TEST, IDC_RESULTS_FILM_TOUR};
+        constexpr int descriptions[]{IDC_RESULTS_RASTER_DESC, IDC_RESULTS_PT_DESC, IDC_RESULTS_DLSS_DESC, IDC_RESULTS_RENDER_DESC, IDC_RESULTS_TOUR_DESC};
         POINT point{}; GetCursorPos(&point);
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 5; ++i) {
             HWND radio = GetDlgItem(dialog, radios[i]), description = GetDlgItem(dialog, descriptions[i]);
             if (!IsWindowVisible(radio) || !IsWindowVisible(description) || !IsWindowEnabled(radio)) continue;
             RECT row{}, line{}; GetWindowRect(radio, &row); GetWindowRect(description, &line);
@@ -144,9 +144,9 @@ inline void install(HWND dialog, COLORREF accent, bool rtl) {
         detail::attach(button, accent, rtl, false);
         SendMessageW(button, BM_SETSTYLE, BS_OWNERDRAW, TRUE);
     }
-    constexpr int radios[]{IDC_RESULTS_RASTER, IDC_RESULTS_PT, IDC_RESULTS_DLSS, IDC_RESULTS_RENDER_TEST};
-    constexpr int descriptions[]{IDC_RESULTS_RASTER_DESC, IDC_RESULTS_PT_DESC, IDC_RESULTS_DLSS_DESC, IDC_RESULTS_RENDER_DESC};
-    for (int i = 0; i < 4; ++i) {
+    constexpr int radios[]{IDC_RESULTS_RASTER, IDC_RESULTS_PT, IDC_RESULTS_DLSS, IDC_RESULTS_RENDER_TEST, IDC_RESULTS_FILM_TOUR};
+    constexpr int descriptions[]{IDC_RESULTS_RASTER_DESC, IDC_RESULTS_PT_DESC, IDC_RESULTS_DLSS_DESC, IDC_RESULTS_RENDER_DESC, IDC_RESULTS_TOUR_DESC};
+    for (int i = 0; i < 5; ++i) {
         detail::attach(GetDlgItem(dialog, radios[i]), accent, rtl, true);
         HWND description = GetDlgItem(dialog, descriptions[i]);
         SetWindowLongPtrW(description, GWL_STYLE, GetWindowLongPtrW(description, GWL_STYLE) | SS_NOTIFY);

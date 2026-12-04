@@ -126,6 +126,51 @@ struct HudTelemetrySnapshot {
     PhysxStats physx{};            // the active genre's figures
     BakedClothInfo bakedCloth{};   // baked PhysX cloth on screen: the row reads BAKED when the dial is off
     float fullscreenPill = 0.0f;   // opacity of the top-right FULL SCREEN / EXIT FULL SCREEN pill
+    float presetBannerAlpha = 0.0f; // opacity of the top-center Q preset + live resolution banner
+};
+
+// Holds the Q preset/resolution banner at full opacity for 3.5 s, then fades smoothly over 0.5 s.
+struct PresetBannerTimer {
+    static constexpr double kHoldSeconds = 3.5;
+    static constexpr double kFadeSeconds = 0.5;
+    bool active = false;
+    bool pendingStart = false;
+    double startedAtSeconds = 0.0;
+
+    void arm() noexcept {
+        active = true;
+        pendingStart = true;
+    }
+    void trigger(double nowSeconds) noexcept {
+        active = true;
+        pendingStart = false;
+        startedAtSeconds = nowSeconds;
+    }
+    // Non-consuming read for rendering before present; keeps pendingStart armed until a visible frame presents.
+    float previewAlpha(double nowSeconds) const noexcept {
+        if (!active) return 0.0f;
+        if (pendingStart) return 1.0f;
+        const double elapsed = nowSeconds - startedAtSeconds;
+        if (elapsed <= kHoldSeconds) return 1.0f;
+        const double fadeElapsed = elapsed - kHoldSeconds;
+        if (fadeElapsed >= kFadeSeconds) return 0.0f;
+        return static_cast<float>(1.0 - (fadeElapsed / kFadeSeconds));
+    }
+    // Commit the hold start clock only once a frame actually presents visibly.
+    void commitVisibleStart(double nowSeconds) noexcept {
+        if (!active) return;
+        if (pendingStart) {
+            startedAtSeconds = nowSeconds;
+            pendingStart = false;
+        } else if ((nowSeconds - startedAtSeconds) >= (kHoldSeconds + kFadeSeconds)) {
+            active = false;
+        }
+    }
+    float alpha(double nowSeconds) noexcept {
+        const float a = previewAlpha(nowSeconds);
+        commitVisibleStart(nowSeconds);
+        return a;
+    }
 };
 
 class D3D12Context {

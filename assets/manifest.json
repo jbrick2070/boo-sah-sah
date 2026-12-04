@@ -67,7 +67,7 @@
       "author": "Jeffrey A Brick",
       "license": "MIT",
       "attribution_required": true,
-      "sha256": "0d43719cef5edd2432180b0828ad7f195ad6c1c1666a9154a6e0b1198bfad1bb"
+      "sha256": "be6caa901fe2783b9866b47935a720452424397cbee147e4e7017f32ccbc47ae"
     },
     {
       "id": "cue_m1_taipei_60s",
@@ -566,6 +566,28 @@
       "sha256": "c28154ba0a8c47615b3d712f42ba1932d6ca2ad876d7337c10091c71a1818bb9"
     },
     {
+      "id": "tool_fetch_agility_sdk",
+      "path": "tools/fetch_agility_sdk.py",
+      "kind": "tool",
+      "provenance": "First-party tool to retrieve and hash-verify the pinned retail DirectX 12 Agility SDK 1.621.0",
+      "source_url": "https://github.com/jbrick2070/boo-sah-sah/blob/main/tools/fetch_agility_sdk.py",
+      "author": "Jeffrey A Brick",
+      "license": "MIT",
+      "attribution_required": true,
+      "sha256": "7af6d31e39776c7b2e8bd2ebf8c8f2cf68c27a8de760a7c1da20e97060d29352"
+    },
+    {
+      "id": "tool_fetch_dxc_retail",
+      "path": "tools/fetch_dxc_retail.py",
+      "kind": "tool",
+      "provenance": "First-party tool to retrieve and hash-verify the pinned retail DirectX Shader Compiler v1.10.2611 for SM 6.10 LinAlg",
+      "source_url": "https://github.com/jbrick2070/boo-sah-sah/blob/main/tools/fetch_dxc_retail.py",
+      "author": "Jeffrey A Brick",
+      "license": "MIT",
+      "attribution_required": true,
+      "sha256": "9730918febe691794d3190ebecfc9d9d2e3a4de3fbcc089c7308ff702ba92714"
+    },
+    {
       "id": "tool_fetch_dlss",
       "path": "tools/fetch_dlss.py",
       "kind": "tool",
@@ -684,7 +706,7 @@
       "author": "Jeffrey A Brick",
       "license": "MIT",
       "attribution_required": true,
-      "sha256": "308d00630fd7993367f3d743237a36cafec280c3f03d95eccae32211a9e452d5"
+      "sha256": "bd0b124d6cc4995f44dfb0b8be47c74d097243fa5806b6b9a33d05ed8e81457c"
     },
     {
       "id": "tool_refresh_asset_hashes",
