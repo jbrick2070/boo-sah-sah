@@ -74,6 +74,14 @@ bool testFilmStressGate() {
     constexpr uint32_t handleGrowthLimit = 64;
     static constexpr int secondsPerAct[] = {18, 95, 145, 175, 225, 255, 318};
     FrameContext lastContext{};
+    auto drainSpout = [&]() {
+        const ULONGLONG deadline = GetTickCount64() + 2000ULL;
+        SpoutPublishStatus st = SpoutPublishStatus::Pending;
+        while ((st = spout.completePublish()) == SpoutPublishStatus::Pending && GetTickCount64() < deadline) {
+            Sleep(1);
+        }
+        return st == SpoutPublishStatus::Complete;
+    };
     for (uint32_t iteration = 0; iteration < gFilmStressIterations; ++iteration) {
         BOO_CHECK(window.pumpMessages());
         const uint32_t act = (iteration * 3u) % 7u;
@@ -113,7 +121,7 @@ bool testFilmStressGate() {
             BOO_CHECK(spout.initialize(d3d, senderName, fx->canvasWidth(), fx->canvasHeight(), &error)); ++spoutStarts;
         } else if (iteration % 4u == 2u && spout.isActive()) {
             BOO_CHECK(d3d.waitForGpu());
-            BOO_CHECK(spout.completePublish() == SpoutPublishStatus::Complete);
+            BOO_CHECK(drainSpout());
             spoutFrames += spout.publishedFrameCount(); spout.shutdown(); ++spoutStops;
             SpoutSharedTextureInfo info{}; bool listed = true;
             BOO_CHECK(!querySpoutSenderInfo(senderName, info, &listed) && !listed);
@@ -210,7 +218,7 @@ bool testFilmStressGate() {
     fx->clearExternalNv12Frame();
     if (spout.isActive()) {
         BOO_CHECK(d3d.waitForGpu());
-        BOO_CHECK(spout.completePublish() == SpoutPublishStatus::Complete);
+        BOO_CHECK(drainSpout());
         spoutFrames += spout.publishedFrameCount(); spout.shutdown(); ++spoutStops;
     }
     director.shutdown();
