@@ -3036,6 +3036,83 @@ bool testAudioAsyncDecodeAndBoundedReclamation() {
     return true;
 }
 
+bool testSynthGoldenPcmHash() {
+    // Deterministic FNV-1a over IEEE-754 float32 sample bytes across fixed block size (480 frames = 10 ms),
+    // all authored durations, both Family and Midnight editions, mid-stream edition blend, cue boundaries,
+    // and overlapping seek crossfades.
+    auto fnv1aFloat = [](uint64_t h, float v) noexcept {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &v, sizeof(bits));
+        for (int b = 0; b < 4; ++b) {
+            h ^= static_cast<uint64_t>((bits >> (b * 8)) & 0xFFu);
+            h *= 1099511628211ULL;
+        }
+        return h;
+    };
+
+    constexpr uint32_t kBlock = 480u;
+    std::vector<float> buf(kBlock * 2u, 0.0f);
+    uint64_t hash = 14695981039346656037ULL;
+
+    const auto hashScenario = [&](int64_t durationSamples, boo::Edition edition, uint64_t seedSample,
+                                  const std::vector<uint64_t>& seeks, bool flipEditionMidway) {
+        boo::AudioSynthesizer48k synth;
+        synth.setDurationSamples(durationSamples);
+        synth.setEdition(edition);
+        synth.reset(seedSample, 1.0f);
+        for (uint32_t blk = 0; blk < 4u; ++blk) {
+            synth.renderFrames(buf.data(), kBlock, false, false, 0.85f);
+            for (float s : buf) hash = fnv1aFloat(hash, s);
+        }
+        for (size_t idx = 0; idx < seeks.size(); ++idx) {
+            if (flipEditionMidway && idx == 1u) {
+                synth.setEdition(edition == boo::Edition::Family ? boo::Edition::Midnight : boo::Edition::Family);
+            }
+            synth.seekTo(seeks[idx]);
+            for (uint32_t blk = 0; blk < 3u; ++blk) {
+                synth.renderFrames(buf.data(), kBlock, false, false, 0.85f);
+                for (float s : buf) hash = fnv1aFloat(hash, s);
+            }
+        }
+    };
+
+    // Full 360s film across cue boundaries, seek crossfades, and Family <-> Midnight blend
+    hashScenario(17280000, boo::Edition::Family, 0ULL,
+                 {43ULL * 48000ULL, 175ULL * 48000ULL - 128ULL, 342ULL * 48000ULL, 17280000ULL - 300ULL}, true);
+    hashScenario(17280000, boo::Edition::Midnight, 45ULL * 48000ULL,
+                 {98ULL * 48000ULL, 245ULL * 48000ULL, 275ULL * 48000ULL}, false);
+    // Remaining duration modes: 180s Trilogy, 60s M1, SoloRT, SoloCUDA, SoloNPU
+    hashScenario(8640000, boo::Edition::Family, 58ULL * 48000ULL, {118ULL * 48000ULL}, false);
+    hashScenario(2880000, boo::Edition::Family, 18ULL * 48000ULL, {38ULL * 48000ULL}, false);
+    hashScenario(2640000, boo::Edition::Midnight, 10ULL * 48000ULL, {24ULL * 48000ULL}, false);
+    hashScenario(2400000, boo::Edition::Family, 24ULL * 48000ULL, {}, false);
+    hashScenario(2160000, boo::Edition::Family, 25ULL * 48000ULL, {}, false);
+
+    // Measure audio-thread CPU time per 480-frame (10 ms) block across 200 steady blocks (2.0 s of audio).
+    boo::AudioSynthesizer48k bench;
+    bench.setDurationSamples(17280000);
+    bench.setEdition(boo::Edition::Family);
+    bench.reset(8ULL * 48000ULL, 1.0f);
+    constexpr uint32_t kBenchBlocks = 200u;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (uint32_t b = 0; b < kBenchBlocks; ++b) {
+        bench.renderFrames(buf.data(), kBlock, false, false, 0.85f);
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    const double usPerBlock = std::chrono::duration<double, std::micro>(t1 - t0).count() / double(kBenchBlocks);
+    uint64_t benchHash = 14695981039346656037ULL;
+    for (float s : buf) benchHash = fnv1aFloat(benchHash, s);
+
+    constexpr uint64_t kExpectedGoldenHash = 0xebdb23c54552ddd3ULL;
+    constexpr uint64_t kExpectedTailHash   = 0xe89116f8bac5524dULL;
+    std::cout << "  SynthGoldenPcmHash: hash=0x" << std::hex << hash
+              << " tail=0x" << benchHash << std::dec
+              << " cpu_us_per_480f=" << usPerBlock << "\n";
+    BOO_CHECK(hash == kExpectedGoldenHash);
+    BOO_CHECK(benchHash == kExpectedTailHash);
+    return true;
+}
+
 } // namespace
 
 #include "city_module_tests.hpp"
@@ -3058,6 +3135,7 @@ int main() {
     runTest("GamepadAtomicNonOverwritingExport", testGamepadAtomicNonOverwritingExport);
     runTest("GamepadPlaybackSuspendAndLoopPauseSafety", testGamepadPlaybackSuspendAndLoopPauseSafety);
     runTest("GamepadHandheldLayoutAndConfirmClamping", testGamepadHandheldLayoutAndConfirmClamping);
+    runTest("SynthGoldenPcmHash", testSynthGoldenPcmHash);
     runTest("AudioAsyncDecodeAndBoundedReclamation", testAudioAsyncDecodeAndBoundedReclamation);
     runTest("MediaFoundationBlockingReaperAndCapacity", testMediaFoundationBlockingReaperAndCapacity);
     runTest("LiveCodecSeparationAndIdempotency", testLiveCodecSeparationAndIdempotency);
