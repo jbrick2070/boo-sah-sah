@@ -607,6 +607,15 @@ uint64_t AudioSynthesizer48k::primarySamplePosition() const noexcept {
     return voices_[primaryVoiceIndex_].phaseSample;
 }
 
+void AudioSynthesizer48k::snapshotReferencedTracks(
+    std::array<const CustomAudioTrack48k*, kMaxVoices>& outVoiceTracks,
+    const CustomAudioTrack48k*& outCurrentTrack) const noexcept {
+    outCurrentTrack = customTrack_;
+    for (size_t i = 0; i < kMaxVoices; ++i) {
+        outVoiceTracks[i] = voices_[i].active ? voices_[i].voiceTrack : nullptr;
+    }
+}
+
 void AudioSynthesizer48k::seekTo(uint64_t targetSample) noexcept {
     if (!hasRenderedAnyAudio_ || currentGain_ <= 1e-6f) {
         voices_ = {};
@@ -1383,6 +1392,7 @@ void AudioEngine::stopStreamOnly() noexcept {
     }
     running_.store(false, std::memory_order_release);
     healthy_.store(false, std::memory_order_release);
+    drainRetiredTracksAfterStop();
 
     if (clientPtr_) {
         static_cast<IAudioClient*>(clientPtr_)->Stop();
@@ -1437,7 +1447,181 @@ void AudioEngine::stopPreloadWorker() noexcept {
     preloadInProgress_.store(false, std::memory_order_release);
 }
 
+void AudioEngine::stopExternalDecodeWorker() noexcept {
+    {
+        std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+        externalDecodeStop_ = true;
+        pendingExternalDecode_.reset();
+        if (activeDecodeCancel_) {
+            activeDecodeCancel_->store(true, std::memory_order_release);
+        }
+    }
+    externalDecodeCv_.notify_all();
+    if (externalDecodeWorker_.joinable()) {
+        externalDecodeWorker_.join();
+    }
+    {
+        std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+        externalDecodeRunning_ = false;
+        externalDecodeStop_ = false;
+        activeDecodeCancel_.reset();
+    }
+}
+
+void AudioEngine::drainRetiredTracksAfterStop() noexcept {
+    std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+    retiredExternalTracks_.clear();
+    if (stagedExternalTrack_) {
+        activeCustomStorage_ = std::move(stagedExternalTrack_);
+        customAudioLabel_ = activeCustomStorage_->label;
+        activeCustomTrack_.store(activeCustomStorage_.get(), std::memory_order_release);
+        selectedTrackSlot_.store(5u, std::memory_order_release);
+        lastSongSamplePos_.store(0ULL, std::memory_order_relaxed);
+        lastPublishedSwitchGen_ = trackSwitchGen_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+    }
+    voiceAckSeq_.store(0u, std::memory_order_relaxed);
+    voiceAckGen_.store(0u, std::memory_order_relaxed);
+    voiceAckCurrentTrack_.store(nullptr, std::memory_order_relaxed);
+    for (auto& slot : voiceAckTracks_) {
+        slot.store(nullptr, std::memory_order_relaxed);
+    }
+}
+
+void AudioEngine::reclaimRetiredTracksLocked() noexcept {
+    if (retiredExternalTracks_.empty()) return;
+    if (!running_.load(std::memory_order_acquire)) {
+        retiredExternalTracks_.clear();
+        return;
+    }
+
+    // Read a coherent block-boundary acknowledgment covering applied generation and all 8 voices.
+    uint64_t ackGen = 0;
+    const CustomAudioTrack48k* ackCur = nullptr;
+    std::array<const CustomAudioTrack48k*, AudioSynthesizer48k::kMaxVoices> ackVoices{};
+    bool coherent = false;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const uint32_t seq0 = voiceAckSeq_.load(std::memory_order_acquire);
+        if ((seq0 & 1u) != 0u) continue;
+        ackGen = voiceAckGen_.load(std::memory_order_relaxed);
+        ackCur = voiceAckCurrentTrack_.load(std::memory_order_relaxed);
+        for (size_t i = 0; i < AudioSynthesizer48k::kMaxVoices; ++i) {
+            ackVoices[i] = voiceAckTracks_[i].load(std::memory_order_relaxed);
+        }
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const uint32_t seq1 = voiceAckSeq_.load(std::memory_order_relaxed);
+        if (seq0 == seq1) {
+            coherent = true;
+            break;
+        }
+    }
+    if (!coherent) return;
+
+    const CustomAudioTrack48k* liveActive = activeCustomStorage_.get();
+    const CustomAudioTrack48k* liveStaged = stagedExternalTrack_.get();
+    auto it = retiredExternalTracks_.begin();
+    while (it != retiredExternalTracks_.end()) {
+        const CustomAudioTrack48k* ptr = it->track.get();
+        bool inUse = (ptr == nullptr) ? false : (ptr == liveActive || ptr == liveStaged || ptr == ackCur);
+        if (!inUse && ptr != nullptr) {
+            for (const CustomAudioTrack48k* vPtr : ackVoices) {
+                if (vPtr == ptr) {
+                    inUse = true;
+                    break;
+                }
+            }
+        }
+        if (!inUse && it->retiredAtGen <= ackGen) {
+            it = retiredExternalTracks_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void AudioEngine::promoteStagedTrackLocked() noexcept {
+    if (!stagedExternalTrack_) return;
+    if (running_.load(std::memory_order_acquire)) {
+        const uint64_t ackGen = voiceAckGen_.load(std::memory_order_acquire);
+        if (ackGen < lastPublishedSwitchGen_) {
+            return; // Previous handoff not yet acknowledged by audio thread; keep single coalesced slot.
+        }
+    }
+    auto next = std::move(stagedExternalTrack_);
+    publishExternalTrackLocked(std::move(next));
+}
+
+void AudioEngine::publishExternalTrackLocked(std::shared_ptr<const CustomAudioTrack48k> track) noexcept {
+    reclaimRetiredTracksLocked();
+    if (!track) return;
+
+    // Coalesce unpublished handoffs to one when the audio thread has not yet acknowledged the last switch.
+    if (running_.load(std::memory_order_acquire)) {
+        const uint64_t ackGen = voiceAckGen_.load(std::memory_order_acquire);
+        if (ackGen < lastPublishedSwitchGen_) {
+            customAudioLabel_ = track->label;
+            stagedExternalTrack_ = std::move(track); // Drops any prior un-exposed staged track immediately.
+            return;
+        }
+    }
+
+    auto previous = std::move(activeCustomStorage_);
+    activeCustomStorage_ = std::move(track);
+    customAudioLabel_ = activeCustomStorage_->label;
+    activeCustomTrack_.store(activeCustomStorage_.get(), std::memory_order_release);
+    selectedTrackSlot_.store(5u, std::memory_order_release);
+    lastSongSamplePos_.store(0ULL, std::memory_order_relaxed);
+    const uint64_t newGen = trackSwitchGen_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+    lastPublishedSwitchGen_ = newGen;
+
+    if (previous && running_.load(std::memory_order_acquire)) {
+        retiredExternalTracks_.push_back(RetiredExternalTrack{std::move(previous), newGen});
+    }
+    reclaimRetiredTracksLocked();
+}
+
+void AudioEngine::externalDecodeWorkerMain() noexcept {
+    for (;;) {
+        PendingExternalDecode req{};
+        TestExternalDecodeFn decodeHook = nullptr;
+        {
+            std::unique_lock<std::mutex> lk(trackOwnerMutex_);
+            externalDecodeCv_.wait(lk, [this]() {
+                return externalDecodeStop_ || pendingExternalDecode_.has_value();
+            });
+            if (externalDecodeStop_) break;
+            req = std::move(*pendingExternalDecode_);
+            pendingExternalDecode_.reset();
+            decodeHook = externalDecodeHook_;
+        }
+
+        if (req.cancelFlag && req.cancelFlag->load(std::memory_order_acquire)) {
+            continue;
+        }
+
+        CustomAudioTrack48k decoded{};
+        std::string err;
+        const bool ok = decodeHook
+            ? decodeHook(req.path, decoded, &err, req.injectFault, req.cancelFlag.get())
+            : loadCustomAudioFile48k(req.path, decoded, &err, req.injectFault, req.cancelFlag.get());
+
+        std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+        if (externalDecodeStop_ || req.requestId != latestExternalRequestId_ ||
+            (req.cancelFlag && req.cancelFlag->load(std::memory_order_acquire))) {
+            continue; // Stale or cancelled completion is dropped cleanly.
+        }
+        if (!ok) {
+            BOO_LOG_WARN("Audio", "Could not decode external audio file: " + err);
+            reclaimRetiredTracksLocked();
+            continue;
+        }
+        auto sharedTrack = std::make_shared<const CustomAudioTrack48k>(std::move(decoded));
+        publishExternalTrackLocked(std::move(sharedTrack));
+        BOO_LOG_INFO("Audio", "Loaded custom 48 kHz soundtrack asynchronously.");
+    }
+}
+
 void AudioEngine::shutdown() noexcept {
+    stopExternalDecodeWorker();
     stopPreloadWorker();
     stopEndpointAndEnumerator();
 
@@ -1448,12 +1632,19 @@ void AudioEngine::shutdown() noexcept {
         bundledTracks_[i].store(nullptr, std::memory_order_release);
         bundledTrackStorage_[i].reset();
     }
-    activeCustomTrack_.store(nullptr, std::memory_order_release);
-    retainedTracks_.clear();
-    customAudioLabel_.clear();
+    {
+        std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+        activeCustomTrack_.store(nullptr, std::memory_order_release);
+        activeCustomStorage_.reset();
+        stagedExternalTrack_.reset();
+        retiredExternalTracks_.clear();
+        customAudioLabel_.clear();
+        pendingExternalDecode_.reset();
+    }
 }
 
 bool AudioEngine::pollEndpointMigration(uint64_t resumeTimelineSample) {
+    pollTrackMaintenance();
     if (forceFailed_ || !enumeratorPtr_) {
         return false;
     }
@@ -1581,6 +1772,13 @@ void AudioEngine::startBundledSoundtrack(
 }
 
 void AudioEngine::selectSoundtrackSlot(uint32_t slot0To5) noexcept {
+    std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+    if (slot0To5 != 5u) {
+        stagedExternalTrack_.reset();
+    } else {
+        promoteStagedTrackLocked();
+    }
+    reclaimRetiredTracksLocked();
     uint32_t clamped = std::min<uint32_t>(slot0To5, 5u);
     if (clamped == 5u && activeCustomTrack_.load(std::memory_order_acquire) == nullptr) {
         clamped = hasBundledSoundtrack_ ? 1u : 0u;
@@ -1590,7 +1788,7 @@ void AudioEngine::selectSoundtrackSlot(uint32_t slot0To5) noexcept {
     }
     selectedTrackSlot_.store(clamped, std::memory_order_release);
     lastSongSamplePos_.store(0ULL, std::memory_order_relaxed);
-    trackSwitchGen_.fetch_add(1u, std::memory_order_release);
+    lastPublishedSwitchGen_ = trackSwitchGen_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
 }
 
 uint32_t AudioEngine::cycleSoundtrackForward() noexcept {
@@ -1636,7 +1834,8 @@ std::string AudioEngine::activeSoundtrackTitle() const {
     if (slot >= 1u && slot <= kBundledTrackCount) {
         return bundledSoundtrackTitle(slot);
     }
-    if (slot == 5u && activeCustomTrack_.load(std::memory_order_acquire) != nullptr) {
+    std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+    if ((slot == 5u && activeCustomTrack_.load(std::memory_order_acquire) != nullptr) || stagedExternalTrack_ != nullptr) {
         return customAudioLabel_;
     }
     return "Procedural RTX Synth Score";
@@ -1646,26 +1845,127 @@ bool AudioEngine::loadExternalAudioFile(
     const std::filesystem::path& filePath,
     std::string* outError,
     bool injectFault) {
+    uint64_t myReqId = 0;
+    std::shared_ptr<std::atomic<bool>> cancelFlag;
+    TestExternalDecodeFn decodeHook = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+        if (activeDecodeCancel_) {
+            activeDecodeCancel_->store(true, std::memory_order_release);
+        }
+        pendingExternalDecode_.reset();
+        myReqId = ++latestExternalRequestId_;
+        cancelFlag = std::make_shared<std::atomic<bool>>(false);
+        activeDecodeCancel_ = cancelFlag;
+        decodeHook = externalDecodeHook_;
+    }
+
     CustomAudioTrack48k decoded{};
-    if (!loadCustomAudioFile48k(filePath, decoded, outError, injectFault)) {
+    const bool ok = decodeHook
+        ? decodeHook(filePath, decoded, outError, injectFault, cancelFlag.get())
+        : loadCustomAudioFile48k(filePath, decoded, outError, injectFault, cancelFlag.get());
+    if (!ok) {
+        std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+        reclaimRetiredTracksLocked();
         return false;
     }
+
     auto sharedTrack = std::make_shared<const CustomAudioTrack48k>(std::move(decoded));
-    retainedTracks_.push_back(sharedTrack);
-    customAudioLabel_ = sharedTrack->label;
-    activeCustomTrack_.store(sharedTrack.get(), std::memory_order_release);
-    selectedTrackSlot_.store(5u, std::memory_order_release);
-    lastSongSamplePos_.store(0ULL, std::memory_order_relaxed);
-    trackSwitchGen_.fetch_add(1u, std::memory_order_release);
+    std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+    if (myReqId != latestExternalRequestId_ || cancelFlag->load(std::memory_order_acquire)) {
+        return false; // Superseded by a newer request or clear while decoding.
+    }
+    publishExternalTrackLocked(std::move(sharedTrack));
     return true;
 }
 
+uint64_t AudioEngine::loadExternalAudioFileAsync(
+    const std::filesystem::path& filePath,
+    bool injectFault) {
+    uint64_t reqId = 0;
+    {
+        std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+        promoteStagedTrackLocked();
+        reclaimRetiredTracksLocked();
+        if (activeDecodeCancel_) {
+            activeDecodeCancel_->store(true, std::memory_order_release);
+        }
+        reqId = ++latestExternalRequestId_;
+        auto cancel = std::make_shared<std::atomic<bool>>(false);
+        activeDecodeCancel_ = cancel;
+        pendingExternalDecode_ = PendingExternalDecode{reqId, filePath, injectFault, std::move(cancel)};
+        if (!externalDecodeRunning_) {
+            externalDecodeStop_ = false;
+            externalDecodeRunning_ = true;
+            externalDecodeWorker_ = std::thread(&AudioEngine::externalDecodeWorkerMain, this);
+        }
+    }
+    externalDecodeCv_.notify_one();
+    return reqId;
+}
+
 void AudioEngine::clearExternalAudioFile() noexcept {
+    std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+    ++latestExternalRequestId_;
+    if (activeDecodeCancel_) {
+        activeDecodeCancel_->store(true, std::memory_order_release);
+        activeDecodeCancel_.reset();
+    }
+    pendingExternalDecode_.reset();
+    stagedExternalTrack_.reset();
+    auto previous = std::move(activeCustomStorage_);
     activeCustomTrack_.store(nullptr, std::memory_order_release);
     customAudioLabel_.clear();
     selectedTrackSlot_.store(hasBundledSoundtrack_ ? 1u : 0u, std::memory_order_release);
     lastSongSamplePos_.store(0ULL, std::memory_order_relaxed);
-    trackSwitchGen_.fetch_add(1u, std::memory_order_release);
+    const uint64_t newGen = trackSwitchGen_.fetch_add(1u, std::memory_order_acq_rel) + 1u;
+    lastPublishedSwitchGen_ = newGen;
+    if (previous && running_.load(std::memory_order_acquire)) {
+        retiredExternalTracks_.push_back(RetiredExternalTrack{std::move(previous), newGen});
+    }
+    reclaimRetiredTracksLocked();
+}
+
+void AudioEngine::pollTrackMaintenance() noexcept {
+    std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+    promoteStagedTrackLocked();
+    reclaimRetiredTracksLocked();
+}
+
+bool AudioEngine::hasExternalAudioFile() const noexcept {
+    if (selectedTrackSlot_.load(std::memory_order_acquire) == 5u &&
+        activeCustomTrack_.load(std::memory_order_acquire) != nullptr) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+    return stagedExternalTrack_ != nullptr;
+}
+
+bool AudioEngine::externalAudioLoadInFlight() const noexcept {
+    std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+    return pendingExternalDecode_.has_value() ||
+           (activeDecodeCancel_ && !activeDecodeCancel_->load(std::memory_order_acquire) &&
+            externalDecodeRunning_ && activeCustomStorage_ == nullptr && stagedExternalTrack_ == nullptr);
+}
+
+std::string AudioEngine::externalAudioLabel() const {
+    std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+    return customAudioLabel_;
+}
+
+void AudioEngine::setExternalDecodeHookForTest(TestExternalDecodeFn fn) noexcept {
+    std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+    externalDecodeHook_ = fn;
+}
+
+size_t AudioEngine::ownedExternalTrackCountForTest() const noexcept {
+    std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+    return (activeCustomStorage_ ? 1u : 0u) + (stagedExternalTrack_ ? 1u : 0u) + retiredExternalTracks_.size();
+}
+
+uint64_t AudioEngine::latestExternalRequestIdForTest() const noexcept {
+    std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+    return latestExternalRequestId_;
 }
 
 bool AudioEngine::readPlayedSamples48k(int64_t& outSamples48k) const noexcept {
@@ -1848,7 +2148,20 @@ void AudioEngine::audioThreadMain() noexcept {
     AudioSynthesizer48k synth;
     synth.setDurationSamples(durationSamples_);
     synth.setEdition(static_cast<Edition>(edition_.load(std::memory_order_relaxed)));
+    auto publishVoiceAck = [&](uint64_t appliedGen) noexcept {
+        std::array<const CustomAudioTrack48k*, AudioSynthesizer48k::kMaxVoices> vTracks{};
+        const CustomAudioTrack48k* curTrk = nullptr;
+        synth.snapshotReferencedTracks(vTracks, curTrk);
+        voiceAckSeq_.fetch_add(1u, std::memory_order_release);
+        voiceAckGen_.store(appliedGen, std::memory_order_relaxed);
+        voiceAckCurrentTrack_.store(curTrk, std::memory_order_relaxed);
+        for (size_t i = 0; i < AudioSynthesizer48k::kMaxVoices; ++i) {
+            voiceAckTracks_[i].store(vTracks[i], std::memory_order_relaxed);
+        }
+        voiceAckSeq_.fetch_add(1u, std::memory_order_release);
+    };
     bool initWaiting = false;
+    uint64_t appliedSwitchGen = trackSwitchGen_.load(std::memory_order_acquire);
     const uint32_t initSlot = selectedTrackSlot_.load(std::memory_order_acquire);
     const CustomAudioTrack48k* appliedTrack = resolveSlotTrack(initSlot, initWaiting);
     synth.setCustomTrack(appliedTrack);
@@ -1856,8 +2169,8 @@ void AudioEngine::audioThreadMain() noexcept {
         ? ((initialPlayedCounter_ > 0) ? lastSongSamplePos_.load(std::memory_order_relaxed) : 0ULL)
         : pendingPhaseSample_.load(std::memory_order_relaxed);
     synth.reset(initSample, 0.0f);
-    uint64_t appliedSwitchGen = trackSwitchGen_.load(std::memory_order_acquire);
     uint64_t appliedPhaseGen = phaseResetGen_.load(std::memory_order_acquire);
+    publishVoiceAck(appliedSwitchGen);
 
     while (!stopRequested_.load(std::memory_order_acquire)) {
         synth.setEdition(static_cast<Edition>(edition_.load(std::memory_order_relaxed)));
@@ -1882,6 +2195,7 @@ void AudioEngine::audioThreadMain() noexcept {
         const bool isPaused = paused_.load(std::memory_order_relaxed);
         const UINT32 availableFrames = (bufferFrameCount_ > padding) ? (bufferFrameCount_ - padding) : 0;
         if (availableFrames == 0) {
+            publishVoiceAck(appliedSwitchGen);
             publishPresentationClock(isPaused, padding);
             continue;
         }
@@ -1894,8 +2208,9 @@ void AudioEngine::audioThreadMain() noexcept {
         }
 
         // 1. Auto-advance across the 4-track bundled soundtrack album (1 -> 2 -> 3 -> 4 -> 1) when a song finishes!
-        uint32_t curSlot = selectedTrackSlot_.load(std::memory_order_acquire);
+        // Load trackSwitchGen_ with acquire BEFORE reading selectedTrackSlot_/activeCustomTrack_ for happens-before parity.
         const uint64_t curSwitchGen = trackSwitchGen_.load(std::memory_order_acquire);
+        uint32_t curSlot = selectedTrackSlot_.load(std::memory_order_acquire);
         if (curSwitchGen == appliedSwitchGen &&
             curSlot >= 1u && curSlot <= kBundledTrackCount &&
             appliedTrack != nullptr && appliedTrack->frameCount > 4800ULL) {
@@ -1961,6 +2276,7 @@ void AudioEngine::audioThreadMain() noexcept {
         if (appliedTrack != nullptr) {
             lastSongSamplePos_.store(synth.primarySamplePosition(), std::memory_order_relaxed);
         }
+        publishVoiceAck(appliedSwitchGen);
         const uint32_t timelineAdvanced = transportHeld ? 0u : synthAdvanced;
 
         rmsEnvelope_.store(bands.rms, std::memory_order_relaxed);

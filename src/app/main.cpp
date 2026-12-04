@@ -3041,16 +3041,12 @@ int main(int argc, char** argv) {
         while (window.popDroppedFile(droppedFile)) {
             const std::filesystem::path dropPath(droppedFile);
             if (boo::isAudioFileExtension(dropPath)) {
-                std::string audErr;
-                if (audio.loadExternalAudioFile(dropPath, &audErr)) {
-                    if (audio.isMuted()) {
-                        settings.mute = false;
-                        audio.setMuted(false);
-                    }
-                    BOO_LOG_INFO("Audio", "Imported custom soundtrack via drag and drop.");
-                } else {
-                    BOO_LOG_WARN("Audio", "Could not decode dropped audio file: " + audErr);
+                audio.loadExternalAudioFileAsync(dropPath);
+                if (audio.isMuted()) {
+                    settings.mute = false;
+                    audio.setMuted(false);
                 }
+                BOO_LOG_INFO("Audio", "Queued custom soundtrack decode via drag and drop.");
             } else if (boo::isVideoFileExtension(dropPath)) {
                 if (mediaIngest.openLocalFile(dropPath, false)) {
                     settings.enableSignalHijack = true;
@@ -4026,16 +4022,12 @@ int main(int argc, char** argv) {
                     viewerGamepad.resetForContextChange();
                     padOut = {};
                     if (picked) {
-                        std::string audErr;
-                        if (audio.loadExternalAudioFile(pickedPath, &audErr)) {
-                            if (audio.isMuted()) {
-                                settings.mute = false;
-                                audio.setMuted(false);
-                            }
-                            BOO_LOG_INFO("Audio", "Loaded custom soundtrack [MP3].");
-                        } else {
-                            BOO_LOG_WARN("Audio", "Failed to load selected audio file: " + audErr);
+                        audio.loadExternalAudioFileAsync(pickedPath);
+                        if (audio.isMuted()) {
+                            settings.mute = false;
+                            audio.setMuted(false);
                         }
+                        BOO_LOG_INFO("Audio", "Queued custom soundtrack decode [MP3].");
                     }
                     cpuFrameT0 = std::chrono::steady_clock::now();
                     previousFrameStart.reset();

@@ -2856,6 +2856,186 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
     return true;
 }
 
+struct FakeAudioDecodeCtrl {
+    std::mutex mtx;
+    std::condition_variable cv;
+    bool blockFirst = false;
+    bool releaseFirst = false;
+    bool failDecode = false;
+    std::atomic<uint32_t> calls{0};
+    std::atomic<uint32_t> cancelledCount{0};
+    std::atomic<bool> firstEntered{false};
+};
+
+FakeAudioDecodeCtrl* gFakeAudioCtrl = nullptr;
+
+bool fakeExternalAudioDecode(
+    const std::filesystem::path& path,
+    boo::CustomAudioTrack48k& outTrack,
+    std::string* outError,
+    bool injectFault,
+    const std::atomic<bool>* cancelRequested) {
+    auto* ctrl = gFakeAudioCtrl;
+    const uint32_t callIdx = ctrl ? ctrl->calls.fetch_add(1u, std::memory_order_relaxed) : 0u;
+    if (ctrl && ctrl->blockFirst && callIdx == 0u) {
+        ctrl->firstEntered.store(true, std::memory_order_release);
+        ctrl->cv.notify_all();
+        std::unique_lock<std::mutex> lk(ctrl->mtx);
+        ctrl->cv.wait(lk, [&]() {
+            return ctrl->releaseFirst || (cancelRequested && cancelRequested->load(std::memory_order_acquire));
+        });
+        if (cancelRequested && cancelRequested->load(std::memory_order_acquire)) {
+            ctrl->cancelledCount.fetch_add(1u, std::memory_order_relaxed);
+            // Simulate a late completion ignoring cancel: caller must still drop stale requestId.
+            if (!ctrl->releaseFirst) {
+                if (outError) *outError = "Cancelled";
+                return false;
+            }
+        }
+    }
+    if (injectFault || (ctrl && ctrl->failDecode)) {
+        if (outError) *outError = "Simulated decode failure";
+        return false;
+    }
+    // Synthesize a short valid 48 kHz stereo PCM16 track tagged with filename.
+    outTrack.frameCount = 9600u; // 200 ms @ 48 kHz
+    outTrack.interleavedPcm16.assign(static_cast<size_t>(outTrack.frameCount) * 2u, 1024);
+    outTrack.label = path.filename().string();
+    return true;
+}
+
+bool testAudioAsyncDecodeAndBoundedReclamation() {
+    using namespace boo;
+
+    // 1. UI non-blocking gate (<= 5 ms) on a real bundled soundtrack file via loadExternalAudioFileAsync.
+    {
+        AudioEngine audio;
+        const auto flacPath = resolveResourcePath("assets/audio/01_neon_orchid.flac");
+        if (std::filesystem::exists(flacPath)) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const uint64_t reqId = audio.loadExternalAudioFileAsync(flacPath);
+            const double uiBlockMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            BOO_CHECK(reqId > 0u);
+            BOO_CHECK(uiBlockMs <= 5.0);
+            // Immediately cancel/clear before slow decode finishes -> stale completion must be dropped!
+            audio.clearExternalAudioFile();
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            audio.pollTrackMaintenance();
+            BOO_CHECK(!audio.hasExternalAudioFile());
+            BOO_CHECK(audio.ownedExternalTrackCountForTest() == 0u);
+        }
+        audio.shutdown();
+    }
+
+    // 2. Stale completion dropped & decode failure leaves engine healthy.
+    {
+        FakeAudioDecodeCtrl ctrl{};
+        ctrl.blockFirst = true;
+        gFakeAudioCtrl = &ctrl;
+
+        AudioEngine audio;
+        audio.setExternalDecodeHookForTest(&fakeExternalAudioDecode);
+        const uint64_t r1 = audio.loadExternalAudioFileAsync("stale_first.mp3");
+        {
+            std::unique_lock<std::mutex> lk(ctrl.mtx);
+            ctrl.cv.wait_for(lk, std::chrono::milliseconds(500), [&]() { return ctrl.firstEntered.load(std::memory_order_acquire); });
+        }
+        BOO_CHECK(ctrl.firstEntered.load(std::memory_order_acquire));
+
+        // Enqueue a newer request while r1 is blocked -> r1's cancel flag is raised and r2 supersedes it.
+        const uint64_t r2 = audio.loadExternalAudioFileAsync("latest_second.mp3");
+        BOO_CHECK(r2 > r1);
+        {
+            std::lock_guard<std::mutex> lk(ctrl.mtx);
+            ctrl.releaseFirst = true;
+        }
+        ctrl.cv.notify_all();
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+        while (std::chrono::steady_clock::now() < deadline && audio.externalAudioLabel() != "latest_second.mp3") {
+            audio.pollTrackMaintenance();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        BOO_CHECK(audio.hasExternalAudioFile());
+        BOO_CHECK(audio.externalAudioLabel() == "latest_second.mp3");
+        BOO_CHECK(audio.ownedExternalTrackCountForTest() == 1u);
+
+        // Decode failure must not corrupt active track or leak storage.
+        ctrl.failDecode = true;
+        std::string err;
+        BOO_CHECK(!audio.loadExternalAudioFile("broken.mp3", &err, false));
+        BOO_CHECK(audio.ownedExternalTrackCountForTest() == 1u);
+
+        audio.clearExternalAudioFile();
+        BOO_CHECK(!audio.hasExternalAudioFile());
+        BOO_CHECK(audio.ownedExternalTrackCountForTest() == 0u);
+        audio.shutdown();
+        gFakeAudioCtrl = nullptr;
+    }
+
+    // 3. Rapid import/clear x20, pause->import->resume, and live block-boundary individual reclamation.
+    {
+        FakeAudioDecodeCtrl ctrl{};
+        gFakeAudioCtrl = &ctrl;
+
+        AudioEngine audio;
+        audio.setExternalDecodeHookForTest(&fakeExternalAudioDecode);
+        audio.setMuted(true);
+        const bool hasLiveEndpoint = audio.initialize(false);
+
+        const size_t maxAllowed = AudioSynthesizer48k::kMaxVoices + 2u; // active + voice-referenced + 1 pending
+        for (int i = 0; i < 20; ++i) {
+            const std::string name = "rapid_" + std::to_string(i) + ".mp3";
+            BOO_CHECK(audio.loadExternalAudioFile(name, nullptr, false));
+            BOO_CHECK(audio.ownedExternalTrackCountForTest() <= maxAllowed);
+            if ((i % 4) == 3) {
+                audio.clearExternalAudioFile();
+                BOO_CHECK(audio.ownedExternalTrackCountForTest() <= maxAllowed);
+            }
+        }
+
+        // Pause -> import -> resume sequence while fading voices exist.
+        audio.setPaused(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        BOO_CHECK(audio.loadExternalAudioFile("during_pause_a.mp3", nullptr, false));
+        BOO_CHECK(audio.loadExternalAudioFile("during_pause_b.mp3", nullptr, false));
+        audio.setPaused(false);
+
+        // Wait for quiescence (768-sample fade = 16 ms + a few 20 ms WASAPI blocks) and verify reclamation!
+        const auto qDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+        while (std::chrono::steady_clock::now() < qDeadline) {
+            audio.pollTrackMaintenance();
+            if (audio.ownedExternalTrackCountForTest() <= 1u) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        BOO_CHECK(audio.ownedExternalTrackCountForTest() <= 1u);
+        BOO_CHECK(audio.hasExternalAudioFile());
+
+        // Clear and verify all retired tracks collect down to 0 after quiescence.
+        audio.clearExternalAudioFile();
+        const auto cDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+        while (std::chrono::steady_clock::now() < cDeadline) {
+            audio.pollTrackMaintenance();
+            if (audio.ownedExternalTrackCountForTest() == 0u) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        BOO_CHECK(audio.ownedExternalTrackCountForTest() == 0u);
+
+        // Endpoint migration / teardown drain check.
+        if (hasLiveEndpoint) {
+            BOO_CHECK(audio.loadExternalAudioFile("pre_migrate.mp3", nullptr, false));
+            audio.notifyDefaultEndpointChangedFromCallback(L"simulated_migration");
+            (void)audio.pollEndpointMigration(0u);
+            BOO_CHECK(audio.ownedExternalTrackCountForTest() <= 2u);
+        }
+        audio.shutdown();
+        BOO_CHECK(audio.ownedExternalTrackCountForTest() == 0u);
+        gFakeAudioCtrl = nullptr;
+    }
+
+    return true;
+}
+
 } // namespace
 
 #include "city_module_tests.hpp"
@@ -2878,6 +3058,7 @@ int main() {
     runTest("GamepadAtomicNonOverwritingExport", testGamepadAtomicNonOverwritingExport);
     runTest("GamepadPlaybackSuspendAndLoopPauseSafety", testGamepadPlaybackSuspendAndLoopPauseSafety);
     runTest("GamepadHandheldLayoutAndConfirmClamping", testGamepadHandheldLayoutAndConfirmClamping);
+    runTest("AudioAsyncDecodeAndBoundedReclamation", testAudioAsyncDecodeAndBoundedReclamation);
     runTest("MediaFoundationBlockingReaperAndCapacity", testMediaFoundationBlockingReaperAndCapacity);
     runTest("LiveCodecSeparationAndIdempotency", testLiveCodecSeparationAndIdempotency);
     runTest("PsdbForcedStreamRejectionLegacyFallback", testPsdbForcedStreamRejectionLegacyFallback);

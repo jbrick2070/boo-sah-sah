@@ -4,9 +4,12 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -76,6 +79,9 @@ public:
 
     uint64_t primarySamplePosition() const noexcept;
     float currentGain() const noexcept { return currentGain_; }
+    void snapshotReferencedTracks(
+        std::array<const CustomAudioTrack48k*, kMaxVoices>& outVoiceTracks,
+        const CustomAudioTrack48k*& outCurrentTrack) const noexcept;
 
 private:
     struct VoiceSlot {
@@ -163,12 +169,26 @@ public:
     std::string activeSoundtrackTitle() const;
 
     bool loadExternalAudioFile(const std::filesystem::path& filePath, std::string* outError = nullptr, bool injectFault = false);
+    // Asynchronous non-blocking external audio import on a cancellable worker thread (UI block <= 5 ms).
+    // Coalesces rapid requests to the latest request id and drops stale completions automatically.
+    uint64_t loadExternalAudioFileAsync(const std::filesystem::path& filePath, bool injectFault = false);
     void clearExternalAudioFile() noexcept;
-    bool hasExternalAudioFile() const noexcept {
-        return selectedTrackSlot_.load(std::memory_order_acquire) == 5u &&
-               activeCustomTrack_.load(std::memory_order_acquire) != nullptr;
-    }
-    const std::string& externalAudioLabel() const noexcept { return customAudioLabel_; }
+    // Polls staged handoff promotion and individual block-boundary track reclamation on the non-audio owner thread.
+    void pollTrackMaintenance() noexcept;
+    bool hasExternalAudioFile() const noexcept;
+    bool externalAudioLoadInFlight() const noexcept;
+    std::string externalAudioLabel() const;
+
+    // Test-only hooks for deterministic async decode & reclamation verification.
+    using TestExternalDecodeFn = bool(*)(
+        const std::filesystem::path&,
+        CustomAudioTrack48k&,
+        std::string*,
+        bool,
+        const std::atomic<bool>*);
+    void setExternalDecodeHookForTest(TestExternalDecodeFn fn) noexcept;
+    size_t ownedExternalTrackCountForTest() const noexcept;
+    uint64_t latestExternalRequestIdForTest() const noexcept;
 
     // Polled on the main thread (never on the real-time audio thread) to cleanly
     // migrate to a newly selected default endpoint or recover from endpoint invalidation
@@ -202,6 +222,12 @@ private:
     void stopStreamOnly() noexcept;
     void stopEndpointAndEnumerator() noexcept;
     void stopPreloadWorker() noexcept;
+    void stopExternalDecodeWorker() noexcept;
+    void externalDecodeWorkerMain() noexcept;
+    void publishExternalTrackLocked(std::shared_ptr<const CustomAudioTrack48k> track) noexcept;
+    void promoteStagedTrackLocked() noexcept;
+    void reclaimRetiredTracksLocked() noexcept;
+    void drainRetiredTracksAfterStop() noexcept;
     void audioThreadMain() noexcept;
 
     int64_t durationSamples_ = 2880000;
@@ -228,9 +254,40 @@ private:
     std::array<std::atomic<const CustomAudioTrack48k*>, kBundledTrackCount> bundledTracks_{nullptr, nullptr, nullptr, nullptr};
     std::array<std::shared_ptr<const CustomAudioTrack48k>, kBundledTrackCount> bundledTrackStorage_{};
 
-    std::atomic<const CustomAudioTrack48k*> activeCustomTrack_{nullptr};
-    std::vector<std::shared_ptr<const CustomAudioTrack48k>> retainedTracks_;
+    struct RetiredExternalTrack {
+        std::shared_ptr<const CustomAudioTrack48k> track;
+        uint64_t retiredAtGen = 0;
+    };
+    struct PendingExternalDecode {
+        uint64_t requestId = 0;
+        std::filesystem::path path;
+        bool injectFault = false;
+        std::shared_ptr<std::atomic<bool>> cancelFlag;
+    };
+
+    // Single non-audio owner mutex governing label, selection handoff, decode worker, and external track lifetimes.
+    mutable std::mutex trackOwnerMutex_;
+    std::condition_variable externalDecodeCv_;
+    std::thread externalDecodeWorker_;
+    bool externalDecodeStop_ = false;
+    bool externalDecodeRunning_ = false;
+    std::optional<PendingExternalDecode> pendingExternalDecode_;
+    std::shared_ptr<std::atomic<bool>> activeDecodeCancel_;
+    uint64_t latestExternalRequestId_ = 0;
+    uint64_t lastPublishedSwitchGen_ = 0;
+    std::shared_ptr<const CustomAudioTrack48k> activeCustomStorage_;
+    std::shared_ptr<const CustomAudioTrack48k> stagedExternalTrack_; // At most 1 coalesced unpublished handoff
+    std::vector<RetiredExternalTrack> retiredExternalTracks_;
     std::string customAudioLabel_;
+    TestExternalDecodeFn externalDecodeHook_ = nullptr;
+
+    std::atomic<const CustomAudioTrack48k*> activeCustomTrack_{nullptr};
+
+    // Lock-free block-boundary acknowledgment published by audioThreadMain() for individual reclamation.
+    std::atomic<uint32_t> voiceAckSeq_{0};
+    std::atomic<uint64_t> voiceAckGen_{0};
+    std::atomic<const CustomAudioTrack48k*> voiceAckCurrentTrack_{nullptr};
+    std::array<std::atomic<const CustomAudioTrack48k*>, AudioSynthesizer48k::kMaxVoices> voiceAckTracks_{};
 
     std::atomic<int64_t> submittedFrames48k_{0};
     mutable std::atomic<int64_t> monotonicPresented48k_{0};
