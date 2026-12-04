@@ -147,16 +147,41 @@ struct SpoutSender::Impl {
     uint64_t publishedFrames = 0;
     bool active = false;
 
-    bool retirePublishedWork() noexcept {
-        if (!publishQueue || !publishFence || !publishEvent || !removalDevice ||
-            FAILED(removalDevice->GetDeviceRemovedReason())) return false;
+    SpoutPublishStatus pollPublishedWorkNonBlocking() noexcept {
+        if (!publishQueue || !publishFence || !removalDevice ||
+            FAILED(removalDevice->GetDeviceRemovedReason())) {
+            return SpoutPublishStatus::Fault;
+        }
         if (!pendingPublishFence) {
             const uint64_t value = nextPublishFence++;
-            if (FAILED(publishQueue->Signal(publishFence.Get(), value))) return false;
+            if (FAILED(publishQueue->Signal(publishFence.Get(), value))) {
+                return SpoutPublishStatus::Fault;
+            }
             pendingPublishFence = value;
         }
+        if (FAILED(removalDevice->GetDeviceRemovedReason())) {
+            return SpoutPublishStatus::Fault;
+        }
+        const uint64_t completed = publishFence->GetCompletedValue();
+        if (completed == UINT64_MAX) {
+            return SpoutPublishStatus::Fault;
+        }
+        if (completed >= pendingPublishFence) {
+            return SpoutPublishStatus::Complete;
+        }
+        return SpoutPublishStatus::Pending;
+    }
+
+    // Bounded wait used ONLY for shutdown and texture resize (never per-frame playback).
+    bool retirePublishedWorkBlocking() noexcept {
+        const SpoutPublishStatus st = pollPublishedWorkNonBlocking();
+        if (st == SpoutPublishStatus::Complete) return true;
+        if (st == SpoutPublishStatus::Fault) return false;
+        if (!publishEvent) return false;
         if (publishFence->GetCompletedValue() < pendingPublishFence &&
-            FAILED(publishFence->SetEventOnCompletion(pendingPublishFence, publishEvent))) return false;
+            FAILED(publishFence->SetEventOnCompletion(pendingPublishFence, publishEvent))) {
+            return false;
+        }
         const ULONGLONG deadline = GetTickCount64() + 5000;
         for (;;) {
             // A removed device completes fences with UINT64_MAX, not valid pixels.
@@ -605,7 +630,12 @@ bool SpoutSender::recordCleanPublish(
     if (!impl_ || !impl_->active || !cmdListRaw || !canvasCleanResourceRaw || canvasWidth == 0 || canvasHeight == 0) {
         return false;
     }
-    if (!completePublish() || !d3d.checkDeviceHealthy()) return false;
+    const SpoutPublishStatus prevStatus = completePublish();
+    if (prevStatus != SpoutPublishStatus::Complete || !d3d.checkDeviceHealthy()) {
+        // Pending skips this frame without blocking or releasing texture/mutex ownership;
+        // Fault disables publication until graphics recovery.
+        return false;
+    }
     const DWORD accessResult = WaitForSingleObject(impl_->accessMutex, 0);
     if (accessResult != WAIT_OBJECT_0 && accessResult != WAIT_ABANDONED) return false;
     impl_->accessOwned = true;
@@ -614,7 +644,7 @@ bool SpoutSender::recordCleanPublish(
     auto* cmd = static_cast<ID3D12GraphicsCommandList*>(cmdListRaw);
     auto* srcRes = static_cast<ID3D12Resource*>(canvasCleanResourceRaw);
     if (!dev || !cmd || !srcRes) {
-        completePublish();
+        (void)completePublish();
         return false;
     }
 
@@ -622,7 +652,7 @@ bool SpoutSender::recordCleanPublish(
         if (!d3d.waitForGpu("waitForGpu: Spout texture resize") || !impl_->allocateSharedTexture(dev, canvasWidth, canvasHeight)) {
             BOO_LOG_WARN("Spout", "Disabling Spout2 sender after resize failure: " + impl_->statusReason);
             impl_->active = false;
-            completePublish();
+            (void)completePublish();
             return false;
         }
     }
@@ -679,36 +709,63 @@ bool SpoutSender::recordCleanPublish(
     return true;
 }
 
-bool SpoutSender::completePublish() noexcept {
-    if (!impl_) return true;
-    bool ok = true;
+SpoutPublishStatus SpoutSender::completePublish() noexcept {
+    if (!impl_) return SpoutPublishStatus::Complete;
     if (impl_->publishPending) {
-        ok = impl_->retirePublishedWork();
-        if (ok) ++impl_->publishedFrames;
-        else {
-            impl_->active = false;
-            impl_->statusReason = "Spout GPU publication did not retire; graphics recovery required.";
-            // Timeout does not mean completion. Keep both the resources and the
-            // receiver mutex until recovery drains or removes the actual device.
-            if (impl_->removalDevice && SUCCEEDED(impl_->removalDevice->GetDeviceRemovedReason())) return false;
+        const SpoutPublishStatus st = impl_->pollPublishedWorkNonBlocking();
+        if (st == SpoutPublishStatus::Pending) {
+            // Keep texture ownership, receiver mutex, and fence intact until the GPU blit completes.
+            return SpoutPublishStatus::Pending;
         }
-        impl_->publishPending = false;
-        impl_->pendingPublishFence = 0;
+        if (st == SpoutPublishStatus::Complete) {
+            ++impl_->publishedFrames;
+            impl_->publishPending = false;
+            impl_->pendingPublishFence = 0;
+        } else {
+            impl_->active = false;
+            impl_->statusReason = "Spout GPU publication faulted; graphics recovery required.";
+            // Only release mutex/pending state once the device is confirmed removed.
+            if (impl_->removalDevice && SUCCEEDED(impl_->removalDevice->GetDeviceRemovedReason())) {
+                return SpoutPublishStatus::Fault;
+            }
+            impl_->publishPending = false;
+            impl_->pendingPublishFence = 0;
+            if (impl_->accessOwned) {
+                ReleaseMutex(impl_->accessMutex);
+                impl_->accessOwned = false;
+            }
+            return SpoutPublishStatus::Fault;
+        }
     }
     if (impl_->accessOwned) {
         ReleaseMutex(impl_->accessMutex);
         impl_->accessOwned = false;
     }
-    return ok;
+    return SpoutPublishStatus::Complete;
 }
 
 void SpoutSender::shutdown() noexcept {
     if (!impl_) return;
-    if (!completePublish() && impl_->publishPending && impl_->removalDevice) {
-        // Standalone owners may shut down without the application's recovery path.
-        // Cancellation is preferable to releasing shared textures still in flight.
-        impl_->removalDevice->RemoveDevice();
-        completePublish();
+    if (impl_->publishPending) {
+        const bool retired = impl_->retirePublishedWorkBlocking();
+        if (retired) {
+            ++impl_->publishedFrames;
+            impl_->publishPending = false;
+            impl_->pendingPublishFence = 0;
+        } else {
+            impl_->active = false;
+            if (impl_->removalDevice && SUCCEEDED(impl_->removalDevice->GetDeviceRemovedReason())) {
+                // Standalone owners may shut down without the application's recovery path.
+                // Cancellation is preferable to releasing shared textures still in flight.
+                impl_->removalDevice->RemoveDevice();
+            }
+            impl_->publishPending = false;
+            impl_->pendingPublishFence = 0;
+        }
+    }
+    if (impl_->accessOwned) {
+        ReleaseMutex(impl_->accessMutex);
+        impl_->accessOwned = false;
     }
     if (impl_->namesMap || impl_->activeNameMap) {
         impl_->unregisterSenderFromGlobalList();

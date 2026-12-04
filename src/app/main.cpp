@@ -4667,7 +4667,7 @@ int main(int argc, char** argv) {
                         syncViewerStartupCache(std::nullopt);
                     }
                 }
-                const bool published = spoutSender.completePublish();
+                const SpoutPublishStatus publishStatus = spoutSender.completePublish();
                 if (presented) {
                     window.hideLoading();
                     StartupProgress::instance().finish(); // does nothing after the first frame
@@ -4686,8 +4686,8 @@ int main(int argc, char** argv) {
                         previousFrameStart.reset();
                     }
                 }
-                if (!presented || !published) {
-                    recoverGraphics(presented ? "Spout GPU publication did not retire." : "Frame submission or Present failed.");
+                if (!presented || publishStatus == SpoutPublishStatus::Fault) {
+                    recoverGraphics(presented ? "Spout GPU publication faulted." : "Frame submission or Present failed.");
                 } else if (completedGpuMs > 0.0) {
                     lastGpuMs = completedGpuMs;
                     gpuSampleFresh = !lastCompletedPreQualityChange;

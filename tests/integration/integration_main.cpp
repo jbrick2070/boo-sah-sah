@@ -1887,7 +1887,17 @@ bool testSpout2CleanSenderAndLiveD3d11Receiver() {
     BOO_CHECK(d3d.executeSingleCommandListAndWait([&](void* cmdRaw) {
         spout.recordCleanPublish(d3d, cmdRaw, fx.canvasCleanResourceRaw(), fx.canvasWidth(), fx.canvasHeight());
     }, &err));
-    BOO_CHECK(spout.completePublish());
+    auto pollSpoutComplete = [&](int timeoutMs = 500) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        for (;;) {
+            const SpoutPublishStatus st = spout.completePublish();
+            if (st == SpoutPublishStatus::Complete) return true;
+            if (st == SpoutPublishStatus::Fault) return false;
+            if (std::chrono::steady_clock::now() >= deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    BOO_CHECK(pollSpoutComplete());
     BOO_CHECK(spout.publishedFrameCount() == 1ULL);
 
     // Open independent D3D11 receiver device on matching LUID & read shared Spout2 texture
@@ -1964,7 +1974,7 @@ bool testSpout2CleanSenderAndLiveD3d11Receiver() {
     BOO_CHECK(d3d.executeSingleCommandListAndWait([&](void* cmdRaw) {
         spout.recordCleanPublish(d3d, cmdRaw, fx.canvasCleanResourceRaw(), fx.canvasWidth(), fx.canvasHeight());
     }, &err));
-    BOO_CHECK(spout.completePublish());
+    BOO_CHECK(pollSpoutComplete());
     BOO_CHECK(readReceiverRgba(rxFromHudOff));
     BOO_CHECK(rxFromHudOn == rxFromHudOff);
 
@@ -1977,8 +1987,8 @@ bool testSpout2CleanSenderAndLiveD3d11Receiver() {
     BOO_CHECK(d3d.executeSingleCommandListAndWait([&](void* cmdRaw) {
         spout.recordCleanPublish(d3d, cmdRaw, fx.canvasCleanResourceRaw(), fx.canvasWidth(), fx.canvasHeight());
     }, &err));
-    // Force a real publication fence timeout without hanging/resetting hardware.
-    // Its GPU queue wait is released from the CPU once receiver exclusion is checked.
+    // Artificial GPU stall with receiver attached: non-blocking poll returns Pending in <= 2 ms,
+    // keeps mutex & sender active (no graphics recovery), skips next publish cleanly, then resumes!
     Microsoft::WRL::ComPtr<ID3D12Fence> publicationGate;
     BOO_CHECK(SUCCEEDED(static_cast<ID3D12Device*>(d3d.deviceRaw())->CreateFence(
         0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&publicationGate))));
@@ -1986,8 +1996,13 @@ bool testSpout2CleanSenderAndLiveD3d11Receiver() {
         (testName + "_SpoutAccessMutex").c_str());
     BOO_CHECK(receiverMutex != nullptr);
     BOO_CHECK(SUCCEEDED(static_cast<ID3D12CommandQueue*>(d3d.commandQueueRaw())->Wait(publicationGate.Get(), 1)));
-    const bool timedOut = !spout.completePublish();
-    const uint64_t countAfterTimeout = spout.publishedFrameCount();
+    const auto tPoll0 = std::chrono::steady_clock::now();
+    const SpoutPublishStatus stalledStatus = spout.completePublish();
+    const double pollMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tPoll0).count();
+    const bool skippedWhilePending = !spout.recordCleanPublish(
+        d3d, d3d.commandListRaw(), fx.canvasCleanResourceRaw(), fx.canvasWidth(), fx.canvasHeight());
+    const uint64_t countWhilePending = spout.publishedFrameCount();
+    const bool stillActive = spout.isActive();
     DWORD receiverWait = WAIT_FAILED;
     std::thread receiverAttempt([&] {
         receiverWait = WaitForSingleObject(receiverMutex, 20);
@@ -1997,8 +2012,10 @@ bool testSpout2CleanSenderAndLiveD3d11Receiver() {
     const HRESULT released = publicationGate->Signal(1);
     CloseHandle(receiverMutex);
     BOO_CHECK(SUCCEEDED(released));
-    BOO_CHECK(timedOut && countAfterTimeout == 2 && receiverWait == WAIT_TIMEOUT);
-    BOO_CHECK(spout.completePublish());
+    BOO_CHECK(stalledStatus == SpoutPublishStatus::Pending);
+    BOO_CHECK(pollMs <= 2.0);
+    BOO_CHECK(skippedWhilePending && stillActive && countWhilePending == 2 && receiverWait == WAIT_TIMEOUT);
+    BOO_CHECK(pollSpoutComplete());
     BOO_CHECK(readReceiverRgba(rxFromAct3));
     BOO_CHECK(rxFromAct3 != rxFromHudOn);
     BOO_CHECK(spout.publishedFrameCount() == 3ULL);
@@ -2022,6 +2039,43 @@ bool testSpout2CleanSenderAndLiveD3d11Receiver() {
     d3d.waitForGpu();
     BOO_CHECK(d3d.debugErrorCount() == 0);
     d3d.shutdown();
+
+    // Removed-device Fault check: a removed D3D12 device must report SpoutPublishStatus::Fault for recovery.
+    {
+        D3D12Context faultD3d;
+        std::string faultErr;
+        if (initializeTestD3D(faultD3d, nullptr, 320, 180, false, false, &faultErr) && !faultD3d.isWarp()) {
+            SpoutSender faultSpout;
+            const std::string faultName = "BooSahSah_FaultTest_" + std::to_string(GetCurrentProcessId());
+            if (faultSpout.initialize(faultD3d, faultName, 320, 180, &faultErr)) {
+                auto* dev = static_cast<ID3D12Device*>(faultD3d.deviceRaw());
+                Microsoft::WRL::ComPtr<ID3D12Device5> dev5;
+                if (dev && SUCCEEDED(dev->QueryInterface(IID_PPV_ARGS(&dev5))) && dev5) {
+                    D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+                    D3D12_RESOURCE_DESC td{};
+                    td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                    td.Width = 320;
+                    td.Height = 180;
+                    td.DepthOrArraySize = 1;
+                    td.MipLevels = 1;
+                    td.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+                    td.SampleDesc.Count = 1;
+                    Microsoft::WRL::ComPtr<ID3D12Resource> dummySrc;
+                    if (SUCCEEDED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td,
+                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&dummySrc)))) {
+                        (void)faultD3d.executeSingleCommandListAndWait([&](void* cmdRaw) {
+                            faultSpout.recordCleanPublish(faultD3d, cmdRaw, dummySrc.Get(), 320, 180);
+                        }, &faultErr);
+                        dev5->RemoveDevice();
+                        BOO_CHECK(faultSpout.completePublish() == SpoutPublishStatus::Fault);
+                        BOO_CHECK(!faultSpout.isActive());
+                    }
+                }
+                faultSpout.shutdown();
+            }
+            faultD3d.shutdown();
+        }
+    }
     return true;
 }
 

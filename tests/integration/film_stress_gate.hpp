@@ -145,9 +145,9 @@ bool testFilmStressGate() {
         hud.edition = ctx.edition; hud.actIndex = act; hud.totalActs = 7; hud.preset = spec.id;
         hud.canvasWidth = fx->canvasWidth(); hud.canvasHeight = fx->canvasHeight(); fx->setHudTelemetry(hud);
         BOO_CHECK(d3d.beginFrame()); fx->render(ctx);
-        if (spout.isActive()) BOO_CHECK(spout.recordCleanPublish(d3d, d3d.commandListRaw(), fx->canvasCleanResourceRaw(), fx->canvasWidth(), fx->canvasHeight()));
+        if (spout.isActive()) (void)spout.recordCleanPublish(d3d, d3d.commandListRaw(), fx->canvasCleanResourceRaw(), fx->canvasWidth(), fx->canvasHeight());
         double gpuMs = 0; BOO_CHECK(d3d.endFrameAndPresent(false, gpuMs));
-        if (spout.isActive()) BOO_CHECK(spout.completePublish());
+        if (spout.isActive()) BOO_CHECK(spout.completePublish() != SpoutPublishStatus::Fault);
         BOO_CHECK(std::isfinite(gpuMs) && gpuMs >= 0);
         uint32_t width = 0, height = 0;
         BOO_CHECK(fx->readLastRenderedCanvasForTest(rgba, width, height, &error));

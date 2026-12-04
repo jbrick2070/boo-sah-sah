@@ -27,6 +27,13 @@ bool querySpoutSenderInfo(
     SpoutSharedTextureInfo& outInfo,
     bool* outRegisteredInNameList = nullptr) noexcept;
 
+// Outcome of polling or finalizing a submitted Spout2 GPU clean-feed publication.
+enum class SpoutPublishStatus : uint8_t {
+    Complete = 0, // No work pending, or the submitted GPU blit retired cleanly and receiver mutex was released.
+    Pending  = 1, // GPU blit still in flight; sender retains texture & mutex ownership and skips next publish cleanly.
+    Fault    = 2  // Device removed or synchronization error; caller must enter graphics recovery.
+};
+
 // Zero-SDK Spout2 D3D11/D3D12 interop clean-feed sender (SPEC_v4 Section 7.6 & Section 13 M8).
 // Dynamically loads inbox d3d11.dll at runtime, allocates a LUID-matched DXGI shared B8G8R8A8_UNORM
 // texture, opens it in D3D12, registers in SpoutSenderNames shared memory, and blits strictly from
@@ -47,7 +54,8 @@ public:
         std::string* outReason = nullptr);
 
     // Records a clean 16:9 CanvasClean -> shared B8G8R8A8_UNORM blit onto `cmdListRaw`.
-    // Safe no-op (returns false without stalling playback) if inactive or if interop unavailable.
+    // Safe no-op (returns false without stalling playback) if inactive, previous publish is still Pending,
+    // or if interop is unavailable.
     bool recordCleanPublish(
         D3D12Context& d3d,
         void* cmdListRaw,
@@ -55,10 +63,10 @@ public:
         uint32_t canvasWidth,
         uint32_t canvasHeight) noexcept;
 
-    // Call after submitting the list. Retires the GPU blit before allowing a
-    // Spout receiver to read the shared texture. On false, retire/remove the D3D12
-    // context before shutdown: timed-out work retains receiver mutex ownership.
-    bool completePublish() noexcept;
+    // Non-blocking poll after submitting the list. Signals the GPU fence once and checks completion
+    // without blocking. Returns Pending while GPU work is still in flight (retaining mutex/texture ownership),
+    // Complete once retired, or Fault only on removed device or synchronization error.
+    SpoutPublishStatus completePublish() noexcept;
 
     void shutdown() noexcept;
 
