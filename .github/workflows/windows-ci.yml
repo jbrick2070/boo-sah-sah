@@ -25,20 +25,17 @@ jobs:
         run: python tools/refresh_asset_hashes.py --check
       - name: Build native baseline
         run: ./scripts/build.ps1 -Preset ${{ matrix.preset }}
-      - name: CPU tests, native UI dialog suite, and cue provenance
+      - name: Unit, software, ResultsCard, WARP benchmark, and cue provenance
         run: |
           $dir = if ('${{ matrix.preset }}' -eq 'x64-base-debug') { 'build/x64-debug' } else { 'build/x64-release' }
-          & "$dir/boo_unit_tests.exe"
-          if ($LASTEXITCODE -ne 0) { throw 'Unit tests failed' }
-          & "$dir/boo_results_card_test.exe"
-          if ($LASTEXITCODE -ne 0) { throw 'Results card tests failed' }
-          & "$dir/boo_results_model_tests.exe"
-          if ($LASTEXITCODE -ne 0) { throw 'Results model tests failed' }
-          Push-Location $dir
-          try {
-            & "./boo_results_dialog_test.exe" "./boo_sah_sah.exe" "./boo_results_reset_fixture.exe" --software-only
-            if ($LASTEXITCODE -ne 0) { throw 'Native ResultsDialog suite failed' }
-          } finally { Pop-Location }
+          ctest --test-dir "$dir" --output-on-failure --no-tests=error -L unit
+          if ($LASTEXITCODE -ne 0) { throw 'CTest unit label failed' }
+          ctest --test-dir "$dir" --output-on-failure --no-tests=error -L software
+          if ($LASTEXITCODE -ne 0) { throw 'CTest software label failed' }
+          ctest --test-dir "$dir" --output-on-failure --no-tests=error -R '^BooResultsCard$'
+          if ($LASTEXITCODE -ne 0) { throw 'BooResultsCard failed' }
+          & "$dir/boo_sah_sah.exe" --verify-film-benchmark warp --no-activate --mute
+          if ($LASTEXITCODE -ne 0) { throw 'WARP film benchmark verification failed' }
           & "$dir/boo_sah_sah.exe" --validate-cues --no-activate
           if ($LASTEXITCODE -ne 0) { throw 'Cue/manifest validation failed' }
       - name: Zero optional SDK static imports
@@ -53,12 +50,45 @@ jobs:
           Write-Host $deps
           if ($deps -match '(?i)nvcuda|cudart|cublas|openvino|nvEncodeAPI|Spout|mfreadwrite|assimp|gltf|fbx|usd|xinput') { throw 'Forbidden optional import' }
       - name: Package and verify install, upgrades, rollback, uninstall
-        run: ./scripts/package_release.ps1 -Preset ${{ matrix.preset }} -ExcludeOpenVinoRuntime
+        run: |
+          ./scripts/package_release.ps1 -Preset ${{ matrix.preset }} -ExcludeOpenVinoRuntime
+          ./scripts/verify_store_package.ps1 -Path build/dist/boo-sah-sah-win64-app
       - name: Verify the base Store archive and its languages
         if: matrix.preset == 'x64-base-release'
-        run: ./packaging/msix/make-msix.ps1 -IdentityName 'BooSahSah.BuildCheck' -Publisher 'CN=BooSahSahCI' -PublisherDisplay 'BOO SAH SAH CI'
+        run: |
+          $ver = (Get-Content -LiteralPath VERSION -Raw).Trim()
+          ./packaging/msix/make-msix.ps1 -IdentityName 'BooSahSah.BuildCheck' -Publisher 'CN=BooSahSahCI' -PublisherDisplay 'BOO SAH SAH CI'
+          ./scripts/verify_store_package.ps1 -Path "build/dist/BooSahSah_${ver}_x64.msix"
       - uses: actions/upload-artifact@v4
         with:
           name: installer-${{ matrix.preset }}
           path: build/dist/BooSahSah-Setup-win64.exe
           if-no-files-found: error
+
+  sm610-shaders:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and SHA-256 verify retail Agility SDK 1.621.0 and DXC 1.10.2611
+        run: |
+          python tools/fetch_agility_sdk.py
+          if ($LASTEXITCODE -ne 0) { throw 'Agility SDK 1.621.0 fetch/verification failed' }
+          python tools/fetch_dxc_retail.py
+          if ($LASTEXITCODE -ne 0) { throw 'Retail DXC 1.10.2611 fetch/verification failed' }
+      - name: Configure and build SM 6.10 LinAlg TC shader blobs
+        run: |
+          ./scripts/configure.ps1 -Preset x64-base-release
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+          cmake --build build/x64-release --target boo_shaders
+          if ($LASTEXITCODE -ne 0) { throw 'boo_shaders build failed' }
+          foreach ($tc in @('neural_ntc_decode_tc_cs.cso', 'neural_nrc_infer_tc_cs.cso', 'neural_composite_tc_cs.cso')) {
+            $p = Join-Path 'build/x64-release/assets/shaders' $tc
+            if (-not (Test-Path -LiteralPath $p) -or (Get-Item -LiteralPath $p).Length -le 0) {
+              throw "Missing or empty SM 6.10 LinAlg shader blob: $p"
+            }
+            Write-Host "Verified SM 6.10 blob: $p ($((Get-Item -LiteralPath $p).Length) B)"
+          }

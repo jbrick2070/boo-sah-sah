@@ -44,10 +44,12 @@ def validate(root, manifest, check):
                 errors.append(f"{path}: expected an HTTPS source_url")
             if not isinstance(asset.get("attribution_required"), bool):
                 errors.append(f"{path}: missing attribution_required flag")
+            if path.suffix.lower() == ".cso":
+                errors.append(f"{path}: generated .cso binaries must not be registered in manifest.json")
             required_license = None
             if path.parts[:2] in (("assets", "audio"), ("assets", "cues")):
                 required_license = "CC-BY-NC-4.0"
-            elif path.suffix == ".hlsl" or section == "source_tools":
+            elif path.suffix in (".hlsl", ".hlsli") or section == "source_tools":
                 required_license = ("MIT AND LicenseRef-NVIDIA-RTX-SDKs"
                                     if path.name == "m2_mesh.hlsl" else "MIT")
             if required_license and (asset["license"] != required_license or not asset["attribution_required"]):
@@ -62,7 +64,8 @@ def validate(root, manifest, check):
             asset["sha256"] = actual
 
     # Check for unregistered files in the release asset families and source tools.
-    families = {"assets/shaders/*.hlsl": "shader", "assets/cues/*.json": "cue_sheet",
+    families = {"assets/shaders/*.hlsl": "shader", "assets/shaders/*.hlsli": "shader",
+                "assets/cues/*.json": "cue_sheet",
                 "assets/meshes/*.bmesh": "mesh", "assets/textures/*.btex": "texture",
                 "assets/models/madame_n_*.xml": "model", "assets/models/madame_n_*.bin": "model",
                 "assets/models/madame_n_*.json": "metadata", "assets/audio/*.mp3": "audio",

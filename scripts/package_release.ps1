@@ -64,9 +64,12 @@ New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "docs") | Out-Nul
 # 1. Single Unified Application Executable (strictly zero-SDK BASE_ONLY PE import table)
 Copy-Item -Force $AppExe (Join-Path $StageDir "boo_sah_sah.exe")
 
-# 2. Compiled DXIL shaders (.cso) + HLSL sources referenced by manifest.json
+# 2. Compiled DXIL shaders (.cso) + HLSL/HLSLI sources referenced by manifest.json
 Copy-Item -Force (Join-Path $BuildDir "assets\shaders\*.cso") (Join-Path $StageDir "assets\shaders\")
 Copy-Item -Force (Join-Path $RepoRoot "assets\shaders\*.hlsl") (Join-Path $StageDir "assets\shaders\")
+if (Test-Path (Join-Path $RepoRoot "assets\shaders\*.hlsli")) {
+    Copy-Item -Force (Join-Path $RepoRoot "assets\shaders\*.hlsli") (Join-Path $StageDir "assets\shaders\")
+}
 
 # 3. Packed 3D meshes, PBR texture arrays, Madame N stage-director IR model, cue schedules, and provenance manifest
 Copy-Item -Force (Join-Path $RepoRoot "assets\meshes\*.bmesh") (Join-Path $StageDir "assets\meshes\")
