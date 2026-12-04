@@ -112,7 +112,27 @@ Read **This run** and **RTX 5080 reference** across the same timing row. A lower
 
 Read the **CPU** and **NPU** rows beside **GPU** for the processors in each system and their role in this shot. The CPU runs the scripted director. All three fixed tests use that script and leave NPU inference off. The median and worst timings measure GPU frame time. For the film’s separate live director comparison, press **4** during playback.
 
-**Save picture and text** opens a folder picker. Choose a local folder to receive a new results folder containing the PNG and UTF-8 text. **Open report page** asks before opening a public GitHub issue form. You choose any attachments and submit the report yourself. [Example picture](examples/benchmark/BOO-SAH-SAH-results.png) · [Example text](examples/benchmark/BOO-SAH-SAH-results.txt)
+**Save picture** and **Save text** open a native Save As picker on desktop (or show an in-dialog confirmation saving to a unique file under `Pictures\BOO SAH SAH\Results` when activated with an Xbox controller). **Open report page** asks before opening a public GitHub issue form. You choose any attachments and submit the report yourself. [Example picture](examples/benchmark/BOO-SAH-SAH-results.png) · [Example text](examples/benchmark/BOO-SAH-SAH-results.txt)
+
+### Xbox Controller Controls (Dynamic XInput — Slots 1–4)
+
+Plug in any Xbox / XInput controller (any player slot 1–4) to control both the film and Interactive Explore without touching keyboard or mouse:
+
+| Xbox Controller | Film Playback | Interactive Explore | Run Benchmark / Results Dialog |
+|---|---|---|---|
+| `A` | Play / Pause (or Play Again at end) | Play / Pause (keeps free camera) | Move to **Run benchmark** / Confirm focused action |
+| `B` | Back (closes A/B compare, then exits full screen; in windowed Film with no comparison open, prompts to Exit with Cancel focused) | Back (closes A/B compare -> exits Explore preserving pause -> exits full screen) | Cancel running benchmark to the Results card (next `B` returns **Back to film**) |
+| `X` | Toggle captions | Toggle practical lamps | — |
+| `Y` | Enter Interactive Explore | Return to Film (preserves pause/end state) | Toggle **Details** table on Results card |
+| `View` | Toggle full screen | Toggle full screen | — |
+| `Menu` | Tap for on-screen Xbox hint; **while Paused or Ended, hold ~1 s (900 ms) and release** to open **Run benchmark** | Tap for Explore controls hint | — |
+| `D-Pad Left / Right` | Seek `-2 s` / `+2 s` | Previous / Next Hero Preset (`1`–`6`) | Move across Card actions (`Save`, `Details`, `Report`, `Back`) |
+| `D-Pad Up / Down` | Volume `+5%` / `-5%` | Toggle RTX Split Wipe / Clear Marbles | Move across tests (Select) or table rows (Details) |
+| `LB` / `RB` | Previous / Next Act | Cycle AOV mode / Spawn Marbles | — |
+| `Left Stick` / `Right Stick` | — | Fly / Look (`L3` hold = flight boost, `R3` press = reset FOV) | Navigate dialog (Left Stick) |
+| `LT` / `RT` | — | Descend / Ascend | — |
+
+The paused-film `Menu` hold-and-release gesture prevents accidental benchmark launches during a live screening. Inside the **Run benchmark** dialog, no test starts until you press `A` on **Run benchmark**. During an active test, `B` cancels to the Results card, and a fresh `B` returns **Back to film**.
 
 ### Watch, roam and visit another world
 
@@ -159,7 +179,7 @@ When Explore mode is inactive, playback remains 100% deterministic and identical
 | `F` / Right-Mouse Drag / `F:EXPLOR` Pill | Toggle **6-DOF Interactive Explore Camera**. The film and music keep playing while you fly; `Space` pauses and resumes inside Explore, and a paused, still camera refines into the path-traced reference frame (smooth `0.65 s` cubic blend back to live film camera on exit) |
 | `W` `A` `S` `D` + `Q` / `E` (in Explore) | Fly Forward / Left / Back / Right + Down / Up (`Shift` = 2.85x sprint, `Alt` = 0.22x precision; `Page Down` or `Ctrl` also fly down, `Page Up` up) |
 | Mouse Wheel; Gamepad `LT` / `RT` | The wheel zooms the field of view (about `17 deg` to `92 deg`); the triggers fly down / up |
-| XInput Gamepad (`Y` button + Sticks) | `Y` toggles Explore; Left Stick moves, Right Stick looks, `LB` cycles AOVs, `RB` spawns physics marbles, `D-Pad Left/Right` cycles Hero Presets |
+| XInput / Xbox Controller (`Y` + Sticks + D-Pad) | `Y` toggles Explore (`B` exits preserving pause); Left Stick moves (`L3` hold boost), Right Stick looks (`R3` resets FOV), `LT`/`RT` fly down/up, `LB` cycles AOVs, `RB` spawns marbles, `D-Pad Left/Right` cycles Hero Presets, `D-Pad Up/Down` toggles Split Wipe / clears marbles |
 | `F2` – `F7` (or Studio Bar `[1]..[6]`) | Jump to curated **Hero Showcase Presets** (`1` Dawn Bathroom Wide, `2` CNC Faucet & Aerator Droplet Macro, `3` Backlit `Calathea` & Keepsake Orchid, `4` Hero Glass Orchid Sanctuary, `5` Enamel Cathedral & Mirrors, `6` Botanical Sanctuary & Brass Iris) |
 | `Alt` + Left-Mouse Drag / `[` `]` / `SUN` `AZM` Sliders | Orbit live **Sun Elevation (Time-of-Day)** and **Sun Azimuth** (`Golden Dawn` -> `High Day` -> `Midnight`) |
 | `J` (or Studio Bar `LAMP` button) | Toggle **RTXDI ReSTIR Practical Sconce & Mirror Emitters** ON / OFF |

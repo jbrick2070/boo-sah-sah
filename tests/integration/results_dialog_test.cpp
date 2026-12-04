@@ -358,6 +358,49 @@ void testFixtureCard(HDESK desktop,std::wstring name,const std::filesystem::path
     if (comparison) {
         require(until(3s,[&]{return IsWindowVisible(GetDlgItem(dialog,IDC_RESULTS_DETAILS));}),"Completed comparison did not open");
         openDetails(dialog);
+        // Live handheld layout verification: shrink expanded Results Card to a 1280x720 @ 150% DPI
+        // equivalent work-area height (405 DIP client height, scaled by the live 600-DIP client width
+        // so it is accurate across 100%/150%/175%/200% displays) and assert every visible footer button
+        // stays strictly inside the live dialog client rect.
+        {
+            RECT curWin{}, curClient{};
+            require(GetWindowRect(dialog, &curWin) != FALSE && GetClientRect(dialog, &curClient) != FALSE,
+                    "Could not measure expanded ResultsDialog");
+            const int curW = curWin.right - curWin.left;
+            const int curClientW = (std::max)(1, static_cast<int>(curClient.right - curClient.left));
+            const int curClientH = (std::max)(1, static_cast<int>(curClient.bottom - curClient.top));
+            const int frameH = (curWin.bottom - curWin.top) - curClientH;
+            const int handheldClientH = (std::max)(405, MulDiv(405, curClientW, 600));
+            const int handheldH = handheldClientH + frameH;
+            SetWindowPos(dialog, nullptr, curWin.left, curWin.top, curW, handheldH, SWP_NOZORDER | SWP_NOACTIVATE);
+            std::string clipDiag;
+            const bool fitOk = until(2s, [&] {
+                RECT client{};
+                if (!GetClientRect(dialog, &client)) return false;
+                // Explicitly confirm the requested short handheld client height actually took effect.
+                if (client.bottom > handheldClientH + 2 || client.bottom < handheldClientH - 2) {
+                    clipDiag = "resize did not take effect: wanted clientH=" + std::to_string(handheldClientH) +
+                               " got=" + std::to_string(client.bottom);
+                    return false;
+                }
+                for (int id : {IDC_RESULTS_DETAILS, IDC_RESULTS_SAVE, IDC_RESULTS_SAVE_TEXT, IDC_RESULTS_REPORT, IDCANCEL}) {
+                    HWND btn = GetDlgItem(dialog, id);
+                    if (!btn || !IsWindowVisible(btn)) continue;
+                    RECT br{};
+                    if (!GetWindowRect(btn, &br)) return false;
+                    MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT*>(&br), 2);
+                    if (br.top < 0 || br.bottom > client.bottom || br.left < 0 || br.right > client.right) {
+                        clipDiag = "hH=" + std::to_string(handheldH) +
+                            " client=" + std::to_string(client.right) + "x" + std::to_string(client.bottom) +
+                            " id=" + std::to_string(id) + " br=(" + std::to_string(br.left) + "," +
+                            std::to_string(br.top) + "," + std::to_string(br.right) + "," + std::to_string(br.bottom) + ")";
+                        return false;
+                    }
+                }
+                return true;
+            });
+            require(fitOk, ("Expanded Results Card clipped a footer button at short handheld height (405 DIP client): " + clipDiag).c_str());
+        }
         const auto rows=readRows(dialog);
         require(rows[0].starts_with(L"Typical GPU frame (ms)\r\nThis run  —  9.4") &&
             rows[1].starts_with(L"Worst GPU frame (ms)\r\nThis run  —  11.6"),"Typical and worst values are misaligned");
@@ -414,6 +457,198 @@ void testFixtureCard(HDESK desktop,std::wstring name,const std::filesystem::path
         "Reset did not request bounded session exit");
     std::cout << (stalled ? "Cancel during failed teardown" : "Save and close after reported reset") << " passed\n";
 }
+
+void testGamepadFixture(HDESK desktop, std::wstring name, const std::filesystem::path& exe, bool rtl) {
+    Viewer viewer;
+    STARTUPINFOW si{sizeof(si)};
+    si.lpDesktop = name.data();
+    auto args = L"\"" + exe.wstring() + L"\" --no-activate --mute " +
+                (rtl ? L"--gamepad-smoke-rtl" : L"--gamepad-smoke");
+    require(CreateProcessW(exe.c_str(), args.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                           exe.parent_path().c_str(), &si, &viewer.pi),
+            "Could not launch gamepad dialog fixture");
+    HWND dialog{};
+    require(until(4s, [&] {
+        dialog = find(desktop, viewer.pi.dwProcessId, L"#32770");
+        return dialog != nullptr;
+    }), "Gamepad fixture dialog did not open");
+    if (rtl) {
+        require((GetWindowLongPtrW(dialog, GWL_EXSTYLE) & WS_EX_LAYOUTRTL) != 0,
+                "RTL gamepad dialog did not enable WS_EX_LAYOUTRTL");
+    }
+    // Explicitly seed UISF_HIDEFOCUS before gamepad navigation so clearing it is genuinely exercised!
+    SendMessageW(dialog, WM_CHANGEUISTATE, MAKEWPARAM(UIS_SET, UISF_HIDEFOCUS), 0);
+    require((SendMessageW(dialog, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS) != 0,
+            "Could not seed UISF_HIDEFOCUS on ResultsDialog before gamepad navigation");
+    // Verify gamepad navigation clears UISF_HIDEFOCUS so the focus ring is visible on real Win32 controls.
+    require(until(4s, [&] {
+        return IsWindow(dialog) && (SendMessageW(dialog, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS) == 0;
+    }), "Gamepad navigation did not clear UISF_HIDEFOCUS on ResultsDialog");
+    // Verify the child dark confirmation modal opens (and mirrors under RTL) before being cancelled via B.
+    HWND confirm{};
+    require(until(6s, [&] {
+        confirm = find(desktop, viewer.pi.dwProcessId, L"#32770", dialog);
+        return confirm != nullptr;
+    }), "Gamepad A on Report did not open child confirmation dialog");
+    if (rtl) {
+        require((GetWindowLongPtrW(confirm, GWL_EXSTYLE) & WS_EX_LAYOUTRTL) != 0,
+                "RTL controller confirmation dialog did not enable WS_EX_LAYOUTRTL");
+    }
+    // Live confirmation dialog bounds verification: confirm window fits in rcWork and buttons fit inside client rect.
+    {
+        MONITORINFO mi{sizeof(mi)};
+        RECT winRc{}, clientRc{};
+        require(GetMonitorInfoW(MonitorFromWindow(confirm, MONITOR_DEFAULTTONEAREST), &mi) &&
+                    GetWindowRect(confirm, &winRc) && GetClientRect(confirm, &clientRc),
+                "Could not measure live confirmation dialog bounds");
+        require(winRc.left >= mi.rcWork.left && winRc.top >= mi.rcWork.top &&
+                    winRc.right <= mi.rcWork.right && winRc.bottom <= mi.rcWork.bottom,
+                "Live confirmation dialog extended outside monitor work area");
+        for (int id : {IDYES, IDCANCEL}) {
+            HWND btn = GetDlgItem(confirm, id);
+            if (!btn || !IsWindowVisible(btn)) continue;
+            RECT br{};
+            require(GetWindowRect(btn, &br) != FALSE, "Could not measure confirm button");
+            MapWindowPoints(nullptr, confirm, reinterpret_cast<POINT*>(&br), 2);
+            require(br.top >= 0 && br.bottom <= clientRc.bottom && br.left >= 0 && br.right <= clientRc.right,
+                    "Confirmation dialog button clipped outside live client rect");
+        }
+    }
+    // Assert that cancelling the child confirmation dialog leaves the parent Card open and enabled!
+    require(until(4s, [&] {
+        return !IsWindow(confirm) && IsWindow(dialog) && IsWindowEnabled(dialog);
+    }), "Cancelling child confirmation dialog via B did not keep parent Results Card alive and enabled");
+    DWORD code{};
+    const DWORD waitRes = WaitForSingleObject(viewer.pi.hProcess, 8000);
+    const BOOL gotCode = (waitRes == WAIT_OBJECT_0) ? GetExitCodeProcess(viewer.pi.hProcess, &code) : FALSE;
+    require(waitRes == WAIT_OBJECT_0 && gotCode && code == 0,
+            ("Gamepad timer-driven dialog navigation or held-B close suppression failed (rtl=" +
+             std::to_string(rtl ? 1 : 0) + " wait=" + std::to_string(waitRes) +
+             " code=" + std::to_string(code) + ")").c_str());
+    std::cout << (rtl ? "RTL" : "LTR") << " fake-gamepad native ResultsDialog test passed\n";
+}
+
+void testSuspendAfterReset(HDESK desktop, std::wstring name, const std::filesystem::path& exe) {
+    Viewer viewer;
+    STARTUPINFOW si{sizeof(si)};
+    si.lpDesktop = name.data();
+    auto args = L"\"" + exe.wstring() + L"\" --no-activate --mute --suspend-after-reset";
+    require(CreateProcessW(exe.c_str(), args.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                           exe.parent_path().c_str(), &si, &viewer.pi),
+            "Could not launch suspend-after-reset fixture");
+    const std::wstring evName = L"Local\\BooSuspendResetReady_" + std::to_wstring(viewer.pi.dwProcessId);
+    HANDLE resetReady = CreateEventW(nullptr, TRUE, FALSE, evName.c_str());
+    require(resetReady != nullptr, "Could not create suspend synchronization event");
+    struct EventGuard { HANDLE h; ~EventGuard() { if (h) CloseHandle(h); } } evGuard{resetReady};
+
+    HWND dialog{};
+    require(until(4s, [&] {
+        dialog = find(desktop, viewer.pi.dwProcessId, L"#32770");
+        return dialog && GetDlgItem(dialog, IDOK);
+    }), "Suspend-after-reset dialog did not open");
+    PostMessageW(dialog, WM_COMMAND, IDOK, 0);
+    require(until(4s, [&] { return IsWindowVisible(GetDlgItem(dialog, IDC_RESULTS_PROGRESS)); }),
+            "Suspend-after-reset fixture did not enter Progress");
+    // Wait for the supervisor thread to store GraphicsReset into Shared::last while Progress timer (2000 ms)
+    // is still pending (zero fixed sleeps or worker-side pipe races).
+    require(WaitForSingleObject(resetReady, 4000) == WAIT_OBJECT_0,
+            "Suspend-after-reset supervisor did not acknowledge GraphicsReset storage");
+    // Explicitly assert Progress is STILL active (normal timer did NOT already handle the reset!).
+    require(IsWindowVisible(GetDlgItem(dialog, IDC_RESULTS_PROGRESS)) &&
+                !IsWindowVisible(GetDlgItem(dialog, IDC_RESULTS_DETAILS)),
+            "Progress page closed before WM_POWERBROADCAST(PBT_APMSUSPEND) could be tested");
+    // Deliver WM_POWERBROADCAST(PBT_APMSUSPEND) synchronously while Progress is active with GraphicsReset stored:
+    // suspend MUST IMMEDIATELY transition to the terminal Close card (no post-send wait loop that could let
+    // the 2-second poll timer mask a broken suspend handler!).
+    SendMessageW(dialog, WM_POWERBROADCAST, PBT_APMSUSPEND, 0);
+    require(IsWindowVisible(GetDlgItem(dialog, IDC_RESULTS_DETAILS)) &&
+                !IsWindowVisible(GetDlgItem(dialog, IDC_RESULTS_PROGRESS)) &&
+                textOf(GetDlgItem(dialog, IDCANCEL)) == L"Close",
+            "Synchronous PBT_APMSUSPEND did not immediately transition to terminal Close card");
+    PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    DWORD code{};
+    require(WaitForSingleObject(viewer.pi.hProcess, 3000) == WAIT_OBJECT_0 &&
+                GetExitCodeProcess(viewer.pi.hProcess, &code) && code == 0,
+            "Suspend after GraphicsReset erased terminal closeViewer shutdown requirement");
+    std::cout << "Suspend after GraphicsReset preserved bounded viewer exit\n";
+}
+
+void testConfirmDialogOverflowScroll(HDESK desktop, std::wstring name, const std::filesystem::path& exe, bool rtl) {
+    Viewer viewer;
+    STARTUPINFOW si{sizeof(si)};
+    si.lpDesktop = name.data();
+    auto args = L"\"" + exe.wstring() + L"\" --no-activate --mute " +
+                (rtl ? L"--confirm-scroll-smoke-rtl" : L"--confirm-scroll-smoke");
+    require(CreateProcessW(exe.c_str(), args.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                           exe.parent_path().c_str(), &si, &viewer.pi),
+            "Could not launch confirm-scroll fixture");
+    const std::wstring dpiEvName = L"Local\\BooConfirmDpiDone_" + std::to_wstring(viewer.pi.dwProcessId);
+    const std::wstring scrollEvName = L"Local\\BooConfirmScrollDone_" + std::to_wstring(viewer.pi.dwProcessId);
+    HANDLE dpiEv = CreateEventW(nullptr, TRUE, FALSE, dpiEvName.c_str());
+    HANDLE scrollEv = CreateEventW(nullptr, TRUE, FALSE, scrollEvName.c_str());
+    require(dpiEv != nullptr && scrollEv != nullptr, "Could not create confirm-scroll sync events");
+    struct EvGuard { HANDLE a, b; ~EvGuard() { if (a) CloseHandle(a); if (b) CloseHandle(b); } } eg{dpiEv, scrollEv};
+
+    HWND confirm{};
+    require(until(4s, [&] {
+        confirm = find(desktop, viewer.pi.dwProcessId, L"#32770");
+        return confirm && GetDlgItem(confirm, 101) && GetDlgItem(confirm, IDCANCEL);
+    }), "Confirm-scroll dialog did not open");
+
+    // Capture pre-DPI font and button geometry so we prove WM_DPICHANGED actually reflowed font & layout.
+    HWND edit = GetDlgItem(confirm, 101);
+    HWND cancelBtn = GetDlgItem(confirm, IDCANCEL);
+    HFONT fontBefore = reinterpret_cast<HFONT>(SendMessageW(edit, WM_GETFONT, 0, 0));
+    LOGFONTW lfBefore{};
+    RECT btnBefore{};
+    require(fontBefore != nullptr && GetObjectW(fontBefore, sizeof(lfBefore), &lfBefore) != 0 &&
+                GetWindowRect(cancelBtn, &btnBefore) != FALSE,
+            "Could not measure pre-DPI confirm-scroll font and button geometry");
+
+    // Deliver a live WM_DPICHANGED to a strictly different high DPI so font & layout must change.
+    const UINT curDpi = GetDpiForWindow(confirm);
+    const UINT targetDpi = (curDpi == 192u) ? 240u : 192u;
+    RECT suggested{};
+    GetWindowRect(confirm, &suggested);
+    SendMessageW(confirm, WM_DPICHANGED, MAKEWPARAM(targetDpi, targetDpi), reinterpret_cast<LPARAM>(&suggested));
+
+    HFONT fontAfter = reinterpret_cast<HFONT>(SendMessageW(edit, WM_GETFONT, 0, 0));
+    LOGFONTW lfAfter{};
+    RECT btnAfter{};
+    require(fontAfter != nullptr && GetObjectW(fontAfter, sizeof(lfAfter), &lfAfter) != 0 &&
+                GetWindowRect(cancelBtn, &btnAfter) != FALSE,
+            "Could not measure post-DPI confirm-scroll font and button geometry");
+    require(lfAfter.lfHeight != lfBefore.lfHeight &&
+                (btnAfter.bottom - btnAfter.top) != (btnBefore.bottom - btnBefore.top),
+            "WM_DPICHANGED did not reflow confirm dialog font height and button dimensions");
+
+    MONITORINFO mi{sizeof(mi)};
+    RECT winRc{}, clientRc{};
+    require(GetMonitorInfoW(MonitorFromWindow(confirm, MONITOR_DEFAULTTONEAREST), &mi) &&
+                GetWindowRect(confirm, &winRc) && GetClientRect(confirm, &clientRc),
+            "Could not measure confirm-scroll dialog after WM_DPICHANGED");
+    require(winRc.left >= mi.rcWork.left && winRc.top >= mi.rcWork.top &&
+                winRc.right <= mi.rcWork.right && winRc.bottom <= mi.rcWork.bottom,
+            "Confirm-scroll dialog extended outside monitor work area after WM_DPICHANGED");
+    const LRESULT lineCount = SendMessageW(edit, EM_GETLINECOUNT, 0, 0);
+    const LRESULT firstBefore = SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+    require(lineCount >= 20 && firstBefore == 0, "Confirm-scroll message did not start at top of overflowing text");
+
+    // Release the fixture's fake gamepad to tap D-Pad Down and scroll the message without moving button focus.
+    SetEvent(dpiEv);
+    require(WaitForSingleObject(scrollEv, 4000) == WAIT_OBJECT_0,
+            "Confirm-scroll fake gamepad did not complete vertical scroll input");
+    const LRESULT firstAfter = SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+    require(firstAfter > firstBefore, "Controller vertical input did not scroll overflowing confirmation text");
+    require(focused(confirm) == GetDlgItem(confirm, IDCANCEL),
+            "Controller vertical scroll disturbed confirmation button focus");
+
+    DWORD code{};
+    require(WaitForSingleObject(viewer.pi.hProcess, 4000) == WAIT_OBJECT_0 &&
+                GetExitCodeProcess(viewer.pi.hProcess, &code) && code == 0,
+            "Confirm-scroll fixture did not cancel cleanly with B");
+    std::cout << (rtl ? "RTL" : "LTR") << " confirm-dialog DPI overflow + controller scroll test passed\n";
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -437,6 +672,11 @@ int wmain(int argc, wchar_t** argv) {
         testFixtureCard(desktop,name,fixture,false);
         testFixtureCard(desktop,name,fixture,true);
         testFixtureCard(desktop,name,fixture,false,true);
+        testSuspendAfterReset(desktop, name, fixture);
+        testGamepadFixture(desktop, name, fixture, false);
+        testGamepadFixture(desktop, name, fixture, true);
+        testConfirmDialogOverflowScroll(desktop, name, fixture, false);
+        testConfirmDialogOverflowScroll(desktop, name, fixture, true);
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\n";
         result = 1;

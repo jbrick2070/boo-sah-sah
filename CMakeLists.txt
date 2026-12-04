@@ -363,6 +363,28 @@ boo_variant_shader(neural_nrc_infer_cs neural_rendering cs_6_0 CSNrcInfer)
 boo_variant_shader(neural_composite_cs neural_rendering cs_6_0 CSNeuralComposite)
 boo_variant_shader(neural_nrc_pack_cs neural_rendering cs_6_0 CSNrcPackF16)
 
+# Retail redistributable DirectX 12 Agility SDK (1.621.0) for Advanced Shader Delivery
+# (device-wide default explicit PSDBs via ID3D12Device16/ID3D12Device17, no d3dconfig required).
+# tools/fetch_agility_sdk.py downloads and hash-verifies Microsoft.Direct3D.D3D12 1.621.0.
+option(ENABLE_AGILITY_SDK "Use retail redistributable DirectX 12 Agility SDK 1.621.0" ON)
+set(BOO_AGILITY_RETAIL_SDK "${CMAKE_SOURCE_DIR}/build/dependencies/d3d12_agility_retail" CACHE PATH "Retail D3D12 Agility SDK 1.621.0")
+set(BOO_AGILITY_RETAIL_D3D12CORE_SHA256 "156098a8827828f378fc62d1a148b44cd062429e7dec14f109540f7b5b2048df")
+set(BOO_HAS_AGILITY_SDK OFF)
+if(ENABLE_AGILITY_SDK AND EXISTS "${BOO_AGILITY_RETAIL_SDK}/build/native/include/d3d12.h"
+   AND EXISTS "${BOO_AGILITY_RETAIL_SDK}/build/native/bin/x64/D3D12Core.dll"
+   AND EXISTS "${BOO_AGILITY_RETAIL_SDK}/LICENSE.txt")
+    file(READ "${BOO_AGILITY_RETAIL_SDK}/LICENSE.txt" _boo_agility_lic)
+    file(SHA256 "${BOO_AGILITY_RETAIL_SDK}/build/native/bin/x64/D3D12Core.dll" _boo_agility_sha256)
+    if(NOT _boo_agility_lic MATCHES "DISTRIBUTABLE CODE" OR _boo_agility_lic MATCHES "PRE-RELEASE SOFTWARE")
+        message(FATAL_ERROR "BOO_AGILITY_RETAIL_SDK LICENSE.txt is not a retail redistributable Agility SDK license.")
+    endif()
+    if(NOT _boo_agility_sha256 STREQUAL "${BOO_AGILITY_RETAIL_D3D12CORE_SHA256}")
+        message(FATAL_ERROR "BOO_AGILITY_RETAIL_SDK D3D12Core.dll SHA-256 mismatch (got ${_boo_agility_sha256}, expected retail 1.621.0 ${BOO_AGILITY_RETAIL_D3D12CORE_SHA256}). Run python tools/fetch_agility_sdk.py.")
+    endif()
+    set(BOO_HAS_AGILITY_SDK ON)
+    message(STATUS "DirectX 12 Agility SDK (retail 1.621.0): ON (verified SHA-256 redistributable D3D12Core.dll + explicit PSDBs)")
+endif()
+
 # Tensor-core neural rendering: D3D12 Agility SDK 1.721 preview + DXC preview (Shader Model 6.10 LinAlg).
 # Test-rig builds only: the preview runtime needs Windows Developer Mode and is not allowed in Store packages.
 # tools/fetch_neural_sdk.py downloads both into build/dependencies.
@@ -513,6 +535,7 @@ add_library(boo_core STATIC
     src/integrations/spout_sender.cpp
     src/bench/benchmarks.cpp
     src/app/settings.cpp
+    src/app/gamepad.cpp
     src/app/window.cpp
     src/app/world_portal.cpp
     src/app/localization.cpp
@@ -572,6 +595,18 @@ if(BOO_HAS_LINALG)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "${BOO_AGILITY_SDK}/build/native/bin/x64/D3D12Core.dll" "${BOO_AGILITY_SDK}/build/native/bin/x64/d3d12SDKLayers.dll"
             "${BOO_AGILITY_SDK}/LICENSE.txt" "${CMAKE_BINARY_DIR}/D3D12" VERBATIM)
+    add_dependencies(boo_core boo_stage_agility)
+elseif(BOO_HAS_AGILITY_SDK)
+    target_compile_definitions(boo_core PRIVATE BOO_HAS_AGILITY_SDK=1 BOO_AGILITY_SDK_VERSION=621)
+    # Only d3d12_context.cpp sees the retail Agility 1.621.0 d3d12.h for ID3D12Device16/ID3D12Device17 explicit PSDBs.
+    set_source_files_properties(src/render/d3d12_context.cpp PROPERTIES
+        INCLUDE_DIRECTORIES "${BOO_AGILITY_RETAIL_SDK}/build/native/include")
+    add_custom_target(boo_stage_agility
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/D3D12"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${BOO_AGILITY_RETAIL_SDK}/build/native/bin/x64/D3D12Core.dll"
+            "${BOO_AGILITY_RETAIL_SDK}/LICENSE.txt"
+            "${CMAKE_BINARY_DIR}/D3D12" VERBATIM)
     add_dependencies(boo_core boo_stage_agility)
 endif()
 
@@ -657,8 +692,18 @@ add_custom_target(boo_stage_assets ALL
 
 # 1. Main Milestone M1 Demoscene Application (Native WIN32 GUI subsystem — zero console window)
 add_executable(boo_sah_sah WIN32 src/app/main.cpp src/app/results_dialog.rc src/app/world_portal.rc assets/icons/app_icon.rc)
+target_compile_definitions(boo_sah_sah PRIVATE
+    BOO_EXE_VERSION_RC=1
+    BOO_VER_MAJOR=${PROJECT_VERSION_MAJOR}
+    BOO_VER_MINOR=${PROJECT_VERSION_MINOR}
+    BOO_VER_PATCH=${PROJECT_VERSION_PATCH}
+    BOO_VER_TWEAK=${PROJECT_VERSION_TWEAK}
+    BOO_VER_STR="${PROJECT_VERSION}"
+)
 if(BOO_HAS_LINALG)
-    target_compile_definitions(boo_sah_sah PRIVATE BOO_HAS_LINALG=1) # exports D3D12SDKVersion / D3D12SDKPath
+    target_compile_definitions(boo_sah_sah PRIVATE BOO_HAS_LINALG=1) # exports D3D12SDKVersion=721 / D3D12SDKPath
+elseif(BOO_HAS_AGILITY_SDK)
+    target_compile_definitions(boo_sah_sah PRIVATE BOO_HAS_AGILITY_SDK=1 BOO_AGILITY_SDK_VERSION=621) # exports D3D12SDKVersion=621 / D3D12SDKPath
 endif()
 target_link_options(boo_sah_sah PRIVATE "/ENTRY:mainCRTStartup")
 target_include_directories(boo_sah_sah PRIVATE "${CMAKE_SOURCE_DIR}/assets/icons")

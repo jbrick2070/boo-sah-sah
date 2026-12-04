@@ -104,6 +104,7 @@ struct AppSettings {
     int slowDriverMs = 0;      // test only: pretend every pipeline compile takes this long (GPU waits a quarter of it)
     bool presetFromCommandLine = false; // --preset was given: integrated graphics keep it too
     bool coldShaderCache = false; // diagnostics: the driver ignores its shader caches, as on a first start after an update
+    bool disablePsdb = false;     // diagnostics: do not attach any bundled precompiled .psdb shader cache
     bool injectMeshFail = false;
     bool injectShaderFail = false;
     bool injectAudioFail = false;

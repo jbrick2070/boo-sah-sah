@@ -2,6 +2,7 @@
 
 #include "boo/results_benchmark.hpp"
 #include <memory>
+#include <string>
 
 namespace boo {
 enum class ResultsWorkerState { idle, starting, running, completed, cancelled, timedOut, failed };
@@ -19,6 +20,8 @@ public:
     ResultsWorkerState poll();
     BenchmarkSnapshot snapshot() const;
     std::shared_ptr<const RenderTestImage> image() const;
+    // Test-only: Win32 event signaled by the supervisor thread right after storing a GraphicsReset snapshot.
+    void setResetStoredEventForTest(std::wstring eventName);
 private:
     struct Shared;
     std::shared_ptr<Shared> shared_;

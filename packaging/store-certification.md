@@ -7,15 +7,15 @@ Paste each block into the matching Partner Center field. Limits are Partner Cent
 ## Notes for certification (Submission options)
 
 ```
-2.2.1 fixes the 10.1.2.10 freeze reported on the Lenovo ThinkBook 20WE. On integrated graphics with little memory the app now starts in Lite, lowers detail within seconds if frames run slow, and keeps the window responding. Tested on Intel Iris Xe with simulated 8 GB and 4 GB machines.
+2.2.1 fixes the 10.1.2.10 freeze reported on the Lenovo ThinkBook 20WE, bundles in-process DirectX 12 precompiled shader caches (retail DirectX 12 Agility SDK 1.621.0 D3D12Core.dll + read-only shader_cache\*.psdb across NVIDIA Turing/Ampere/Ada/Blackwell, AMD RDNA 3/4, and Intel Xe2/Xe3 families with automatic adapter-family selection), and adds full Xbox / XInput controller support (dynamically loaded from System32 xinput1_4.dll with zero static SDK imports) plus sleep/wake pause handling. On shared-memory integrated graphics and WARP, the app enforces an 85% Windows DXGI memory-budget cap, starts in Lite when RAM or graphics memory is tight, lowers detail within seconds if frames run slow, and keeps the window responding. On GPUs or drivers that do not match a bundled shader cache (verified on Intel Iris Xe native and constrained-budget, Intel integrated graphics, and WARP), the app launches cleanly through live shader compilation and reports the fallback status in the Results window (PSDB row) and diagnostics; RTX 5080 Laptop and RTX 4060 Laptop both achieve zero-config PSDB hits.
 
-Press F to explore (WASD to fly, F to return). Ctrl+B opens the benchmark. No account, ads, purchases or network connection; the camera is off unless the viewer presses W.
+Press F (or Xbox Y) to explore (WASD / sticks to fly, F / B to return). Press Ctrl+B (or pause with Xbox A, hold Menu ~1 s, and release) to open the Run benchmark chooser and Results card (plain keyboard B runs the background hardware sweep). Press Xbox B in windowed Film to open the controller Exit confirmation. No account, ads, purchases or network connection; the camera is off unless the viewer presses W.
 ```
 
 ## Restricted capability: runFullTrust (justification, 500 characters at most)
 
 ```
-BOO SAH SAH is a Win32 Direct3D 12 desktop app (C++). Full trust lets it use the GPU directly through D3D12 and DXGI, play audio through WASAPI, and load optional GPU helper libraries (NVIDIA denoiser, DLSS and Streamline, OpenVINO) from its own install folder at launch. For a requested film benchmark it starts its own executable in a local Windows job. This lets the viewer cancel an unresponsive graphics worker. Saving is local.
+BOO SAH SAH is a Win32 Direct3D 12 desktop app (C++). Full trust lets it use the GPU directly through D3D12/DXGI (with bundled retail Agility SDK D3D12Core.dll and read-only shader cache), play audio via WASAPI, and load optional GPU libraries (NRD, DLSS, Streamline, OpenVINO) from its own install folder. For a requested benchmark it launches its own executable in a local Windows job so an unresponsive worker can be cancelled. Saving is local only.
 ```
 
 ## Device capability: webcam
@@ -32,7 +32,7 @@ Declared for one optional effect that mixes the live camera into the film. Off b
 | Privacy policy URL | `https://github.com/jbrick2070/boo-sah-sah/blob/main/PRIVACY.md` (required because of the camera capability) |
 | Website | `https://github.com/jbrick2070/boo-sah-sah` |
 | Support contact | `https://github.com/jbrick2070/boo-sah-sah/issues` (issues must be enabled on the repository) |
-| Minimum hardware | Windows 11 22H2 or newer, x64, 4 GB RAM (8 GB recommended), Direct3D 12 GPU (Feature Level 11_0 or higher with Shader Model 6.0), stereo audio output. Required graphics: Intel Iris Xe, AMD Radeon Vega 8 or NVIDIA GTX 1050 or better (older Intel HD/UHD not supported) |
+| Minimum hardware | Windows 11 (build 22000 or newer; 22H2+ recommended), x64, 4 GB RAM (8 GB recommended), Direct3D 12 GPU (Feature Level 11_0 or higher with Shader Model 6.0), stereo audio output. Required graphics: Intel Iris Xe, AMD Radeon Vega 8 or NVIDIA GTX 1050 or better (older Intel HD/UHD not supported) |
 | Recommended hardware | A ray-tracing GPU (NVIDIA RTX, AMD RDNA 2 or newer, Intel Arc) for the full image |
 | Copyright and trademark | (c) 2026 Jeffrey A Brick. Code MIT; soundtrack and cue sheets CC BY-NC 4.0. Scanned textures and models are CC0 (Poly Haven); see LICENSES.md |
 

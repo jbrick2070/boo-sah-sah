@@ -15,6 +15,7 @@
 #include <windows.h>
 #include <d3d12.h>
 #include <wrl/client.h>
+#include "boo/d3d12_psdb_helpers.hpp"
 
 #include <cstring>
 #include <fstream>
@@ -132,13 +133,16 @@ HardwareResult M0TestVisualEffect::probeAndInitialize() {
         return res;
     }
 
-    hr = dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&impl_->rootSignature));
-    if (FAILED(hr)) {
-        res.status = BackendStatus::Faulted;
-        res.health = HealthState::Faulted;
-        res.diagnosticCode = "ROOT_SIG_CREATE_FAILED";
-        res.humanReadableReason = "CreateRootSignature failed.";
-        return res;
+    const bool deferRs = hasActiveExplicitPsdb(dev);
+    if (!deferRs) {
+        hr = createRootSignatureForPsdb(dev, 0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&impl_->rootSignature));
+        if (FAILED(hr)) {
+            res.status = BackendStatus::Faulted;
+            res.health = HealthState::Faulted;
+            res.diagnosticCode = "ROOT_SIG_CREATE_FAILED";
+            res.humanReadableReason = "CreateRootSignature failed.";
+            return res;
+        }
     }
 
     std::vector<uint8_t> vsBytes;
@@ -190,23 +194,60 @@ HardwareResult M0TestVisualEffect::probeAndInitialize() {
     auto createPso = [&] {
         return static_cast<HRESULT>(compileWhilePainting("m0 test visual",
             psoDesc.VS.BytecodeLength + psoDesc.PS.BytecodeLength,
-            [&] { return dev->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&impl_->pso)); }));
+            [&] {
+                return createGraphicsPipelineStateWithSerializedRootSig(
+                    dev, &psoDesc, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&impl_->pso));
+            }));
     };
+    auto ensureRootSignature = [&]() -> HRESULT {
+        if (impl_->rootSignature) return S_OK;
+        return createRootSignatureForPsdb(
+            dev, 0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&impl_->rootSignature));
+    };
+    auto createLegacyPso = [&]() -> HRESULT {
+        const HRESULT rsHr = ensureRootSignature();
+        if (FAILED(rsHr)) return rsHr;
+        psoDesc.pRootSignature = impl_->rootSignature.Get();
+        return static_cast<HRESULT>(compileWhilePainting("m0 test visual",
+            psoDesc.VS.BytecodeLength + psoDesc.PS.BytecodeLength,
+            [&] {
+                return dev->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&impl_->pso));
+            }));
+    };
+
     hr = createPso();
+    if (FAILED(hr) && deferRs && !impl_->rootSignature) {
+        // M0 owns this serialized root signature alone (no sibling stream PSOs remain); if stream
+        // creation fails, materialize the root signature now and retry legacy CreateGraphicsPipelineState.
+        BOO_LOG_WARN("Render", "M0 serialized-root-signature PSO creation failed; retrying legacy CreateGraphicsPipelineState.");
+        hr = createLegacyPso();
+    }
     if (FAILED(hr) && loadedExternalCso) {
         // Section 8.2: Never blackscreen if external shader PSO creation fails; retry embedded bytecode
         BOO_LOG_WARN("Render", "External PSO creation failed; switching to embedded precompiled safe shader.");
         psoDesc.VS = {kFallbackVSBytecode, sizeof(kFallbackVSBytecode)};
         psoDesc.PS = {kFallbackPSBytecode, sizeof(kFallbackPSBytecode)};
         usingEmbeddedBytecode_ = true;
-        hr = createPso();
+        hr = createLegacyPso();
+    }
+    if (SUCCEEDED(hr) && !impl_->rootSignature) {
+        hr = ensureRootSignature();
+        if (FAILED(hr)) {
+            res.status = BackendStatus::Faulted;
+            res.health = HealthState::Faulted;
+            res.diagnosticCode = "ROOT_SIG_CREATE_FAILED";
+            res.humanReadableReason = "CreateRootSignature failed.";
+            return res;
+        }
     }
 
     if (FAILED(hr) || !impl_->pso) {
         res.status = BackendStatus::Faulted;
         res.health = HealthState::Faulted;
-        res.diagnosticCode = "PSO_CREATE_FAILED";
-        res.humanReadableReason = "CreateGraphicsPipelineState failed for both external and embedded shaders.";
+        res.diagnosticCode = !impl_->rootSignature ? "ROOT_SIG_CREATE_FAILED" : "PSO_CREATE_FAILED";
+        res.humanReadableReason = !impl_->rootSignature
+                                      ? "CreateRootSignature failed."
+                                      : "CreateGraphicsPipelineState failed for both external and embedded shaders.";
         return res;
     }
 

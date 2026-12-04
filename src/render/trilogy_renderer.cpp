@@ -19,6 +19,7 @@
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
+#include "boo/d3d12_psdb_helpers.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -1749,43 +1750,72 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         samplers[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
         D3D12_ROOT_SIGNATURE_DESC rs{};rs.NumParameters=12;rs.pParameters=params;rs.NumStaticSamplers=4;rs.pStaticSamplers=samplers;
-        ComPtr<ID3DBlob> blob,err;check(D3D12SerializeRootSignature(&rs,D3D_ROOT_SIGNATURE_VERSION_1,&blob,&err));check(d->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),IID_PPV_ARGS(&s.root)));
+        const bool deferRs = hasActiveExplicitPsdb(d);
+        ComPtr<ID3DBlob> blob,err;check(D3D12SerializeRootSignature(&rs,D3D_ROOT_SIGNATURE_VERSION_1,&blob,&err));
+        if (!deferRs) check(createRootSignatureForPsdb(d,0,blob->GetBufferPointer(),blob->GetBufferSize(),IID_PPV_ARGS(&s.root)));
         const auto vs=shader("m2_mesh_vs.cso"),psDepthCut=shader("m2_depth_cutout_ps.cso"),ps=shader("m2_mesh_ps.cso"),psCut=shader("m2_mesh_cutout_ps.cso"),skyvs=shader("m2_sky_vs.cso"),skyps=shader("m2_sky_ps.cso");
         D3D12_GRAPHICS_PIPELINE_STATE_DESC dp{};dp.pRootSignature=s.root.Get();dp.VS={vs.data(),vs.size()};dp.PS={nullptr,0};dp.SampleMask=UINT_MAX;
         dp.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;dp.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;dp.RasterizerState.DepthClipEnable=TRUE;
         dp.DepthStencilState.DepthEnable=TRUE;dp.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ALL;dp.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_LESS_EQUAL;
         dp.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;dp.NumRenderTargets=0;dp.DSVFormat=DXGI_FORMAT_D32_FLOAT;dp.SampleDesc.Count=1;
         // Each compile runs off the window's thread, so the loading screen keeps painting (compileWhilePainting).
-        auto gfxPso=[&](const char* name,const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc,ComPtr<ID3D12PipelineState>& out) {
+        auto gfxPsoWithBlob=[&](const char* name,const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc,ID3DBlob* rsBlob,ComPtr<ID3D12PipelineState>& out) {
             return static_cast<HRESULT>(compileWhilePainting(name,desc.VS.BytecodeLength+desc.PS.BytecodeLength,[&] {
-                return d->CreateGraphicsPipelineState(&desc,IID_PPV_ARGS(&out));
+                return createGraphicsPipelineStateWithSerializedRootSig(
+                    d,&desc,rsBlob?rsBlob->GetBufferPointer():nullptr,rsBlob?rsBlob->GetBufferSize():0,IID_PPV_ARGS(&out));
             }));
+        };
+        struct DeferredTrilogyPso {
+            const char* name = nullptr;
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+            ComPtr<ID3D12PipelineState>* out = nullptr;
+            bool required = true;
+            bool isMotion = false;
+        };
+        std::vector<DeferredTrilogyPso> deferredMainPsos;
+        // When an explicit PSDB is attached (deferRs == true), NEVER materialize s.root early on a
+        // stream failure; instead record failed main-thread pipelines so ALL sibling streams (including
+        // parallel RT/RR/glass streams) get their clean serialized-root PSDB attempt before s.root is
+        // created once after rtCompiler.waitAll() and every missing eligible pipeline is retried via
+        // legacy CreateGraphicsPipelineState.
+        auto gfxPso=[&](const char* name,const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc,ComPtr<ID3D12PipelineState>& out,
+                        bool required = true, bool isMotion = false) -> HRESULT {
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC d2 = desc;
+            if (!d2.pRootSignature && s.root) d2.pRootSignature = s.root.Get();
+            const HRESULT hr = gfxPsoWithBlob(name,d2,blob.Get(),out);
+            if (FAILED(hr) && deferRs) {
+                deferredMainPsos.push_back({name, d2, &out, required, isMotion});
+                return S_OK;
+            }
+            return hr;
         };
         check(gfxPso("m2_mesh_vs.cso (depth)",dp,s.depthOpaque));
         dp.PS={psDepthCut.data(),psDepthCut.size()};check(gfxPso("m2_depth_cutout_ps.cso",dp,s.depthCutout));
         startupStep("trilogy depth pipelines (2)");
 
         // Piggyback motion on the normal Z prepass only when DLSS consumes it.
+        // Keep motion shader bytecodes alive past rtCompiler.waitAll() in case deferred legacy retry runs.
+        std::vector<uint8_t> mvVs, mvPs, mvCut, mvSky;
         if (!s.context.benchmark() || s.context.benchmark()->mode == BenchmarkMode::DlssQuality) try {
-            const auto mvVs=shader("m2_motion_vs.cso"),mvPs=shader("m2_motion_ps.cso"),
-                   mvCut=shader("m2_motion_cutout_ps.cso"),mvSky=shader("m2_sky_motion_ps.cso");
+            mvVs=shader("m2_motion_vs.cso"); mvPs=shader("m2_motion_ps.cso");
+            mvCut=shader("m2_motion_cutout_ps.cso"); mvSky=shader("m2_sky_motion_ps.cso");
             auto md=dp;
             md.NumRenderTargets=1;
             md.RTVFormats[0]=DXGI_FORMAT_R16G16_FLOAT;
             md.BlendState.RenderTarget[0].RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
             md.VS={mvVs.data(),mvVs.size()};md.PS={mvPs.data(),mvPs.size()};
-            check(gfxPso("m2_motion_ps.cso",md,s.motionOpaque));
+            check(gfxPso("m2_motion_ps.cso",md,s.motionOpaque,false,true));
             auto glassMotion=md;
             glassMotion.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ZERO;
             glassMotion.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_EQUAL;
-            check(gfxPso("m2_motion_ps.cso (two-sided glass)",glassMotion,s.motionGlassTwoSided));
+            check(gfxPso("m2_motion_ps.cso (two-sided glass)",glassMotion,s.motionGlassTwoSided,false,true));
             glassMotion.RasterizerState.CullMode=D3D12_CULL_MODE_BACK;
-            check(gfxPso("m2_motion_ps.cso (glass)",glassMotion,s.motionGlass));
+            check(gfxPso("m2_motion_ps.cso (glass)",glassMotion,s.motionGlass,false,true));
             md.PS={mvCut.data(),mvCut.size()};
-            check(gfxPso("m2_motion_cutout_ps.cso",md,s.motionCutout));
+            check(gfxPso("m2_motion_cutout_ps.cso",md,s.motionCutout,false,true));
             md.VS={skyvs.data(),skyvs.size()};md.PS={mvSky.data(),mvSky.size()};
             md.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ZERO;
-            check(gfxPso("m2_sky_motion_ps.cso",md,s.motionSky));
+            check(gfxPso("m2_sky_motion_ps.cso",md,s.motionSky,false,true));
         } catch (const std::exception& e) {
             BOO_LOG_WARN("DLSS",std::string("Motion shaders unavailable: ")+e.what());
         }
@@ -1802,7 +1832,10 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         check(gfxPso("m2_mesh_ps.cso",pd,s.raster));
         const auto psGlass=shader("m2_mesh_glass_ps.cso");
         std::vector<uint8_t> rps,rpsCut,skyRtPs;
-        std::atomic<bool> rrSkyOk{false},rrOpaqueOk{false}, glassPipelinesOk{false};
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC rtOpaqueDesc{}, rtCutoutDesc{}, rtSkyDesc{};
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC rrOpaqueDesc{}, rrCutoutDesc{}, rrSkyDesc{};
+        bool rtDescsPrepared = false;
+        std::atomic<bool> rrSkyOk{false},rrOpaqueOk{false},rrCutoutOk{false},glassPipelinesOk{false};
         PipelineCompiler rtCompiler;
         auto pane=pd;
         pane.PS={psGlass.data(),psGlass.size()};
@@ -1811,8 +1844,10 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         pane.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_LESS_EQUAL;
         check(gfxPso("m2_mesh_glass_ps.cso",pane,s.rasterGlass));
         pane.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;
-        rtCompiler.start("M2 glass variants",vs.size()+psGlass.size(),[&s,d,pane,&glassPipelinesOk] {
-            glassPipelinesOk=SUCCEEDED(d->CreateGraphicsPipelineState(&pane,IID_PPV_ARGS(&s.rasterGlassTwoSided)));
+        const D3D12_GRAPHICS_PIPELINE_STATE_DESC glassTwoSidedDesc = pane;
+        rtCompiler.start("M2 glass variants",vs.size()+psGlass.size(),[&s,d,pane,rootBlob=blob,&glassPipelinesOk] {
+            glassPipelinesOk=SUCCEEDED(createGraphicsPipelineStateWithSerializedRootSig(
+                d,&pane,rootBlob->GetBufferPointer(),rootBlob->GetBufferSize(),IID_PPV_ARGS(&s.rasterGlassTwoSided)));
             return true;
         });
         s.glassBatches.reserve(128);
@@ -1821,12 +1856,6 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         D3D12_FEATURE_DATA_D3D12_OPTIONS5 options{};ComPtr<ID3D12Device5> d5;
         D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{}; // the ray-traced city shaders use wave operations
         s.rtReady=!s.context.isWarp()&&s.context.rayTracingAllowed()&&SUCCEEDED(d->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1,&waves,sizeof(waves)))&&waves.WaveOps&&SUCCEEDED(d->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5,&options,sizeof(options)))&&options.RaytracingTier>=D3D12_RAYTRACING_TIER_1_1&&SUCCEEDED(d->QueryInterface(IID_PPV_ARGS(&d5)));
-        // The ray-traced pipelines carry the whole city shader with its ray queries. On a cold shader cache
-        // the driver spends many seconds on each, so they compile side by side on threads of their own while
-        // the rest of the renderer is built, and are waited for at the end. Each ray reconstruction variant
-        // differs only in one target format and follows its base pipeline on the same thread, where the
-        // driver reuses the shader it has just compiled.
-        // Declared before the compiler: on an early return its destructor waits for the compiles, which use these.
         if(s.rtReady) {
             D3D12_GRAPHICS_PIPELINE_STATE_DESC pdRt=pd;
             pdRt.NumRenderTargets=8;
@@ -1837,33 +1866,38 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             pdRt.RTVFormats[4]=DXGI_FORMAT_R16G16B16A16_FLOAT;
             pdRt.RTVFormats[5]=DXGI_FORMAT_R32G32B32A32_UINT;
             pdRt.RTVFormats[6]=DXGI_FORMAT_R16G16B16A16_FLOAT;
-            // Use the very same PSOs as ordinary viewing so a loaded film warms this worker's driver cache.
             rps = shader("m2_mesh_rt_ps.cso");
             rpsCut = shader("m2_mesh_rt_cutout_ps.cso");
             skyRtPs = shader("m2_sky_rt_ps.cso");
-            // Keep the ordinary DXR pipelines usable if optional RR setup fails.
-            // MRT 2..4 carry material guides; MRT 6 carries scalar reflection distance.
             auto rrFormats=[](D3D12_GRAPHICS_PIPELINE_STATE_DESC desc){desc.RTVFormats[6]=DXGI_FORMAT_R16_FLOAT;return desc;};
-            D3D12_GRAPHICS_PIPELINE_STATE_DESC opaque=pdRt;opaque.PS={rps.data(),rps.size()};
-            D3D12_GRAPHICS_PIPELINE_STATE_DESC cutout=pdRt;cutout.PS={rpsCut.data(),rpsCut.size()};
-            D3D12_GRAPHICS_PIPELINE_STATE_DESC skyDesc=pdRt;skyDesc.VS={skyvs.data(),skyvs.size()};skyDesc.PS={skyRtPs.data(),skyRtPs.size()};
-            skyDesc.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ZERO;skyDesc.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_LESS_EQUAL;
-            rtCompiler.start("M2 ray-traced city",vs.size()+rps.size(),[&s,d,opaque,rr=rrFormats(opaque),&rrOpaqueOk] {
-                if(FAILED(d->CreateGraphicsPipelineState(&opaque,IID_PPV_ARGS(&s.rt))))return false;
-                if (s.context.benchmark()) return true;
-                rrOpaqueOk=SUCCEEDED(d->CreateGraphicsPipelineState(&rr,IID_PPV_ARGS(&s.rrOpaque)));
-                return true;
+            rtOpaqueDesc=pdRt; rtOpaqueDesc.PS={rps.data(),rps.size()};
+            rtCutoutDesc=pdRt; rtCutoutDesc.PS={rpsCut.data(),rpsCut.size()};
+            rtSkyDesc=pdRt; rtSkyDesc.VS={skyvs.data(),skyvs.size()}; rtSkyDesc.PS={skyRtPs.data(),skyRtPs.size()};
+            rtSkyDesc.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ZERO; rtSkyDesc.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_LESS_EQUAL;
+            rrOpaqueDesc=rrFormats(rtOpaqueDesc);
+            rrCutoutDesc=rrFormats(rtCutoutDesc);
+            rrSkyDesc=rrFormats(rtSkyDesc);
+            rtDescsPrepared = true;
+            rtCompiler.start("M2 ray-traced city",vs.size()+rps.size(),[&s,d,opaque=rtOpaqueDesc,rr=rrOpaqueDesc,rootBlob=blob,&rrOpaqueOk] {
+                const bool rtOk = SUCCEEDED(createGraphicsPipelineStateWithSerializedRootSig(d,&opaque,rootBlob->GetBufferPointer(),rootBlob->GetBufferSize(),IID_PPV_ARGS(&s.rt)));
+                if (!s.context.benchmark()) {
+                    rrOpaqueOk = SUCCEEDED(createGraphicsPipelineStateWithSerializedRootSig(d,&rr,rootBlob->GetBufferPointer(),rootBlob->GetBufferSize(),IID_PPV_ARGS(&s.rrOpaque)));
+                }
+                return rtOk;
             });
-            rtCompiler.start("M2 ray-traced city, alpha cutout",vs.size()+rpsCut.size(),[&s,d,cutout,rr=rrFormats(cutout)] {
-                if(FAILED(d->CreateGraphicsPipelineState(&cutout,IID_PPV_ARGS(&s.rtCutout))))return false;
-                if (!s.context.benchmark()) d->CreateGraphicsPipelineState(&rr,IID_PPV_ARGS(&s.rrCutout));
-                return true;
+            rtCompiler.start("M2 ray-traced city, alpha cutout",vs.size()+rpsCut.size(),[&s,d,cutout=rtCutoutDesc,rr=rrCutoutDesc,rootBlob=blob,&rrCutoutOk] {
+                const bool rtOk = SUCCEEDED(createGraphicsPipelineStateWithSerializedRootSig(d,&cutout,rootBlob->GetBufferPointer(),rootBlob->GetBufferSize(),IID_PPV_ARGS(&s.rtCutout)));
+                if (!s.context.benchmark()) {
+                    rrCutoutOk = SUCCEEDED(createGraphicsPipelineStateWithSerializedRootSig(d,&rr,rootBlob->GetBufferPointer(),rootBlob->GetBufferSize(),IID_PPV_ARGS(&s.rrCutout)));
+                }
+                return rtOk;
             });
-            rtCompiler.start("M2 ray-traced sky",skyvs.size()+skyRtPs.size(),[&s,d,skyDesc,rr=rrFormats(skyDesc),&rrSkyOk] {
-                if(FAILED(d->CreateGraphicsPipelineState(&skyDesc,IID_PPV_ARGS(&s.skyRt))))return false;
-                if (s.context.benchmark()) return true;
-                rrSkyOk=SUCCEEDED(d->CreateGraphicsPipelineState(&rr,IID_PPV_ARGS(&s.rrSky)));
-                return true;
+            rtCompiler.start("M2 ray-traced sky",skyvs.size()+skyRtPs.size(),[&s,d,skyDesc=rtSkyDesc,rr=rrSkyDesc,rootBlob=blob,&rrSkyOk] {
+                const bool rtOk = SUCCEEDED(createGraphicsPipelineStateWithSerializedRootSig(d,&skyDesc,rootBlob->GetBufferPointer(),rootBlob->GetBufferSize(),IID_PPV_ARGS(&s.skyRt)));
+                if (!s.context.benchmark()) {
+                    rrSkyOk = SUCCEEDED(createGraphicsPipelineStateWithSerializedRootSig(d,&rr,rootBlob->GetBufferPointer(),rootBlob->GetBufferSize(),IID_PPV_ARGS(&s.rrSky)));
+                }
+                return rtOk;
             });
         }
         pd.VS={skyvs.data(),skyvs.size()};pd.PS={skyps.data(),skyps.size()};pd.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ZERO;pd.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_LESS_EQUAL;check(gfxPso("m2_sky_ps.cso",pd,s.sky));
@@ -1879,13 +1913,27 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             D3D12_DESCRIPTOR_RANGE ar{};ar.RangeType=D3D12_DESCRIPTOR_RANGE_TYPE_SRV;ar.NumDescriptors=1;ar.BaseShaderRegister=0;ar.RegisterSpace=1;
             D3D12_ROOT_PARAMETER ap{};ap.ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;ap.DescriptorTable={1,&ar};ap.ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
             D3D12_ROOT_SIGNATURE_DESC ars{};ars.NumParameters=1;ars.pParameters=&ap;
-            ComPtr<ID3DBlob> ab,ae;check(D3D12SerializeRootSignature(&ars,D3D_ROOT_SIGNATURE_VERSION_1,&ab,&ae));check(d->CreateRootSignature(0,ab->GetBufferPointer(),ab->GetBufferSize(),IID_PPV_ARGS(&s.accumRoot)));
+            ComPtr<ID3DBlob> ab,ae;check(D3D12SerializeRootSignature(&ars,D3D_ROOT_SIGNATURE_VERSION_1,&ab,&ae));
+            if (!deferRs) check(createRootSignatureForPsdb(d,0,ab->GetBufferPointer(),ab->GetBufferSize(),IID_PPV_ARGS(&s.accumRoot)));
             const auto abps=shader("m2_accum_blend_ps.cso"),arps=shader("m2_accum_resolve_ps.cso");
             D3D12_GRAPHICS_PIPELINE_STATE_DESC ad{};ad.pRootSignature=s.accumRoot.Get();ad.VS={avs.data(),avs.size()};ad.PS={abps.data(),abps.size()};ad.SampleMask=UINT_MAX;
             ad.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;ad.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;ad.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;ad.NumRenderTargets=1;ad.SampleDesc.Count=1;
             auto& bt=ad.BlendState.RenderTarget[0];bt.BlendEnable=TRUE;bt.SrcBlend=D3D12_BLEND_BLEND_FACTOR;bt.DestBlend=D3D12_BLEND_INV_BLEND_FACTOR;bt.BlendOp=D3D12_BLEND_OP_ADD;bt.SrcBlendAlpha=D3D12_BLEND_BLEND_FACTOR;bt.DestBlendAlpha=D3D12_BLEND_INV_BLEND_FACTOR;bt.BlendOpAlpha=D3D12_BLEND_OP_ADD;bt.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
-            ad.RTVFormats[0]=DXGI_FORMAT_R32G32B32A32_FLOAT;check(gfxPso("m2_accum_blend_ps.cso",ad,s.accumBlend));
-            bt.BlendEnable=FALSE;ad.PS={arps.data(),arps.size()};ad.RTVFormats[0]=DXGI_FORMAT_R16G16B16A16_FLOAT;check(gfxPso("m2_accum_resolve_ps.cso",ad,s.accumResolve));
+            ad.RTVFormats[0]=DXGI_FORMAT_R32G32B32A32_FLOAT;
+            HRESULT hrBlend = gfxPsoWithBlob("m2_accum_blend_ps.cso",ad,ab.Get(),s.accumBlend);
+            bt.BlendEnable=FALSE;ad.PS={arps.data(),arps.size()};ad.RTVFormats[0]=DXGI_FORMAT_R16G16B16A16_FLOAT;
+            HRESULT hrResolve = gfxPsoWithBlob("m2_accum_resolve_ps.cso",ad,ab.Get(),s.accumResolve);
+            if (!s.accumRoot) check(createRootSignatureForPsdb(d,0,ab->GetBufferPointer(),ab->GetBufferSize(),IID_PPV_ARGS(&s.accumRoot)));
+            if (FAILED(hrBlend) && deferRs && s.accumRoot) {
+                bt.BlendEnable=TRUE;ad.PS={abps.data(),abps.size()};ad.RTVFormats[0]=DXGI_FORMAT_R32G32B32A32_FLOAT;ad.pRootSignature=s.accumRoot.Get();
+                hrBlend = d->CreateGraphicsPipelineState(&ad, IID_PPV_ARGS(&s.accumBlend));
+            }
+            if (FAILED(hrResolve) && deferRs && s.accumRoot) {
+                bt.BlendEnable=FALSE;ad.PS={arps.data(),arps.size()};ad.RTVFormats[0]=DXGI_FORMAT_R16G16B16A16_FLOAT;ad.pRootSignature=s.accumRoot.Get();
+                hrResolve = d->CreateGraphicsPipelineState(&ad, IID_PPV_ARGS(&s.accumResolve));
+            }
+            check(hrBlend);
+            check(hrResolve);
         }
         if (s.rtReady) {
             // Denoise resolve + NRD unpack graphics root signature: b0(space1) 4 dwords + t0..t3(space1)
@@ -1895,7 +1943,7 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             dp2[1].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;dp2[1].DescriptorTable={1,&dr};dp2[1].ShaderVisibility=D3D12_SHADER_VISIBILITY_PIXEL;
             D3D12_ROOT_SIGNATURE_DESC drs{};drs.NumParameters=2;drs.pParameters=dp2;
             ComPtr<ID3DBlob> db,de;check(D3D12SerializeRootSignature(&drs,D3D_ROOT_SIGNATURE_VERSION_1,&db,&de));
-            check(d->CreateRootSignature(0,db->GetBufferPointer(),db->GetBufferSize(),IID_PPV_ARGS(&s.denoiseRoot)));
+            if (!deferRs) check(createRootSignatureForPsdb(d,0,db->GetBufferPointer(),db->GetBufferSize(),IID_PPV_ARGS(&s.denoiseRoot)));
 
             const auto denPs=shader("m2_denoise_resolve_ps.cso"),unpPs=shader("m2_nrd_unpack_ps.cso");
             D3D12_GRAPHICS_PIPELINE_STATE_DESC dd{};dd.pRootSignature=s.denoiseRoot.Get();dd.VS={avs.data(),avs.size()};dd.PS={denPs.data(),denPs.size()};dd.SampleMask=UINT_MAX;
@@ -1904,9 +1952,20 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             dbt.BlendEnable=TRUE;dbt.SrcBlend=D3D12_BLEND_ONE;dbt.DestBlend=D3D12_BLEND_ONE;dbt.BlendOp=D3D12_BLEND_OP_ADD;
             dbt.SrcBlendAlpha=D3D12_BLEND_ZERO;dbt.DestBlendAlpha=D3D12_BLEND_ONE;dbt.BlendOpAlpha=D3D12_BLEND_OP_ADD;dbt.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
             dd.RTVFormats[0]=DXGI_FORMAT_R16G16B16A16_FLOAT;
-            check(gfxPso("m2_denoise_resolve_ps.cso",dd,s.denoiseResolve));
+            HRESULT hrDen = gfxPsoWithBlob("m2_denoise_resolve_ps.cso",dd,db.Get(),s.denoiseResolve);
             dd.PS={unpPs.data(),unpPs.size()};
-            check(gfxPso("m2_nrd_unpack_ps.cso",dd,s.nrdUnpackPs));
+            HRESULT hrUnp = gfxPsoWithBlob("m2_nrd_unpack_ps.cso",dd,db.Get(),s.nrdUnpackPs);
+            if (!s.denoiseRoot) check(createRootSignatureForPsdb(d,0,db->GetBufferPointer(),db->GetBufferSize(),IID_PPV_ARGS(&s.denoiseRoot)));
+            if (FAILED(hrDen) && deferRs && s.denoiseRoot) {
+                dd.PS={denPs.data(),denPs.size()};dd.pRootSignature=s.denoiseRoot.Get();
+                hrDen = d->CreateGraphicsPipelineState(&dd, IID_PPV_ARGS(&s.denoiseResolve));
+            }
+            if (FAILED(hrUnp) && deferRs && s.denoiseRoot) {
+                dd.PS={unpPs.data(),unpPs.size()};dd.pRootSignature=s.denoiseRoot.Get();
+                hrUnp = d->CreateGraphicsPipelineState(&dd, IID_PPV_ARGS(&s.nrdUnpackPs));
+            }
+            check(hrDen);
+            check(hrUnp);
 
             // NRD REBLUR pack compute root signature: b0(space1) 4 dwords + t0..t3(space1) + u0..u3(space1)
             D3D12_DESCRIPTOR_RANGE csSrv{};csSrv.RangeType=D3D12_DESCRIPTOR_RANGE_TYPE_SRV;csSrv.NumDescriptors=4;csSrv.BaseShaderRegister=0;csSrv.RegisterSpace=1;
@@ -1917,12 +1976,20 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             cp[2].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;cp[2].DescriptorTable={1,&csUav};cp[2].ShaderVisibility=D3D12_SHADER_VISIBILITY_ALL;
             D3D12_ROOT_SIGNATURE_DESC crs{};crs.NumParameters=3;crs.pParameters=cp;
             ComPtr<ID3DBlob> cb,ce;check(D3D12SerializeRootSignature(&crs,D3D_ROOT_SIGNATURE_VERSION_1,&cb,&ce));
-            check(d->CreateRootSignature(0,cb->GetBufferPointer(),cb->GetBufferSize(),IID_PPV_ARGS(&s.nrdPackRoot)));
+            if (!deferRs) check(createRootSignatureForPsdb(d,0,cb->GetBufferPointer(),cb->GetBufferSize(),IID_PPV_ARGS(&s.nrdPackRoot)));
             const auto packCs=shader("m2_nrd_pack_cs.cso");
             D3D12_COMPUTE_PIPELINE_STATE_DESC cpd{};cpd.pRootSignature=s.nrdPackRoot.Get();cpd.CS={packCs.data(),packCs.size()};
-            check(static_cast<HRESULT>(compileWhilePainting("m2_nrd_pack_cs.cso",packCs.size(),[&] {
-                return d->CreateComputePipelineState(&cpd,IID_PPV_ARGS(&s.nrdPackCs));
-            })));
+            HRESULT hrPack = static_cast<HRESULT>(compileWhilePainting("m2_nrd_pack_cs.cso",packCs.size(),[&] {
+                return createComputePipelineStateWithSerializedRootSig(d,&cpd,cb->GetBufferPointer(),cb->GetBufferSize(),IID_PPV_ARGS(&s.nrdPackCs));
+            }));
+            if (!s.nrdPackRoot) check(createRootSignatureForPsdb(d,0,cb->GetBufferPointer(),cb->GetBufferSize(),IID_PPV_ARGS(&s.nrdPackRoot)));
+            if (FAILED(hrPack) && deferRs && s.nrdPackRoot) {
+                cpd.pRootSignature = s.nrdPackRoot.Get();
+                hrPack = static_cast<HRESULT>(compileWhilePainting("m2_nrd_pack_cs.cso",packCs.size(),[&] {
+                    return d->CreateComputePipelineState(&cpd, IID_PPV_ARGS(&s.nrdPackCs));
+                }));
+            }
+            check(hrPack);
         }
         startupStep("trilogy accumulation and denoise pipelines (5)");
         startupStage(StartupWork::Scene);
@@ -2065,16 +2132,57 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         if(s.rtReady && !s.context.benchmark()) s.nrd.initialize(nullptr); // it only denoises ray-traced light
         startupStep("NRD");
         StartupProgress::instance().stageDone();
-        if(!rtCompiler.waitAll()) {
+        const bool rtWaitOk = rtCompiler.waitAll();
+        if (!s.root) check(createRootSignatureForPsdb(d,0,blob->GetBufferPointer(),blob->GetBufferSize(),IID_PPV_ARGS(&s.root)));
+        auto retryLegacyGfx = [&](const char* name, D3D12_GRAPHICS_PIPELINE_STATE_DESC desc, ComPtr<ID3D12PipelineState>& out) -> HRESULT {
+            desc.pRootSignature = s.root.Get();
+            return static_cast<HRESULT>(compileWhilePainting(name, desc.VS.BytecodeLength + desc.PS.BytecodeLength, [&] {
+                return d->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&out));
+            }));
+        };
+        // Retry every failed main-thread pipeline (depth, motion, raster, glass, cutout, sky, orbital)
+        // via legacy CreateGraphicsPipelineState now that all sibling streams have finished and s.root exists.
+        bool motionRetryFailed = false;
+        for (auto& item : deferredMainPsos) {
+            if (!item.out || *item.out) continue;
+            const HRESULT hr = retryLegacyGfx(item.name, item.desc, *item.out);
+            if (FAILED(hr)) {
+                if (item.required) check(hr);
+                if (item.isMotion) motionRetryFailed = true;
+            }
+        }
+        if (motionRetryFailed) {
+            BOO_LOG_WARN("DLSS", "Motion shaders unavailable after legacy PSO retry.");
+            s.motionOpaque.Reset(); s.motionGlassTwoSided.Reset(); s.motionGlass.Reset();
+            s.motionCutout.Reset(); s.motionSky.Reset();
+        }
+        if ((!glassPipelinesOk || !s.rasterGlassTwoSided) && deferRs && s.root) {
+            glassPipelinesOk = SUCCEEDED(retryLegacyGfx("m2_mesh_glass_ps.cso (two-sided)", glassTwoSidedDesc, s.rasterGlassTwoSided));
+        }
+        if (!glassPipelinesOk || !s.rasterGlassTwoSided) throw std::runtime_error("Could not create raster glass variants");
+        // Retry every failed eligible RT and Ray Reconstruction pipeline independently before degrading.
+        bool rtEffectiveOk = rtWaitOk && (!s.rtReady || (s.rt && s.rtCutout && s.skyRt));
+        if (s.rtReady && rtDescsPrepared && deferRs && s.root) {
+            if (!s.rt) (void)retryLegacyGfx("m2_mesh_rt_ps.cso", rtOpaqueDesc, s.rt);
+            if (!s.rtCutout) (void)retryLegacyGfx("m2_mesh_rt_cutout_ps.cso", rtCutoutDesc, s.rtCutout);
+            if (!s.skyRt) (void)retryLegacyGfx("m2_sky_rt_ps.cso", rtSkyDesc, s.skyRt);
+            rtEffectiveOk = (s.rt != nullptr && s.rtCutout != nullptr && s.skyRt != nullptr);
+            if (rtEffectiveOk && !s.context.benchmark()) {
+                if (!s.rrOpaque) rrOpaqueOk = SUCCEEDED(retryLegacyGfx("m2_mesh_rt_ps.cso (RR)", rrOpaqueDesc, s.rrOpaque));
+                if (!s.rrCutout) rrCutoutOk = SUCCEEDED(retryLegacyGfx("m2_mesh_rt_cutout_ps.cso (RR)", rrCutoutDesc, s.rrCutout));
+                if (!s.rrSky) rrSkyOk = SUCCEEDED(retryLegacyGfx("m2_sky_rt_ps.cso (RR)", rrSkyDesc, s.rrSky));
+            }
+        }
+        if (!rtEffectiveOk) {
             // The raster city is already built: a pipeline this driver cannot make costs ray tracing, not the city.
             BOO_LOG_WARN("M2Mesh","M2 ray-traced pipelines could not be created; the city draws with raster lighting.");
             s.rtReady=false;
             s.rt.Reset();s.rtCutout.Reset();s.skyRt.Reset();s.rrSky.Reset();s.rrOpaque.Reset();s.rrCutout.Reset();
         }
-        if (!glassPipelinesOk) throw std::runtime_error("Could not create raster glass variants");
         // As before: ray reconstruction needs all three of its pipelines, built in order sky, opaque, cutout.
-        else if(!rrSkyOk){s.rrSky.Reset();s.rrOpaque.Reset();s.rrCutout.Reset();}
-        else if(!rrOpaqueOk){s.rrOpaque.Reset();s.rrCutout.Reset();}
+        if (!s.rtReady || !rrSkyOk || !rrOpaqueOk || !rrCutoutOk || !s.rrSky || !s.rrOpaque || !s.rrCutout) {
+            s.rrSky.Reset(); s.rrOpaque.Reset(); s.rrCutout.Reset();
+        }
         startupStep("trilogy ray-traced pipelines (3, with 3 ray reconstruction variants)");
         startupCheckpoint();
         if (impl_->vb && !s.context.waitForGpu("waitForGpu: trilogy scene replacement")) throw std::runtime_error("Could not retire previous scene resources");
@@ -3392,7 +3500,7 @@ void TrilogyMeshRenderer::recordOrbital(void* commandList, const FrameContext& f
 }
 void* TrilogyMeshRenderer::dlssMotionResource() const noexcept {return impl_->dlssDepthReadable ? impl_->dlssMotion.Get() : nullptr;}
 void* TrilogyMeshRenderer::dlssDepthResource() const noexcept {return impl_->dlssDepthReadable ? impl_->depth.Get() : nullptr;}
-bool TrilogyMeshRenderer::rrGuidesReady() const noexcept { return impl_->rrHitDistance && impl_->rrCutout && impl_->motionSky; }
+bool TrilogyMeshRenderer::rrGuidesReady() const noexcept { return impl_->rrHitDistance && impl_->rrSky && impl_->rrOpaque && impl_->rrCutout && impl_->motionSky; }
 void* TrilogyMeshRenderer::rrDiffuseAlbedo() const noexcept { return impl_->rrReadable ? impl_->gbufDiffRadHit.Get() : nullptr; }
 void* TrilogyMeshRenderer::rrSpecularAlbedo() const noexcept { return impl_->rrReadable ? impl_->gbufSpecRadHit.Get() : nullptr; }
 void* TrilogyMeshRenderer::rrNormalRoughness() const noexcept { return impl_->rrReadable ? impl_->gbufNormRough.Get() : nullptr; }

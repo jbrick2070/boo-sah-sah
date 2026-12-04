@@ -245,6 +245,95 @@ bool writeResultsFile(const Path& file, const ResultCard& card, std::wstring_vie
     });
 }
 
+std::filesystem::path writeUniqueResultsFileInDirectory(
+    const std::filesystem::path& directory, const ResultCard& card,
+    std::wstring_view language, bool rtl, ResultsSaveKind kind, BenchmarkMode mode,
+    const RenderTestImage* image) {
+    if (card.rows.empty() || !directory.is_absolute()) return {};
+    std::error_code ec;
+    std::filesystem::create_directories(directory, ec);
+    if (ec) return {};
+
+    // Prepare payload bytes once in memory before staging.
+    std::vector<BYTE> payload;
+    if (kind == ResultsSaveKind::Text) {
+        const std::wstring content = resultsCardText(card);
+        if (content.empty() || content.size() > kMaxTextBytes) return {};
+        const int length = static_cast<int>(content.size());
+        const int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, content.data(), length, nullptr, 0, nullptr, nullptr);
+        if (bytes <= 0 || bytes > kMaxTextBytes) return {};
+        payload.resize(static_cast<size_t>(bytes));
+        if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, content.data(), length,
+                                reinterpret_cast<char*>(payload.data()), bytes, nullptr, nullptr) != bytes) {
+            return {};
+        }
+    } else {
+        UINT height{};
+        if (image ? !encodeRenderImage(*image, payload) : !encodeCard(card, language, rtl, payload, height)) {
+            return {};
+        }
+    }
+
+    GUID guid{};
+    wchar_t id[40]{};
+    if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, id, 40)) return {};
+    Staging staged{directory / (std::wstring(L".BOO-SAH-SAH-") + id + L".tmp")};
+    if (!writeAndVerify(staged.file, payload.data(), static_cast<DWORD>(payload.size()))) return {};
+
+    SYSTEMTIME today{};
+    GetLocalTime(&today);
+    wchar_t date[16]{};
+    swprintf_s(date, L"%04u-%02u-%02u", today.wYear, today.wMonth, today.wDay);
+    const wchar_t* modeName = mode == BenchmarkMode::PathTracing ? L"Path tracing" :
+                              mode == BenchmarkMode::DlssQuality ? L"DLSS Quality" :
+                              mode == BenchmarkMode::RenderTest ? L"Render test" :
+                              mode == BenchmarkMode::FilmTour ? L"Film tour" : L"Raster";
+    const bool picture = kind == ResultsSaveKind::Picture;
+    const std::wstring stem = std::wstring(L"BOO SAH SAH benchmark ") + date + L" " + modeName;
+    const std::wstring ext = picture ? L".png" : L".txt";
+
+    // Atomic non-overwriting publish: MoveFileExW WITHOUT MOVEFILE_REPLACE_EXISTING fails
+    // with ERROR_ALREADY_EXISTS if a concurrent writer created the target name first.
+    auto tryPublish = [&](const Path& target) -> bool {
+        if (MoveFileExW(staged.file.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH)) {
+            staged.active = false;
+            return true;
+        }
+        return false;
+    };
+
+    Path candidate = directory / (stem + ext);
+    if (tryPublish(candidate)) return candidate;
+    if (GetLastError() != ERROR_ALREADY_EXISTS && GetLastError() != ERROR_FILE_EXISTS) return {};
+
+    for (int suffix = 2; suffix <= 999; ++suffix) {
+        candidate = directory / (stem + L" (" + std::to_wstring(suffix) + L")" + ext);
+        if (tryPublish(candidate)) return candidate;
+        const DWORD err = GetLastError();
+        if (err != ERROR_ALREADY_EXISTS && err != ERROR_FILE_EXISTS) return {};
+    }
+
+    // Exhausted numeric suffixes: publish under a guaranteed unique GUID suffix, still without replacement.
+    candidate = directory / (stem + L" " + id + ext);
+    if (tryPublish(candidate)) return candidate;
+    return {};
+}
+
+std::filesystem::path writeUniqueResultsFile(
+    const ResultCard& card, std::wstring_view language, bool rtl,
+    ResultsSaveKind kind, BenchmarkMode mode, const RenderTestImage* image) {
+    Path dir;
+    PWSTR picturesRaw = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Pictures, KF_FLAG_CREATE, nullptr, &picturesRaw)) && picturesRaw) {
+        dir = Path(picturesRaw) / L"BOO SAH SAH" / L"Results";
+        CoTaskMemFree(picturesRaw);
+    } else {
+        std::error_code ec;
+        dir = std::filesystem::temp_directory_path(ec) / L"BOO SAH SAH" / L"Results";
+    }
+    return writeUniqueResultsFileInDirectory(dir, card, language, rtl, kind, mode, image);
+}
+
 ResultsSaveStatus pickAndSaveResults(HWND owner, const ResultCard& card, const std::wstring& language,
                                     bool rtl, const std::wstring& title, ResultsSaveKind kind, BenchmarkMode mode, const RenderTestImage* image) {
     ComPtr<IFileSaveDialog> picker;

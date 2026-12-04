@@ -33,6 +33,7 @@ enum class TransportCommand : uint8_t {
     ToggleOverlay,
     TriggerBenchSweep,
     RunFilmBenchmark,
+    RunFilmBenchmarkFromController,
     ToggleRtRuntime,
     ToggleCudaRuntime,
     ToggleTensorRuntime,
@@ -83,6 +84,8 @@ enum class TransportCommand : uint8_t {
     GpuWorkoutDown, GpuWorkoutUp, CycleFlockFormation, ToggleBirdCam, CyclePhysxGenre,
     ToggleNeuralShading, ToggleNeuralTextures, ToggleNeuralCache,
     SoloNeuralShading, SoloNeuralTextures, SoloNeuralCache,
+    SystemSuspend,
+    SystemResume,
     Quit
 };
 
@@ -102,6 +105,7 @@ struct WindowInputSnapshot {
     bool altDown = false;
     bool shiftDown = false;
     bool hasFocus = false;
+    uint64_t inputGeneration = 0;
     // Continuous 6-DOF flight axes when window has focus & Explore mode is active
     float moveForward = 0.0f; // W (+1) / S (-1)
     float moveRight   = 0.0f; // D (+1) / A (-1)
@@ -173,6 +177,10 @@ public:
     uint32_t clientHeight() const noexcept { return clientHeight_; }
     bool isMinimized() const noexcept { return minimized_; }
     bool isFullscreen() const noexcept { return fullscreen_; }
+    bool isForegroundNow() const noexcept;
+    bool isInModalLoop() const noexcept { return modalLoopDepth_ > 0; }
+    uint64_t currentInputGeneration() const noexcept { return inputGeneration_; }
+    uint64_t suspendSerial() const noexcept { return suspendSerial_; }
     bool consumeResizeFlag() noexcept;
 
     void pushCommandFromWndProc(TransportCommand cmd);
@@ -185,6 +193,9 @@ public:
     void onMouseMoveFromWndProc(int x, int y);
     void onMouseWheelFromWndProc(int delta);
     void onFocusLostFromWndProc() noexcept;
+    void onCaptureChangedFromWndProc() noexcept;
+    void bumpInputGenerationFromWndProc() noexcept { ++inputGeneration_; }
+    void recordSuspendFromWndProc() noexcept { ++suspendSerial_; ++inputGeneration_; }
 
 private:
     HWND hwnd_ = nullptr;
@@ -202,6 +213,10 @@ private:
     bool lmbJustPressed_ = false;
     bool rmbJustPressed_ = false;
     bool mmbJustPressed_ = false;
+    bool releasingOwnCapture_ = false;
+    uint64_t inputGeneration_ = 1;
+    uint64_t suspendSerial_ = 0;
+    int modalLoopDepth_ = 0;
     float accumRmbDx_ = 0.0f;
     float accumRmbDy_ = 0.0f;
     float accumLmbDx_ = 0.0f;

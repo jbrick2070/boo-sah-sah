@@ -157,9 +157,25 @@ LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         case WM_MOUSEWHEEL:
             self->onMouseWheelFromWndProc(GET_WHEEL_DELTA_WPARAM(wParam));
             return 0;
+        case WM_ACTIVATE:
+        case WM_SETFOCUS:
+            self->bumpInputGenerationFromWndProc();
+            break;
+        case WM_POWERBROADCAST:
+            if (wParam == PBT_APMSUSPEND) {
+                self->recordSuspendFromWndProc();
+                self->onFocusLostFromWndProc();
+                self->pushCommandFromWndProc(TransportCommand::SystemSuspend);
+            } else if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
+                self->bumpInputGenerationFromWndProc();
+                self->pushCommandFromWndProc(TransportCommand::SystemResume);
+            }
+            break;
         case WM_KILLFOCUS:
-        case WM_CAPTURECHANGED:
             self->onFocusLostFromWndProc();
+            break;
+        case WM_CAPTURECHANGED:
+            self->onCaptureChangedFromWndProc();
             break;
         case WM_KEYDOWN: {
             const bool repeat = (lParam & 0x40000000) != 0;
@@ -453,6 +469,9 @@ void AppWindow::setModalLoopCallback(ModalLoopCallback callback, void* context) 
 }
 
 void AppWindow::notifyModalLoopFromWndProc(bool entering) noexcept {
+    if (entering) ++modalLoopDepth_;
+    else if (modalLoopDepth_ > 0) --modalLoopDepth_;
+    ++inputGeneration_;
     if (modalLoopCallback_) modalLoopCallback_(modalLoopContext_, entering);
 }
 
@@ -784,7 +803,9 @@ void AppWindow::onMouseButtonFromWndProc(int button, bool down, int x, int y) {
         if (lmbDown_ || rmbDown_) {
             SetCapture(hwnd_);
         } else if (GetCapture() == hwnd_) {
+            releasingOwnCapture_ = true;
             ReleaseCapture();
+            releasingOwnCapture_ = false;
         }
     }
 }
@@ -814,6 +835,25 @@ void AppWindow::onMouseWheelFromWndProc(int delta) {
 void AppWindow::onFocusLostFromWndProc() noexcept {
     lmbDown_ = false;
     rmbDown_ = false;
+    lmbJustPressed_ = false;
+    rmbJustPressed_ = false;
+    mmbJustPressed_ = false;
+    hasMousePos_ = false;
+    accumRmbDx_ = accumRmbDy_ = 0.0f;
+    accumLmbDx_ = accumLmbDy_ = 0.0f;
+    accumWheel_ = 0.0f;
+    ++inputGeneration_;
+}
+
+void AppWindow::onCaptureChangedFromWndProc() noexcept {
+    // Normal button-up ReleaseCapture() must preserve clicks and drag deltas accumulated before release;
+    // unexpected capture loss (external window, Alt+Tab, UAC, suspend) flushes all pending input.
+    if (releasingOwnCapture_) return;
+    onFocusLostFromWndProc();
+}
+
+bool AppWindow::isForegroundNow() const noexcept {
+    return (hwnd_ != nullptr) && (GetForegroundWindow() == hwnd_);
 }
 
 WindowInputSnapshot AppWindow::consumeInputSnapshot() noexcept {
@@ -831,6 +871,7 @@ WindowInputSnapshot AppWindow::consumeInputSnapshot() noexcept {
     snap.rmbJustPressed = rmbJustPressed_;
     snap.mmbJustPressed = mmbJustPressed_;
     snap.hasFocus = (hwnd_ != nullptr) && (GetForegroundWindow() == hwnd_);
+    snap.inputGeneration = inputGeneration_;
 
     accumRmbDx_ = accumRmbDy_ = 0.0f;
     accumLmbDx_ = accumLmbDy_ = 0.0f;

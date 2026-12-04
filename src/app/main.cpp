@@ -8,6 +8,7 @@
 #include "boo/cues.hpp"
 #include "boo/diagnostics.hpp"
 #include "boo/director.hpp"
+#include "boo/gamepad.hpp"
 #include "boo/gpu_sensors.hpp"
 #include "boo/health.hpp"
 #include "boo/localization.hpp"
@@ -17,6 +18,7 @@
 #include "boo/render.hpp"
 #include "boo/results_worker.hpp"
 #include "boo/results_dialog.hpp"
+#include "boo/results_text.hpp"
 #include "boo/settings.hpp"
 #include "boo/spout_sender.hpp"
 #include "boo/startup_progress.hpp"
@@ -427,12 +429,20 @@ std::wstring wideFromUtf8(const std::string& text) {
 
 // Shown over the emergency test picture: what happened, this PC's graphics chip and the reason, and an offer to
 // open the project's report page. Nothing is sent: the page opens in the browser only if the viewer says yes.
-void offerFallbackReport(HWND owner, const std::string& adapter, const std::string& reason) {
+// Uses the dark RTL-aware confirmation dialog so Xbox controller, keyboard, and mouse users can all recover cleanly.
+void offerFallbackReport(HWND owner, const std::string& adapter, const std::string& reason, boo::GamepadSession* gamepad) {
     const std::wstring page = L"https://github.com/jbrick2070/boo-sah-sah/issues";
+    const std::wstring isolatedPage = boo::uiIsRightToLeft() ? (L"\u202d" + page + L"\u202c") : page;
     std::wstring text = boo::uiText(boo::UiText::FallbackBody);
-    text += L"\n\n" + wideFromUtf8(adapter) + L"\n" + wideFromUtf8(reason.substr(0, 300)) + L"\n" + page;
-    const UINT reading = boo::uiIsRightToLeft() ? (MB_RTLREADING | MB_RIGHT) : 0u;
-    if (MessageBoxW(owner, text.c_str(), boo::uiText(boo::UiText::FallbackTitle), MB_ICONWARNING | MB_YESNO | reading) == IDYES) {
+    text += L"\r\n\r\n" + wideFromUtf8(adapter) + L"\r\n" + wideFromUtf8(reason.substr(0, 300)) + L"\r\n" + isolatedPage;
+    if (boo::openControllerConfirmDialog(
+            owner,
+            boo::uiText(boo::UiText::FallbackTitle),
+            text,
+            boo::resultText(boo::ResultText::ReportButton),
+            boo::resultText(boo::ResultText::Close),
+            false, // Focus Close by default so accidental presses stay in the app.
+            gamepad)) {
         ShellExecuteW(owner, L"open", (page + L"/new").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
 }
@@ -583,59 +593,6 @@ boo::M1TaipeiSliceEffect* createAndRegisterShowEffects(
     }
 }
 
-// Dynamically loaded XInput gamepad reader (preserves strict zero-static-SDK PE import gate).
-struct BooXInputGamepad {
-    WORD wButtons = 0;
-    BYTE bLeftTrigger = 0;
-    BYTE bRightTrigger = 0;
-    SHORT sThumbLX = 0;
-    SHORT sThumbLY = 0;
-    SHORT sThumbRX = 0;
-    SHORT sThumbRY = 0;
-};
-struct BooXInputState {
-    DWORD dwPacketNumber = 0;
-    BooXInputGamepad Gamepad{};
-};
-static_assert(sizeof(BooXInputState) == 16, "BooXInputState must match Win32 XINPUT_STATE ABI");
-
-class DynamicXInput {
-public:
-    using PfnGetState = DWORD(WINAPI*)(DWORD, BooXInputState*);
-
-    DynamicXInput() noexcept {
-        mod_ = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!mod_) {
-            mod_ = LoadLibraryExW(L"xinput9_1_0.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        }
-        if (mod_) {
-            getState_ = reinterpret_cast<PfnGetState>(GetProcAddress(mod_, "XInputGetState"));
-        }
-    }
-
-    ~DynamicXInput() noexcept {
-        if (mod_) {
-            FreeLibrary(mod_);
-            mod_ = nullptr;
-        }
-    }
-
-    DynamicXInput(const DynamicXInput&) = delete;
-    DynamicXInput& operator=(const DynamicXInput&) = delete;
-
-    bool poll(BooXInputGamepad& outPad) noexcept {
-        if (!getState_) return false;
-        BooXInputState st{};
-        if (getState_(0, &st) != ERROR_SUCCESS) return false;
-        outPad = st.Gamepad;
-        return true;
-    }
-
-private:
-    HMODULE mod_ = nullptr;
-    PfnGetState getState_ = nullptr;
-};
-
 struct InteractiveExploreController {
     enum class DragTarget : uint8_t {
         None = 0,
@@ -648,6 +605,7 @@ struct InteractiveExploreController {
     };
 
     bool exploreActive = false;
+    bool exploreAmbientHeldBySuspend = false;
     float blendT = 0.0f;
     float eye[3]{-0.56f, 3.90f, 4.32f};
     float yaw = 0.22f;
@@ -712,7 +670,6 @@ struct InteractiveExploreController {
     uint32_t lastAudioTrackSlot = 0xFFFFFFFFu;
 
     DragTarget dragTarget = DragTarget::None;
-    WORD prevPadButtons = 0;
 
     // The full-screen pill in the top-right corner: FULL SCREEN in a window, EXIT FULL SCREEN when
     // full screen. It is always there while the HUD is up. With the HUD off it comes back whenever
@@ -738,7 +695,6 @@ struct InteractiveExploreController {
         // Fade over the last half second.
         fullscreenPillOpacity = hudShown ? 1.0f : std::clamp(left * 2.0f, 0.0f, 1.0f);
     }
-    DynamicXInput xinput;
 
     void recomputeSunDir() noexcept {
         const float elev = -0.35f + std::clamp(sunElevation01, 0.0f, 1.0f) * 1.62f;
@@ -1090,6 +1046,26 @@ struct InteractiveExploreController {
         BOO_LOG_INFO("Explore", "Returning smoothly to scripted film choreography [F]");
     }
 
+    // Controller B/Y exit from Explore preserves whether the film was playing, paused, or ended.
+    void exitExplorePreservingPlayback(
+        boo::TimelineClock& clock,
+        boo::AudioEngine& audio,
+        bool audioClockReady,
+        boo::AppWindow& window) {
+        if (!exploreActive) return;
+        exploreActive = false;
+        activePreset = 0;
+        aovMode = 0u;
+        clearMarbles();
+        hasPrevState = false;
+        window.setExploreKeyCapture(false);
+        if (audioClockReady) {
+            audio.setExploreAmbient(false);
+            audio.setPaused(clock.state() != boo::TransportState::Playing);
+        }
+        BOO_LOG_INFO("Explore", "Returning smoothly to film camera via Xbox controller (preserving playback state)");
+    }
+
     void applyHeroPreset(
         uint32_t preset1To6,
         const boo::CueSheet& cueSheet,
@@ -1209,33 +1185,7 @@ struct InteractiveExploreController {
         std::array<bool, 5> graphicsAvailable,
         bool volumeVisible,
         bool benchmarkVisible,
-        bool filmEnded,          // the HUD shows PLAY AGAIN in place of PLAY/NEXT and the dock's NEXT SCN
-        BooXInputGamepad& outPad,
-        bool& outHasPad) {
-        outHasPad = xinput.poll(outPad);
-        if (outHasPad && snap.hasFocus) {
-            const WORD pressed = static_cast<WORD>(outPad.wButtons & ~prevPadButtons);
-            if (pressed & 0x8000u) window.pushCommandFromWndProc(boo::TransportCommand::ToggleExploreMode);    // Y
-            if (pressed & 0x4000u) window.pushCommandFromWndProc(boo::TransportCommand::TogglePracticalLamps); // X
-            if (pressed & 0x2000u) window.pushCommandFromWndProc(boo::TransportCommand::ToggleRtxSplitWipe);   // B
-            if (pressed & 0x1000u) window.pushCommandFromWndProc(boo::TransportCommand::TogglePlayPause);      // A
-            if (pressed & 0x0200u) window.pushCommandFromWndProc(boo::TransportCommand::SpawnMarbles);         // RB -> Marbles
-            if (pressed & 0x0100u) window.pushCommandFromWndProc(boo::TransportCommand::CycleAovMode);         // LB -> AOV
-            if (pressed & 0x0008u) { // DPad Right -> next hero preset
-                const uint32_t nxt = (activePreset % 6u) + 1u;
-                window.pushCommandFromWndProc(static_cast<boo::TransportCommand>(
-                    static_cast<int>(boo::TransportCommand::HeroPreset1) + static_cast<int>(nxt - 1u)));
-            }
-            if (pressed & 0x0004u) { // DPad Left -> prev hero preset
-                const uint32_t prv = (activePreset <= 1u) ? 6u : (activePreset - 1u);
-                window.pushCommandFromWndProc(static_cast<boo::TransportCommand>(
-                    static_cast<int>(boo::TransportCommand::HeroPreset1) + static_cast<int>(prv - 1u)));
-            }
-            prevPadButtons = outPad.wButtons;
-        } else if (!outHasPad) {
-            prevPadButtons = 0;
-        }
-
+        bool filmEnded) { // the HUD shows PLAY AGAIN in place of PLAY/NEXT and the dock's NEXT SCN
         if (!snap.lmbDown) {
             dragTarget = DragTarget::None;
         }
@@ -1587,8 +1537,7 @@ struct InteractiveExploreController {
 
     void updateFrame(
         const boo::WindowInputSnapshot& snap,
-        const BooXInputGamepad& pad,
-        bool hasPad,
+        const boo::ViewerGamepadOutput& padOut,
         const boo::ClockSnapshot& tick,
         const boo::QualityPresetSpec& activeSpec,
         bool canAccumulateExplore,
@@ -1642,43 +1591,26 @@ struct InteractiveExploreController {
                 fovY = std::clamp(fovY - snap.wheelNotches * 0.045f, 0.30f, 1.60f);
                 cameraOrLightChanged = true;
             }
-            if (snap.mmbJustPressed) {
+            if (snap.mmbJustPressed || padOut.requestResetFov) {
                 fovY = (showMode == boo::ShowVisualMode::FullFilm360s && ioCtx.filmTimeSeconds >= 336.0) ? 0.58f : 0.76f;
                 cameraOrLightChanged = true;
             }
 
-            // Analog XInput stick look & movement
-            auto deadzone = [](SHORT v, SHORT dz) noexcept -> float {
-                const float fv = static_cast<float>(v);
-                const float fdz = static_cast<float>(dz);
-                if (std::abs(fv) <= fdz) return 0.0f;
-                const float sign = (fv >= 0.0f) ? 1.0f : -1.0f;
-                return sign * std::min(1.0f, (std::abs(fv) - fdz) / (32767.0f - fdz));
-            };
-            float moveF = snap.moveForward;
-            float moveR = snap.moveRight;
-            float moveU = snap.moveUp;
-            if (hasPad && snap.hasFocus) {
-                const float lx = deadzone(pad.sThumbLX, 7849);
-                const float ly = deadzone(pad.sThumbLY, 7849);
-                const float rx = deadzone(pad.sThumbRX, 8689);
-                const float ry = deadzone(pad.sThumbRY, 8689);
-                const float trig = (static_cast<float>(pad.bRightTrigger) - static_cast<float>(pad.bLeftTrigger)) / 255.0f;
-                moveR = std::clamp(moveR + lx, -1.0f, 1.0f);
-                moveF = std::clamp(moveF + ly, -1.0f, 1.0f);
-                if (std::abs(trig) > 0.08f) moveU = std::clamp(moveU + trig, -1.0f, 1.0f);
-                if (std::abs(rx) > 0.01f || std::abs(ry) > 0.01f) {
-                    yaw += rx * 2.1f * wallDt;
-                    pitch = std::clamp(pitch + ry * 1.6f * wallDt, -1.48f, 1.48f);
-                    activePreset = 0;
-                    cameraOrLightChanged = true;
-                }
+            // Normalized Xbox controller analog look & movement
+            float moveF = std::clamp(snap.moveForward + padOut.moveForward, -1.0f, 1.0f);
+            float moveR = std::clamp(snap.moveRight + padOut.moveRight, -1.0f, 1.0f);
+            float moveU = std::clamp(snap.moveUp + padOut.moveUp, -1.0f, 1.0f);
+            if (std::abs(padOut.lookYaw) > 0.001f || std::abs(padOut.lookPitch) > 0.001f) {
+                yaw += padOut.lookYaw * 2.1f * wallDt;
+                pitch = std::clamp(pitch + padOut.lookPitch * 1.6f * wallDt, -1.48f, 1.48f);
+                activePreset = 0;
+                cameraOrLightChanged = true;
             }
 
             if (std::abs(moveF) > 0.001f || std::abs(moveR) > 0.001f || std::abs(moveU) > 0.001f) {
                 const bool inMetricRoom = (showMode == boo::ShowVisualMode::FullFilm360s && ioCtx.filmTimeSeconds >= 335.5);
                 float speed = inMetricRoom ? 1.65f : 4.60f;
-                if (snap.shiftDown) speed *= 2.85f;
+                if (snap.shiftDown || padOut.boostHeld) speed *= 2.85f;
                 if (snap.altDown)   speed *= 0.22f;
 
                 const float cp = std::cos(pitch);
@@ -1723,7 +1655,8 @@ struct InteractiveExploreController {
         ioCtx.interactive.abSplitRatio = abSplitRatio;
         ioCtx.interactive.activePreset = activePreset;
         ioCtx.interactive.aovMode = aovMode;
-        audio.setExploreAmbient(exploreActive);
+        if (cameraOrLightChanged) exploreAmbientHeldBySuspend = false;
+        audio.setExploreAmbient(boo::shouldPlayExploreAmbient(exploreActive, exploreAmbientHeldBySuspend));
         const uint32_t curAudioSlot = audio.activeSoundtrackSlot();
         if (!settings.noActivateWindow) {
             if (lastAudioTrackSlot == 0xFFFFFFFFu) {
@@ -1876,6 +1809,11 @@ struct BirdCamera {
 // Load the bundled D3D12 Agility SDK runtime (preview 1.721, Shader Model 6.10) from .\D3D12\.
 // Only test-rig builds configured with ENABLE_LINALG_PREVIEW carry it; Store builds use the in-box runtime.
 extern "C" { __declspec(dllexport) extern const UINT D3D12SDKVersion = 721; }
+extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
+#elif defined(BOO_HAS_AGILITY_SDK)
+// Load the redistributable retail D3D12 Agility SDK runtime (1.621.0) from .\D3D12\ for Advanced Shader Delivery.
+// If .\D3D12\D3D12Core.dll is absent, Windows falls back cleanly to the inbox OS runtime.
+extern "C" { __declspec(dllexport) extern const UINT D3D12SDKVersion = BOO_AGILITY_SDK_VERSION; }
 extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
 #endif
 
@@ -2102,10 +2040,23 @@ int main(int argc, char** argv) {
     if (settings.runBenchCliOnly) {
         D3D12Context headlessD3D;
         headlessD3D.preferLowPowerAdapter(settings.lowPowerGpu);
+        headlessD3D.setDisablePsdb(settings.disablePsdb);
         std::string d3dErr;
         if (!headlessD3D.initialize(nullptr, 1920, 1080, settings.forceWarp, settings.enableD3DDebug, &d3dErr)) {
             BOO_LOG_ERROR("Bench", "Unable to initialize D3D12 device for benchmark: " + d3dErr);
             return 1;
+        }
+        if (settings.coldShaderCache) {
+            std::string bypassReason;
+            if (headlessD3D.bypassShaderCaches(&bypassReason)) {
+                if (bypassReason.find("fallback") != std::string::npos) {
+                    BOO_LOG_WARN("D3D12", bypassReason);
+                } else {
+                    BOO_LOG_INFO("D3D12", bypassReason);
+                }
+            } else {
+                BOO_LOG_WARN("D3D12", "--cold-shader-cache unavailable: " + bypassReason);
+            }
         }
 
         BenchmarkConfig bcfg{};
@@ -2311,6 +2262,10 @@ int main(int argc, char** argv) {
     });
     std::string d3dInitErr;
     d3d.preferLowPowerAdapter(settings.lowPowerGpu);
+    d3d.setDisablePsdb(settings.disablePsdb);
+    if (settings.disablePsdb) {
+        SetEnvironmentVariableW(L"BOO_DISABLE_PSDB", L"1");
+    }
     bool d3dReady = false;
     // Read here: the window's thread may change these while the loader works.
     const HWND hwnd = window.hwnd();
@@ -2345,6 +2300,9 @@ int main(int argc, char** argv) {
     const auto startupVideoMemory = d3d.queryLocalVideoMemory();
     const uint64_t startupVideoBudgetBytes = videoMemoryBudgetBytes(startupVideoMemory.budgetBytes, settings);
     qualityLadder.setIntegratedGraphics(integrated || d3d.isWarp());
+    // The 85% DXGI-budget cap is for shared-memory graphics only. Dedicated cards keep their preset limits, so a
+    // brief budget dip caused by another app cannot drop them a preset.
+    bool budgetCapsQuality = integrated || d3d.isWarp();
     const QualityPresetId selected = selectStartupPreset(settings.qualityPreset, settings.presetFromCommandLine,
         integrated, d3d.isWarp(), d3d.adapterVendorId(), d3d.adapterDeviceId(),
         caps.totalSystemRamBytes, startupVideoBudgetBytes);
@@ -2355,7 +2313,8 @@ int main(int argc, char** argv) {
                                     std::string_view(startupReason) == "low budget";
     qualityLadder.setPreset(selected, QualityChangeCause::Startup);
     if (qualityLadder.lastChange().serial != 0) logQualityChange(qualityLadder.lastChange());
-    startupSpec = applyVideoMemoryBudget(findQualityPresetSpec(presets, selected), startupVideoBudgetBytes);
+    startupSpec = applyVideoMemoryBudget(findQualityPresetSpec(presets, selected),
+                                         budgetCapsQuality ? startupVideoBudgetBytes : 0);
     try {
         BOO_LOG_INFO("Startup", std::format(
             "Startup facts: adapter=\"{}\" vendor=0x{:04X} device=0x{:04X} integrated={} total-ram={} MiB "
@@ -2382,10 +2341,19 @@ int main(int argc, char** argv) {
         d3d.setRayTracingAllowed(false);
         BOO_LOG_INFO("Render", "AMD graphics: starting with raster lighting.");
     }
+    bool coldShaderCacheApplied = false;
     if (settings.coldShaderCache) {
         std::string reason;
-        if (d3d.bypassShaderCaches(&reason)) BOO_LOG_INFO("D3D12", "Shader caches bypassed: every pipeline compiles as on a first start.");
-        else BOO_LOG_WARN("D3D12", "--cold-shader-cache unavailable: " + reason);
+        if (d3d.bypassShaderCaches(&reason)) {
+            coldShaderCacheApplied = true;
+            if (reason.find("fallback") != std::string::npos) {
+                BOO_LOG_WARN("D3D12", reason);
+            } else {
+                BOO_LOG_INFO("D3D12", reason);
+            }
+        } else {
+            BOO_LOG_WARN("D3D12", "--cold-shader-cache unavailable: " + reason);
+        }
     }
     // The PhysX suite's shared runtime. It starts in the background the first time a genre needs it.
     PhysxSuite physxRuntime(d3d.adapterLuidLow(), d3d.adapterLuidHigh());
@@ -2627,8 +2595,61 @@ int main(int argc, char** argv) {
     ResultsDialogContext::Startup viewerStartup;
     const auto startupTimingPath = startupTimingFile();
     auto startupTiming = loadStartupTiming(startupTimingPath);
-    const LUID startupAdapter{static_cast<DWORD>(d3d.adapterLuidLow()), d3d.adapterLuidHigh()};
-    const uint64_t startupDriver = d3d.isWarp() ? 0 : viewerDriverVersion(startupAdapter);
+    auto readCurrentDriver = [&d3d]() {
+        const LUID luid{static_cast<DWORD>(d3d.adapterLuidLow()), d3d.adapterLuidHigh()};
+        const uint64_t ver = d3d.isWarp() ? 0 : viewerDriverVersion(luid);
+        std::string str = d3d.isWarp()
+            ? "WARP"
+            : (ver
+                   ? std::format("{}.{}.{}.{}", ver >> 48, (ver >> 32) & 65535,
+                                 (ver >> 16) & 65535, ver & 65535)
+                   : "Unknown");
+        return std::pair<uint64_t, std::string>{ver, std::move(str)};
+    };
+    auto [startupDriver, startupDriverStr] = readCurrentDriver();
+    struct StartupCacheSnapshot {
+        std::string adapterName;
+        std::string driverStr;
+        double firstFrameSec = 0.0;
+        bool visible = false;
+        bool isCold = false;
+        bool dxrActive = false;
+        D3D12Context::ShaderCacheStats stats{};
+    };
+    std::optional<StartupCacheSnapshot> startupCacheSnapshot;
+    std::optional<StartupCacheSnapshot> firstPresentedSnapshot;
+    bool startupShaderCacheLogged = false;
+    auto isCacheOutcomeKnown = [](const D3D12Context::ShaderCacheStats& st) noexcept {
+        if (!st.statsApiSupported) return false;
+        if ((st.explicitPsdbLoaded || st.defaultPsdbRegistered) && st.psoPsdbHits == 0 && st.psoCacheUnknown > 0) {
+            return false;
+        }
+        return true;
+    };
+    auto logShaderCacheSnapshot = [&](const StartupCacheSnapshot& snap) {
+        const auto& st = snap.stats;
+        const bool known = isCacheOutcomeKnown(st);
+        const char* usedLabel = known ? (st.psoPsdbHits > 0 ? "YES" : "NO") : "UNKNOWN";
+        const std::string hitsLabel = st.statsApiSupported
+            ? std::format("{}/{}", st.psoPsdbHits, st.psoCreated)
+            : std::string("unavailable");
+        BOO_LOG_INFO("ShaderCache", std::format(
+            "Precompiled shaders used: {} ({}) | GPU: {} | Driver: {} | Hits: {} | First frame: {:.2f} s ({}{}) | DXR: {}",
+            usedLabel,
+            st.statusDetail,
+            snap.adapterName,
+            snap.driverStr,
+            hitsLabel,
+            snap.firstFrameSec,
+            snap.isCold ? "cold" : "warm",
+            snap.visible ? "" : ", occluded",
+            snap.dxrActive ? "ACTIVE" : "FALLBACK"));
+        BOO_LOG_INFO("D3D12", std::format(
+            "Shader cache stats: status={} stats-api={} explicit-psdb={} default-psdb={} pso-created={} psdb-hits={} psdb-missed-d3d-hit={} total-cache-missed={} unknown={} state-objects={}",
+            st.statusCode, st.statsApiSupported, st.explicitPsdbLoaded, st.defaultPsdbRegistered,
+            st.psoCreated, st.psoPsdbHits, st.psoPsdbCacheMissed,
+            st.psoTotalCacheMissed, st.psoCacheUnknown, st.stateObjectsCreated));
+    };
     viewerStartup.coldSeconds = startupTiming.coldSeconds;
     viewerStartup.warmSeconds = startupTiming.warmSeconds;
 
@@ -2668,6 +2689,9 @@ int main(int argc, char** argv) {
     };
     std::optional<NpuViewReturn> npuViewReturn;
     InteractiveExploreController interactiveCtrl{};
+    GamepadSession gamepadSession{};
+    ViewerGamepadController viewerGamepad{};
+    uint64_t prevWindowInputGeneration = 0;
     BirdCamera birdCamera{};
     // The workout dial releases birds in batches and never takes the frame rate under the floor.
     WorkoutGovernor workoutGovernor{};
@@ -2819,9 +2843,25 @@ int main(int argc, char** argv) {
             BOO_LOG_WARN("D3D12", "Attempting single D3D12 device recovery with bounded fence waits...");
             if (d3d.initialize(recoveryWindow, recoveryW, recoveryH,
                                settings.forceWarp, settings.enableD3DDebug, &recoveryError)) {
+                coldShaderCacheApplied = false;
+                if (settings.coldShaderCache) {
+                    std::string bypassReason;
+                    if (d3d.bypassShaderCaches(&bypassReason)) {
+                        coldShaderCacheApplied = true;
+                        if (bypassReason.find("fallback") != std::string::npos) {
+                            BOO_LOG_WARN("D3D12", "Recovery: " + bypassReason);
+                        } else {
+                            BOO_LOG_INFO("D3D12", "Recovery: " + bypassReason);
+                        }
+                    } else {
+                        BOO_LOG_WARN("D3D12", "Recovery --cold-shader-cache unavailable: " + bypassReason);
+                    }
+                }
+                std::tie(startupDriver, startupDriverStr) = readCurrentDriver();
                 const bool newIntegrated = d3d.integratedAdapter();
                 const uint64_t recoveryVideoBudgetBytes = videoMemoryBudgetBytes(d3d.queryLocalVideoMemory().budgetBytes, settings);
                 qualityLadder.setIntegratedGraphics(newIntegrated || d3d.isWarp());
+                budgetCapsQuality = newIntegrated || d3d.isWarp(); // read on this thread only after the worker joins
                 if (d3d.isWarp() || oldWarp != d3d.isWarp() || oldVendor != d3d.adapterVendorId() || oldDevice != d3d.adapterDeviceId()) {
                     qualityLadder.setPreset(selectStartupPreset(qualityLadder.currentPreset(), settings.presetFromCommandLine,
                         newIntegrated, d3d.isWarp(), d3d.adapterVendorId(), d3d.adapterDeviceId(),
@@ -2833,7 +2873,7 @@ int main(int argc, char** argv) {
                 }
                 const auto spec = applyVideoMemoryBudget(
                     qualityLadder.effectiveSpec(findQualityPresetSpec(presets, qualityLadder.currentPreset())),
-                    recoveryVideoBudgetBytes);
+                    budgetCapsQuality ? recoveryVideoBudgetBytes : 0);
                 asyncDirector.setDisableNpu(settings.disableNPU || !spec.allowNpu);
                 liveM1Ptr = createAndRegisterShowEffects(d3d, settings, cueSheet, spec, orchestrator);
                 const auto result = orchestrator.initializeEffects(false);
@@ -2998,15 +3038,13 @@ int main(int argc, char** argv) {
         d3d.beginSimulation(settings.frameGeneration, settings.reflex);
         const auto presentation = d3d.frameGenerationStats();
         maxFramesPresentedPerRender = std::max(maxFramesPresentedPerRender, presentation.framesActuallyPresented);
-        const WindowInputSnapshot winInput = window.consumeInputSnapshot();
+        WindowInputSnapshot winInput = window.consumeInputSnapshot();
         if (winInput.mouseX != lastHudMouseX || winInput.mouseY != lastHudMouseY ||
             winInput.lmbDown || winInput.rmbDown || winInput.mmbJustPressed || winInput.wheelNotches != 0.0f ||
             winInput.moveForward != 0.0f || winInput.moveRight != 0.0f || winInput.moveUp != 0.0f ||
             winInput.sunAzimKey != 0.0f || winInput.sunElevKey != 0.0f) ++hudInteractionSerial;
         lastHudMouseX = winInput.mouseX;
         lastHudMouseY = winInput.mouseY;
-        BooXInputGamepad padState{};
-        bool hasGamepad = false;
         interactiveCtrl.handlePreTickInput(winInput, window, settings, hudMode,
             liveM1Ptr && !orchestrator.isUsingFallbackEffect(),
             {liveM1Ptr && liveM1Ptr->pathTracingState() != RendererFeatureState::Unavailable,
@@ -3015,8 +3053,7 @@ int main(int argc, char** argv) {
              presentation.state != RendererFeatureState::Unavailable, presentation.reflexState != RendererFeatureState::Unavailable},
             std::chrono::steady_clock::now() < volumeVisibleUntil,
             benchRunning.load(std::memory_order_relaxed) || benchCompleted.load(std::memory_order_relaxed),
-            clock.state() == TransportState::Ended,
-            padState, hasGamepad);
+            clock.state() == TransportState::Ended);
 
         // Drag-and-drop custom MP3/WAV/FLAC/M4A soundtrack (or MP4 Signal Hijack video) directly onto window!
         std::wstring droppedFile;
@@ -3069,8 +3106,135 @@ int main(int argc, char** argv) {
             interactiveCtrl.pendingScrubRatio = -1.0f;
         }
 
-        TransportCommand cmd = TransportCommand::None;
-        while (window.popCommand(cmd)) {
+        ViewerGamepadOutput padOut{};
+        bool hadModalThisFrame = false;
+        uint64_t padSampledWindowGen = 0;
+        uint64_t pendingControllerBenchWindowGen = 0;
+        uint64_t pendingControllerBenchPadGen = 0;
+        for (int cmdPass = 0; cmdPass < 2; ++cmdPass) {
+            if (cmdPass == 1) {
+                if (!running) break;
+                const uint64_t liveInputGen = window.currentInputGeneration();
+                padSampledWindowGen = liveInputGen;
+                if (liveInputGen != prevWindowInputGeneration) {
+                    prevWindowInputGeneration = liveInputGen;
+                    gamepadSession.invalidateContext();
+                    viewerGamepad.resetForContextChange();
+                }
+                if (hadModalThisFrame) {
+                    gamepadSession.invalidateContext();
+                    viewerGamepad.resetForContextChange();
+                    padOut = {};
+                    break;
+                }
+                const bool liveHasFocus = window.isForegroundNow() && !window.isMinimized();
+                ViewerGamepadContext padCtx{};
+                padCtx.hasFocus = liveHasFocus;
+                padCtx.windowInputGeneration = liveInputGen;
+                padCtx.exploreActive = interactiveCtrl.exploreActive;
+                padCtx.comparisonActive = (hudMode == 2u) || npuViewReturn.has_value();
+                padCtx.fullscreen = window.isFullscreen();
+                padCtx.paused = (clock.state() == TransportState::Paused);
+                padCtx.filmEnded = (clock.state() == TransportState::Ended);
+                padCtx.graphicsAvailable = !graphicsUnavailable;
+                padCtx.benchSweepRunning = benchRunning.load(std::memory_order_relaxed);
+                padCtx.modalActive = false;
+
+                const uint64_t padNowMs = GetTickCount64();
+                const GamepadFrame padFrame = gamepadSession.poll(padNowMs, padCtx.hasFocus);
+                padOut = viewerGamepad.update(padFrame, padNowMs, padCtx);
+                // Recheck live foreground + modal state + input generation AFTER XInput polling,
+                // before consuming ANY pad output (button commands, Explore exit, Exit confirm, benchmark).
+                const bool liveStillInteractive =
+                    window.isForegroundNow() && !window.isMinimized() &&
+                    !window.isInModalLoop() && window.currentInputGeneration() == liveInputGen;
+                if (!liveStillInteractive) {
+                    gamepadSession.invalidateContext();
+                    viewerGamepad.resetForContextChange();
+                    padOut = {};
+                    break;
+                }
+                if (padOut.anyActivity) {
+                    ++hudInteractionSerial;
+                    interactiveCtrl.exploreAmbientHeldBySuspend = false;
+                }
+                if (!padOut.transientNotice.empty()) {
+                    const int wlen = MultiByteToWideChar(
+                        CP_UTF8, 0, padOut.transientNotice.data(),
+                        static_cast<int>(padOut.transientNotice.size()), nullptr, 0);
+                    if (wlen > 0) {
+                        std::wstring wideNotice(static_cast<size_t>(wlen), L'\0');
+                        MultiByteToWideChar(
+                            CP_UTF8, 0, padOut.transientNotice.data(),
+                            static_cast<int>(padOut.transientNotice.size()), wideNotice.data(), wlen);
+                        transientNoticeText = std::move(wideNotice);
+                        transientNoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+                    }
+                }
+                if (padOut.requestExploreExitPreservePause) {
+                    leaveNpuView();
+                    interactiveCtrl.exitExplorePreservingPlayback(clock, audio, audioClockReady, window);
+                }
+                if (padOut.requestExitConfirm && window.isForegroundNow() && !window.isMinimized() &&
+                    !window.isInModalLoop() && window.currentInputGeneration() == liveInputGen) {
+                    hadModalThisFrame = true;
+                    const uint64_t suspendBeforeModal = window.suspendSerial();
+                    const bool wasPlaying = pauseTransportForModalOrSuspend(clock);
+                    if (audioClockReady) audio.setPaused(true);
+                    bool confirmQuit = false;
+                    {
+                        MainWatchdogPauseScope pauseWatchdog(watchdog);
+                        confirmQuit = openControllerConfirmDialog(
+                            window.hwnd(),
+                            L"BOO SAH SAH",
+                            std::wstring(resultText(ResultText::Close)) + L" BOO SAH SAH?",
+                            resultText(ResultText::Close),
+                            resultText(ResultText::Cancel),
+                            false, // Focus Cancel by default so accidental presses stay in the film.
+                            &gamepadSession);
+                    }
+                    gamepadSession.invalidateContext();
+                    viewerGamepad.resetForContextChange();
+                    padOut = {};
+                    if (confirmQuit) {
+                        running = false;
+                        break;
+                    }
+                    const bool suspendedDuringModal = (window.suspendSerial() != suspendBeforeModal);
+                    restoreTransportAfterModal(clock, wasPlaying, suspendedDuringModal);
+                    if (audioClockReady) {
+                        audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
+                        audio.setPaused(!isTransportActivelyPlaying(clock.state()));
+                    }
+                    cpuFrameT0 = std::chrono::steady_clock::now();
+                    previousFrameStart.reset();
+                    break;
+                }
+                for (const TransportCommand padCmd : padOut.commands) {
+                    window.pushCommandFromWndProc(padCmd);
+                }
+                if (padOut.requestRunFilmBenchmark) {
+                    // Revalidate actual foreground HWND and live input generation right at dispatch.
+                    const bool stillEligible =
+                        window.isForegroundNow() &&
+                        !window.isMinimized() &&
+                        !window.isInModalLoop() &&
+                        (window.currentInputGeneration() == liveInputGen) &&
+                        !interactiveCtrl.exploreActive &&
+                        !(hudMode == 2u || npuViewReturn.has_value()) &&
+                        (clock.state() == TransportState::Paused || clock.state() == TransportState::Ended) &&
+                        !graphicsUnavailable &&
+                        !benchRunning.load(std::memory_order_relaxed) &&
+                        (padOut.benchmarkRequestGeneration == gamepadSession.generation());
+                    if (stillEligible) {
+                        pendingControllerBenchWindowGen = liveInputGen;
+                        pendingControllerBenchPadGen = gamepadSession.generation();
+                        window.pushCommandFromWndProc(TransportCommand::RunFilmBenchmarkFromController);
+                    }
+                }
+            }
+            TransportCommand cmd = TransportCommand::None;
+            while (window.popCommand(cmd)) {
             ++hudInteractionSerial;
             // The neural networks may not be built (a light start on integrated graphics, or a GPU without a
             // feature they need): their controls then say why and change nothing, never showing the suite as on.
@@ -3083,6 +3247,9 @@ int main(int argc, char** argv) {
                 BOO_LOG_INFO("Neural", "Neural rendering is unavailable here. " +
                     (liveM1Ptr ? liveM1Ptr->neuralRenderingStats().unavailableReason : std::string()));
                 continue;
+            }
+            if (cmd != TransportCommand::SystemSuspend && cmd != TransportCommand::SystemResume) {
+                interactiveCtrl.exploreAmbientHeldBySuspend = false;
             }
             switch (cmd) {
                 case TransportCommand::StepBack:
@@ -3318,7 +3485,24 @@ int main(int argc, char** argv) {
                     settings.showOverlay = hudMode != 3u;
                     break;
                 }
-                case TransportCommand::RunFilmBenchmark: {
+                case TransportCommand::RunFilmBenchmark:
+                case TransportCommand::RunFilmBenchmarkFromController: {
+                    const bool fromController = (cmd == TransportCommand::RunFilmBenchmarkFromController);
+                    auto controllerBenchmarkStillValid = [&]() -> bool {
+                        if (!fromController) return true;
+                        return window.isForegroundNow() &&
+                               !window.isMinimized() &&
+                               !window.isInModalLoop() &&
+                               !window.closeRequested() &&
+                               (window.currentInputGeneration() == pendingControllerBenchWindowGen) &&
+                               (gamepadSession.generation() == pendingControllerBenchPadGen);
+                    };
+                    if (!controllerBenchmarkStillValid()) {
+                        gamepadSession.invalidateContext();
+                        viewerGamepad.resetForContextChange();
+                        padOut = {};
+                        break;
+                    }
                     ResultsDialogContext context{};
                     context.hardware = cardHardware;
                     context.startup = viewerStartup;
@@ -3353,16 +3537,37 @@ int main(int argc, char** argv) {
                             break;
                         }
                     }
-                    const bool resume = clock.state() != TransportState::Paused && clock.state() != TransportState::Ended;
-                    if (resume) clock.pause();
+                    const uint64_t suspendBeforeModal = window.suspendSerial();
+                    const bool resume = pauseTransportForModalOrSuspend(clock);
                     if (audioClockReady) audio.setPaused(true);
                     // A paused film cannot display the live camera indicator.
                     stopCamera("the film is paused for a graphics benchmark.");
+                    // Recheck live foreground + generation right after stopCamera() joins, so focus changes
+                    // during camera teardown cannot open the benchmark modal in the background.
+                    if (!controllerBenchmarkStillValid()) {
+                        gamepadSession.invalidateContext();
+                        viewerGamepad.resetForContextChange();
+                        padOut = {};
+                        const bool suspendedDuringStop = (window.suspendSerial() != suspendBeforeModal);
+                        restoreTransportAfterModal(clock, resume, suspendedDuringStop);
+                        if (audioClockReady) {
+                            audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
+                            audio.setPaused(!isTransportActivelyPlaying(clock.state()));
+                        }
+                        cpuFrameT0 = std::chrono::steady_clock::now();
+                        previousFrameStart.reset();
+                        break;
+                    }
                     bool resetDuringBenchmark = false;
+                    hadModalThisFrame = true;
+                    viewerGamepad.resetForContextChange();
                     {
                         MainWatchdogPauseScope pauseWatchdog(watchdog);
-                        resetDuringBenchmark = openResultsDialog(window.hwnd(), context);
+                        resetDuringBenchmark = openResultsDialog(window.hwnd(), context, &gamepadSession);
                     }
+                    gamepadSession.invalidateContext();
+                    viewerGamepad.resetForContextChange();
+                    padOut = {};
                     if (resetDuringBenchmark) {
                         // Driver calls can remain stuck after removal. The native card has closed,
                         // no further frames are submitted, and teardown never owns the UI thread.
@@ -3380,10 +3585,11 @@ int main(int argc, char** argv) {
                         TerminateProcess(GetCurrentProcess(), 1);
                         std::_Exit(1);
                     }
-                    if (resume) {
-                        if (audioClockReady) audio.resetPhase(static_cast<uint64_t>(clock.currentSample()));
-                        clock.resume();
-                        if (audioClockReady) audio.setPaused(false);
+                    const bool suspendedDuringBench = (window.suspendSerial() != suspendBeforeModal);
+                    restoreTransportAfterModal(clock, resume, suspendedDuringBench);
+                    if (audioClockReady) {
+                        audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
+                        audio.setPaused(!isTransportActivelyPlaying(clock.state()));
                     }
                     cpuFrameT0 = std::chrono::steady_clock::now();
                     previousFrameStart.reset();
@@ -3819,10 +4025,16 @@ int main(int argc, char** argv) {
                 case TransportCommand::OpenAudioFileDialog: {
                     std::filesystem::path pickedPath;
                     bool picked = false;
+                    hadModalThisFrame = true;
+                    gamepadSession.invalidateContext();
+                    viewerGamepad.resetForContextChange();
                     {
                         MainWatchdogPauseScope pauseWatchdog(watchdog);
                         picked = openNativeAudioFilePicker(window.hwnd(), pickedPath);
                     }
+                    gamepadSession.invalidateContext();
+                    viewerGamepad.resetForContextChange();
+                    padOut = {};
                     if (picked) {
                         std::string audErr;
                         if (audio.loadExternalAudioFile(pickedPath, &audErr)) {
@@ -3861,8 +4073,41 @@ int main(int argc, char** argv) {
                         idx, cueSheet, settings, clock, audio, audioClockReady, orchestrator, window);
                     break;
                 }
+                case TransportCommand::SystemSuspend: {
+                    gamepadSession.invalidateContext();
+                    viewerGamepad.resetForContextChange();
+                    padOut = {};
+                    winInput = {};
+                    (void)pauseTransportForModalOrSuspend(clock);
+                    interactiveCtrl.exploreAmbientHeldBySuspend = true;
+                    if (audioClockReady) {
+                        audio.setExploreAmbient(false);
+                        audio.setPaused(true);
+                    }
+                    stopCamera("the system is entering sleep.");
+                    previousFrameStart.reset();
+                    BOO_LOG_INFO("Power", "System suspend received: paused playback/audio and cleared held input.");
+                    break;
+                }
+                case TransportCommand::SystemResume: {
+                    gamepadSession.invalidateContext();
+                    viewerGamepad.resetForContextChange();
+                    padOut = {};
+                    winInput = {};
+                    if (audioClockReady) {
+                        audio.setExploreAmbient(shouldPlayExploreAmbient(
+                            interactiveCtrl.exploreActive, interactiveCtrl.exploreAmbientHeldBySuspend));
+                        audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
+                        audio.setPaused(!isTransportActivelyPlaying(clock.state()));
+                    }
+                    cpuFrameT0 = std::chrono::steady_clock::now();
+                    previousFrameStart.reset();
+                    BOO_LOG_INFO("Power", "System resume received: revalidating display/audio state and requiring fresh input.");
+                    break;
+                }
                 default: break;
             }
+        }
         }
         if (!running) break;
 
@@ -3958,23 +4203,24 @@ int main(int argc, char** argv) {
         const auto videoMemory = d3d.queryLocalVideoMemory();
         const uint64_t appVram = settings.injectVramPressure ? (15ULL << 30) : videoMemory.usageBytes;
         const uint64_t localVideoBudgetBytes = videoMemoryBudgetBytes(videoMemory.budgetBytes, settings);
+        const uint64_t qualityBudgetCapBytes = budgetCapsQuality ? localVideoBudgetBytes : 0;
         viewerLocalUsage = appVram;
         peakVramBytes = std::max(peakVramBytes, appVram);
         const QualityPresetSpec prevSpec = applyVideoMemoryBudget(
             qualityLadder.effectiveSpec(findQualityPresetSpec(presets, qualityLadder.currentPreset())),
-            localVideoBudgetBytes);
+            qualityBudgetCapBytes);
         const bool hadSafetyResolution = qualityLadder.safetyResolutionActive();
         const uint32_t previousDowngradeCount = qualityLadder.downgradeCount();
         const bool comparingDirector = settings.showOverlay && hudMode == 2u && abCompareEngine == AbCompareEngine::NPU;
         const bool excludeComparisonTiming = lastSubmittedHadSecondPass || lastCompletedHadSecondPass;
         if (excludeComparisonTiming || lastCompletedPreQualityChange) {
             // Memory pressure is independent of timing and must still be acted on.
-            qualityLadder.updateMemoryPressure(appVram, prevSpec.softVramLimitBytes, localVideoBudgetBytes);
+            qualityLadder.updateMemoryPressure(appVram, prevSpec.softVramLimitBytes, qualityBudgetCapBytes);
         } else {
             const float elapsed = previousFrameStart
                 ? std::chrono::duration<float>(cpuFrameT0 - *previousFrameStart).count() : 0.0f;
             qualityLadder.pushFrameSample(
-                lastGpuMs, appVram, prevSpec.softVramLimitBytes, sceneChanged, elapsed, localVideoBudgetBytes,
+                lastGpuMs, appVram, prevSpec.softVramLimitBytes, sceneChanged, elapsed, qualityBudgetCapBytes,
                 gpuSampleFresh);
             gpuSampleFresh = false;
         }
@@ -3993,7 +4239,7 @@ int main(int argc, char** argv) {
 
         const QualityPresetSpec activeSpec = applyVideoMemoryBudget(
             qualityLadder.effectiveSpec(findQualityPresetSpec(presets, qualityLadder.currentPreset())),
-            localVideoBudgetBytes);
+            qualityBudgetCapBytes);
         const bool allowImmediateCanvasResize =
             manualPresetChanged || sceneChanged || qualityLadder.memoryPressureActive() ||
             previousDowngradeCount != qualityLadder.downgradeCount() ||
@@ -4218,8 +4464,18 @@ int main(int argc, char** argv) {
 
         const bool canAccumulateExplore = liveM1Ptr && !orchestrator.isUsingFallbackEffect() &&
                                           liveM1Ptr->canAccumulateExplore();
+        // Recheck live foreground + window input generation right before applying sampled mouse/keyboard
+        // or controller camera/FOV input, in case resize, canvas sync, or power messages pumped a transition.
+        if (!window.isForegroundNow() || window.isMinimized() || window.isInModalLoop() ||
+            window.currentInputGeneration() != winInput.inputGeneration) {
+            winInput = {};
+        }
+        if (!window.isForegroundNow() || window.isMinimized() || window.isInModalLoop() ||
+            (padSampledWindowGen != 0 && window.currentInputGeneration() != padSampledWindowGen)) {
+            padOut = {};
+        }
         interactiveCtrl.updateFrame(
-            winInput, padState, hasGamepad, tick, activeSpec, canAccumulateExplore, cueSheet, settings,
+            winInput, padOut, tick, activeSpec, canAccumulateExplore, cueSheet, settings,
             clock, audio, audioClockReady, window, fctx);
         birdCamera.apply(settings.birdCam, liveM1Ptr ? liveM1Ptr->flockFocus() : FlockFocus{},
                          std::clamp(static_cast<float>(tick.unclampedDtSeconds), 0.0005f, 0.100f), fctx);
@@ -4354,13 +4610,24 @@ int main(int argc, char** argv) {
                         lastCompletedPreQualityChange = (retiredQualitySerial != qualityLadder.lastChange().serial);
                     }
                 }
-                if (!viewerStartupSeconds && presented && d3d.lastPresentationVisible() &&
-                    !orchestrator.isUsingFallbackEffect() && IsWindowVisible(window.hwnd())) {
+                const bool frameVisible = presented && d3d.lastPresentationVisible() && IsWindowVisible(window.hwnd());
+                auto syncViewerStartupCache = [&](const std::optional<D3D12Context::ShaderCacheStats>& cacheStats) {
+                    if (cacheStats && isCacheOutcomeKnown(*cacheStats)) {
+                        viewerStartup.shaderCacheKnown = true;
+                        viewerStartup.psdbHits = cacheStats->psoPsdbHits;
+                        viewerStartup.startupPipelines = cacheStats->psoCreated;
+                    } else {
+                        viewerStartup.shaderCacheKnown = false;
+                        viewerStartup.psdbHits = 0;
+                        viewerStartup.startupPipelines = 0;
+                    }
+                };
+                if (!viewerStartupSeconds && frameVisible && !orchestrator.isUsingFallbackEffect()) {
                     viewerStartupSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - viewerEntry).count();
                 }
                 if (viewerStartupSeconds && !viewerStartup.measuredThisLaunch) {
                     viewerStartup.thisLaunchCold = recordStartupTiming(startupTiming, releaseBuildString(), startupDriver,
-                                                                       settings.coldShaderCache, *viewerStartupSeconds);
+                                                                       coldShaderCacheApplied, *viewerStartupSeconds);
                     viewerStartup.measuredThisLaunch = true;
                     viewerStartup.coldSeconds = startupTiming.coldSeconds;
                     viewerStartup.warmSeconds = startupTiming.warmSeconds;
@@ -4368,8 +4635,48 @@ int main(int argc, char** argv) {
                     BOO_LOG_INFO("Startup", std::format("Viewer startup {:.2f} s ({} start){}", *viewerStartupSeconds,
                                                         viewerStartup.thisLaunchCold ? "cold" : "warm",
                                                         saveTiming ? "" : " (not saved)"));
+                    const auto cacheStats = d3d.queryShaderCacheStats();
+                    if (cacheStats) {
+                        StartupCacheSnapshot snap{};
+                        snap.adapterName = d3d.adapterName();
+                        snap.driverStr = startupDriverStr;
+                        snap.firstFrameSec = *viewerStartupSeconds;
+                        snap.visible = true;
+                        snap.isCold = viewerStartup.thisLaunchCold;
+                        snap.dxrActive = (orchestrator.engineStatus(EngineKind::RT).status == BackendStatus::Accelerated);
+                        snap.stats = *cacheStats;
+                        startupCacheSnapshot = snap;
+                        syncViewerStartupCache(cacheStats);
+                        if (!startupShaderCacheLogged) {
+                            startupShaderCacheLogged = true;
+                            logShaderCacheSnapshot(snap);
+                        }
+                    } else {
+                        firstPresentedSnapshot.reset();
+                        syncViewerStartupCache(std::nullopt);
+                    }
                     if (saveTiming && !saveStartupTiming(startupTimingPath, startupTiming))
                         BOO_LOG_WARN("Startup", "Could not save startup timing history.");
+                } else if (presented && !viewerStartupSeconds &&
+                           (!firstPresentedSnapshot || (!firstPresentedSnapshot->visible && frameVisible))) {
+                    const double presentedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - viewerEntry).count();
+                    const auto cacheStats = d3d.queryShaderCacheStats();
+                    if (cacheStats) {
+                        StartupCacheSnapshot snap{};
+                        snap.adapterName = d3d.adapterName();
+                        snap.driverStr = startupDriverStr;
+                        snap.firstFrameSec = presentedSec;
+                        snap.visible = frameVisible;
+                        snap.isCold = startupIsCold(startupTiming, releaseBuildString(), startupDriver, coldShaderCacheApplied);
+                        snap.dxrActive = !orchestrator.isUsingFallbackEffect() &&
+                                         (orchestrator.engineStatus(EngineKind::RT).status == BackendStatus::Accelerated);
+                        snap.stats = *cacheStats;
+                        firstPresentedSnapshot = snap;
+                        syncViewerStartupCache(cacheStats);
+                    } else {
+                        firstPresentedSnapshot.reset();
+                        syncViewerStartupCache(std::nullopt);
+                    }
                 }
                 const bool published = spoutSender.completePublish();
                 if (presented) {
@@ -4382,8 +4689,10 @@ int main(int argc, char** argv) {
                     if (!settings.noActivateWindow && settings.autoExitSeconds <= 0.0) {
                         {
                             MainWatchdogPauseScope pauseWatchdog(watchdog);
-                            offerFallbackReport(window.hwnd(), d3d.adapterName(), orchestrator.primaryFailureReason());
+                            offerFallbackReport(window.hwnd(), d3d.adapterName(), orchestrator.primaryFailureReason(), &gamepadSession);
                         }
+                        gamepadSession.invalidateContext();
+                        viewerGamepad.resetForContextChange();
                         cpuFrameT0 = std::chrono::steady_clock::now();
                         previousFrameStart.reset();
                     }
@@ -4492,6 +4801,29 @@ int main(int argc, char** argv) {
     summary.startSample = initialSample;
     summary.finalSample = clock.currentSample();
     summary.wallElapsedSeconds = totalWallSec;
+    const auto& finalCacheSnap = startupCacheSnapshot ? startupCacheSnapshot : firstPresentedSnapshot;
+    if (finalCacheSnap && !startupShaderCacheLogged) {
+        startupShaderCacheLogged = true;
+        logShaderCacheSnapshot(*finalCacheSnap);
+    }
+    if (finalCacheSnap) {
+        summary.activeAdapterName = finalCacheSnap->adapterName;
+        summary.displayDriverVersion = finalCacheSnap->driverStr;
+        summary.timeToFirstFrameSeconds = finalCacheSnap->firstFrameSec;
+        summary.firstFrameVisible = finalCacheSnap->visible;
+        summary.firstFrameColdStart = finalCacheSnap->isCold;
+        summary.firstFrameDxrActive = finalCacheSnap->dxrActive;
+        summary.shaderCacheStats = finalCacheSnap->stats;
+    } else {
+        summary.activeAdapterName = d3d.adapterName();
+        summary.displayDriverVersion = startupDriverStr;
+        summary.timeToFirstFrameSeconds = viewerStartupSeconds;
+        summary.firstFrameVisible = false;
+        summary.firstFrameColdStart = startupIsCold(startupTiming, releaseBuildString(), startupDriver, coldShaderCacheApplied);
+        summary.firstFrameDxrActive = !orchestrator.isUsingFallbackEffect() &&
+                                      (orchestrator.engineStatus(EngineKind::RT).status == BackendStatus::Accelerated);
+        summary.shaderCacheStats = d3d.queryShaderCacheStats();
+    }
     summary.cpuFrameStats = computeFrametimeStats(cpuFrameSamplesMs);
     summary.gpuFrameStats = computeFrametimeStats(gpuFrameSamplesMs);
     summary.lastGpuPassTimings = d3d.lastPassTimings();

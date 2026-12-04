@@ -23,6 +23,7 @@
 #endif
 #include <windows.h>
 #include <d3d12.h>
+#include "boo/d3d12_psdb_helpers.hpp"
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
@@ -1295,6 +1296,7 @@ struct M1TaipeiSliceEffect::Impl {
     ComPtr<ID3D12RootSignature> gfxRootSig;
     ComPtr<ID3D12RootSignature> compositeRootSig;
     ComPtr<ID3D12RootSignature> presentRootSig;
+    std::vector<uint8_t> presentRootSigBytes;
     ComPtr<ID3D12RootSignature> particlesGfxRootSig;
     ComPtr<ID3D12RootSignature> auxComputeRootSig;
     ComPtr<ID3D12RootSignature> dxrRootSig;
@@ -1512,6 +1514,7 @@ struct M1TaipeiSliceEffect::Impl {
     // two compile side by side on its threads and are ready once its waitAll() returns.
     bool ensurePresentPso(ID3D12Device* dev, DXGI_FORMAT swapchainFmt, PipelineCompiler* compiler = nullptr,
                           bool includeFrameGeneration = false);
+    bool retryMissingPresentPsos(ID3D12Device* dev, DXGI_FORMAT swapchainFmt, bool includeFrameGeneration);
     void updateLiveRtStatus(bool disableRT, bool presetAllowsDxr) noexcept;
     void updateLiveAuxiliaryStatuses(
         bool isWarp,
@@ -1648,9 +1651,16 @@ bool M1TaipeiSliceEffect::Impl::ensurePresentPso(ID3D12Device* dev, DXGI_FORMAT 
     presentPsoFormat = swapchainFmt;
     presentFgAttempted = false;
     // Each compile writes only its own pipeline; nothing reads one before they are all done.
-    auto plain = [this, dev, pd] {
+    auto createPresentPso = [this, dev](const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, ComPtr<ID3D12PipelineState>& out) {
+        return createGraphicsPipelineStateWithSerializedRootSig(
+            dev, &desc,
+            presentRootSigBytes.empty() ? nullptr : presentRootSigBytes.data(),
+            presentRootSigBytes.size(),
+            IID_PPV_ARGS(&out));
+    };
+    auto plain = [this, createPresentPso, pd] {
         ComPtr<ID3D12PipelineState> built;
-        if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&built))) || !built) return false;
+        if (FAILED(createPresentPso(pd, built)) || !built) return false;
         psoPresentHud = std::move(built);
         return true;
     };
@@ -1663,24 +1673,24 @@ bool M1TaipeiSliceEffect::Impl::ensurePresentPso(ID3D12Device* dev, DXGI_FORMAT 
         D3D12_GRAPHICS_PIPELINE_STATE_DESC cache = pd;
         cache.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
         cache.PS = {psHudCacheBytes.data(), psHudCacheBytes.size()};
-        auto buildCache = [this, dev, cache] {
-            return SUCCEEDED(dev->CreateGraphicsPipelineState(&cache, IID_PPV_ARGS(&psoHudCache)));
+        auto buildCache = [this, createPresentPso, cache] {
+            return SUCCEEDED(createPresentPso(cache, psoHudCache));
         };
         if (compiler) compiler->start("M1 dashboard cache", vsFullscreenBytes.size() + psHudCacheBytes.size(), buildCache);
         else if (!buildCache()) return false;
         if (!psHudCacheCleanBytes.empty()) {
             auto cleanCache = cache;
             cleanCache.PS = {psHudCacheCleanBytes.data(), psHudCacheCleanBytes.size()};
-            auto buildCleanCache = [this, dev, cleanCache] {
-                return SUCCEEDED(dev->CreateGraphicsPipelineState(&cleanCache, IID_PPV_ARGS(&psoHudCacheClean)));
+            auto buildCleanCache = [this, createPresentPso, cleanCache] {
+                return SUCCEEDED(createPresentPso(cleanCache, psoHudCacheClean));
             };
             if (compiler) compiler->start("M1 clean dashboard cache", vsFullscreenBytes.size() + psHudCacheCleanBytes.size(), buildCleanCache);
             else if (!buildCleanCache()) return false;
         }
         D3D12_GRAPHICS_PIPELINE_STATE_DESC cached = pd;
         cached.PS = {psPresentCachedBytes.data(), psPresentCachedBytes.size()};
-        auto buildCached = [this, dev, cached] {
-            return SUCCEEDED(dev->CreateGraphicsPipelineState(&cached, IID_PPV_ARGS(&psoPresentCached)));
+        auto buildCached = [this, createPresentPso, cached] {
+            return SUCCEEDED(createPresentPso(cached, psoPresentCached));
         };
         if (compiler) compiler->start("M1 cached present", vsFullscreenBytes.size() + psPresentCachedBytes.size(), buildCached);
         else if (!buildCached()) return false;
@@ -1691,8 +1701,8 @@ bool M1TaipeiSliceEffect::Impl::ensurePresentPso(ID3D12Device* dev, DXGI_FORMAT 
     if (!psoCapture) {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC capture = pd;
         capture.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
-        auto buildCapture = [this, dev, capture] {
-            return SUCCEEDED(dev->CreateGraphicsPipelineState(&capture, IID_PPV_ARGS(&psoCapture)));
+        auto buildCapture = [this, createPresentPso, capture] {
+            return SUCCEEDED(createPresentPso(capture, psoCapture));
         };
         if (compiler) compiler->start("M1 capture present", vsFullscreenBytes.size() + psPresentHudBytes.size(), buildCapture);
         else if (!buildCapture()) return false;
@@ -1703,15 +1713,15 @@ bool M1TaipeiSliceEffect::Impl::ensurePresentPso(ID3D12Device* dev, DXGI_FORMAT 
     if (!psPresentCleanBytes.empty()) {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC clean = pd;
         clean.PS = {psPresentCleanBytes.data(), psPresentCleanBytes.size()};
-        auto cleanPlain = [this, dev, clean] {
-            dev->CreateGraphicsPipelineState(&clean, IID_PPV_ARGS(&psoPresentClean));
+        auto cleanPlain = [this, createPresentPso, clean] {
+            createPresentPso(clean, psoPresentClean);
             return true;
         };
         if (!psoCaptureClean) {
             auto captureClean = clean;
             captureClean.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
-            auto buildCaptureClean = [this, dev, captureClean] {
-                dev->CreateGraphicsPipelineState(&captureClean, IID_PPV_ARGS(&psoCaptureClean));
+            auto buildCaptureClean = [this, createPresentPso, captureClean] {
+                createPresentPso(captureClean, psoCaptureClean);
                 return true;
             };
             if (compiler) compiler->start("M1 clean capture present", vsFullscreenBytes.size() + psPresentCleanBytes.size(), buildCaptureClean);
@@ -1725,13 +1735,20 @@ bool M1TaipeiSliceEffect::Impl::ensurePresentPso(ID3D12Device* dev, DXGI_FORMAT 
     }
     if (!includeFrameGeneration) return true;
     presentFgAttempted = true;
+    auto createFgPresentPso = [this, dev](const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, ComPtr<ID3D12PipelineState>& out) {
+        return createGraphicsPipelineStateWithSerializedRootSig(
+            dev, &desc,
+            presentRootSigBytes.empty() ? nullptr : presentRootSigBytes.data(),
+            presentRootSigBytes.size(),
+            IID_PPV_ARGS(&out));
+    };
     if (!psPresentCachedFgBytes.empty()) {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC fg = pd;
         fg.PS = {psPresentCachedFgBytes.data(), psPresentCachedFgBytes.size()};
         fg.NumRenderTargets = 3;
         fg.RTVFormats[1] = swapchainFmt; fg.RTVFormats[2] = DXGI_FORMAT_R8_UNORM;
-        auto buildCachedFg = [this, dev, fg] {
-            dev->CreateGraphicsPipelineState(&fg, IID_PPV_ARGS(&psoPresentCachedFg));
+        auto buildCachedFg = [this, createFgPresentPso, fg] {
+            createFgPresentPso(fg, psoPresentCachedFg);
             return true;
         };
         if (compiler) compiler->start("M1 cached present with frame generation", vsFullscreenBytes.size() + psPresentCachedFgBytes.size(), buildCachedFg);
@@ -1743,8 +1760,8 @@ bool M1TaipeiSliceEffect::Impl::ensurePresentPso(ID3D12Device* dev, DXGI_FORMAT 
         fg.PS={psFrameGenerationBytes.data(),psFrameGenerationBytes.size()};fg.NumRenderTargets=3;
         fg.RTVFormats[1]=swapchainFmt;fg.RTVFormats[2]=DXGI_FORMAT_R8_UNORM;
         // Optional: without it, frames present without frame-generation inputs.
-        auto withMotionInputs = [this, dev, fg] {
-            dev->CreateGraphicsPipelineState(&fg,IID_PPV_ARGS(&psoPresentWithMotionInputs));
+        auto withMotionInputs = [this, createFgPresentPso, fg] {
+            createFgPresentPso(fg, psoPresentWithMotionInputs);
             return true;
         };
         const uint64_t fgBytes = vsFullscreenBytes.size() + psFrameGenerationBytes.size();
@@ -1756,8 +1773,8 @@ bool M1TaipeiSliceEffect::Impl::ensurePresentPso(ID3D12Device* dev, DXGI_FORMAT 
         if (!psCleanFrameGenerationBytes.empty()) {
             D3D12_GRAPHICS_PIPELINE_STATE_DESC cleanFg = fg;
             cleanFg.PS = {psCleanFrameGenerationBytes.data(), psCleanFrameGenerationBytes.size()};
-            auto cleanWithMotionInputs = [this, dev, cleanFg] {
-                dev->CreateGraphicsPipelineState(&cleanFg, IID_PPV_ARGS(&psoPresentCleanWithMotionInputs));
+            auto cleanWithMotionInputs = [this, createFgPresentPso, cleanFg] {
+                createFgPresentPso(cleanFg, psoPresentCleanWithMotionInputs);
                 return true;
             };
             const uint64_t cleanFgBytes = vsFullscreenBytes.size() + psCleanFrameGenerationBytes.size();
@@ -1766,6 +1783,84 @@ bool M1TaipeiSliceEffect::Impl::ensurePresentPso(ID3D12Device* dev, DXGI_FORMAT 
         }
     }
     return true;
+}
+
+bool M1TaipeiSliceEffect::Impl::retryMissingPresentPsos(ID3D12Device* dev, DXGI_FORMAT swapchainFmt,
+                                                        bool includeFrameGeneration) {
+    if (!dev || !presentRootSig) return false;
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
+    pd.pRootSignature = presentRootSig.Get();
+    pd.VS = {vsFullscreenBytes.data(), vsFullscreenBytes.size()};
+    pd.PS = {psPresentHudBytes.data(), psPresentHudBytes.size()};
+    pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+    pd.SampleMask = UINT_MAX;
+    pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+    pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pd.RasterizerState.DepthClipEnable = TRUE;
+    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    pd.NumRenderTargets = 1;
+    pd.RTVFormats[0] = swapchainFmt;
+    pd.SampleDesc.Count = 1;
+
+    auto retryIfMissing = [dev](const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc, ComPtr<ID3D12PipelineState>& out) -> bool {
+        if (out) return true;
+        return SUCCEEDED(dev->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&out))) && out != nullptr;
+    };
+
+    // Required base present & capture pipelines (retried independently without resetting existing PSDB hits).
+    if (!retryIfMissing(pd, psoPresentHud)) return false;
+    if (!psHudCacheBytes.empty() && !psPresentCachedBytes.empty()) {
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC cache = pd;
+        cache.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        cache.PS = {psHudCacheBytes.data(), psHudCacheBytes.size()};
+        if (!retryIfMissing(cache, psoHudCache)) return false;
+        if (!psHudCacheCleanBytes.empty()) {
+            auto cleanCache = cache;
+            cleanCache.PS = {psHudCacheCleanBytes.data(), psHudCacheCleanBytes.size()};
+            if (!retryIfMissing(cleanCache, psoHudCacheClean)) return false;
+        }
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC cached = pd;
+        cached.PS = {psPresentCachedBytes.data(), psPresentCachedBytes.size()};
+        if (!retryIfMissing(cached, psoPresentCached)) return false;
+    }
+    {
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC capture = pd;
+        capture.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        if (!retryIfMissing(capture, psoCapture)) return false;
+    }
+
+    // Optional clean and Frame Generation present variants: retry each missing eligible variant independently.
+    if (!psPresentCleanBytes.empty()) {
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC clean = pd;
+        clean.PS = {psPresentCleanBytes.data(), psPresentCleanBytes.size()};
+        (void)retryIfMissing(clean, psoPresentClean);
+        auto captureClean = clean;
+        captureClean.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        (void)retryIfMissing(captureClean, psoCaptureClean);
+    }
+    if (includeFrameGeneration) {
+        if (!psPresentCachedFgBytes.empty()) {
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC fg = pd;
+            fg.PS = {psPresentCachedFgBytes.data(), psPresentCachedFgBytes.size()};
+            fg.NumRenderTargets = 3;
+            fg.RTVFormats[1] = swapchainFmt; fg.RTVFormats[2] = DXGI_FORMAT_R8_UNORM;
+            (void)retryIfMissing(fg, psoPresentCachedFg);
+        }
+        if (!psFrameGenerationBytes.empty()) {
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC fg = pd;
+            fg.PS = {psFrameGenerationBytes.data(), psFrameGenerationBytes.size()};
+            fg.NumRenderTargets = 3;
+            fg.RTVFormats[1] = swapchainFmt; fg.RTVFormats[2] = DXGI_FORMAT_R8_UNORM;
+            (void)retryIfMissing(fg, psoPresentWithMotionInputs);
+            if (!psCleanFrameGenerationBytes.empty()) {
+                D3D12_GRAPHICS_PIPELINE_STATE_DESC cleanFg = fg;
+                cleanFg.PS = {psCleanFrameGenerationBytes.data(), psCleanFrameGenerationBytes.size()};
+                (void)retryIfMissing(cleanFg, psoPresentCleanWithMotionInputs);
+            }
+        }
+    }
+    presentPsoFormat = swapchainFmt;
+    return psoPresentHud != nullptr && psoCapture != nullptr;
 }
 
 bool M1TaipeiSliceEffect::Impl::allocateStaticPillarResources(D3D12Context& d3d, const QualityPresetSpec& spec) {
@@ -2228,16 +2323,30 @@ bool M1TaipeiSliceEffect::Impl::buildDxrResourcesAndWarmUp(D3D12Context& d3d, ui
     if (FAILED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob)) || !sigBlob) {
         return false;
     }
-    if (FAILED(dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&dxrRootSig)))) {
+    const bool deferRs = hasActiveExplicitPsdb(dev);
+    if (!deferRs &&
+        FAILED(createRootSignatureForPsdb(dev, 0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&dxrRootSig)))) {
         return false;
     }
 
     D3D12_COMPUTE_PIPELINE_STATE_DESC cpso{};
     cpso.pRootSignature = dxrRootSig.Get();
     cpso.CS = {csDxrSceneBytes.data(), csDxrSceneBytes.size()};
-    if (FAILED(compileWhilePainting("m1_dxr_scene.cso", csDxrSceneBytes.size(), [&] {
+    HRESULT dxrPsoHr = compileWhilePainting("m1_dxr_scene.cso", csDxrSceneBytes.size(), [&] {
+        return createComputePipelineStateWithSerializedRootSig(
+            dev, &cpso, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&psoDxrScene));
+    });
+    if (!dxrRootSig &&
+        FAILED(createRootSignatureForPsdb(dev, 0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&dxrRootSig)))) {
+        return false;
+    }
+    if ((FAILED(dxrPsoHr) || !psoDxrScene) && deferRs && dxrRootSig) {
+        cpso.pRootSignature = dxrRootSig.Get();
+        dxrPsoHr = compileWhilePainting("m1_dxr_scene.cso", csDxrSceneBytes.size(), [&] {
             return dev->CreateComputePipelineState(&cpso, IID_PPV_ARGS(&psoDxrScene));
-        })) || !psoDxrScene) {
+        });
+    }
+    if (FAILED(dxrPsoHr) || !psoDxrScene) {
         return false;
     }
     startupStep("M1 DXR compute pipeline");
@@ -2802,9 +2911,15 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
     linClampPs.ShaderRegister = 0;
     linClampPs.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
+    const bool deferRs = hasActiveExplicitPsdb(dev);
+    ComPtr<ID3DBlob> gfxSigBlob;
+    ComPtr<ID3DBlob> compositeSigBlob;
+    ComPtr<ID3DBlob> particlesSigBlob;
+    ComPtr<ID3DBlob> auxSigBlob;
+
     // 1. Graphics root signature (Raster Scene, Bloom Down/Up): [0]=28 root constants (b0), [1]=1-SRV table (t0)
     //    Composite gets its own 4-SRV root signature (1b) so Bloom Down/Up never bind an SRV range overlapping a bound RTV.
-    auto buildPostRootSig = [&](uint32_t srvCount, ComPtr<ID3D12RootSignature>& outSig) -> bool {
+    auto buildPostRootSig = [&](uint32_t srvCount, ComPtr<ID3DBlob>& outBlob, ComPtr<ID3D12RootSignature>& outSig) -> bool {
         D3D12_DESCRIPTOR_RANGE srvRange{};
         srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         srvRange.NumDescriptors = srvCount;
@@ -2827,12 +2942,15 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
         rsDesc.NumStaticSamplers = 1;
         rsDesc.pStaticSamplers = &linClampPs;
 
-        ComPtr<ID3DBlob> sigBlob, errBlob;
-        return SUCCEEDED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob)) && sigBlob &&
-               SUCCEEDED(dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&outSig))) && outSig;
+        ComPtr<ID3DBlob> errBlob;
+        if (FAILED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &outBlob, &errBlob)) || !outBlob) {
+            return false;
+        }
+        if (deferRs) return true;
+        return SUCCEEDED(createRootSignatureForPsdb(dev, 0, outBlob->GetBufferPointer(), outBlob->GetBufferSize(), IID_PPV_ARGS(&outSig))) && outSig;
     };
-    if (!buildPostRootSig(1u, impl_->gfxRootSig) ||
-        !buildPostRootSig(4u, impl_->compositeRootSig)) {
+    if (!buildPostRootSig(1u, gfxSigBlob, impl_->gfxRootSig) ||
+        !buildPostRootSig(4u, compositeSigBlob, impl_->compositeRootSig)) {
         res.status = BackendStatus::Faulted;
         res.health = HealthState::Faulted;
         res.diagnosticCode = "M1_GFX_ROOTSIG_FAILED";
@@ -2864,8 +2982,17 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
         rsDesc.pStaticSamplers = &linClampPs;
 
         ComPtr<ID3DBlob> sigBlob, errBlob;
-        if (FAILED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob)) || !sigBlob ||
-            FAILED(dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&impl_->presentRootSig)))) {
+        if (FAILED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob)) || !sigBlob) {
+            res.status = BackendStatus::Faulted;
+            res.health = HealthState::Faulted;
+            res.diagnosticCode = "M1_PRESENT_ROOTSIG_FAILED";
+            res.humanReadableReason = "Failed to create M1 present root signature.";
+            return res;
+        }
+        const auto* p = static_cast<const uint8_t*>(sigBlob->GetBufferPointer());
+        impl_->presentRootSigBytes.assign(p, p + sigBlob->GetBufferSize());
+        if (!deferRs &&
+            FAILED(createRootSignatureForPsdb(dev, 0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&impl_->presentRootSig)))) {
             res.status = BackendStatus::Faulted;
             res.health = HealthState::Faulted;
             res.diagnosticCode = "M1_PRESENT_ROOTSIG_FAILED";
@@ -2905,9 +3032,9 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
         rsDesc.NumParameters = 4;
         rsDesc.pParameters = partParams;
 
-        ComPtr<ID3DBlob> sigBlob, errBlob;
-        if (FAILED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob)) || !sigBlob ||
-            FAILED(dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&impl_->particlesGfxRootSig)))) {
+        ComPtr<ID3DBlob> errBlob;
+        if (FAILED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &particlesSigBlob, &errBlob)) || !particlesSigBlob ||
+            (!deferRs && FAILED(createRootSignatureForPsdb(dev, 0, particlesSigBlob->GetBufferPointer(), particlesSigBlob->GetBufferSize(), IID_PPV_ARGS(&impl_->particlesGfxRootSig))))) {
             res.status = BackendStatus::Faulted;
             res.health = HealthState::Faulted;
             res.diagnosticCode = "M1_PARTICLES_ROOTSIG_FAILED";
@@ -2953,9 +3080,9 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
         rsDesc.NumStaticSamplers = 1;
         rsDesc.pStaticSamplers = &linClampAll;
 
-        ComPtr<ID3DBlob> sigBlob, errBlob;
-        if (FAILED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob)) || !sigBlob ||
-            FAILED(dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&impl_->auxComputeRootSig)))) {
+        ComPtr<ID3DBlob> errBlob;
+        if (FAILED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &auxSigBlob, &errBlob)) || !auxSigBlob ||
+            (!deferRs && FAILED(createRootSignatureForPsdb(dev, 0, auxSigBlob->GetBufferPointer(), auxSigBlob->GetBufferSize(), IID_PPV_ARGS(&impl_->auxComputeRootSig))))) {
             res.status = BackendStatus::Faulted;
             res.health = HealthState::Faulted;
             res.diagnosticCode = "M1_AUX_CS_ROOTSIG_FAILED";
@@ -2969,6 +3096,7 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
     // answers the window however long the driver takes (compileWhilePainting).
     auto makeGfxPso = [&](const char* name,
                           ID3D12RootSignature* rs,
+                          ID3DBlob* rsBlob,
                           const std::vector<uint8_t>& vsBytes,
                           const std::vector<uint8_t>& psBytes,
                           DXGI_FORMAT rtvFmt0,
@@ -3001,40 +3129,78 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
         pd.RTVFormats[1] = rtvFmt1;
         pd.SampleDesc.Count = 1;
         return SUCCEEDED(compileWhilePainting(name, vsBytes.size() + psBytes.size(), [&] {
-                   return dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&outPso));
+                   return createGraphicsPipelineStateWithSerializedRootSig(
+                       dev, &pd,
+                       rsBlob ? rsBlob->GetBufferPointer() : nullptr,
+                       rsBlob ? rsBlob->GetBufferSize() : 0,
+                       IID_PPV_ARGS(&outPso));
                })) && outPso;
     };
 
-    auto makeCsPso = [&](const char* name, ID3D12RootSignature* rs, const std::vector<uint8_t>& csBytes,
+    auto makeCsPso = [&](const char* name, ID3D12RootSignature* rs, ID3DBlob* rsBlob,
+                         const std::vector<uint8_t>& csBytes,
                          ComPtr<ID3D12PipelineState>& outPso) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC cp{};
         cp.pRootSignature = rs;
         cp.CS = {csBytes.data(), csBytes.size()};
         return SUCCEEDED(compileWhilePainting(name, csBytes.size(), [&] {
-                   return dev->CreateComputePipelineState(&cp, IID_PPV_ARGS(&outPso));
+                   return createComputePipelineStateWithSerializedRootSig(
+                       dev, &cp,
+                       rsBlob ? rsBlob->GetBufferPointer() : nullptr,
+                       rsBlob ? rsBlob->GetBufferSize() : 0,
+                       IID_PPV_ARGS(&outPso));
                })) && outPso;
     };
 
     // The present pipelines compile on threads of their own through the rest of start-up, and are waited for
     // at the end of it. (Until 1.1.12.0 they took 44 s each on a cold shader cache; text runs made that ~2 s.)
     PipelineCompiler presentCompiler;
-    if (!makeGfxPso("m1_raster_scene.cso", impl_->gfxRootSig.Get(), impl_->vsFullscreenBytes, impl_->psRasterSceneBytes,
-                    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT, false, impl_->psoRasterScene) ||
-        !makeGfxPso("m1_bloom_down.cso", impl_->gfxRootSig.Get(), impl_->vsFullscreenBytes, impl_->psBloomDownBytes,
-                    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, false, impl_->psoBloomDown) ||
-        !makeGfxPso("m1_bloom_up.cso", impl_->gfxRootSig.Get(), impl_->vsFullscreenBytes, impl_->psBloomUpBytes,
-                    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, true, impl_->psoBloomUpAdditive) ||
-        !makeGfxPso("m1_composite.cso", impl_->compositeRootSig.Get(), impl_->vsFullscreenBytes, impl_->psCompositeBytes,
-                    DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_UNKNOWN, false, impl_->psoCompositeCanvas) ||
-        !makeGfxPso("m1_particles_ps.cso", impl_->particlesGfxRootSig.Get(), impl_->vsParticlesBytes, impl_->psParticlesBytes,
-                    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, true, impl_->psoParticles3D) ||
-        !makeCsPso("m1_particles_sub_cs.cso", impl_->auxComputeRootSig.Get(), impl_->csParticlesSubBytes, impl_->psoParticlesSubCs) ||
-        !makeCsPso("m1_tensor_sub_cs.cso", impl_->auxComputeRootSig.Get(), impl_->csTensorSubBytes, impl_->psoTensorSubCs) ||
-        !makeCsPso("m1_nv12_pack_cs.cso", impl_->auxComputeRootSig.Get(), impl_->csNv12PackBytes, impl_->psoNv12PackCs) ||
-        (!d3d_.benchmark() &&
-         !impl_->ensurePresentPso(dev, static_cast<DXGI_FORMAT>(d3d_.backBufferDxgiFormat()),
-                                  d3d_.isWarp() ? nullptr : &presentCompiler,
-                                  !d3d_.isWarp() && d3d_.frameGenerationStats().state != RendererFeatureState::Unavailable))) {
+    auto runGfxGroup = [&] {
+        bool ok = true;
+        if (!impl_->psoRasterScene)
+            ok &= makeGfxPso("m1_raster_scene.cso", impl_->gfxRootSig.Get(), gfxSigBlob.Get(), impl_->vsFullscreenBytes, impl_->psRasterSceneBytes,
+                             DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT, false, impl_->psoRasterScene);
+        if (!impl_->psoBloomDown)
+            ok &= makeGfxPso("m1_bloom_down.cso", impl_->gfxRootSig.Get(), gfxSigBlob.Get(), impl_->vsFullscreenBytes, impl_->psBloomDownBytes,
+                             DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, false, impl_->psoBloomDown);
+        if (!impl_->psoBloomUpAdditive)
+            ok &= makeGfxPso("m1_bloom_up.cso", impl_->gfxRootSig.Get(), gfxSigBlob.Get(), impl_->vsFullscreenBytes, impl_->psBloomUpBytes,
+                             DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, true, impl_->psoBloomUpAdditive);
+        if (!impl_->psoCompositeCanvas)
+            ok &= makeGfxPso("m1_composite.cso", impl_->compositeRootSig.Get(), compositeSigBlob.Get(), impl_->vsFullscreenBytes, impl_->psCompositeBytes,
+                             DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_UNKNOWN, false, impl_->psoCompositeCanvas);
+        if (!impl_->psoParticles3D)
+            ok &= makeGfxPso("m1_particles_ps.cso", impl_->particlesGfxRootSig.Get(), particlesSigBlob.Get(), impl_->vsParticlesBytes, impl_->psParticlesBytes,
+                             DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_UNKNOWN, true, impl_->psoParticles3D);
+        if (!impl_->psoParticlesSubCs)
+            ok &= makeCsPso("m1_particles_sub_cs.cso", impl_->auxComputeRootSig.Get(), auxSigBlob.Get(), impl_->csParticlesSubBytes, impl_->psoParticlesSubCs);
+        if (!impl_->psoTensorSubCs)
+            ok &= makeCsPso("m1_tensor_sub_cs.cso", impl_->auxComputeRootSig.Get(), auxSigBlob.Get(), impl_->csTensorSubBytes, impl_->psoTensorSubCs);
+        if (!impl_->psoNv12PackCs)
+            ok &= makeCsPso("m1_nv12_pack_cs.cso", impl_->auxComputeRootSig.Get(), auxSigBlob.Get(), impl_->csNv12PackBytes, impl_->psoNv12PackCs);
+        return ok;
+    };
+    bool corePsosOk = runGfxGroup();
+    if ((!impl_->gfxRootSig && FAILED(createRootSignatureForPsdb(dev, 0, gfxSigBlob->GetBufferPointer(), gfxSigBlob->GetBufferSize(), IID_PPV_ARGS(&impl_->gfxRootSig)))) ||
+        (!impl_->compositeRootSig && FAILED(createRootSignatureForPsdb(dev, 0, compositeSigBlob->GetBufferPointer(), compositeSigBlob->GetBufferSize(), IID_PPV_ARGS(&impl_->compositeRootSig)))) ||
+        (!impl_->particlesGfxRootSig && FAILED(createRootSignatureForPsdb(dev, 0, particlesSigBlob->GetBufferPointer(), particlesSigBlob->GetBufferSize(), IID_PPV_ARGS(&impl_->particlesGfxRootSig)))) ||
+        (!impl_->auxComputeRootSig && FAILED(createRootSignatureForPsdb(dev, 0, auxSigBlob->GetBufferPointer(), auxSigBlob->GetBufferSize(), IID_PPV_ARGS(&impl_->auxComputeRootSig))))) {
+        res.status = BackendStatus::Faulted;
+        res.health = HealthState::Faulted;
+        res.diagnosticCode = "M1_GFX_ROOTSIG_FAILED";
+        res.humanReadableReason = "Failed to create deferred M1 root signatures.";
+        return res;
+    }
+    if (!corePsosOk && deferRs) {
+        // All serialized-root stream attempts for these root signatures have finished; retry any rejected
+        // PSO once with the newly materialized bindable root signatures.
+        corePsosOk = runGfxGroup();
+    }
+    const bool presentStarted = d3d_.benchmark() ||
+        impl_->ensurePresentPso(dev, static_cast<DXGI_FORMAT>(d3d_.backBufferDxgiFormat()),
+                                (d3d_.isWarp() && !deferRs) ? nullptr : &presentCompiler,
+                                !d3d_.isWarp() && d3d_.frameGenerationStats().state != RendererFeatureState::Unavailable);
+    if (!corePsosOk || !presentStarted) {
         res.status = BackendStatus::Faulted;
         res.health = HealthState::Faulted;
         res.diagnosticCode = "M1_GFX_PSO_FAILED";
@@ -3211,11 +3377,33 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
         startupCheckpoint();
     }
     StartupProgress::instance().stageDone();
-    if (!presentCompiler.waitAll() || (!d3d_.benchmark() && !impl_->psoPresentHud)) {
+    const bool presentStreamOk = presentCompiler.waitAll();
+    if (!impl_->presentRootSig && !impl_->presentRootSigBytes.empty() &&
+        FAILED(createRootSignatureForPsdb(dev, 0, impl_->presentRootSigBytes.data(), impl_->presentRootSigBytes.size(),
+                                          IID_PPV_ARGS(&impl_->presentRootSig)))) {
+        res.status = BackendStatus::Faulted;
+        res.health = HealthState::Faulted;
+        res.diagnosticCode = "M1_PRESENT_ROOTSIG_FAILED";
+        res.humanReadableReason = "Failed to create deferred M1 present root signature.";
+        return res;
+    }
+    bool presentReady = true;
+    if (!d3d_.benchmark()) {
+        const bool includeFg = !d3d_.isWarp() && d3d_.frameGenerationStats().state != RendererFeatureState::Unavailable;
+        if (deferRs && impl_->presentRootSig) {
+            // Retry every missing eligible present variant (required + clean + FG) independently via
+            // legacy CreateGraphicsPipelineState without discarding any PSDB hits that already succeeded.
+            presentReady = impl_->retryMissingPresentPsos(
+                dev, static_cast<DXGI_FORMAT>(d3d_.backBufferDxgiFormat()), includeFg);
+        } else {
+            presentReady = presentStreamOk && impl_->psoPresentHud != nullptr && impl_->psoCapture != nullptr;
+        }
+    }
+    if (!d3d_.benchmark() && (!presentReady || !impl_->psoPresentHud || !impl_->psoCapture)) {
         res.status = BackendStatus::Faulted;
         res.health = HealthState::Faulted;
         res.diagnosticCode = "M1_GFX_PSO_FAILED";
-        res.humanReadableReason = "Failed to create the M1 present pipeline.";
+        res.humanReadableReason = "Failed to create the M1 present or capture pipeline.";
         return res;
     }
     startupStep("M1 present pipelines");
@@ -4599,7 +4787,9 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
 
     const CaptionLine cap = evaluateFilmCaption(
         visualMode, ctx.samplePosition, ctx.sampleRate, ctx.edition, ctx.showCaptions);
-    const bool transientNotice = ctx.transientNoticeText && !ctx.transientNoticeText->empty() &&
+    // Keep the closing non-medical end card strictly above transient UI/controller hints.
+    const bool endCardActive = cap.active && cap.alpha > 0.005f && !cap.text.empty() && cap.isEndCard;
+    const bool transientNotice = !endCardActive && ctx.transientNoticeText && !ctx.transientNoticeText->empty() &&
                                  ctx.transientNoticeAlpha > 0.005f;
     // Translated text: labels and the current caption are drawn into the text atlas; English skips this
     // entirely and keeps the shader glyph tables.
@@ -4747,9 +4937,9 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
         : writeFrameInputs
         ? (clean && psoPresentCleanWithMotionInputs ? psoPresentCleanWithMotionInputs.Get() : psoPresentWithMotionInputs.Get())
         : (clean && psoPresentClean ? psoPresentClean.Get() : psoPresentHud.Get());
-    // Refresh even in capture mode; its final draw uses the original direct pass for
-    // pixel-exact golden frames without the cache texture's RGBA8 rounding.
-    bool cached = !ctx.interactive.soloWipeActive && (captureTarget || onscreen) && psoHudCache && (!clean || psoHudCacheClean) && psoPresentCached &&
+    // Only the onscreen path composites the HUD cache. Offscreen capture always draws the direct full pass for
+    // pixel-exact golden frames, so it must not redraw (and pay for) a cache texture nothing reads.
+    bool cached = !ctx.interactive.soloWipeActive && !captureTarget && onscreen && psoHudCache && (!clean || psoHudCacheClean) && psoPresentCached &&
                   (!writeFrameInputs || psoPresentCachedFg);
     if (cached && (!hudCache || hudCacheW != targetWidth || hudCacheH != targetHeight)) {
         // Swapchain resize and synchronous capture both drain the queue before replacing this texture.
@@ -5956,6 +6146,10 @@ bool M1TaipeiSliceEffect::renderHeadlessPresentedFrameForTest(
     }
 
     return unpackRgba8ReadbackBuffer(presRb.Get(), presFootprint, totalBytes, presentWidth, presentHeight, outPresentedRgba, outError);
+}
+
+bool M1TaipeiSliceEffect::hasCleanCapturePipelineForTest() const noexcept {
+    return impl_ && impl_->psoCaptureClean != nullptr;
 }
 
 bool M1TaipeiSliceEffect::captureClean(const FrameContext& ctx, const std::filesystem::path& directory, std::string* error) {

@@ -26,6 +26,26 @@ enum class TransportState : uint8_t {
 const char* toString(ClockSource source) noexcept;
 const char* toString(TransportState state) noexcept;
 
+// True while playback is actively advancing (either one-shot Playing or looped Loop).
+inline bool isTransportActivelyPlaying(TransportState state) noexcept {
+    return state == TransportState::Playing || state == TransportState::Loop;
+}
+
+class TimelineClock;
+
+// Pauses active playback (Playing or Loop) without disturbing Paused or Ended states.
+// Returns true if playback was actively running and therefore paused by this call.
+bool pauseTransportForModalOrSuspend(TimelineClock& clock) noexcept;
+
+// Restores playback after a modal closes ONLY if playback was active beforehand AND
+// no system suspend occurred while the modal was open.
+void restoreTransportAfterModal(TimelineClock& clock, bool wasActivelyPlaying, bool suspendedDuringModal) noexcept;
+
+// Explore ambient soundtrack stays silent after system suspend/resume until explicit user input.
+inline bool shouldPlayExploreAmbient(bool exploreActive, bool heldBySuspend) noexcept {
+    return exploreActive && !heldBySuspend;
+}
+
 struct ClockSnapshot {
     int64_t samplePosition = 0;
     double filmTimeSeconds = 0.0;

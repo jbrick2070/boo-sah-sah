@@ -388,15 +388,39 @@ int main() {
     }
     viewer.startup.coldSeconds.reset();
     CHECK(field(render(), T::ColdStart) == resultText(T::NotMeasuredYet));
+    {
+        auto withPsdb = viewer;
+        withPsdb.startup.shaderCacheKnown = true;
+        withPsdb.startup.psdbHits = 62;
+        withPsdb.startup.startupPipelines = 69;
+        const auto card = makeResultsCard(withPsdb, matchingSnapshot);
+        CHECK(hardwareCell(card, L"PSDB", 0) == std::wstring(resultText(T::Ran)) + L" \u00b7 62 / 69");
+        CHECK(hardwareCell(card, L"PSDB", 1) == L"\u2014");
+
+        withPsdb.startup.psdbHits = 0;
+        const auto fallbackCard = makeResultsCard(withPsdb, matchingSnapshot);
+        CHECK(hardwareCell(fallbackCard, L"PSDB", 0) == std::wstring(resultText(T::Fallback)) + L" \u00b7 0 / 69");
+    }
     if (SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) {
         // Every localized report, including its numeric padding and UTF-8
         // glyphs, fits within the original privacy/export size limit.
         auto& strings = UiStrings::instance();
         for (const auto& lang : uiAvailableLanguages("assets/strings")) {
             CHECK(strings.load("assets/strings",lang));
-            const auto text = resultsCardText(makeResultsCard(viewer,matchingSnapshot));
-            const auto bytes = WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0,nullptr,nullptr);
-            CHECK(bytes > 0 && bytes <= 8192);
+            for (const uint32_t hits : {62u, 0u}) {
+                auto langViewer = viewer;
+                langViewer.startup.shaderCacheKnown = true;
+                langViewer.startup.psdbHits = hits;
+                langViewer.startup.startupPipelines = 69;
+                const auto card = makeResultsCard(langViewer, matchingSnapshot);
+                const auto text = resultsCardText(card);
+                const auto bytes = WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0,nullptr,nullptr);
+                CHECK(bytes > 0 && bytes <= 8192);
+                if (lang == "ar-SA") {
+                    const std::wstring expectedFrac = hits > 0 ? L"\u202d62 / 69\u202c" : L"\u202d0 / 69\u202c";
+                    CHECK(hardwareCell(card, L"PSDB", 0).find(expectedFrac) != std::wstring::npos);
+                }
+            }
         }
         strings.clear();
         singleSaveTests(viewer, matchingSnapshot);

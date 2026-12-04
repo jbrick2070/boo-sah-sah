@@ -232,6 +232,7 @@ struct ResultsWorker::Shared {
     Clock::time_point stopped{};
     Channel* channel = nullptr; // Published and detached under mutex; the supervisor owns the mapping.
     JobReaper* reaper = nullptr; // Armed without waiting for process creation, pipe reads or the supervisor.
+    std::wstring resetStoredEventNameForTest;
     static std::chrono::milliseconds graceFor(ResultsWorkerState terminal) {
         return terminal == ResultsWorkerState::cancelled ? 200ms : 0ms;
     }
@@ -289,6 +290,12 @@ struct ResultsWorker::Shared {
                 frameLimit = now + (next.mode == BenchmarkMode::FilmTour ? 15s : frameProgressLimit);
         } else frameLimit = (Clock::time_point::max)();
         last = next;
+        if (next.reason == BenchmarkReason::GraphicsReset && !resetStoredEventNameForTest.empty()) {
+            if (HANDLE ev = OpenEventW(EVENT_MODIFY_STATE, FALSE, resetStoredEventNameForTest.c_str())) {
+                SetEvent(ev);
+                CloseHandle(ev);
+            }
+        }
         return true;
     }
     void supervise(BenchmarkRequest request) {
@@ -448,6 +455,10 @@ bool ResultsWorker::start(const BenchmarkRequest& request) {
 void ResultsWorker::cancel() {
     std::lock_guard lock(shared_->mutex);
     if (shared_->checkLocked()) shared_->stopLocked(ResultsWorkerState::cancelled, BenchmarkReason::Cancelled);
+}
+void ResultsWorker::setResetStoredEventForTest(std::wstring eventName) {
+    std::lock_guard lock(shared_->mutex);
+    shared_->resetStoredEventNameForTest = std::move(eventName);
 }
 ResultsWorkerState ResultsWorker::poll() {
     std::lock_guard lock(shared_->mutex);

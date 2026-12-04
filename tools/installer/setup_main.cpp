@@ -978,7 +978,7 @@ LRESULT CALLBACK setupWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         SendMessageW(st->hwndProgress, PBM_SETRANGE32, 0, 100);
 
         st->hwndStatus = CreateWindowExW(
-            0, L"STATIC", L"Ready to install.", WS_CHILD | WS_VISIBLE,
+            0, L"STATIC", L"Ready to install. By installing, you accept LICENSE, LICENSES.md, and D3D12\\LICENSE.txt.", WS_CHILD | WS_VISIBLE,
             24, 294, 496, 40, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdLblStatus)), cs->hInstance, nullptr);
         SendMessageW(st->hwndStatus, WM_SETFONT, reinterpret_cast<WPARAM>(st->hFontBody), TRUE);
 

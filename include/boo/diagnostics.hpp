@@ -37,6 +37,13 @@ struct RuntimeDiagnosticsSummary {
     int64_t startSample = 0;
     int64_t finalSample = 0;
     double wallElapsedSeconds = 0.0;
+    std::string activeAdapterName;
+    std::string displayDriverVersion;
+    std::optional<double> timeToFirstFrameSeconds;
+    bool firstFrameVisible = false;
+    bool firstFrameColdStart = false;
+    bool firstFrameDxrActive = false;
+    std::optional<D3D12Context::ShaderCacheStats> shaderCacheStats;
 
     FrametimeStats cpuFrameStats{};
     FrametimeStats gpuFrameStats{};

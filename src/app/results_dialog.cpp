@@ -1,4 +1,5 @@
 #include "boo/results_dialog.hpp"
+#include "boo/gamepad.hpp"
 #include "boo/logging.hpp"
 #include "boo/results_card.hpp"
 #include "boo/results_export.hpp"
@@ -145,10 +146,337 @@ struct SaveOperation {
     std::atomic<bool> done{false};
     ResultsSaveStatus status = ResultsSaveStatus::Failed;
     ResultsSaveKind kind = ResultsSaveKind::Picture;
+    bool inlineStatus = false;
+    std::filesystem::path destination;
 };
+
+struct ConfirmDialogState {
+    const std::wstring& title;
+    const std::wstring& message;
+    const std::wstring& confirmLabel;
+    const std::wstring& cancelLabel;
+    bool defaultConfirm = false;
+    bool rtl = false;
+    GamepadSession* gamepad = nullptr;
+    bool allowUnshownDesktopForTest = false;
+    DialogGamepadController padNav{};
+    bool activated = true;
+    uint64_t modalInputGen = 1;
+    HWND window{};
+    HWND textCtrl{};
+    HWND confirmBtn{};
+    HWND cancelBtn{};
+    HFONT font{};
+    HBRUSH bgBrush{};
+    COLORREF accent = RGB(76, 194, 255);
+
+    ~ConfirmDialogState() {
+        if (font) DeleteObject(font);
+        if (bgBrush) DeleteObject(bgBrush);
+    }
+
+    void revealFocus(HWND target) const {
+        if (!window) return;
+        SendMessageW(window, WM_UPDATEUISTATE, MAKEWPARAM(UIS_CLEAR, UISF_HIDEFOCUS | UISF_HIDEACCEL), 0);
+        if (target) {
+            SetFocus(target);
+            InvalidateRect(target, nullptr, FALSE);
+        }
+    }
+
+    void invalidateGamepad() noexcept {
+        ++modalInputGen;
+        if (gamepad) gamepad->invalidateContext();
+        padNav.reset();
+    }
+
+    bool isInteractiveNow(HWND* outFocused = nullptr) const noexcept {
+        const HWND focused = GetFocus();
+        if (outFocused) *outFocused = focused;
+        const bool childFocused = focused && (focused == window || IsChild(window, focused));
+        const HWND fg = GetForegroundWindow();
+        const bool foregroundOk =
+            (fg == window) ||
+            (allowUnshownDesktopForTest && fg == nullptr && GetActiveWindow() == window);
+        return activated &&
+               foregroundOk &&
+               IsWindowVisible(window) &&
+               IsWindowEnabled(window) &&
+               !IsIconic(window) &&
+               childFocused;
+    }
+
+    void relayout(UINT dpi, bool recenterOnOwner) {
+        if (!window) return;
+        if (dpi == 0) dpi = 96;
+        auto dip = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
+        NONCLIENTMETRICSW metrics{sizeof(metrics)};
+        using MetricsForDpi = BOOL (WINAPI*)(UINT, UINT, PVOID, UINT, UINT);
+        const auto forDpi = reinterpret_cast<MetricsForDpi>(
+            GetProcAddress(GetModuleHandleW(L"user32.dll"), "SystemParametersInfoForDpi"));
+        if (forDpi ? forDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi) != FALSE
+                   : SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0) != FALSE) {
+            wcscpy_s(metrics.lfMessageFont.lfFaceName,
+                     fontAvailable(window, L"Segoe UI Variable Text") ? L"Segoe UI Variable Text" : L"Segoe UI");
+            if (HFONT nextFont = CreateFontIndirectW(&metrics.lfMessageFont)) {
+                if (font) DeleteObject(font);
+                font = nextFont;
+            }
+        }
+
+        HWND owner = GetWindow(window, GW_OWNER);
+        MONITORINFO mi{sizeof(mi)};
+        RECT work{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        if (GetMonitorInfoW(MonitorFromWindow(recenterOnOwner && owner ? owner : window, MONITOR_DEFAULTTONEAREST), &mi)) {
+            work = mi.rcWork;
+        }
+        RECT frameRect{0, 0, 0, 0};
+        AdjustWindowRectExForDpi(&frameRect, static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
+                                 static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)), dpi);
+        const int frameW = frameRect.right - frameRect.left;
+        const int frameH = frameRect.bottom - frameRect.top;
+        const int maxWorkW = (std::max)(dip(240), static_cast<int>((work.right - work.left) * 9 / 10));
+        const int maxWorkH = (std::max)(dip(160), static_cast<int>((work.bottom - work.top) * 9 / 10));
+
+        const int pad = dip(18);
+        const int maxClientW = (std::max)(dip(200), maxWorkW - frameW);
+        const int contentW = (std::min)(dip(380), (std::max)(dip(160), maxClientW - pad * 2));
+        const int btnH = dip(32);
+        const int gap = dip(10);
+        const bool hasCancel = !cancelLabel.empty();
+        const int maxBtnW = hasCancel ? (std::max)(dip(72), (contentW - gap) / 2) : contentW;
+        const int btnW = (std::min)(dip(132), maxBtnW);
+        const int maxClientH = (std::max)(dip(120), maxWorkH - frameH);
+        const int maxTextH = (std::max)(dip(28), maxClientH - pad * 2 - dip(16) - btnH);
+
+        int measuredTextH = dip(44);
+        if (HDC dc = GetDC(window)) {
+            const HGDIOBJ old = font ? SelectObject(dc, font) : nullptr;
+            RECT measure{0, 0, contentW, 0};
+            const UINT flags = DT_LEFT | DT_WORDBREAK | DT_NOPREFIX | (rtl ? DT_RTLREADING : 0);
+            DrawTextW(dc, message.c_str(), -1, &measure, flags | DT_CALCRECT);
+            measuredTextH = static_cast<int>(measure.bottom - measure.top) + dip(8);
+            if (old) SelectObject(dc, old);
+            ReleaseDC(window, dc);
+        }
+        const bool clipped = measuredTextH > maxTextH;
+        const int textH = (std::max)(dip(28), (std::min)(maxTextH, measuredTextH));
+
+        const int clientW = pad * 2 + contentW;
+        const int clientH = pad + textH + dip(16) + btnH + pad;
+        const int btnY = pad + textH + dip(16);
+
+        if (textCtrl) {
+            if (font) SendMessageW(textCtrl, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
+            MoveWindow(textCtrl, pad, pad, contentW, textH, TRUE);
+            ShowScrollBar(textCtrl, SB_VERT, clipped ? TRUE : FALSE);
+        }
+        if (hasCancel) {
+            const int cancelX = clientW - pad - btnW;
+            const int confirmX = cancelX - gap - btnW;
+            if (confirmBtn) MoveWindow(confirmBtn, confirmX, btnY, btnW, btnH, TRUE);
+            if (cancelBtn) MoveWindow(cancelBtn, cancelX, btnY, btnW, btnH, TRUE);
+        } else {
+            const int okX = clientW - pad - btnW;
+            if (confirmBtn) MoveWindow(confirmBtn, okX, btnY, btnW, btnH, TRUE);
+        }
+        for (HWND btn : {confirmBtn, cancelBtn}) {
+            if (btn && font) SendMessageW(btn, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        }
+
+        RECT desired{0, 0, clientW, clientH};
+        AdjustWindowRectExForDpi(&desired, static_cast<DWORD>(GetWindowLongPtrW(window, GWL_STYLE)), FALSE,
+                                 static_cast<DWORD>(GetWindowLongPtrW(window, GWL_EXSTYLE)), dpi);
+        const int winW = desired.right - desired.left;
+        const int winH = desired.bottom - desired.top;
+        RECT ref{};
+        int prefX = work.left + ((work.right - work.left) - winW) / 2;
+        int prefY = work.top + ((work.bottom - work.top) - winH) / 2;
+        if (recenterOnOwner && owner && GetWindowRect(owner, &ref)) {
+            prefX = ref.left + ((ref.right - ref.left) - winW) / 2;
+            prefY = ref.top + ((ref.bottom - ref.top) - winH) / 2;
+        } else if (!recenterOnOwner && GetWindowRect(window, &ref)) {
+            prefX = ref.left + ((ref.right - ref.left) - winW) / 2;
+            prefY = ref.top + ((ref.bottom - ref.top) - winH) / 2;
+        }
+        const ClampedDialogBounds clamped = clampDialogToWorkArea(
+            work.left, work.top, work.right, work.bottom, prefX, prefY, winW, winH);
+        SetWindowPos(window, nullptr, clamped.x, clamped.y, clamped.width, clamped.height, SWP_NOZORDER);
+    }
+
+    void pollGamepad() {
+        if (!gamepad) return;
+        const uint64_t genBefore = modalInputGen;
+        const bool interactiveBefore = isInteractiveNow();
+
+        const uint64_t nowMs = GetTickCount64();
+        const GamepadFrame frame = gamepad->poll(nowMs, interactiveBefore);
+        const DialogGamepadEvent ev = padNav.update(frame, nowMs, interactiveBefore);
+        if (!interactiveBefore) return;
+
+        // Recheck live foreground + focus + modal generation right at dispatch so another window
+        // taking foreground during XInputGetState cannot receive a late confirm or cancel.
+        HWND focused = nullptr;
+        if (!isInteractiveNow(&focused) || modalInputGen != genBefore) {
+            invalidateGamepad();
+            return;
+        }
+
+        if (ev.back) {
+            EndDialog(window, IDCANCEL);
+            return;
+        }
+        if (ev.navY != 0 && textCtrl) {
+            // Scroll overflowing read-only message text via D-Pad Up/Down or Left Stick vertical
+            // while keeping keyboard/controller focus on the confirmation buttons.
+            SendMessageW(textCtrl, EM_SCROLL, (ev.navY < 0) ? SB_LINEUP : SB_LINEDOWN, 0);
+            return;
+        }
+        if (ev.navX != 0 && confirmBtn && cancelBtn) {
+            // Directional screen-order navigation (RTL-aware): Left always focuses the leftmost button
+            // and Right always focuses the rightmost button so held-stick/D-Pad repeat never flips choices.
+            RECT rcConfirm{}, rcCancel{};
+            GetWindowRect(confirmBtn, &rcConfirm);
+            GetWindowRect(cancelBtn, &rcCancel);
+            HWND leftBtn = rcConfirm.left <= rcCancel.left ? confirmBtn : cancelBtn;
+            HWND rightBtn = leftBtn == confirmBtn ? cancelBtn : confirmBtn;
+            HWND target = (ev.navX < 0) ? leftBtn : rightBtn;
+            if (focused != target) revealFocus(target);
+            return;
+        }
+        if (ev.confirm) {
+            const int id = focused ? GetDlgCtrlID(focused) : IDCANCEL;
+            EndDialog(window, id == IDYES ? IDYES : IDCANCEL);
+        }
+    }
+};
+
+INT_PTR CALLBACK confirmProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    auto* state = reinterpret_cast<ConfirmDialogState*>(GetWindowLongPtrW(window, DWLP_USER));
+    if (message == WM_INITDIALOG) {
+        state = reinterpret_cast<ConfirmDialogState*>(lParam);
+        SetWindowLongPtrW(window, DWLP_USER, lParam);
+        state->window = window;
+
+        using VersionFn = LONG (WINAPI*)(OSVERSIONINFOW*);
+        const auto versionFn = reinterpret_cast<VersionFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion"));
+        OSVERSIONINFOW version{sizeof(version)};
+        if (versionFn && versionFn(&version) == 0 && version.dwBuildNumber >= 22000) {
+            const DWORD corner = 2;
+            DwmSetWindowAttribute(window, 33, &corner, sizeof(corner));
+        }
+        const BOOL dark = TRUE;
+        DwmSetWindowAttribute(window, 20, &dark, sizeof(dark));
+        DWORD color = 0; BOOL opaque = FALSE;
+        const bool accentOk = SUCCEEDED(DwmGetColorizationColor(&color, &opaque));
+        state->accent = results_theme::accentColor(accentOk, RGB((color >> 16) & 0xff, (color >> 8) & 0xff, color & 0xff));
+        state->bgBrush = CreateSolidBrush(kBackground);
+
+        SetWindowTextW(window, state->title.c_str());
+        const bool hasCancel = !state->cancelLabel.empty();
+        // Use a borderless read-only multiline EDIT so long translated/fallback messages can scroll
+        // cleanly on short scaled handheld screens (720p/800p @ 150% DPI) instead of clipping.
+        state->textCtrl = CreateWindowExW(
+            0, L"EDIT", state->message.c_str(),
+            WS_CHILD | WS_VISIBLE | ES_LEFT | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL,
+            0, 0, 100, 40, window, reinterpret_cast<HMENU>(101), GetModuleHandleW(nullptr), nullptr);
+        if (state->textCtrl) {
+            SetWindowTheme(state->textCtrl, L"DarkMode_Explorer", nullptr);
+        }
+
+        state->confirmBtn = CreateWindowExW(
+            0, L"BUTTON", state->confirmLabel.c_str(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+            0, 0, 100, 32, window, reinterpret_cast<HMENU>(IDYES), GetModuleHandleW(nullptr), nullptr);
+        if (hasCancel) {
+            state->cancelBtn = CreateWindowExW(
+                0, L"BUTTON", state->cancelLabel.c_str(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                0, 0, 100, 32, window, reinterpret_cast<HMENU>(IDCANCEL), GetModuleHandleW(nullptr), nullptr);
+        }
+        for (HWND btn : {state->confirmBtn, state->cancelBtn}) {
+            if (!btn) continue;
+            results_theme::detail::attach(btn, state->accent, state->rtl, false);
+        }
+
+        state->relayout(GetDpiForWindow(window), /*recenterOnOwner=*/true);
+
+        HWND initialFocus = (state->defaultConfirm || !hasCancel) ? state->confirmBtn : state->cancelBtn;
+        SendMessageW(window, DM_SETDEFID, (state->defaultConfirm || !hasCancel) ? IDYES : IDCANCEL, 0);
+        state->revealFocus(initialFocus);
+        (void)SetTimer(window, 4, 16, nullptr);
+        return FALSE;
+    }
+    if (!state) return FALSE;
+    if (message == WM_DPICHANGED) {
+        state->relayout(HIWORD(wParam), /*recenterOnOwner=*/false);
+        return TRUE;
+    }
+    if (message == WM_ACTIVATE) {
+        state->activated = (LOWORD(wParam) != WA_INACTIVE);
+        state->invalidateGamepad();
+        return FALSE;
+    }
+    if (message == WM_ENABLE || message == WM_POWERBROADCAST) {
+        state->invalidateGamepad();
+        return FALSE;
+    }
+    if (message == WM_NCDESTROY) {
+        KillTimer(window, 4);
+        return FALSE;
+    }
+    if (message == WM_DRAWITEM) {
+        const auto* draw = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
+        if (draw->CtlType == ODT_BUTTON) {
+            DRAWITEMSTRUCT adjusted = *draw;
+            // Highlight confirm button as primary only when defaultConfirm is requested.
+            if (draw->CtlID == IDYES && (state->defaultConfirm || !state->cancelBtn)) {
+                adjusted.CtlID = IDOK;
+            }
+            if (results_theme::drawButton(adjusted, state->accent)) return TRUE;
+        }
+        return FALSE;
+    }
+    if (message == WM_CTLCOLORDLG) return reinterpret_cast<INT_PTR>(state->bgBrush);
+    if (message == WM_CTLCOLORSTATIC || message == WM_CTLCOLORBTN || message == WM_CTLCOLOREDIT) {
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        SetTextColor(dc, kPrimaryText);
+        SetBkColor(dc, kBackground);
+        SetBkMode(dc, reinterpret_cast<HWND>(lParam) == state->textCtrl ? OPAQUE : TRANSPARENT);
+        return reinterpret_cast<INT_PTR>(state->bgBrush);
+    }
+    if (message == WM_TIMER && wParam == 4) {
+        state->pollGamepad();
+        return TRUE;
+    }
+    if (message == WM_CLOSE) {
+        EndDialog(window, IDCANCEL);
+        return TRUE;
+    }
+    if (message == WM_COMMAND) {
+        const WORD id = LOWORD(wParam);
+        if (id == IDYES || id == IDOK) {
+            const HWND focused = GetFocus();
+            const int focusedId = focused ? GetDlgCtrlID(focused) : id;
+            EndDialog(window, (id == IDOK && focusedId == IDCANCEL) ? IDCANCEL : IDYES);
+            return TRUE;
+        }
+        if (id == IDCANCEL) {
+            EndDialog(window, IDCANCEL);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 struct Dialog {
-    explicit Dialog(const ResultsDialogContext& c) : context(c) {}
+    Dialog(const ResultsDialogContext& c, GamepadSession* pad) : context(c), gamepad(pad) {}
     const ResultsDialogContext& context;
+    GamepadSession* gamepad = nullptr;
+    DialogGamepadController padNav{};
+    bool dialogActivated = true;
+    uint64_t modalInputGen = 1;
+    int childModalDepth = 0;
     ResultsWorker worker;
     HWND window{};
     Page page = Page::Select;
@@ -244,8 +572,10 @@ struct Dialog {
     int dluX(int value) const { RECT r{0,0,value,0}; MapDialogRect(window,&r); return r.right; }
     int dluY(int value) const { RECT r{0,0,0,value}; MapDialogRect(window,&r); return r.bottom; }
     // The same measurement pass determines the window height and places controls,
-    // so translated text wraps without changing the requested page width.
-    int arrange(int clientWidth, bool apply) const {
+    // so translated text wraps without changing the requested page width, and expanded
+    // details shrink cleanly on short scaled displays (e.g., 720p/800p @ 150% DPI) so
+    // footer buttons never clip below the client area.
+    int arrange(int clientWidth, bool apply, int maxClientHeight = 0) const {
         const int margin=dluX(7), gap=dluX(4), inner=(std::max)(1,clientWidth-2*margin);
         const int lineGap=dluY(3), buttonMinH=dluY(14);
         const int buttonPadding=MulDiv(12,GetDpiForWindow(window),96);
@@ -276,6 +606,31 @@ struct Dialog {
         auto place = [&](int id,int x,int y,int width,int height) {
             if (apply) MoveWindow(GetDlgItem(window,id),x,y,(std::max)(1,width),(std::max)(1,height),TRUE);
         };
+        // Precompute footer button dimensions so expanded Details can reserve exact footer space.
+        const std::array<int,4> ids=page == Page::Select ? std::array<int,4>{IDOK,IDCANCEL,0,0} :
+            page == Page::Progress ? std::array<int,4>{IDCANCEL,0,0,0} :
+            std::array<int,4>{IDC_RESULTS_SAVE,IDC_RESULTS_SAVE_TEXT,IDC_RESULTS_REPORT,IDCANCEL};
+        const int count=page == Page::Select ? 2 : page == Page::Progress ? 1 : 4;
+        std::array<int,4> widths{};
+        int total=gap*(count-1);
+        for (int i=0;i<count;++i) { widths[i]=naturalWidth(ids[i]); total+=widths[i]; }
+        if (total>inner) {
+            const int each=(std::max)(1,(inner-gap*(count-1))/count);
+            total=gap*(count-1);
+            for (int i=0;i<count;++i) { widths[i]=each; total+=each; }
+        }
+        int buttonH=buttonMinH;
+        for (int i=0;i<count;++i) buttonH=(std::max)(buttonH,measure(ids[i],widths[i]-buttonPadding)+dluY(4));
+        const int detailWidth=page == Page::Card ? (std::min)(inner,naturalWidth(IDC_RESULTS_DETAILS)) : 0;
+        const bool separateDetails=page == Page::Card && detailWidth+gap+total>inner;
+        int detailH=0;
+        if (separateDetails) {
+            detailH=(std::max)(buttonMinH,measure(IDC_RESULTS_DETAILS,detailWidth-buttonPadding)+dluY(4));
+        } else if (page == Page::Card) {
+            buttonH=(std::max)(buttonH,measure(IDC_RESULTS_DETAILS,detailWidth-buttonPadding)+dluY(4));
+        }
+        const int footerHeight = lineGap + (separateDetails ? (detailH + lineGap) : 0) + buttonH + dluY(7);
+
         int y=dluY(7);
         const int titleH=(std::max)(dluY(14),measure(IDC_RESULTS_TITLE,inner));
         place(IDC_RESULTS_TITLE,margin,y,inner,titleH);
@@ -332,9 +687,12 @@ struct Dialog {
                 y=(std::max)(y,slotY+slotH)+lineGap;
             }
             if (detailsExpanded) {
-                place(IDC_RESULTS_TABLE,margin,y,inner,dluY(95)); y+=dluY(95)+lineGap;
-                place(IDC_RESULTS_BODY,margin,y,inner,dluY(36)); y+=dluY(36)+lineGap;
                 const int noteH=(std::max)(dluY(12),measure(IDC_RESULTS_NOTE,inner));
+                const ExpandedDetailsHeights dh = computeExpandedDetailsHeights(
+                    maxClientHeight, y, noteH + lineGap, footerHeight, lineGap,
+                    dluY(95), dluY(40), dluY(36), dluY(20));
+                place(IDC_RESULTS_TABLE,margin,y,inner,dh.tableHeight); y+=dh.tableHeight+lineGap;
+                place(IDC_RESULTS_BODY,margin,y,inner,dh.bodyHeight); y+=dh.bodyHeight+lineGap;
                 place(IDC_RESULTS_NOTE,margin,y,inner,noteH); y+=noteH+lineGap;
                 if (apply) {
                     HWND table=GetDlgItem(window,IDC_RESULTS_TABLE);
@@ -348,28 +706,9 @@ struct Dialog {
             }
         }
         y+=lineGap;
-        const std::array<int,4> ids=page == Page::Select ? std::array<int,4>{IDOK,IDCANCEL,0,0} :
-            page == Page::Progress ? std::array<int,4>{IDCANCEL,0,0,0} :
-            std::array<int,4>{IDC_RESULTS_SAVE,IDC_RESULTS_SAVE_TEXT,IDC_RESULTS_REPORT,IDCANCEL};
-        const int count=page == Page::Select ? 2 : page == Page::Progress ? 1 : 4;
-        std::array<int,4> widths{};
-        int total=gap*(count-1);
-        for (int i=0;i<count;++i) { widths[i]=naturalWidth(ids[i]); total+=widths[i]; }
-        // Buttons may wrap their captions, but never force the window wider.
-        if (total>inner) {
-            const int each=(std::max)(1,(inner-gap*(count-1))/count);
-            total=gap*(count-1);
-            for (int i=0;i<count;++i) { widths[i]=each; total+=each; }
-        }
-        int buttonH=buttonMinH;
-        for (int i=0;i<count;++i) buttonH=(std::max)(buttonH,measure(ids[i],widths[i]-buttonPadding)+dluY(4));
-        const int detailWidth=page == Page::Card ? (std::min)(inner,naturalWidth(IDC_RESULTS_DETAILS)) : 0;
-        const bool separateDetails=page == Page::Card && detailWidth+gap+total>inner;
         if (separateDetails) {
-            const int detailH=(std::max)(buttonMinH,measure(IDC_RESULTS_DETAILS,detailWidth-buttonPadding)+dluY(4));
             place(IDC_RESULTS_DETAILS,margin,y,detailWidth,detailH); y+=detailH+lineGap;
         } else if (page == Page::Card) {
-            buttonH=(std::max)(buttonH,measure(IDC_RESULTS_DETAILS,detailWidth-buttonPadding)+dluY(4));
             place(IDC_RESULTS_DETAILS,margin,y,detailWidth,buttonH);
         }
         int x=clientWidth-margin-total;
@@ -380,7 +719,7 @@ struct Dialog {
     }
     void layout() const {
         RECT area{}; GetClientRect(window,&area);
-        arrange(area.right,true);
+        arrange(area.right,true,area.bottom);
     }
     void sizeForPage() const {
         const UINT dpi=GetDpiForWindow(window);
@@ -398,16 +737,21 @@ struct Dialog {
         };
         RECT frame{}; adjust(&frame);
         const int frameWidth=frame.right-frame.left;
+        const int frameHeight=frame.bottom-frame.top;
         const int maxWindowWidth=(screen.right-screen.left)*9/10;
+        const int maxClientHeight=(std::max)(1,static_cast<int>((screen.bottom-screen.top)-frameHeight));
         const int width=(std::max)(1,(std::min)(MulDiv(widthDip,dpi,96),maxWindowWidth-frameWidth));
-        RECT desired{0,0,width,arrange(width,false)}, current{};
+        RECT desired{0,0,width,arrange(width,false,maxClientHeight)}, current{};
         adjust(&desired);
         GetWindowRect(window,&current);
         const int w=(std::min)(maxWindowWidth,static_cast<int>(desired.right-desired.left));
-        const int h=(std::min)(screen.bottom-screen.top,desired.bottom-desired.top);
-        const auto x=std::clamp(current.left+(current.right-current.left-w)/2,screen.left,screen.right-w);
-        const auto y=std::clamp(current.top+(current.bottom-current.top-h)/2,screen.top,screen.bottom-h);
-        SetWindowPos(window,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE);
+        const int h=(std::min)(static_cast<int>(screen.bottom-screen.top),static_cast<int>(desired.bottom-desired.top));
+        const ClampedDialogBounds clamped = clampDialogToWorkArea(
+            screen.left, screen.top, screen.right, screen.bottom,
+            current.left+(current.right-current.left-w)/2,
+            current.top+(current.bottom-current.top-h)/2,
+            w, h);
+        SetWindowPos(window,nullptr,clamped.x,clamped.y,clamped.width,clamped.height,SWP_NOZORDER|SWP_NOACTIVATE);
     }
     void toggleDetails() {
         if (page != Page::Card) return;
@@ -463,8 +807,47 @@ struct Dialog {
         layout();
         SetFocus(GetDlgItem(window, IDC_RESULTS_DETAILS));
     }
+    void invalidateGamepad() noexcept {
+        ++modalInputGen;
+        if (gamepad) gamepad->invalidateContext();
+        padNav.reset();
+    }
+
+    bool isInteractiveNow(HWND* outFocused = nullptr) const noexcept {
+        const HWND focused = GetFocus();
+        if (outFocused) *outFocused = focused;
+        const bool childFocused = focused && (focused == window || IsChild(window, focused));
+        const HWND fg = GetForegroundWindow();
+        const bool foregroundOk =
+            (fg == window) ||
+            (context.allowUnshownDesktopGamepadForTest && fg == nullptr && GetActiveWindow() == window);
+        return (childModalDepth == 0) &&
+               !saving &&
+               dialogActivated &&
+               foregroundOk &&
+               IsWindowVisible(window) &&
+               IsWindowEnabled(window) &&
+               !IsIconic(window) &&
+               childFocused;
+    }
+
+    struct ChildModalGuard {
+        Dialog& d;
+        explicit ChildModalGuard(Dialog& dlg) noexcept : d(dlg) {
+            if (d.childModalDepth == 0 && d.window) KillTimer(d.window, 4);
+            ++d.childModalDepth;
+            d.invalidateGamepad();
+        }
+        ~ChildModalGuard() noexcept {
+            --d.childModalDepth;
+            d.invalidateGamepad();
+            if (d.childModalDepth == 0 && d.window) (void)SetTimer(d.window, 4, 16, nullptr);
+        }
+    };
+
     void setPage(Page next) {
         page = next;
+        invalidateGamepad();
         for (int id : kChoices) show(id, next == Page::Select);
         for (int id : kDescriptions) show(id, next == Page::Select);
         for (int id : {IDC_RESULTS_STAGE, IDC_RESULTS_PROGRESS, IDC_RESULTS_ELAPSED}) show(id, next == Page::Progress);
@@ -612,7 +995,13 @@ struct Dialog {
             sizeForPage();
             layout();
             SetFocus(GetDlgItem(window, IDCANCEL));
-            if (!SetTimer(window, 1, 50, nullptr)) { finish({}, BenchmarkReason::WorkerExited); return; }
+            if (context.progressPollIntervalMsForTest != (std::numeric_limits<uint32_t>::max)()) {
+                const UINT pollIntervalMs = context.progressPollIntervalMsForTest ? context.progressPollIntervalMsForTest : 50u;
+                if (!SetTimer(window, 1, pollIntervalMs, nullptr)) { finish({}, BenchmarkReason::WorkerExited); return; }
+            }
+            if (!context.resetStoredEventNameForTest.empty()) {
+                worker.setResetStoredEventForTest(context.resetStoredEventNameForTest);
+            }
             if (!worker.start(request)) finish({}, BenchmarkReason::Busy);
             return;
         }
@@ -705,6 +1094,7 @@ struct Dialog {
 
     void save(ResultsSaveKind kind) {
         if (page != Page::Card || saving || (mode == BenchmarkMode::RenderTest && kind == ResultsSaveKind::Picture && !image)) return;
+        invalidateGamepad();
         const auto& strings = UiStrings::instance();
         const auto& tag = strings.languageTag();
         auto job = std::make_shared<SaveOperation>();
@@ -738,33 +1128,318 @@ struct Dialog {
         EnableWindow(GetDlgItem(window, IDC_RESULTS_REPORT), FALSE);
         EnableWindow(GetDlgItem(window, IDCANCEL), FALSE);
     }
+
+    void revealFocusCue(HWND target) const {
+        if (!window) return;
+        SendMessageW(window, WM_UPDATEUISTATE, MAKEWPARAM(UIS_CLEAR, UISF_HIDEFOCUS | UISF_HIDEACCEL), 0);
+        if (target) {
+            SetFocus(target);
+            InvalidateRect(target, nullptr, FALSE);
+        }
+    }
+
+    void saveDirectFromController(ResultsSaveKind kind) {
+        if (page != Page::Card || saving || (mode == BenchmarkMode::RenderTest && kind == ResultsSaveKind::Picture && !image)) return;
+        invalidateGamepad();
+        const auto& strings = UiStrings::instance();
+        const auto& tag = strings.languageTag();
+        auto job = std::make_shared<SaveOperation>();
+        job->kind = kind;
+        job->inlineStatus = true;
+        if (!SetTimer(window, 2, 80, nullptr)) {
+            ChildModalGuard guard(*this);
+            openControllerConfirmDialog(
+                window,
+                resultText(kind == ResultsSaveKind::Picture ? T::SavePicture : T::SaveText),
+                resultText(T::FileSaveFailed),
+                resultText(T::Close), L"", true, gamepad, context.allowUnshownDesktopGamepadForTest);
+            return;
+        }
+        try {
+            std::thread([job, frozen = card, rtl = strings.rightToLeft(),
+                         locale = std::wstring(tag.begin(), tag.end()), kind, mode = mode, image = image] {
+                const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                if (SUCCEEDED(com)) {
+                    try {
+                        auto written = writeUniqueResultsFile(
+                            frozen, locale, rtl, kind, mode,
+                            mode == BenchmarkMode::RenderTest && kind == ResultsSaveKind::Picture ? image.get() : nullptr);
+                        if (!written.empty()) {
+                            job->destination = std::move(written);
+                            job->status = ResultsSaveStatus::Saved;
+                        } else {
+                            job->status = ResultsSaveStatus::Failed;
+                        }
+                    } catch (...) {
+                        job->status = ResultsSaveStatus::Failed;
+                    }
+                    CoUninitialize();
+                }
+                job->done.store(true);
+            }).detach();
+        } catch (...) {
+            KillTimer(window, 2);
+            ChildModalGuard guard(*this);
+            openControllerConfirmDialog(
+                window,
+                resultText(kind == ResultsSaveKind::Picture ? T::SavePicture : T::SaveText),
+                resultText(T::FileSaveFailed),
+                resultText(T::Close), L"", true, gamepad, context.allowUnshownDesktopGamepadForTest);
+            return;
+        }
+        saving = std::move(job);
+        EnableWindow(GetDlgItem(window, IDC_RESULTS_SAVE), FALSE);
+        EnableWindow(GetDlgItem(window, IDC_RESULTS_SAVE_TEXT), FALSE);
+        EnableWindow(GetDlgItem(window, IDC_RESULTS_DETAILS), FALSE);
+        EnableWindow(GetDlgItem(window, IDC_RESULTS_REPORT), FALSE);
+        EnableWindow(GetDlgItem(window, IDCANCEL), FALSE);
+    }
+
     void checkSave() {
         if (!saving || !saving->done.load()) return;
         KillTimer(window, 2);
         auto status = saving->status;
         const auto kind = saving->kind;
+        const bool inlineStatus = saving->inlineStatus;
+        const auto destination = saving->destination;
         saving.reset();
         EnableWindow(GetDlgItem(window, IDC_RESULTS_SAVE), mode != BenchmarkMode::RenderTest || (image && image->valid()));
         EnableWindow(GetDlgItem(window, IDC_RESULTS_SAVE_TEXT), TRUE);
         EnableWindow(GetDlgItem(window, IDC_RESULTS_DETAILS), TRUE);
         EnableWindow(GetDlgItem(window, IDC_RESULTS_REPORT), TRUE);
         EnableWindow(GetDlgItem(window, IDCANCEL), TRUE);
-        if (status != ResultsSaveStatus::Cancelled) {
+        if (inlineStatus) {
+            ChildModalGuard guard(*this);
+            const std::wstring destText = destination.wstring();
+            const std::wstring isolatedPath = UiStrings::instance().rightToLeft()
+                ? (L"\u202d" + destText + L"\u202c") : destText;
+            const std::wstring msg = status == ResultsSaveStatus::Saved
+                ? (std::wstring(resultText(kind == ResultsSaveKind::Picture ? T::PictureSaved : T::TextSaved)) +
+                   L"\r\n" + isolatedPath)
+                : std::wstring(resultText(T::FileSaveFailed));
+            openControllerConfirmDialog(
+                window,
+                resultText(kind == ResultsSaveKind::Picture ? T::SavePicture : T::SaveText),
+                msg,
+                resultText(T::Close), L"", true, gamepad, context.allowUnshownDesktopGamepadForTest);
+            revealFocusCue(GetDlgItem(window, kind == ResultsSaveKind::Picture ? IDC_RESULTS_SAVE : IDC_RESULTS_SAVE_TEXT));
+        } else if (status != ResultsSaveStatus::Cancelled) {
+            ChildModalGuard guard(*this);
             const auto rtl = UiStrings::instance().rightToLeft() ? MB_RTLREADING | MB_RIGHT : 0;
             MessageBoxW(window, resultText(status == ResultsSaveStatus::Saved ?
                     (kind == ResultsSaveKind::Picture ? T::PictureSaved : T::TextSaved) : T::FileSaveFailed),
                 resultText(kind == ResultsSaveKind::Picture ? T::SavePicture : T::SaveText), MB_OK | (status == ResultsSaveStatus::Saved ? MB_ICONINFORMATION : MB_ICONWARNING) | rtl);
+            SetFocus(GetDlgItem(window, kind == ResultsSaveKind::Picture ? IDC_RESULTS_SAVE : IDC_RESULTS_SAVE_TEXT));
+        } else {
+            SetFocus(GetDlgItem(window, kind == ResultsSaveKind::Picture ? IDC_RESULTS_SAVE : IDC_RESULTS_SAVE_TEXT));
         }
-        SetFocus(GetDlgItem(window, kind == ResultsSaveKind::Picture ? IDC_RESULTS_SAVE : IDC_RESULTS_SAVE_TEXT));
+        invalidateGamepad();
     }
 
-    void report() const {
+    void report() {
         if (page != Page::Card || saving) return;
+        ChildModalGuard guard(*this);
         const auto rtl = UiStrings::instance().rightToLeft() ? MB_RTLREADING | MB_RIGHT : 0;
         if (MessageBoxW(window, resultText(T::ConfirmReport), resultText(T::ReportButton),
             MB_YESNO | MB_DEFBUTTON2 | MB_ICONINFORMATION | rtl) == IDYES) {
             if (reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", kReportPage, nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
                 MessageBoxW(window, resultText(T::Unavailable), resultText(T::ReportButton), MB_OK | MB_ICONWARNING | rtl);
+        }
+    }
+
+    void confirmControllerSave(ResultsSaveKind kind) {
+        if (page != Page::Card || saving) return;
+        if (mode == BenchmarkMode::RenderTest && kind == ResultsSaveKind::Picture && (!image || !image->valid())) return;
+        const std::wstring title = resultText(kind == ResultsSaveKind::Picture ? T::SavePicture : T::SaveText);
+        const std::wstring folder = L"Pictures\\BOO SAH SAH\\Results";
+        const std::wstring isolatedFolder = UiStrings::instance().rightToLeft()
+            ? (L"\u202d" + folder + L"\u202c") : folder;
+        const std::wstring msg = title + L"\r\n" + isolatedFolder;
+        bool confirmed = false;
+        {
+            ChildModalGuard guard(*this);
+            confirmed = openControllerConfirmDialog(
+                window, title, msg, title, resultText(T::Cancel), true, gamepad,
+                context.allowUnshownDesktopGamepadForTest);
+        }
+        if (confirmed) {
+            saveDirectFromController(kind);
+        } else {
+            revealFocusCue(GetDlgItem(window, kind == ResultsSaveKind::Picture ? IDC_RESULTS_SAVE : IDC_RESULTS_SAVE_TEXT));
+        }
+    }
+
+    void confirmControllerReport() {
+        if (page != Page::Card || saving) return;
+        bool confirmed = false;
+        {
+            ChildModalGuard guard(*this);
+            confirmed = openControllerConfirmDialog(
+                window,
+                resultText(T::ReportButton),
+                resultText(T::ConfirmReport),
+                resultText(T::ReportButton),
+                resultText(T::Cancel),
+                false, // Focus Cancel by default before handing off to browser.
+                gamepad,
+                context.allowUnshownDesktopGamepadForTest);
+        }
+        if (confirmed) {
+            const INT_PTR res = reinterpret_cast<INT_PTR>(
+                ShellExecuteW(window, L"open", kReportPage, nullptr, nullptr, SW_SHOWNORMAL));
+            if (res <= 32) {
+                ChildModalGuard guard(*this);
+                openControllerConfirmDialog(
+                    window, resultText(T::ReportButton), resultText(T::Unavailable),
+                    resultText(T::Close), L"", true, gamepad,
+                    context.allowUnshownDesktopGamepadForTest);
+            }
+        }
+        revealFocusCue(GetDlgItem(window, IDC_RESULTS_REPORT));
+    }
+
+    void pollGamepad() {
+        if (!gamepad || childModalDepth > 0) return;
+        const uint64_t genBefore = modalInputGen;
+        const bool interactiveBefore = isInteractiveNow();
+
+        const uint64_t nowMs = GetTickCount64();
+        const GamepadFrame frame = gamepad->poll(nowMs, interactiveBefore);
+        const DialogGamepadEvent ev = padNav.update(frame, nowMs, interactiveBefore);
+        if (!interactiveBefore) return;
+
+        // Recheck live foreground + focus + modal generation right at dispatch so another window
+        // taking foreground during XInputGetState cannot receive a late benchmark start/confirm/back.
+        HWND focused = nullptr;
+        if (!isInteractiveNow(&focused) || modalInputGen != genBefore) {
+            invalidateGamepad();
+            return;
+        }
+
+        if (page == Page::Select) {
+            if (ev.back) {
+                leave();
+                return;
+            }
+            std::vector<int> focusOrder;
+            focusOrder.reserve(kChoices.size() + 2);
+            for (int id : kChoices) {
+                HWND ctrl = GetDlgItem(window, id);
+                if (ctrl && IsWindowVisible(ctrl) && IsWindowEnabled(ctrl)) focusOrder.push_back(id);
+            }
+            for (int id : {IDOK, IDCANCEL}) {
+                HWND ctrl = GetDlgItem(window, id);
+                if (ctrl && IsWindowVisible(ctrl) && IsWindowEnabled(ctrl)) focusOrder.push_back(id);
+            }
+            if (focusOrder.empty()) return;
+
+            const int focusedId = focused ? GetDlgCtrlID(focused) : 0;
+            if (ev.navY != 0) {
+                auto it = std::find(focusOrder.begin(), focusOrder.end(), focusedId);
+                size_t idx = (it == focusOrder.end()) ? 0 : static_cast<size_t>(it - focusOrder.begin());
+                if (ev.navY > 0) idx = (idx + 1) % focusOrder.size();
+                else idx = (idx + focusOrder.size() - 1) % focusOrder.size();
+                const int targetId = focusOrder[idx];
+                if (std::find(kChoices.begin(), kChoices.end(), targetId) != kChoices.end()) {
+                    CheckRadioButton(window, kChoices.front(), kChoices.back(), targetId);
+                }
+                revealFocusCue(GetDlgItem(window, targetId));
+                return;
+            }
+            if (ev.confirm) {
+                if (std::find(kChoices.begin(), kChoices.end(), focusedId) != kChoices.end()) {
+                    CheckRadioButton(window, kChoices.front(), kChoices.back(), focusedId);
+                    revealFocusCue(GetDlgItem(window, IDOK));
+                } else if (focusedId == IDOK) {
+                    start();
+                } else if (focusedId == IDCANCEL) {
+                    leave();
+                }
+            }
+            return;
+        }
+
+        if (page == Page::Progress) {
+            if (ev.back) {
+                leave();
+            }
+            return;
+        }
+
+        // Page::Card
+        if (ev.back) {
+            leave();
+            return;
+        }
+        if (ev.toggleDetails) {
+            toggleDetails();
+            revealFocusCue(GetDlgItem(window, detailsExpanded ? IDC_RESULTS_TABLE : IDC_RESULTS_DETAILS));
+            return;
+        }
+
+        HWND table = GetDlgItem(window, IDC_RESULTS_TABLE);
+        if (detailsExpanded && focused == table) {
+            if (ev.navY != 0) {
+                const int count = ListView_GetItemCount(table);
+                if (count > 0) {
+                    int cur = ListView_GetNextItem(table, -1, LVNI_SELECTED);
+                    if (cur < 0) cur = 0;
+                    const int next = std::clamp(cur + ev.navY, 0, count - 1);
+                    ListView_SetItemState(table, cur, 0, LVIS_SELECTED | LVIS_FOCUSED);
+                    ListView_SetItemState(table, next, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+                    ListView_EnsureVisible(table, next, FALSE);
+                    detail();
+                }
+            } else if (ev.navX != 0) {
+                revealFocusCue(GetDlgItem(window, IDC_RESULTS_DETAILS));
+            }
+            return;
+        }
+
+        if (detailsExpanded && ev.navY < 0 && table && IsWindowVisible(table)) {
+            revealFocusCue(table);
+            return;
+        }
+
+        // Gather visible, enabled Card action buttons in visual row-major left-to-right order (RTL-aware).
+        struct ActionButton { int id; LONG top; LONG left; };
+        std::vector<ActionButton> actions;
+        for (int id : {IDC_RESULTS_SAVE, IDC_RESULTS_SAVE_TEXT, IDC_RESULTS_DETAILS, IDC_RESULTS_REPORT, IDCANCEL}) {
+            HWND btn = GetDlgItem(window, id);
+            if (!btn || !IsWindowVisible(btn) || !IsWindowEnabled(btn)) continue;
+            RECT r{};
+            GetWindowRect(btn, &r);
+            actions.push_back({id, r.top, r.left});
+        }
+        std::sort(actions.begin(), actions.end(), [](const ActionButton& a, const ActionButton& b) {
+            if (std::abs(a.top - b.top) > 8) return a.top < b.top;
+            return a.left < b.left;
+        });
+        if (actions.empty()) return;
+
+        const int focusedId = focused ? GetDlgCtrlID(focused) : 0;
+        if (ev.navX != 0) {
+            size_t idx = 0;
+            for (size_t i = 0; i < actions.size(); ++i) {
+                if (actions[i].id == focusedId) { idx = i; break; }
+            }
+            if (ev.navX > 0) idx = (idx + 1) % actions.size();
+            else idx = (idx + actions.size() - 1) % actions.size();
+            revealFocusCue(GetDlgItem(window, actions[idx].id));
+            return;
+        }
+        if (ev.confirm) {
+            switch (focusedId) {
+            case IDCANCEL: leave(); break;
+            case IDC_RESULTS_DETAILS:
+                toggleDetails();
+                revealFocusCue(GetDlgItem(window, detailsExpanded ? IDC_RESULTS_TABLE : IDC_RESULTS_DETAILS));
+                break;
+            case IDC_RESULTS_SAVE: confirmControllerSave(ResultsSaveKind::Picture); break;
+            case IDC_RESULTS_SAVE_TEXT: confirmControllerSave(ResultsSaveKind::Text); break;
+            case IDC_RESULTS_REPORT: confirmControllerReport(); break;
+            default: break;
+            }
         }
     }
 };
@@ -779,9 +1454,41 @@ INT_PTR CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
         SetWindowTextW(window, resultText(T::WindowTitle));
         if (dialog->context.initialFailure != BenchmarkReason::None) dialog->finish({}, dialog->context.initialFailure);
         else dialog->select();
+        (void)SetTimer(window, 4, 16, nullptr);
         return FALSE; // The selected page placed the keyboard focus.
     }
     if (!dialog) return FALSE;
+    if (message == WM_ACTIVATE) {
+        dialog->dialogActivated = (LOWORD(wParam) != WA_INACTIVE);
+        dialog->invalidateGamepad();
+        return FALSE;
+    }
+    if (message == WM_ENABLE) {
+        dialog->invalidateGamepad();
+        return FALSE;
+    }
+    if (message == WM_POWERBROADCAST) {
+        dialog->invalidateGamepad();
+        if (wParam == PBT_APMSUSPEND && dialog->page == Page::Progress) {
+            // Drain any terminal GraphicsReset or TimeLimit outcome that already won the race
+            // before cancelling an active run for system sleep.
+            dialog->tick();
+            if (dialog->page == Page::Progress) {
+                dialog->worker.cancel();
+                const auto snap = dialog->worker.snapshot();
+                const auto reason =
+                    (snap.reason == BenchmarkReason::GraphicsReset || snap.reason == BenchmarkReason::TimeLimit)
+                        ? snap.reason
+                        : BenchmarkReason::WorkerExited;
+                dialog->finish(snap, reason);
+            }
+        }
+        return FALSE;
+    }
+    if (message == WM_NCDESTROY) {
+        KillTimer(window, 4);
+        return FALSE;
+    }
     if (message == WM_DRAWITEM) {
         const auto* draw = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
         if (results_theme::drawButton(*draw, dialog->progressVisual.accent)) return TRUE;
@@ -901,6 +1608,7 @@ INT_PTR CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
         else KillTimer(window, 3);
         return TRUE;
     }
+    if (message == WM_TIMER && wParam == 4) { dialog->pollGamepad(); return TRUE; }
     if (message == WM_CLOSE) { dialog->leave(); return TRUE; }
     if (message != WM_COMMAND) return FALSE;
     switch (LOWORD(wParam)) {
@@ -915,12 +1623,117 @@ INT_PTR CALLBACK proc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
 }
 } // namespace
 
-bool openResultsDialog(HWND owner, const ResultsDialogContext& context) {
+ClampedDialogBounds clampDialogToWorkArea(
+    int workLeft, int workTop, int workRight, int workBottom,
+    int preferredX, int preferredY, int desiredWidth, int desiredHeight) noexcept {
+    const int availW = (std::max)(1, workRight - workLeft);
+    const int availH = (std::max)(1, workBottom - workTop);
+    ClampedDialogBounds out{};
+    out.width = std::clamp(desiredWidth, 1, availW);
+    out.height = std::clamp(desiredHeight, 1, availH);
+    const int maxX = (std::max)(workLeft, workRight - out.width);
+    const int maxY = (std::max)(workTop, workBottom - out.height);
+    out.x = std::clamp(preferredX, workLeft, maxX);
+    out.y = std::clamp(preferredY, workTop, maxY);
+    return out;
+}
+
+ExpandedDetailsHeights computeExpandedDetailsHeights(
+    int maxClientHeight,
+    int detailsTopY,
+    int noteAndGapHeight,
+    int footerHeight,
+    int lineGap,
+    int defaultTableHeight,
+    int minTableHeight,
+    int defaultBodyHeight,
+    int minBodyHeight) noexcept {
+    ExpandedDetailsHeights out{defaultTableHeight, defaultBodyHeight};
+    if (maxClientHeight <= 0) return out;
+    const int avail = maxClientHeight - detailsTopY - noteAndGapHeight - footerHeight;
+    const int needed = defaultTableHeight + lineGap + defaultBodyHeight + lineGap;
+    if (avail >= needed) return out;
+    const int usable = (std::max)(1, avail - 2 * lineGap);
+    if (usable >= minTableHeight + defaultBodyHeight) {
+        out.tableHeight = usable - defaultBodyHeight;
+        out.bodyHeight = defaultBodyHeight;
+    } else if (usable >= minTableHeight + minBodyHeight) {
+        out.tableHeight = minTableHeight;
+        out.bodyHeight = usable - minTableHeight;
+    } else {
+        out.tableHeight = (std::max)(1, usable * 2 / 3);
+        out.bodyHeight = (std::max)(1, usable - out.tableHeight);
+    }
+    return out;
+}
+
+bool openResultsDialog(HWND owner, const ResultsDialogContext& context, GamepadSession* gamepad) {
     INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_LISTVIEW_CLASSES | ICC_PROGRESS_CLASS};
     if (!InitCommonControlsEx(&controls)) return context.closeOnly || context.initialFailure==BenchmarkReason::GraphicsReset;
-    Dialog dialog(context);
+    std::unique_ptr<GamepadSession> ownedPad;
+    GamepadSession* session = gamepad;
+    if (!session) {
+        ownedPad = std::make_unique<GamepadSession>();
+        session = ownedPad.get();
+    }
+    struct SessionHandoffGuard {
+        GamepadSession* s;
+        explicit SessionHandoffGuard(GamepadSession* pad) noexcept : s(pad) {
+            if (s) s->invalidateContext();
+        }
+        ~SessionHandoffGuard() noexcept {
+            if (s) s->invalidateContext();
+        }
+    } handoffGuard(session);
+    Dialog dialog(context, session);
     const int resource = UiStrings::instance().rightToLeft() ? IDD_RESULTS_RTL : IDD_RESULTS;
     DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(resource), owner, proc, reinterpret_cast<LPARAM>(&dialog));
     return dialog.closeViewer || context.initialFailure == BenchmarkReason::GraphicsReset;
+}
+
+bool openControllerConfirmDialog(
+    HWND owner,
+    const std::wstring& title,
+    const std::wstring& message,
+    const std::wstring& confirmLabel,
+    const std::wstring& cancelLabel,
+    bool defaultConfirm,
+    GamepadSession* gamepad,
+    bool allowUnshownDesktopForTest) {
+    std::unique_ptr<GamepadSession> ownedPad;
+    GamepadSession* session = gamepad;
+    if (!session) {
+        ownedPad = std::make_unique<GamepadSession>();
+        session = ownedPad.get();
+    }
+    struct SessionHandoffGuard {
+        GamepadSession* s;
+        explicit SessionHandoffGuard(GamepadSession* pad) noexcept : s(pad) {
+            if (s) s->invalidateContext();
+        }
+        ~SessionHandoffGuard() noexcept {
+            if (s) s->invalidateContext();
+        }
+    } handoffGuard(session);
+
+    const bool rtl = UiStrings::instance().rightToLeft();
+    ConfirmDialogState state{
+        title, message, confirmLabel, cancelLabel, defaultConfirm, rtl, session, allowUnshownDesktopForTest};
+
+    alignas(4) struct {
+        DLGTEMPLATE tmpl;
+        WORD menu;
+        WORD cls;
+        WORD titleChar;
+    } dlg{};
+    dlg.tmpl.style = DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+    dlg.tmpl.dwExtendedStyle = rtl ? (WS_EX_LAYOUTRTL | WS_EX_RTLREADING) : 0;
+    dlg.tmpl.cdit = 0;
+    dlg.tmpl.cx = 220;
+    dlg.tmpl.cy = 90;
+
+    const INT_PTR result = DialogBoxIndirectParamW(
+        GetModuleHandleW(nullptr), &dlg.tmpl, owner, confirmProc, reinterpret_cast<LPARAM>(&state));
+    return result == IDYES;
 }
 } // namespace boo

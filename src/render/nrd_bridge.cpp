@@ -14,6 +14,7 @@
 #include <windows.h>
 #include <d3d12.h>
 #include <wrl/client.h>
+#include "boo/d3d12_psdb_helpers.hpp"
 
 #include "../../third_party/nvidia_nrd/Include/NRD.h"
 
@@ -384,8 +385,9 @@ bool NrdBridge::initialize(std::string* outReason) {
         rsd.pStaticSamplers = staticSamplers.empty() ? nullptr : staticSamplers.data();
 
         ComPtr<ID3DBlob> sigBlob, sigErr;
+        const bool deferRs = hasActiveExplicitPsdb(dev);
         if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &sigErr)) ||
-            FAILED(dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&pe.rootSig)))) {
+            (!deferRs && FAILED(createRootSignatureForPsdb(dev, 0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&pe.rootSig))))) {
             s.status = "NRD D3D12 RootSignature creation failed";
             if (outReason) *outReason = s.status;
             shutdown();
@@ -395,9 +397,23 @@ bool NrdBridge::initialize(std::string* outReason) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC cpsd{};
         cpsd.pRootSignature = pe.rootSig.Get();
         cpsd.CS = {pd.computeShaderDXIL.bytecode, static_cast<SIZE_T>(pd.computeShaderDXIL.size)};
-        if (FAILED(compileWhilePainting("NRD denoiser " + std::to_string(i + 1), pd.computeShaderDXIL.size, [&] {
+        HRESULT psoHr = static_cast<HRESULT>(compileWhilePainting("NRD denoiser " + std::to_string(i + 1), pd.computeShaderDXIL.size, [&] {
+            return createComputePipelineStateWithSerializedRootSig(
+                dev, &cpsd, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&pe.pso));
+        }));
+        if (!pe.rootSig && FAILED(createRootSignatureForPsdb(dev, 0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&pe.rootSig)))) {
+            s.status = "NRD D3D12 RootSignature creation failed";
+            if (outReason) *outReason = s.status;
+            shutdown();
+            return false;
+        }
+        if (FAILED(psoHr) && deferRs && pe.rootSig) {
+            cpsd.pRootSignature = pe.rootSig.Get();
+            psoHr = static_cast<HRESULT>(compileWhilePainting("NRD denoiser " + std::to_string(i + 1), pd.computeShaderDXIL.size, [&] {
                 return dev->CreateComputePipelineState(&cpsd, IID_PPV_ARGS(&pe.pso));
-            }))) {
+            }));
+        }
+        if (FAILED(psoHr) || !pe.pso) {
             s.status = "NRD D3D12 ComputePSO creation failed";
             if (outReason) *outReason = s.status;
             shutdown();

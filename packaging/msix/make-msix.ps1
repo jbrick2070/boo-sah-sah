@@ -14,6 +14,7 @@ param(
   [string]$Stage,
   [string]$OutDir,
   [switch]$RequireHardwareSidecars,
+  [switch]$RequireAgilitySdk,
   [switch]$Register,
   [switch]$Overwrite
 )
@@ -90,6 +91,113 @@ function Assert-StorePackage([string]$path) {
     }
     foreach ($name in $required) {
       if ($entries[$name].Length -le 0) { throw "Missing or empty Store payload: $name" }
+    }
+    # Recursively reject any non-redistributable preview/compiler/reproducer files or excluded debug tools at any depth,
+    # and forbid any D3D12Core.dll outside the single canonical D3D12/D3D12Core.dll path.
+    $forbiddenPattern = '(?i)(^|/)(D3D12StateObjectCompiler[^/]*|d3d12SDKLayers[^/]*|d3dconfig[^/]*|nvd3d12scx[^/]*|PhysX_[^/]*|nvflow[^/]*|repro-nvd3d12scx)(/|$)|\.sodb$'
+    foreach ($entryName in $entries.Keys) {
+      $norm = $entryName -replace '\\','/'
+      if ($norm -match $forbiddenPattern) {
+        throw "Forbidden non-Store file found in Store package: $norm"
+      }
+      if ([IO.Path]::GetFileName($norm) -ieq 'D3D12Core.dll' -and $norm -ine 'D3D12/D3D12Core.dll') {
+        throw "Unexpected duplicate or non-canonical D3D12Core.dll in Store package: $norm"
+      }
+    }
+    $expectedRetailAgilitySha256 = '156098A8827828F378FC62D1A148B44CD062429E7DEC14F109540F7B5B2048DF'
+    # Always inspect the packed boo_sah_sah.exe PE32+ exports so default MSIX packaging cannot emit an
+    # Agility-exporting executable without its retail runtime and canonical PSDB.
+    $exeMem = New-Object IO.MemoryStream
+    $exeIn = $entries['boo_sah_sah.exe'].Open()
+    try { $exeIn.CopyTo($exeMem) } finally { $exeIn.Dispose() }
+    $exeBytes = $exeMem.ToArray(); $exeMem.Dispose()
+    $pe = [BitConverter]::ToInt32($exeBytes, 0x3C)
+    $numSec = [BitConverter]::ToUInt16($exeBytes, $pe + 6)
+    $optSize = [BitConverter]::ToUInt16($exeBytes, $pe + 20)
+    $opt = $pe + 24
+    if ([BitConverter]::ToUInt16($exeBytes, $opt) -ne 0x20B) { throw 'Packed boo_sah_sah.exe is not PE32+ x64.' }
+    $imageBase = [BitConverter]::ToUInt64($exeBytes, $opt + 24)
+    $expRva = [BitConverter]::ToUInt32($exeBytes, $opt + 112)
+    $expSize = [BitConverter]::ToUInt32($exeBytes, $opt + 116)
+    $sdkVer = $null; $sdkPath = $null; $hasAgilityExports = $false
+    if ($expRva -ne 0 -and $expSize -ne 0) {
+      $secs = @()
+      for ($si = 0; $si -lt $numSec; $si++) {
+        $so = $opt + $optSize + ($si * 40)
+        $secs += [pscustomobject]@{
+          VSize = [BitConverter]::ToUInt32($exeBytes, $so + 8)
+          VA    = [BitConverter]::ToUInt32($exeBytes, $so + 12)
+          RSize = [BitConverter]::ToUInt32($exeBytes, $so + 16)
+          RPtr  = [BitConverter]::ToUInt32($exeBytes, $so + 20)
+        }
+      }
+      $rvaToOff = {
+        param([uint64]$rva)
+        foreach ($sc in $secs) {
+          $span = [Math]::Max([uint64]$sc.VSize, [uint64]$sc.RSize)
+          if ($rva -ge $sc.VA -and $rva -lt ($sc.VA + $span)) { return [int]($sc.RPtr + ($rva - $sc.VA)) }
+        }
+        return -1
+      }
+      $readCStr = {
+        param([int]$off)
+        if ($off -lt 0 -or $off -ge $exeBytes.Length) { return $null }
+        $e = $off; while ($e -lt $exeBytes.Length -and $exeBytes[$e] -ne 0) { $e++ }
+        return [Text.Encoding]::ASCII.GetString($exeBytes, $off, $e - $off)
+      }
+      $expOff = & $rvaToOff $expRva
+      if ($expOff -ge 0) {
+        $numNames = [BitConverter]::ToUInt32($exeBytes, $expOff + 24)
+        $funcsOff = & $rvaToOff ([BitConverter]::ToUInt32($exeBytes, $expOff + 28))
+        $namesOff = & $rvaToOff ([BitConverter]::ToUInt32($exeBytes, $expOff + 32))
+        $ordsOff  = & $rvaToOff ([BitConverter]::ToUInt32($exeBytes, $expOff + 36))
+        for ($ei = 0; $ei -lt $numNames; $ei++) {
+          $n = & $readCStr (& $rvaToOff ([BitConverter]::ToUInt32($exeBytes, $namesOff + 4 * $ei)))
+          if ($n -ceq 'D3D12SDKVersion' -or $n -ceq 'D3D12SDKPath') {
+            $hasAgilityExports = $true
+            $ord = [BitConverter]::ToUInt16($exeBytes, $ordsOff + 2 * $ei)
+            $symOff = & $rvaToOff ([BitConverter]::ToUInt32($exeBytes, $funcsOff + 4 * $ord))
+            if ($n -ceq 'D3D12SDKVersion') { $sdkVer = [BitConverter]::ToUInt32($exeBytes, $symOff) }
+            else {
+              $va = [BitConverter]::ToUInt64($exeBytes, $symOff)
+              if ($va -ge $imageBase) { $sdkPath = & $readCStr (& $rvaToOff ($va - $imageBase)) }
+            }
+          }
+        }
+      }
+    }
+    $mustHaveAgility = $RequireAgilitySdk -or $RequireHardwareSidecars -or $hasAgilityExports -or
+      (Test-Path -LiteralPath (Join-Path $Stage 'D3D12\D3D12Core.dll')) -or
+      (Test-Path -LiteralPath (Join-Path $Stage 'D3D12\LICENSE.txt')) -or
+      (Test-Path -LiteralPath (Join-Path $Stage 'shader_cache\boo_sah_sah.psdb'))
+    if ($mustHaveAgility) {
+      if ($sdkVer -ne 621 -or $sdkPath -cne '.\D3D12\') {
+        throw "Packed boo_sah_sah.exe Agility SDK exports mismatch (D3D12SDKVersion=$sdkVer, D3D12SDKPath='$sdkPath')."
+      }
+
+      foreach ($agilityFile in @('D3D12/D3D12Core.dll', 'D3D12/LICENSE.txt', 'shader_cache/boo_sah_sah.psdb')) {
+        if (-not $entries.ContainsKey($agilityFile) -or $entries[$agilityFile].Length -le 0) {
+          throw "Missing required retail Agility SDK / ASD file in Store package: $agilityFile"
+        }
+      }
+      $agilityLicense = Read-PackedText $entries['D3D12/LICENSE.txt']
+      if ($agilityLicense -notmatch 'DISTRIBUTABLE CODE' -or $agilityLicense -match 'PRE-RELEASE SOFTWARE') {
+        throw 'D3D12/LICENSE.txt does not match a retail redistributable Agility SDK license.'
+      }
+      $stagedAgility = Join-Path $Stage 'D3D12\D3D12Core.dll'
+      $sig = Get-AuthenticodeSignature -LiteralPath $stagedAgility
+      if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation[, ]') {
+        throw 'Expected a valid Microsoft Authenticode signature on D3D12/D3D12Core.dll'
+      }
+      $dllVer = (Get-Item -LiteralPath $stagedAgility).VersionInfo.FileVersion
+      if ($dllVer -notlike '1.621.0.*') {
+        throw "Unexpected D3D12Core.dll FileVersion '$dllVer' (expected retail 1.621.0.*)."
+      }
+      $agStream = $entries['D3D12/D3D12Core.dll'].Open()
+      try { $agHash = (Get-FileHash -InputStream $agStream -Algorithm SHA256).Hash } finally { $agStream.Dispose() }
+      if ($agHash -ne $expectedRetailAgilitySha256 -or $agHash -ne (Get-FileHash -LiteralPath $stagedAgility).Hash) {
+        throw "Store D3D12/D3D12Core.dll SHA-256 mismatch ($agHash != retail 1.621.0 $expectedRetailAgilitySha256)."
+      }
     }
     if ($RequireHardwareSidecars) {
       foreach ($name in $required | Where-Object { $_ -match '^(dlss|streamline)/.+\.dll$' }) {

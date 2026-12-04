@@ -11,6 +11,7 @@
 #endif
 #include <d3d12.h>
 #include <wrl/client.h>
+#include "boo/d3d12_psdb_helpers.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -269,8 +270,9 @@ bool NeuralRenderingSuite::Impl::initialize(std::string* error) {
     rootParams[1].DescriptorTable = {2, ranges};
     D3D12_ROOT_SIGNATURE_DESC rsDesc{2, rootParams, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     ComPtr<ID3DBlob> rsBlob;
+    const bool deferRs = hasActiveExplicitPsdb(device.Get());
     if (FAILED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &rsBlob, nullptr)) ||
-        FAILED(device->CreateRootSignature(0, rsBlob->GetBufferPointer(), rsBlob->GetBufferSize(), IID_PPV_ARGS(&root))))
+        (!deferRs && FAILED(createRootSignatureForPsdb(device.Get(), 0, rsBlob->GetBufferPointer(), rsBlob->GetBufferSize(), IID_PPV_ARGS(&root)))))
         return fail("Root signature creation failed", error);
     // On a cold shader cache (the first start after an update) these take about 8 s one after another,
     // the last wait before the film; side by side they take as long as the slowest, and the loading
@@ -284,6 +286,7 @@ bool NeuralRenderingSuite::Impl::initialize(std::string* error) {
         if (code[i].empty()) return fail(std::string("Missing shader ") + kEntryFiles[i], error);
     }
     StartupProgress::instance().stageDone();
+    bool streamOk = true;
     {
         PipelineCompiler compiler;
         for (uint32_t i = 0; i < kPsoCount; ++i) {
@@ -292,14 +295,30 @@ bool NeuralRenderingSuite::Impl::initialize(std::string* error) {
             d.CS = {code[i].data(), code[i].size()};
             ID3D12Device* dev = device.Get();
             ComPtr<ID3D12PipelineState>* out = &pso[i];
-            compiler.start(std::string("neural ") + kEntryFiles[i], code[i].size(), [dev, d, out] {
-                return SUCCEEDED(dev->CreateComputePipelineState(&d, IID_PPV_ARGS(out->ReleaseAndGetAddressOf()))) && *out;
+            ComPtr<ID3DBlob> sig = rsBlob;
+            compiler.start(std::string("neural ") + kEntryFiles[i], code[i].size(), [dev, d, out, sig] {
+                return SUCCEEDED(createComputePipelineStateWithSerializedRootSig(
+                           dev, &d, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(out->ReleaseAndGetAddressOf()))) && *out;
             });
         }
-        if (!compiler.waitAll()) {
-            for (uint32_t i = 0; i < kPsoCount; ++i)
-                if (!pso[i]) return fail(std::string("Pipeline creation failed for ") + kEntryFiles[i], error);
+        streamOk = compiler.waitAll();
+    }
+    if (!root && FAILED(createRootSignatureForPsdb(device.Get(), 0, rsBlob->GetBufferPointer(), rsBlob->GetBufferSize(), IID_PPV_ARGS(&root))))
+        return fail("Root signature creation failed", error);
+    if (!streamOk && deferRs && root) {
+        // All serialized-root stream jobs have stopped; retry any rejected PSO once via ordinary CreateComputePipelineState.
+        for (uint32_t i = 0; i < kPsoCount; ++i) {
+            if (pso[i]) continue;
+            D3D12_COMPUTE_PIPELINE_STATE_DESC d{};
+            d.pRootSignature = root.Get();
+            d.CS = {code[i].data(), code[i].size()};
+            (void)compileWhilePainting(std::string("neural ") + kEntryFiles[i], code[i].size(), [&] {
+                return device->CreateComputePipelineState(&d, IID_PPV_ARGS(&pso[i]));
+            });
         }
+    }
+    for (uint32_t i = 0; i < kPsoCount; ++i) {
+        if (!pso[i]) return fail(std::string("Pipeline creation failed for ") + kEntryFiles[i], error);
     }
 
     D3D12_DESCRIPTOR_HEAP_DESC hd{};

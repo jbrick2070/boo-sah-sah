@@ -307,4 +307,21 @@ std::string TimelineClock::formatTimecode(int64_t samples, int32_t sampleRate) {
     return std::string(buf);
 }
 
+bool pauseTransportForModalOrSuspend(TimelineClock& clock) noexcept {
+    if (!isTransportActivelyPlaying(clock.state())) {
+        return false;
+    }
+    clock.pause();
+    return true;
+}
+
+void restoreTransportAfterModal(TimelineClock& clock, bool wasActivelyPlaying, bool suspendedDuringModal) noexcept {
+    if (!wasActivelyPlaying || suspendedDuringModal) {
+        return;
+    }
+    if (clock.state() == TransportState::Paused) {
+        clock.resume();
+    }
+}
+
 } // namespace boo

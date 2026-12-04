@@ -25,11 +25,20 @@ jobs:
         run: python tools/refresh_asset_hashes.py --check
       - name: Build native baseline
         run: ./scripts/build.ps1 -Preset ${{ matrix.preset }}
-      - name: CPU tests and cue provenance
+      - name: CPU tests, native UI dialog suite, and cue provenance
         run: |
           $dir = if ('${{ matrix.preset }}' -eq 'x64-base-debug') { 'build/x64-debug' } else { 'build/x64-release' }
           & "$dir/boo_unit_tests.exe"
           if ($LASTEXITCODE -ne 0) { throw 'Unit tests failed' }
+          & "$dir/boo_results_card_test.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Results card tests failed' }
+          & "$dir/boo_results_model_tests.exe"
+          if ($LASTEXITCODE -ne 0) { throw 'Results model tests failed' }
+          Push-Location $dir
+          try {
+            & "./boo_results_dialog_test.exe" "./boo_sah_sah.exe" "./boo_results_reset_fixture.exe" --software-only
+            if ($LASTEXITCODE -ne 0) { throw 'Native ResultsDialog suite failed' }
+          } finally { Pop-Location }
           & "$dir/boo_sah_sah.exe" --validate-cues --no-activate
           if ($LASTEXITCODE -ne 0) { throw 'Cue/manifest validation failed' }
       - name: Zero optional SDK static imports
@@ -42,7 +51,7 @@ jobs:
           $deps = (& $dumpbin.FullName /dependents "$dir/boo_sah_sah.exe") -join "`n"
           if ($LASTEXITCODE -ne 0) { throw 'dumpbin failed' }
           Write-Host $deps
-          if ($deps -match '(?i)nvcuda|cudart|cublas|openvino|nvEncodeAPI|Spout|mfreadwrite|assimp|gltf|fbx|usd') { throw 'Forbidden optional import' }
+          if ($deps -match '(?i)nvcuda|cudart|cublas|openvino|nvEncodeAPI|Spout|mfreadwrite|assimp|gltf|fbx|usd|xinput') { throw 'Forbidden optional import' }
       - name: Package and verify install, upgrades, rollback, uninstall
         run: ./scripts/package_release.ps1 -Preset ${{ matrix.preset }} -ExcludeOpenVinoRuntime
       - name: Verify the base Store archive and its languages

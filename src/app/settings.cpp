@@ -189,7 +189,12 @@ bool recordStartupTiming(StartupTimingState& state, std::string_view build,
 }
 
 bool startupTimingShouldSave(const AppSettings& s) noexcept {
+    wchar_t psdbEnv[16]{};
+    const DWORD psdbEnvLen = GetEnvironmentVariableW(L"BOO_DISABLE_PSDB", psdbEnv, 16);
+    const bool envDisabledPsdb = psdbEnvLen > 0 && psdbEnvLen < 16 &&
+        (psdbEnv[0] == L'1' || psdbEnv[0] == L'y' || psdbEnv[0] == L'Y' || psdbEnv[0] == L't' || psdbEnv[0] == L'T');
     return !(s.startupTimingAutomation || s.noActivateWindow || s.autoExitSeconds > 0.0 ||
+             s.disablePsdb || envDisabledPsdb ||
              s.legacyM0Visual || s.forceWarp || s.warpFullPath || s.lowPowerGpu ||
              s.slowDriverMs != 0 || s.forceSilentClock || s.physxRouteTest ||
              s.injectMeshFail || s.injectShaderFail || s.injectAudioFail || s.injectVramPressure ||
@@ -486,6 +491,8 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.slowDriverMs = std::clamp(std::atoi(v->c_str()), 0, 60000);
         } else if (a == "--cold-shader-cache") {
             ioSettings.coldShaderCache = true;
+        } else if (a == "--no-shader-cache") {
+            ioSettings.disablePsdb = true;
         } else if (a == "--inject-mesh-fail") {
             ioSettings.injectMeshFail = true;
         } else if (a == "--inject-shader-fail") {
@@ -659,9 +666,11 @@ std::string buildCliHelpText() {
         "                              each GPU wait <ms>/4)\n"
         "  --cold-shader-cache         Start as after an update: the driver ignores its shader caches\n"
         "                              (needs Windows Developer Mode)\n"
+        "  --no-shader-cache           Skip attaching any bundled precompiled .psdb shader cache\n"
         "  --inject-shader-fail        Force fallback to embedded precompiled safe shader\n"
         "  --inject-audio-fail         Simulate missing audio endpoint\n"
         "  --simulate-video-budget-mb <N>  Test only: override the DXGI local video-memory budget\n"
+        "                              (caps quality on integrated graphics and WARP only)\n"
         "  --inject-npu-timeout        Simulate NPU inference stall/timeout -> graceful failover\n"
         "  --inject-device-lost        Exercise one bounded graphics teardown/recreate (safe simulation)\n"
         "  --enable-spout              Publish clean 16:9 CanvasClean via Spout2 (zero HUD)\n"

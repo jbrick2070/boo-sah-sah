@@ -188,6 +188,30 @@ std::vector<ResultCardRow> runRows(const ResultsDialogContext& context, const Be
         rows.push_back({std::move(label), {ResultCardCell{std::move(value), numeric}, ResultCardCell{L"—"}}});
     };
     const auto field = [&](T key, std::wstring value, bool numeric = false) { row(resultText(key), std::move(value), numeric); };
+    const auto psdbRow = [&] {
+        if (reference) {
+            row(L"PSDB", L"\u2014");
+            return;
+        }
+        if (!context.startup.shaderCacheKnown) {
+            row(L"PSDB", resultText(T::Unavailable));
+            return;
+        }
+        const auto ratio = [&](uint32_t hits, uint32_t total) {
+            std::wstring frac = std::format(L"{} / {}", hits, total);
+            if (rtl) frac = L"\u202d" + frac + L"\u202c";
+            return frac;
+        };
+        if (context.startup.psdbHits > 0) {
+            row(L"PSDB", std::format(L"{} \u00b7 {}", resultText(T::Ran),
+                                     ratio(context.startup.psdbHits, context.startup.startupPipelines)));
+        } else if (context.startup.startupPipelines > 0) {
+            row(L"PSDB", std::format(L"{} \u00b7 {}", resultText(T::Fallback),
+                                     ratio(0u, context.startup.startupPipelines)));
+        } else {
+            row(L"PSDB", resultText(T::Fallback));
+        }
+    };
     if (s.mode == BenchmarkMode::FilmTour) {
         const bool complete = s.outcome == ResultsOutcome::Completed && s.stage == BenchmarkStage::Finished &&
             s.reason == BenchmarkReason::None && s.tourFramesDone == kFilmTourSceneCount * (kFilmTourWarmupCount + kFilmTourMeasuredCount) &&
@@ -217,6 +241,7 @@ std::vector<ResultCardRow> runRows(const ResultsDialogContext& context, const Be
                                        (v >> 16) & 65535, v & 65535) : resultText(T::Unknown), v != 0);
         field(T::Build, std::wstring(build), true);
         field(T::Power, resultText(powerText(s.power)));
+        psdbRow();
         return rows;
     }
     if (s.mode == BenchmarkMode::RenderTest) {
@@ -245,6 +270,7 @@ std::vector<ResultCardRow> runRows(const ResultsDialogContext& context, const Be
         field(T::Build, std::wstring(build), true);
         field(T::Architecture, reference ? L"x64 / x64" : architecture());
         field(T::Power, resultText(powerText(s.power)));
+        psdbRow();
         return rows;
     }
     const auto observed = [&](BenchmarkFeature feature) { return s.evidence[static_cast<size_t>(feature)]; };
@@ -275,6 +301,7 @@ std::vector<ResultCardRow> runRows(const ResultsDialogContext& context, const Be
             !reference && context.startup.measuredThisLaunch && context.startup.thisLaunchCold);
     startup(T::WarmStart, context.startup.warmSeconds,
             !reference && context.startup.measuredThisLaunch && !context.startup.thisLaunchCold);
+    psdbRow();
     std::wstring status = resultText(outcomeText(outcome));
     if (reason != BenchmarkReason::None && reason != BenchmarkReason::Cancelled)
         status += std::wstring(L" · ") + resultText(resultsReasonText(reason));

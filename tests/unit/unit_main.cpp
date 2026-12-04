@@ -2574,10 +2574,21 @@ bool testUiStringCatalogs() {
 #include "startup_progress_tests.hpp"
 #include "physx_suite_tests.hpp"
 #include "last_light_tests.hpp"
+#include "gamepad_tests.hpp"
 
 int main() {
     boo::Logger::instance().setConsoleEnabled(false);
 
+    runTest("GamepadSlotSelectionAndArbitration", testGamepadSlotSelectionAndArbitration);
+    runTest("GamepadAnalogNormalization", testGamepadAnalogNormalization);
+    runTest("GamepadFocusAndModalGenerations", testGamepadFocusAndModalGenerations);
+    runTest("GamepadMenuHoldAndChords", testGamepadMenuHoldAndChords);
+    runTest("GamepadViewerMapping", testGamepadViewerMapping);
+    runTest("GamepadDialogNavigationAndCloseSafety", testGamepadDialogNavigationAndCloseSafety);
+    runTest("GamepadAtomicNonOverwritingExport", testGamepadAtomicNonOverwritingExport);
+    runTest("GamepadPlaybackSuspendAndLoopPauseSafety", testGamepadPlaybackSuspendAndLoopPauseSafety);
+    runTest("GamepadHandheldLayoutAndConfirmClamping", testGamepadHandheldLayoutAndConfirmClamping);
+    runTest("PsdbForcedStreamRejectionLegacyFallback", testPsdbForcedStreamRejectionLegacyFallback);
     runTest("SanctuaryParcelHandoff", testSanctuaryParcelHandoff);
     runTest("CityModuleLodTransitions", testCityModuleLodTransitions);
     runTest("CityModulesPreserveAuthoredKits", testCityModulesPreserveAuthoredKits);

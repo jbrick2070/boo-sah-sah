@@ -6,6 +6,7 @@
 #include "boo/logging.hpp"
 #include <d3d12.h>
 #include <wrl/client.h>
+#include "boo/d3d12_psdb_helpers.hpp"
 #include <shlobj.h>
 #include <array>
 #include <filesystem>
@@ -200,8 +201,9 @@ bool DlssBridge::Impl::makeResolvePipeline() {
     sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
     D3D12_ROOT_SIGNATURE_DESC desc{2,parameters,1,&sampler,D3D12_ROOT_SIGNATURE_FLAG_NONE};
     ComPtr<ID3DBlob> blob;
+    const bool deferRs = hasActiveExplicitPsdb(device.Get());
     if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr)) ||
-        FAILED(device->CreateRootSignature(0,blob->GetBufferPointer(),blob->GetBufferSize(),IID_PPV_ARGS(&root)))) return false;
+        (!deferRs && FAILED(createRootSignatureForPsdb(device.Get(), 0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root))))) return false;
     std::ifstream shader(resolveResourcePath("assets/shaders/dlss_resolve.cso"), std::ios::binary);
     const std::vector<char> code((std::istreambuf_iterator<char>(shader)), {});
     startupAssetLoaded(resolveResourcePath("assets/shaders/dlss_resolve.cso"));
@@ -209,9 +211,18 @@ bool DlssBridge::Impl::makeResolvePipeline() {
     D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};
     pso.pRootSignature = root.Get();
     pso.CS = {code.data(),code.size()};
-    if (FAILED(compileWhilePainting("dlss_resolve.cso", code.size(), [&] {
+    HRESULT psoHr = compileWhilePainting("dlss_resolve.cso", code.size(), [&] {
+        return createComputePipelineStateWithSerializedRootSig(
+            device.Get(), &pso, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&resolvePso));
+    });
+    if (!root && FAILED(createRootSignatureForPsdb(device.Get(), 0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)))) return false;
+    if (FAILED(psoHr) && deferRs && root) {
+        pso.pRootSignature = root.Get();
+        psoHr = compileWhilePainting("dlss_resolve.cso", code.size(), [&] {
             return device->CreateComputePipelineState(&pso, IID_PPV_ARGS(&resolvePso));
-        }))) return false;
+        });
+    }
+    if (FAILED(psoHr) || !resolvePso) return false;
     D3D12_DESCRIPTOR_HEAP_DESC heap{};
     heap.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     heap.NumDescriptors = 6;

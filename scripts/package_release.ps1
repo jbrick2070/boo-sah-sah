@@ -2,6 +2,8 @@ param(
     [ValidateSet("x64-base-release", "x64-base-debug")]
     [string]$Preset = "x64-base-release",
     [string]$OutRoot = "",
+    [string]$ShaderCacheDir = "",
+    [switch]$RequireAgilitySdk,
     [switch]$ExcludeOpenVinoRuntime,
     [switch]$ExcludeNrdRuntime
 )
@@ -167,6 +169,139 @@ if (Test-Path -LiteralPath (Join-Path $StreamlineBuild 'sl.interposer.dll')) {
     }
 }
 
+# 5c. Retail redistributable DirectX 12 Agility SDK runtime (D3D12\D3D12Core.dll + LICENSE.txt).
+#     Enforce exact retail 1.621.0 provenance (PE exports on boo_sah_sah.exe, SHA-256, FileVersion,
+#     Microsoft Authenticode signature, and retail LICENSE.txt).
+function Get-PeAgilityExports([byte[]]$Bytes) {
+    $res = [ordered]@{ HasVersion = $false; Version = $null; HasPath = $false; Path = $null }
+    if ($Bytes.Length -lt 0x40) { return $res }
+    $pe = [BitConverter]::ToInt32($Bytes, 0x3C)
+    if ($pe -lt 0 -or ($pe + 24) -gt $Bytes.Length) { return $res }
+    if ($Bytes[$pe] -ne 0x50 -or $Bytes[$pe + 1] -ne 0x45 -or $Bytes[$pe + 2] -ne 0 -or $Bytes[$pe + 3] -ne 0) { return $res }
+    $numSec = [BitConverter]::ToUInt16($Bytes, $pe + 6)
+    $optSize = [BitConverter]::ToUInt16($Bytes, $pe + 20)
+    $opt = $pe + 24
+    if ([BitConverter]::ToUInt16($Bytes, $opt) -ne 0x20B) { return $res } # PE32+
+    $imageBase = [BitConverter]::ToUInt64($Bytes, $opt + 24)
+    $expRva = [BitConverter]::ToUInt32($Bytes, $opt + 112)
+    $expSize = [BitConverter]::ToUInt32($Bytes, $opt + 116)
+    if ($expRva -eq 0 -or $expSize -eq 0) { return $res }
+    $secs = @()
+    $secBase = $opt + $optSize
+    for ($s = 0; $s -lt $numSec; $s++) {
+        $off = $secBase + ($s * 40)
+        $secs += [pscustomobject]@{
+            VSize = [BitConverter]::ToUInt32($Bytes, $off + 8)
+            VA    = [BitConverter]::ToUInt32($Bytes, $off + 12)
+            RSize = [BitConverter]::ToUInt32($Bytes, $off + 16)
+            RPtr  = [BitConverter]::ToUInt32($Bytes, $off + 20)
+        }
+    }
+    $rvaToOff = {
+        param([uint64]$rva)
+        foreach ($sc in $secs) {
+            $span = [Math]::Max([uint64]$sc.VSize, [uint64]$sc.RSize)
+            if ($rva -ge $sc.VA -and $rva -lt ($sc.VA + $span)) {
+                return [int]($sc.RPtr + ($rva - $sc.VA))
+            }
+        }
+        return -1
+    }
+    $readCStr = {
+        param([int]$off)
+        if ($off -lt 0 -or $off -ge $Bytes.Length) { return $null }
+        $end = $off
+        while ($end -lt $Bytes.Length -and $Bytes[$end] -ne 0) { $end++ }
+        return [Text.Encoding]::ASCII.GetString($Bytes, $off, $end - $off)
+    }
+    $expOff = & $rvaToOff $expRva
+    if ($expOff -lt 0) { return $res }
+    $numNames = [BitConverter]::ToUInt32($Bytes, $expOff + 24)
+    $funcsOff = & $rvaToOff ([BitConverter]::ToUInt32($Bytes, $expOff + 28))
+    $namesOff = & $rvaToOff ([BitConverter]::ToUInt32($Bytes, $expOff + 32))
+    $ordsOff  = & $rvaToOff ([BitConverter]::ToUInt32($Bytes, $expOff + 36))
+    if ($funcsOff -lt 0 -or $namesOff -lt 0 -or $ordsOff -lt 0) { return $res }
+    for ($i = 0; $i -lt $numNames; $i++) {
+        $nameRva = [BitConverter]::ToUInt32($Bytes, $namesOff + 4 * $i)
+        $symName = & $readCStr (& $rvaToOff $nameRva)
+        if ($symName -ceq 'D3D12SDKVersion' -or $symName -ceq 'D3D12SDKPath') {
+            $ord = [BitConverter]::ToUInt16($Bytes, $ordsOff + 2 * $i)
+            $symRva = [BitConverter]::ToUInt32($Bytes, $funcsOff + 4 * $ord)
+            $symOff = & $rvaToOff $symRva
+            if ($symOff -ge 0) {
+                if ($symName -ceq 'D3D12SDKVersion') {
+                    $res.HasVersion = $true
+                    $res.Version = [BitConverter]::ToUInt32($Bytes, $symOff)
+                } else {
+                    $res.HasPath = $true
+                    $va = [BitConverter]::ToUInt64($Bytes, $symOff)
+                    if ($va -ge $imageBase) {
+                        $res.Path = & $readCStr (& $rvaToOff ($va - $imageBase))
+                    }
+                }
+            }
+        }
+    }
+    return $res
+}
+
+$ExpectedRetailAgilitySha256 = '156098A8827828F378FC62D1A148B44CD062429E7DEC14F109540F7B5B2048DF'
+$ExeAgilityExports = Get-PeAgilityExports ([IO.File]::ReadAllBytes($AppExe))
+$MustPackageAgility = $RequireAgilitySdk -or (-not [string]::IsNullOrWhiteSpace($ShaderCacheDir)) -or $ExeAgilityExports.HasVersion -or $ExeAgilityExports.HasPath
+$MustPackagePsdb = $MustPackageAgility
+$AgilityBuild = Join-Path $BuildDir 'D3D12'
+$AgilityDll = Join-Path $AgilityBuild 'D3D12Core.dll'
+$AgilityLic = Join-Path $AgilityBuild 'LICENSE.txt'
+if ($MustPackageAgility -or (Test-Path -LiteralPath $AgilityDll) -or (Test-Path -LiteralPath $AgilityLic)) {
+    if (-not $ExeAgilityExports.HasVersion -or $ExeAgilityExports.Version -ne 621 -or
+        -not $ExeAgilityExports.HasPath -or $ExeAgilityExports.Path -cne '.\D3D12\') {
+        throw "boo_sah_sah.exe PE exports mismatch for retail Agility SDK 1.621.0 (D3D12SDKVersion=$($ExeAgilityExports.Version), D3D12SDKPath='$($ExeAgilityExports.Path)')."
+    }
+    if (-not ((Test-Path -LiteralPath $AgilityDll) -and (Test-Path -LiteralPath $AgilityLic))) {
+        throw "Missing required retail Agility SDK files in ${AgilityBuild}: both D3D12Core.dll and LICENSE.txt are required."
+    }
+    $licText = Get-Content -Raw -LiteralPath $AgilityLic
+    if ($licText -notmatch 'DISTRIBUTABLE CODE' -or $licText -match 'PRE-RELEASE SOFTWARE') {
+        throw "Refusing to package non-redistributable D3D12Core.dll (license check failed on $AgilityLic)."
+    }
+    $dllHash = (Get-FileHash -LiteralPath $AgilityDll -Algorithm SHA256).Hash
+    if ($dllHash -ne $ExpectedRetailAgilitySha256) {
+        throw "Refusing to package unverified D3D12Core.dll (SHA-256 $dllHash != expected retail 1.621.0 $ExpectedRetailAgilitySha256)."
+    }
+    $dllVer = (Get-Item -LiteralPath $AgilityDll).VersionInfo.FileVersion
+    if ($dllVer -notlike '1.621.0.*') {
+        throw "Refusing to package unexpected D3D12Core.dll FileVersion '$dllVer' (expected 1.621.0.*)."
+    }
+    $dllSig = Get-AuthenticodeSignature -LiteralPath $AgilityDll
+    if ($dllSig.Status -ne 'Valid' -or $dllSig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation[, ]') {
+        throw "Expected a valid Microsoft Authenticode signature on $AgilityDll."
+    }
+    $AgilityStage = Join-Path $StageDir 'D3D12'
+    New-Item -ItemType Directory -Force -Path $AgilityStage | Out-Null
+    Copy-Item -LiteralPath $AgilityDll -Destination (Join-Path $AgilityStage 'D3D12Core.dll') -ErrorAction Stop
+    Copy-Item -LiteralPath $AgilityLic -Destination (Join-Path $AgilityStage 'LICENSE.txt') -ErrorAction Stop
+    Write-Host "==> Staged verified retail DirectX 12 Agility SDK 1.621.0 (D3D12\D3D12Core.dll)" -ForegroundColor Cyan
+}
+
+# 5d. Optional or required precompiled Advanced Shader Delivery caches (shader_cache\*.psdb).
+$PsdbSourceDir = if (-not [string]::IsNullOrWhiteSpace($ShaderCacheDir)) { $ShaderCacheDir } else { Join-Path $BuildDir 'shader_cache' }
+$StagedPsdbCount = 0
+if (Test-Path -LiteralPath $PsdbSourceDir) {
+    $psdbFiles = @(Get-ChildItem -LiteralPath $PsdbSourceDir -File -Filter '*.psdb')
+    if ($psdbFiles.Count -gt 0) {
+        $PsdbStage = Join-Path $StageDir 'shader_cache'
+        New-Item -ItemType Directory -Force -Path $PsdbStage | Out-Null
+        foreach ($psdb in $psdbFiles) {
+            Copy-Item -LiteralPath $psdb.FullName -Destination (Join-Path $PsdbStage $psdb.Name) -ErrorAction Stop
+            $StagedPsdbCount++
+        }
+        Write-Host "==> Staged $StagedPsdbCount precompiled shader cache(s) into shader_cache\" -ForegroundColor Cyan
+    }
+}
+if ($MustPackagePsdb -and -not (Test-Path -LiteralPath (Join-Path $StageDir 'shader_cache\boo_sah_sah.psdb'))) {
+    throw "Required precompiled shader cache shader_cache\boo_sah_sah.psdb was not staged from '$PsdbSourceDir'."
+}
+
 # 6. Documentation, changelog, and licenses
 Copy-Item -Force (Join-Path $RepoRoot "README.md") (Join-Path $StageDir "README.md")
 Copy-Item -Force (Join-Path $RepoRoot "LICENSES.md") (Join-Path $StageDir "LICENSES.md")
@@ -178,10 +313,23 @@ foreach ($file in 'taipei_xinyi_buildings.json', 'TAIPEI-MAP-NOTICE.txt') {
 }
 Copy-Item -Force (Join-Path $RepoRoot "CHANGELOG.md") (Join-Path $StageDir "CHANGELOG.md")
 Copy-Item -Force (Join-Path $RepoRoot "docs\USER_GUIDE.md") (Join-Path $StageDir "docs\USER_GUIDE.md")
+if (Test-Path -LiteralPath (Join-Path $RepoRoot "docs\ADVANCED_SHADER_DELIVERY.md")) {
+    Copy-Item -Force (Join-Path $RepoRoot "docs\ADVANCED_SHADER_DELIVERY.md") (Join-Path $StageDir "docs\ADVANCED_SHADER_DELIVERY.md")
+}
 Copy-Item -LiteralPath (Join-Path $RepoRoot "docs\film_shot_list.md") -Destination (Join-Path $StageDir "docs")
 Copy-Item -Force (Join-Path $RepoRoot "docs\SPEC_v4.md") (Join-Path $StageDir "docs\SPEC_v4.md")
 Copy-Item -Force (Join-Path $RepoRoot "docs\quality_upgrade_report.md") (Join-Path $StageDir "docs\quality_upgrade_report.md")
 Copy-Item -Force (Join-Path $RepoRoot "docs\quality_timings.json") (Join-Path $StageDir "docs\quality_timings.json")
+
+# Recursive forbidden-file audit across the entire staged payload (before packing Setup or ZIP).
+$ForbiddenPattern = '(?i)(^|[\\/])(D3D12StateObjectCompiler[^\\/]*|d3d12SDKLayers[^\\/]*|d3dconfig[^\\/]*|nvd3d12scx[^\\/]*|PhysX_[^\\/]*|nvflow[^\\/]*|repro-nvd3d12scx)([\\/]|$)|\.sodb$'
+$ForbiddenStaged = @(Get-ChildItem -LiteralPath $StageDir -Recurse -File | Where-Object {
+    $rel = ($_.FullName.Substring($StageDir.Length).TrimStart('\','/')) -replace '\\','/'
+    ($rel -match $ForbiddenPattern) -or ($_.Name -ieq 'D3D12Core.dll' -and $rel -ine 'D3D12/D3D12Core.dll')
+})
+if ($ForbiddenStaged.Count -gt 0) {
+    throw "Forbidden non-release files found in stage: $(($ForbiddenStaged | ForEach-Object FullName) -join ', ')"
+}
 
 # Resolve cues and registered release assets entirely within the assembled layout.
 Push-Location -LiteralPath $StageDir
@@ -200,6 +348,45 @@ if ($packProc.ExitCode -ne 0 -or -not (Test-Path $SetupPath)) {
 
 Write-Host "==> Compressing companion portable ZIP archive: $ZipPath" -ForegroundColor Cyan
 Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -Force
+
+# Audit the final compressed ZIP directly for forbidden entries, single canonical D3D12Core.dll, and required ASD files.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zipVerify = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+try {
+    $foundAgilityDll = $false
+    $foundAgilityLic = $false
+    $foundPsdb = $false
+    foreach ($entry in $zipVerify.Entries) {
+        $norm = $entry.FullName -replace '\\','/'
+        $leaf = [IO.Path]::GetFileName($norm)
+        if ($norm -match $ForbiddenPattern) {
+            throw "Forbidden entry leaked into portable ZIP: $norm"
+        }
+        if ($leaf -ieq 'D3D12Core.dll' -and $norm -ine 'D3D12/D3D12Core.dll') {
+            throw "Unexpected duplicate or non-canonical D3D12Core.dll in portable ZIP: $norm"
+        }
+        if ($norm -ieq 'D3D12/D3D12Core.dll') {
+            $foundAgilityDll = $true
+            $s = $entry.Open()
+            try { $zh = (Get-FileHash -InputStream $s -Algorithm SHA256).Hash } finally { $s.Dispose() }
+            if ($zh -ne $ExpectedRetailAgilitySha256) {
+                throw "Portable ZIP D3D12Core.dll SHA-256 mismatch ($zh != $ExpectedRetailAgilitySha256)."
+            }
+        } elseif ($norm -ieq 'D3D12/LICENSE.txt' -and $entry.Length -gt 0) {
+            $foundAgilityLic = $true
+        } elseif ($norm -ieq 'shader_cache/boo_sah_sah.psdb' -and $entry.Length -gt 0) {
+            $foundPsdb = $true
+        }
+    }
+    if ($MustPackageAgility -and (-not $foundAgilityDll -or -not $foundAgilityLic)) {
+        throw "Portable ZIP is missing required retail Agility SDK files (dll=$foundAgilityDll, lic=$foundAgilityLic)."
+    }
+    if ($MustPackagePsdb -and -not $foundPsdb) {
+        throw "Portable ZIP is missing required shader_cache/boo_sah_sah.psdb."
+    }
+} finally {
+    $zipVerify.Dispose()
+}
 
 # 7. Verify installs, upgrade preservation/replacement, rollback, and uninstall.
 # Shell metacharacters are deliberate: native setup must treat paths literally.

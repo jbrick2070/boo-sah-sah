@@ -89,6 +89,9 @@ bool exportDiagnosticsJson(
     sys["d3d12_feature_level"] = summary.capabilities.d3d12FeatureLevel;
     sys["d3d12_shader_model"] = summary.capabilities.d3d12ShaderModel;
     sys["dxr_tier"] = summary.capabilities.dxrTierString;
+    if (!summary.displayDriverVersion.empty()) {
+        sys["display_driver"] = summary.displayDriverVersion;
+    }
 
     JsonValue adaptersArr = JsonValue::Array{};
     for (const auto& a : summary.capabilities.adapters) {
@@ -154,6 +157,74 @@ bool exportDiagnosticsJson(
     run["start_sample_48k"] = summary.startSample;
     run["final_sample_48k"] = summary.finalSample;
     run["wall_elapsed_seconds"] = summary.wallElapsedSeconds;
+    if (summary.timeToFirstFrameSeconds) {
+        run["time_to_first_frame_seconds"] = *summary.timeToFirstFrameSeconds;
+    }
+    {
+        JsonValue sc = JsonValue::Object{};
+        std::string selectedGpu = summary.activeAdapterName;
+        if (selectedGpu.empty()) {
+            if (summary.capabilities.selectedAdapterIndex >= 0 &&
+                static_cast<size_t>(summary.capabilities.selectedAdapterIndex) < summary.capabilities.adapters.size()) {
+                selectedGpu = summary.capabilities.adapters[static_cast<size_t>(summary.capabilities.selectedAdapterIndex)].description;
+            } else {
+                selectedGpu = "Unknown";
+            }
+        }
+        const bool dxrActive = summary.timeToFirstFrameSeconds
+            ? summary.firstFrameDxrActive
+            : (orchestrator.engineStatus(EngineKind::RT).status == BackendStatus::Accelerated);
+        sc["gpu"] = selectedGpu;
+        sc["display_driver"] = summary.displayDriverVersion.empty() ? std::string("Unknown") : summary.displayDriverVersion;
+        if (summary.timeToFirstFrameSeconds) {
+            sc["time_to_first_frame_seconds"] = *summary.timeToFirstFrameSeconds;
+            sc["first_frame_visible"] = summary.firstFrameVisible;
+        }
+        sc["cold_start"] = summary.firstFrameColdStart;
+        sc["dxr_active"] = dxrActive;
+        if (summary.shaderCacheStats) {
+            const auto& st = *summary.shaderCacheStats;
+            const bool unknownOriginWithCache = (st.explicitPsdbLoaded || st.defaultPsdbRegistered) &&
+                                                st.psoPsdbHits == 0 && st.psoCacheUnknown > 0;
+            if (!st.statsApiSupported || unknownOriginWithCache) {
+                sc["used"] = nullptr;
+            } else {
+                sc["used"] = (st.psoPsdbHits > 0);
+            }
+            sc["status"] = st.statusCode.empty() ? std::string("unknown") : st.statusCode;
+            sc["status_summary"] = st.statusDetail;
+            sc["adapter_family"] = st.adapterFamily;
+            sc["d3d12_agility_sdk_version"] = static_cast<int64_t>(st.agilitySdkVersion);
+            sc["explicit_psdb_supported"] = st.explicitPsdbSupported;
+            sc["explicit_psdb_loaded"] = st.explicitPsdbLoaded;
+            sc["default_psdb_registered"] = st.defaultPsdbRegistered;
+            sc["psdb_disabled_by_option"] = st.psdbDisabledByOption;
+            sc["stats_api_supported"] = st.statsApiSupported;
+            sc["psdb_file"] = st.psdbFilename;
+            if (st.statsApiSupported) {
+                sc["psdb_hits"] = static_cast<int64_t>(st.psoPsdbHits);
+                sc["startup_pipelines_total"] = static_cast<int64_t>(st.psoCreated);
+                sc["psdb_missed_d3d_hit"] = static_cast<int64_t>(st.psoPsdbCacheMissed);
+                sc["total_cache_missed"] = static_cast<int64_t>(st.psoTotalCacheMissed);
+                sc["cache_unknown"] = static_cast<int64_t>(st.psoCacheUnknown);
+                sc["state_objects_created"] = static_cast<int64_t>(st.stateObjectsCreated);
+            } else {
+                sc["psdb_hits"] = nullptr;
+                sc["startup_pipelines_total"] = nullptr;
+                sc["psdb_missed_d3d_hit"] = nullptr;
+                sc["total_cache_missed"] = nullptr;
+                sc["cache_unknown"] = nullptr;
+                sc["state_objects_created"] = nullptr;
+            }
+        } else {
+            sc["used"] = nullptr;
+            sc["status"] = "unavailable";
+            sc["status_summary"] = "Shader cache statistics unavailable for this launch";
+            sc["psdb_hits"] = nullptr;
+            sc["startup_pipelines_total"] = nullptr;
+        }
+        run["precompiled_shader_cache"] = std::move(sc);
+    }
     run["peak_estimated_vram_bytes"] = static_cast<int64_t>(summary.peakEstimatedVramBytes);
     run["effect_fault_count"] = static_cast<int64_t>(summary.effectFaultCount);
     run["used_embedded_fallback_shader"] = summary.usedEmbeddedFallbackShader;

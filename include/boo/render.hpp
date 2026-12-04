@@ -162,11 +162,33 @@ public:
     bool rayTracingAllowed() const noexcept { return rayTracingAllowed_; }
     // Diagnostics: initialize() takes the integrated (power-saving) adapter first, to try a weaker GPU.
     void preferLowPowerAdapter(bool prefer) noexcept { lowPowerAdapter_ = prefer; }
+    // Diagnostics: skip attaching any bundled .psdb explicit shader cache on this launch.
+    void setDisablePsdb(bool disable) noexcept { disablePsdb_ = disable; }
 
     // Diagnostics: the driver ignores its shader caches for the rest of this run, so start-up compiles
     // every pipeline as it does on the first start after an update (the install folder changes with
     // each version). Windows allows it only in Developer Mode; returns false with the reason otherwise.
     bool bypassShaderCaches(std::string* reason = nullptr);
+
+    struct ShaderCacheStats {
+        bool explicitPsdbSupported = false;
+        bool explicitPsdbLoaded = false;
+        bool defaultPsdbRegistered = false;
+        bool psdbDisabledByOption = false;
+        bool statsApiSupported = false;
+        uint32_t agilitySdkVersion = 0;
+        std::string adapterFamily;
+        std::string psdbFilename;
+        std::string statusCode;
+        std::string statusDetail;
+        uint32_t psoCreated = 0;
+        uint32_t psoPsdbHits = 0;
+        uint32_t psoPsdbCacheMissed = 0;
+        uint32_t psoTotalCacheMissed = 0;
+        uint32_t psoCacheUnknown = 0;
+        uint32_t stateObjectsCreated = 0;
+    };
+    std::optional<ShaderCacheStats> queryShaderCacheStats() const noexcept;
 
     bool resize(uint32_t width, uint32_t height);
     // Viewer callbacks dispatch window messages and may cancel before opening a frame.
@@ -246,6 +268,7 @@ private:
     uint32_t deviceId_ = 0;
     bool isWarp_ = false;
     bool lowPowerAdapter_ = false;
+    bool disablePsdb_ = false;
     std::optional<BenchmarkRequest> benchmark_;
     bool rayTracingAllowed_ = true;
     std::function<void()> fatalRetirementHandler_;
@@ -421,6 +444,7 @@ public:
         std::vector<uint8_t>& outPresentedRgba,
         std::string* outError = nullptr,
         SoloWipeCaptureStatus* wipeStatus = nullptr);
+    bool hasCleanCapturePipelineForTest() const noexcept;
 
 private:
     struct Impl;
