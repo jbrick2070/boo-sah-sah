@@ -633,6 +633,343 @@ bool testCanvasGenerationRebuildSweep() {
     return true;
 }
 
+bool testPhase1BloomAndToneMapGate() {
+    using namespace boo;
+    using Microsoft::WRL::ComPtr;
+    D3D12Context d3d;
+    std::string error;
+    BOO_CHECK(initializeTestD3D(d3d, nullptr, 640, 360, false, true, &error));
+    auto* dev = static_cast<ID3D12Device*>(d3d.deviceRaw());
+    BOO_CHECK(dev != nullptr);
+
+    // Part A: GPU float-intermediate verification of the real compiled m1_composite_vs.cso + m1_composite.cso
+    // on exact black, neutral gray, white, extreme neutral, jade, magenta, porcelain, and pure blue.
+    {
+        auto loadBinary = [](const std::filesystem::path& p) {
+            std::ifstream f(p, std::ios::binary | std::ios::ate);
+            std::vector<uint8_t> out;
+            if (!f) return out;
+            const auto sz = f.tellg();
+            if (sz <= 0) return out;
+            out.resize(static_cast<size_t>(sz));
+            f.seekg(0);
+            f.read(reinterpret_cast<char*>(out.data()), sz);
+            return out;
+        };
+        const auto vsBytes = loadBinary(resolveResourcePath("assets/shaders/m1_composite_vs.cso"));
+        const auto psBytes = loadBinary(resolveResourcePath("assets/shaders/m1_composite.cso"));
+        BOO_CHECK(!vsBytes.empty() && !psBytes.empty());
+
+        D3D12_DESCRIPTOR_RANGE srvRange{};
+        srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        srvRange.NumDescriptors = 6;
+        srvRange.BaseShaderRegister = 0;
+        D3D12_ROOT_PARAMETER params[2]{};
+        params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        params[0].Constants.ShaderRegister = 0;
+        params[0].Constants.Num32BitValues = 28;
+        params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[1].DescriptorTable.NumDescriptorRanges = 1;
+        params[1].DescriptorTable.pDescriptorRanges = &srvRange;
+        params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        D3D12_STATIC_SAMPLER_DESC samp{};
+        samp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+        samp.AddressU = samp.AddressV = samp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        samp.ShaderRegister = 0;
+        samp.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_ROOT_SIGNATURE_DESC rsDesc{};
+        rsDesc.NumParameters = 2;
+        rsDesc.pParameters = params;
+        rsDesc.NumStaticSamplers = 1;
+        rsDesc.pStaticSamplers = &samp;
+        ComPtr<ID3DBlob> sigBlob, errBlob;
+        BOO_CHECK(SUCCEEDED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob)));
+        ComPtr<ID3D12RootSignature> rootSig;
+        BOO_CHECK(SUCCEEDED(dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&rootSig))));
+
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc{};
+        psoDesc.pRootSignature = rootSig.Get();
+        psoDesc.VS = {vsBytes.data(), vsBytes.size()};
+        psoDesc.PS = {psBytes.data(), psBytes.size()};
+        psoDesc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+        psoDesc.SampleMask = UINT_MAX;
+        psoDesc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
+        psoDesc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+        psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        psoDesc.NumRenderTargets = 1;
+        psoDesc.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        psoDesc.SampleDesc.Count = 1;
+        ComPtr<ID3D12PipelineState> floatPso;
+        BOO_CHECK(SUCCEEDED(dev->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&floatPso))));
+
+        constexpr uint32_t kN = 8u;
+        const std::array<std::array<float, 4>, kN> hdrInputs{{
+            {0.0f, 0.0f, 0.0f, 1.0f},       // 0: exact black
+            {0.18f, 0.18f, 0.18f, 1.0f},    // 1: neutral mid-gray
+            {1.0f, 1.0f, 1.0f, 1.0f},       // 2: reference white
+            {100.0f, 100.0f, 100.0f, 1.0f}, // 3: extreme neutral
+            {0.4f, 12.0f, 6.5f, 1.0f},      // 4: vivid jade
+            {15.0f, 0.6f, 11.0f, 1.0f},     // 5: vivid orchid-magenta
+            {25.0f, 23.0f, 20.0f, 1.0f},    // 6: bright porcelain
+            {0.0f, 0.0f, 500.0f, 1.0f},     // 7: extreme pure blue
+        }};
+
+        D3D12_HEAP_PROPERTIES defHeap{}; defHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_HEAP_PROPERTIES upHeap{};  upHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
+        D3D12_HEAP_PROPERTIES rbHeap{};  rbHeap.Type = D3D12_HEAP_TYPE_READBACK;
+
+        auto makeTexDesc = [&](uint32_t w, uint32_t h, DXGI_FORMAT fmt, D3D12_RESOURCE_FLAGS flags) {
+            D3D12_RESOURCE_DESC d{};
+            d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            d.Width = w; d.Height = h; d.DepthOrArraySize = 1; d.MipLevels = 1;
+            d.Format = fmt; d.SampleDesc.Count = 1; d.Flags = flags;
+            return d;
+        };
+        const auto hdrDesc = makeTexDesc(kN, 1u, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D12_RESOURCE_FLAG_NONE);
+        const auto rtDesc  = makeTexDesc(kN, 1u, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+        const auto depDesc = makeTexDesc(kN, 1u, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE);
+        const auto blkDesc = makeTexDesc(1u, 1u, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D12_RESOURCE_FLAG_NONE);
+
+        ComPtr<ID3D12Resource> srcHdr, dstRt, depthTex, zeroBloom, uploadBuf, readbackBuf;
+        BOO_CHECK(SUCCEEDED(dev->CreateCommittedResource(&defHeap, D3D12_HEAP_FLAG_NONE, &hdrDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&srcHdr))));
+        BOO_CHECK(SUCCEEDED(dev->CreateCommittedResource(&defHeap, D3D12_HEAP_FLAG_NONE, &rtDesc,  D3D12_RESOURCE_STATE_RENDER_TARGET, nullptr, IID_PPV_ARGS(&dstRt))));
+        BOO_CHECK(SUCCEEDED(dev->CreateCommittedResource(&defHeap, D3D12_HEAP_FLAG_NONE, &depDesc, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&depthTex))));
+        BOO_CHECK(SUCCEEDED(dev->CreateCommittedResource(&defHeap, D3D12_HEAP_FLAG_NONE, &blkDesc, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&zeroBloom))));
+
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{};
+        UINT rows = 0; UINT64 rowBytes = 0, totalBytes = 0;
+        dev->GetCopyableFootprints(&hdrDesc, 0, 1, 0, &fp, &rows, &rowBytes, &totalBytes);
+        D3D12_RESOURCE_DESC bufDesc{};
+        bufDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+        bufDesc.Width = totalBytes; bufDesc.Height = 1; bufDesc.DepthOrArraySize = 1; bufDesc.MipLevels = 1;
+        bufDesc.SampleDesc.Count = 1; bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+        BOO_CHECK(SUCCEEDED(dev->CreateCommittedResource(&upHeap, D3D12_HEAP_FLAG_NONE, &bufDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&uploadBuf))));
+        BOO_CHECK(SUCCEEDED(dev->CreateCommittedResource(&rbHeap, D3D12_HEAP_FLAG_NONE, &bufDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readbackBuf))));
+        {
+            void* p = nullptr;
+            BOO_CHECK(SUCCEEDED(uploadBuf->Map(0, nullptr, &p)) && p);
+            std::memcpy(p, hdrInputs.data(), sizeof(hdrInputs));
+            uploadBuf->Unmap(0, nullptr);
+        }
+
+        D3D12_DESCRIPTOR_HEAP_DESC rtvHd{}; rtvHd.NumDescriptors = 1; rtvHd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+        D3D12_DESCRIPTOR_HEAP_DESC srvHd{}; srvHd.NumDescriptors = 6; srvHd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+        srvHd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+        ComPtr<ID3D12DescriptorHeap> rtvHeap, srvHeap;
+        BOO_CHECK(SUCCEEDED(dev->CreateDescriptorHeap(&rtvHd, IID_PPV_ARGS(&rtvHeap))));
+        BOO_CHECK(SUCCEEDED(dev->CreateDescriptorHeap(&srvHd, IID_PPV_ARGS(&srvHeap))));
+        dev->CreateRenderTargetView(dstRt.Get(), nullptr, rtvHeap->GetCPUDescriptorHandleForHeapStart());
+        const UINT srvInc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        auto srvAt = [&](uint32_t idx) {
+            auto h = srvHeap->GetCPUDescriptorHandleForHeapStart();
+            h.ptr += static_cast<SIZE_T>(idx) * srvInc;
+            return h;
+        };
+        D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+        sd.Texture2D.MipLevels = 1;
+        sd.Format = DXGI_FORMAT_R32_FLOAT;
+        dev->CreateShaderResourceView(depthTex.Get(), &sd, srvAt(0u));
+        dev->CreateShaderResourceView(depthTex.Get(), &sd, srvAt(3u));
+        sd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        dev->CreateShaderResourceView(srcHdr.Get(), &sd, srvAt(1u));
+        dev->CreateShaderResourceView(zeroBloom.Get(), &sd, srvAt(2u));
+        dev->CreateShaderResourceView(zeroBloom.Get(), &sd, srvAt(4u));
+        dev->CreateShaderResourceView(zeroBloom.Get(), &sd, srvAt(5u));
+
+        struct PostCB28 {
+            float invSize[2]{1.0f / float(kN), 1.0f};
+            float bloomThreshold = 0.0f;
+            float scaleOrVignette = 0.0f;
+            uint32_t isFirstDownsample = 0x10C00u | (6u << 12u); // tiled + lite + suppressDither + 6 bloom levels
+            uint32_t ditherSeed = 42u;
+            float preExposure = 1.0f;
+            float bloomIntensity = 0.0f;
+            float focusDistance = 10.0f;
+            float focusWeight = 1.0f;
+            float anamorphicWeight = 0.0f;
+            float pad = 0.0f;
+            float grade[16]{1.f,1.f,1.f,1.f, 0.f,0.f,0.f,1.f, 1.f,1.f,1.f,1.f, 1.f,1.f,1.f,1.f};
+        };
+        static_assert(sizeof(PostCB28) == 112);
+
+        auto runFloatProbe = [&](const PostCB28& cb, bool uploadSrc, std::array<std::array<float, 4>, kN>& out) -> bool {
+            const bool ok = d3d.executeSingleCommandListAndWait([&](void* rawCmd) {
+                auto* cmd = static_cast<ID3D12GraphicsCommandList*>(rawCmd);
+                if (uploadSrc) {
+                    D3D12_TEXTURE_COPY_LOCATION dstLoc{}; dstLoc.pResource = srcHdr.Get(); dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    D3D12_TEXTURE_COPY_LOCATION srcLoc{}; srcLoc.pResource = uploadBuf.Get(); srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; srcLoc.PlacedFootprint = fp;
+                    cmd->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
+                    D3D12_RESOURCE_BARRIER b{}; b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                    b.Transition.pResource = srcHdr.Get(); b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                    b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST; b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                    cmd->ResourceBarrier(1, &b);
+                }
+                ID3D12DescriptorHeap* heaps[] = {srvHeap.Get()};
+                cmd->SetDescriptorHeaps(1, heaps);
+                auto rtv = rtvHeap->GetCPUDescriptorHandleForHeapStart();
+                D3D12_VIEWPORT vp{0.0f, 0.0f, float(kN), 1.0f, 0.0f, 1.0f};
+                D3D12_RECT sc{0, 0, LONG(kN), 1};
+                cmd->RSSetViewports(1, &vp); cmd->RSSetScissorRects(1, &sc);
+                cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+                cmd->SetGraphicsRootSignature(rootSig.Get());
+                cmd->SetPipelineState(floatPso.Get());
+                cmd->SetGraphicsRoot32BitConstants(0, 28, &cb, 0);
+                cmd->SetGraphicsRootDescriptorTable(1, srvHeap->GetGPUDescriptorHandleForHeapStart());
+                cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                cmd->DrawInstanced(3, 1, 0, 0);
+                D3D12_RESOURCE_BARRIER toSrc{}; toSrc.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+                toSrc.Transition.pResource = dstRt.Get(); toSrc.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+                toSrc.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET; toSrc.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                cmd->ResourceBarrier(1, &toSrc);
+                D3D12_TEXTURE_COPY_LOCATION rbDst{}; rbDst.pResource = readbackBuf.Get(); rbDst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; rbDst.PlacedFootprint = fp;
+                D3D12_TEXTURE_COPY_LOCATION rbSrc{}; rbSrc.pResource = dstRt.Get(); rbSrc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                cmd->CopyTextureRegion(&rbDst, 0, 0, 0, &rbSrc, nullptr);
+                D3D12_RESOURCE_BARRIER toRt = toSrc;
+                std::swap(toRt.Transition.StateBefore, toRt.Transition.StateAfter);
+                cmd->ResourceBarrier(1, &toRt);
+            });
+            if (!ok) return false;
+            void* p = nullptr;
+            D3D12_RANGE rr{0, sizeof(out)};
+            if (FAILED(readbackBuf->Map(0, &rr, &p)) || !p) return false;
+            std::memcpy(out.data(), p, sizeof(out));
+            D3D12_RANGE wr{0, 0};
+            readbackBuf->Unmap(0, &wr);
+            return true;
+        };
+
+        std::array<std::array<float, 4>, kN> neutralOut{};
+        PostCB28 neutralCb{};
+        BOO_CHECK(runFloatProbe(neutralCb, true, neutralOut));
+
+        for (uint32_t i = 0; i < kN; ++i) {
+            for (int c = 0; c < 3; ++c) {
+                const float v = neutralOut[i][c];
+                BOO_CHECK(std::isfinite(v) && v >= 0.0f && v < 1.0f);
+            }
+        }
+        BOO_CHECK(neutralOut[0][0] == 0.0f && neutralOut[0][1] == 0.0f && neutralOut[0][2] == 0.0f);
+        BOO_CHECK(std::fabs(neutralOut[1][0] - neutralOut[1][1]) < 1e-5f && std::fabs(neutralOut[1][1] - neutralOut[1][2]) < 1e-5f);
+        // Verify film-path mid-gray (0.18 -> sRGB(0.26689871) = 0.553458) within 1/1023 of Phase 0 baseline
+        // after cancelling the deterministic IGN grain term at px=(1, 0), seed=42.
+        {
+            auto fracF = [](float x) { return x - std::floor(x); };
+            auto ign = [&](float x, float y, uint32_t seed) {
+                const float jx = static_cast<float>(seed & 1023u) * 5.588238f;
+                const float jy = static_cast<float>((seed >> 10u) & 1023u) * 3.14159f;
+                return fracF(52.9829189f * fracF(0.06711056f * (x + jx) + 0.00583715f * (y + jy)));
+            };
+            const uint32_t grainSeed = neutralCb.ditherSeed ^ 0x2545F491u;
+            const float gx = 1.0f * 0.5f + 7.0f, gy = 0.0f * 0.5f + 7.0f;
+            const float triGrain = ign(gx, gy, grainSeed) - ign(gx + 17.0f, gy + 31.0f, grainSeed ^ 0x9E3779B9u);
+            const float baseMid = 0.553458f;
+            const float expectedFilmMid = baseMid + triGrain * 0.014f * baseMid * (1.0f - baseMid) * 4.0f;
+            BOO_CHECK(std::fabs(neutralOut[1][0] - expectedFilmMid) <= (1.0f / 1023.0f));
+        }
+        PostCB28 aovCb = neutralCb;
+        aovCb.isFirstDownsample = 4u | 0x10000u;
+        std::array<std::array<float, 4>, kN> aovOut{};
+        BOO_CHECK(runFloatProbe(aovCb, false, aovOut));
+        BOO_CHECK(std::fabs(aovOut[1][0] - 0.553458f) <= (1.0f / 1023.0f));
+        BOO_CHECK(std::fabs(neutralOut[2][0] - neutralOut[2][1]) < 1e-4f && neutralOut[2][0] > 0.89f);
+        BOO_CHECK(std::fabs(neutralOut[3][0] - neutralOut[3][1]) < 1e-4f && neutralOut[3][0] > 0.98f);
+        BOO_CHECK(neutralOut[4][1] > neutralOut[4][2] && neutralOut[4][2] > neutralOut[4][0]);
+        BOO_CHECK(neutralOut[6][0] >= neutralOut[6][1] && neutralOut[6][1] >= neutralOut[6][2]);
+
+        PostCB28 duskCb = neutralCb;
+        constexpr float kDusk[16]{1.10f,0.99f,0.85f,1.14f, 0.f,0.0002f,0.0012f,0.97f, 0.99f,1.03f,0.89f,0.95f, 1.09f,1.09f,1.01f,0.85f};
+        std::copy(std::begin(kDusk), std::end(kDusk), duskCb.grade);
+        std::array<std::array<float, 4>, kN> duskOut{};
+        BOO_CHECK(runFloatProbe(duskCb, false, duskOut));
+        for (uint32_t i = 0; i < kN; ++i) {
+            for (int c = 0; c < 3; ++c) {
+                const float v = duskOut[i][c];
+                BOO_CHECK(std::isfinite(v) && v >= 0.0f && v < 1.0f);
+            }
+        }
+        std::cout << "  Phase1FloatProbe: midGrayAov=" << aovOut[1][0]
+                  << " neutralMax=" << std::max({neutralOut[3][0], neutralOut[4][1], neutralOut[5][0], neutralOut[6][0], neutralOut[7][2]})
+                  << " duskMax=" << std::max({duskOut[3][0], duskOut[4][1], duskOut[5][0], duskOut[6][0], duskOut[7][2]}) << "\n";
+    }
+
+    // Part B: 3x resize sweep across ALL 5 presets (Lite, Safe, Balanced, Showcase, Experimental4K)
+    // verifying committed canvasBloomCount (1, 3, 4, 6, 6), exact byte accounting, and repeat-seek determinism.
+    {
+        const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
+        const QualityPresetSpec allPresets[] = {
+            findQualityPresetSpec(presets, QualityPresetId::Lite),
+            findQualityPresetSpec(presets, QualityPresetId::Safe),
+            findQualityPresetSpec(presets, QualityPresetId::Balanced),
+            findQualityPresetSpec(presets, QualityPresetId::Showcase),
+            findQualityPresetSpec(presets, QualityPresetId::Experimental4K),
+        };
+        const uint32_t expectedBlooms[] = {1u, 3u, 4u, 6u, 6u};
+        M1TaipeiSliceEffect fx(d3d, allPresets[3], false);
+        BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+        BOO_CHECK(fx.canvasBloomCountForTest() == 6u);
+
+        std::array<uint64_t, 5> expectedBytes{};
+        auto ctx = makeM1TestContext(960000, 0);
+        std::vector<uint8_t> rgba, rgbaRef;
+        std::vector<uint32_t> rgb10Ref, rgb10Again;
+        uint32_t w = 0, h = 0;
+        BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgbaRef, w, h, &error, &rgb10Ref));
+
+        auto independentBundleBytes = [&](const QualityPresetSpec& sp, uint32_t bloomCount) -> uint64_t {
+            auto makeDesc = [](uint32_t width, uint32_t height, DXGI_FORMAT fmt, D3D12_RESOURCE_FLAGS flags) {
+                D3D12_RESOURCE_DESC d{};
+                d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+                d.Width = width; d.Height = height; d.DepthOrArraySize = 1; d.MipLevels = 1;
+                d.Format = fmt; d.SampleDesc.Count = 1; d.Flags = flags;
+                return d;
+            };
+            auto allocSize = [&](const D3D12_RESOURCE_DESC& desc) -> uint64_t {
+                return dev->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
+            };
+            const auto hdrD   = makeDesc(sp.renderWidth, sp.renderHeight, DXGI_FORMAT_R16G16B16A16_FLOAT,
+                                         D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            const auto depD   = makeDesc(sp.renderWidth, sp.renderHeight, DXGI_FORMAT_R32_FLOAT,
+                                         D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+            const auto cleanD = makeDesc(sp.renderWidth, sp.renderHeight, DXGI_FORMAT_R10G10B10A2_UNORM,
+                                         D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
+            uint64_t total = allocSize(hdrD) + allocSize(depD) + 2ULL * allocSize(cleanD);
+            // M1TaipeiSliceEffect here is constructed with trilogy=false (no sceneDofDepth).
+            for (uint32_t m = 0; m < bloomCount; ++m) {
+                const uint32_t mw = std::max<uint32_t>(1u, sp.renderWidth >> (m + 1u));
+                const uint32_t mh = std::max<uint32_t>(1u, sp.renderHeight >> (m + 1u));
+                total += allocSize(makeDesc(mw, mh, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET));
+            }
+            return total;
+        };
+
+        for (int round = 0; round < 3; ++round) {
+            for (size_t p = 0; p < 5; ++p) {
+                BOO_CHECK(fx.syncPresetBeforeFrame(allPresets[p], true));
+                BOO_CHECK(fx.canvasWidth() == allPresets[p].renderWidth && fx.canvasHeight() == allPresets[p].renderHeight);
+                BOO_CHECK(fx.canvasBloomCountForTest() == expectedBlooms[p]);
+                const uint64_t bytes = fx.canvasBundleBytesForTest();
+                const uint64_t independent = independentBundleBytes(allPresets[p], expectedBlooms[p]);
+                BOO_CHECK(bytes > 0 && bytes == independent);
+                if (round == 0) expectedBytes[p] = bytes;
+                else BOO_CHECK(bytes == expectedBytes[p]);
+                BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error));
+                BOO_CHECK(w == allPresets[p].renderWidth && h == allPresets[p].renderHeight);
+            }
+        }
+        BOO_CHECK(fx.syncPresetBeforeFrame(allPresets[3], true));
+        fx.resetTo(ctx.filmTimeSeconds);
+        BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error, &rgb10Again));
+        BOO_CHECK(rgb10Again == rgb10Ref);
+        fx.shutdown();
+    }
+
+    BOO_CHECK(d3d.debugErrorCount() == 0 && d3d.debugWarningCount() == 0);
+    return true;
+}
+
 bool testNoActivateWindowTransitions() {
     using namespace boo;
     const HWND foreground = GetForegroundWindow();
@@ -2786,7 +3123,7 @@ int main(int argc, char** argv) {
     boo::Logger::instance().setConsoleEnabled(false);
 
     bool cityBaseline = false;
-    bool noActivate = false, trilogyCaptures = false, filmCaptures = false, heroVideoCapture = false, interactiveCaptures = false, validationCaptures = false, filmStress = false, lifecycleTests = false;
+    bool noActivate = false, trilogyCaptures = false, filmCaptures = false, heroVideoCapture = false, interactiveCaptures = false, validationCaptures = false, filmStress = false, lifecycleTests = false, phase1Gate = false;
     bool effectsCaptures = false, directorCaptures = false;
     for (int arg = 1; arg < argc; ++arg) {
         const std::string option = argv[arg];
@@ -2837,6 +3174,7 @@ int main(int argc, char** argv) {
         else if (option == "--effects-captures") effectsCaptures = true;
         else if (option == "--film-stress") filmStress = true;
         else if (option == "--lifecycle-tests") lifecycleTests = true;
+        else if (option == "--phase1-gate") phase1Gate = true;
         else if (option == "--capture-dir" && arg + 1 < argc) gFilmCaptureDirectory = argv[++arg];
         else if (option == "--capture-start-seconds" && arg + 1 < argc) {
             const std::string value = argv[++arg];
@@ -2874,8 +3212,8 @@ int main(int argc, char** argv) {
     if (gBaseline4K && !cityBaseline) { std::cerr << "--baseline-4k requires a baseline capture suite.\n"; return 2; }
     if (gHeroCaptureStartSeconds && !heroVideoCapture) { std::cerr << "--capture-start-seconds requires --hero-video-capture.\n"; return 2; }
     if (!gFilmCaptureSeconds.empty() && !filmCaptures) { std::cerr << "--film-capture-seconds requires --film-captures.\n"; return 2; }
-    if (int(trilogyCaptures) + int(filmCaptures) + int(heroVideoCapture) + int(interactiveCaptures) + int(validationCaptures) + int(effectsCaptures) + int(directorCaptures) + int(filmStress) + int(lifecycleTests) + int(cityBaseline) > 1) { std::cerr << "Choose one dedicated integration suite.\n"; return 2; }
-    if ((trilogyCaptures || filmCaptures || heroVideoCapture || interactiveCaptures || validationCaptures || effectsCaptures || directorCaptures || filmStress || lifecycleTests || cityBaseline) && !noActivate) {
+    if (int(trilogyCaptures) + int(filmCaptures) + int(heroVideoCapture) + int(interactiveCaptures) + int(validationCaptures) + int(effectsCaptures) + int(directorCaptures) + int(filmStress) + int(lifecycleTests) + int(cityBaseline) + int(phase1Gate) > 1) { std::cerr << "Choose one dedicated integration suite.\n"; return 2; }
+    if ((trilogyCaptures || filmCaptures || heroVideoCapture || interactiveCaptures || validationCaptures || effectsCaptures || directorCaptures || filmStress || lifecycleTests || cityBaseline || phase1Gate) && !noActivate) {
         std::cerr << "Automated integration gates require --no-activate.\n";
         return 2;
     }
@@ -2888,6 +3226,7 @@ int main(int argc, char** argv) {
     if (directorCaptures) { runTest("DirectorComparisonCaptures", testDirectorComparisonCaptures); return gTestsFailed ? 1 : 0; }
     if (effectsCaptures) { runTest("EffectsDetailCaptures", testEffectsDetailCaptures); return gTestsFailed ? 1 : 0; }
     if (filmStress) { runTest("FullFilmStressAndRecovery", testFilmStressGate); return gTestsFailed ? 1 : 0; }
+    if (phase1Gate) { runTest("Phase1BloomAndToneMapGate", testPhase1BloomAndToneMapGate); return gTestsFailed ? 1 : 0; }
     if (lifecycleTests) {
         runTest("QuarantinedGpuRetirement", testQuarantinedGpuRetirement);
         runTest("Spout2CleanSenderAndLiveD3d11Receiver", testSpout2CleanSenderAndLiveD3d11Receiver);
@@ -2910,6 +3249,7 @@ int main(int argc, char** argv) {
     runTest("InteractiveExploreLightingAndNrdConvergence", testInteractiveExploreLightingAndNrdConvergence);
     runTest("NativeCanvasModesAndCapture", testNativeCanvasModesAndCapture);
     runTest("CanvasGenerationRebuildSweep", testCanvasGenerationRebuildSweep);
+    runTest("Phase1BloomAndToneMapGate", testPhase1BloomAndToneMapGate);
     if (noActivate) {
         runTest("NoActivateWindowTransitions", testNoActivateWindowTransitions);
         runTest("LiveNoActivateSwapchainDeterminism", testLiveNoActivateSwapchainDeterminism);

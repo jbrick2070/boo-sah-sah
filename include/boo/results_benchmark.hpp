@@ -26,7 +26,7 @@ struct BenchmarkRequest {
     uint64_t viewerLocalUsage = 0;
     std::uintptr_t ownerWindow = 0; // Used only to select the progress window's monitor.
 };
-inline constexpr uint32_t kBenchmarkProtocol = 1u;
+inline constexpr uint32_t kBenchmarkProtocol = 2u;
 
 struct BenchmarkSnapshot {
     BenchmarkMode mode = BenchmarkMode::Raster;

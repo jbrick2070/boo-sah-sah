@@ -73,6 +73,7 @@ float triangularDither(float2 pixelPos, uint seed)
     return (r0 - r1);
 }
 
+#if defined(BOO_TONEMAP_LEGACY)
 float acesScalar(float x)
 {
     x = max(x, 0.0);
@@ -95,9 +96,7 @@ float3 acesNarkowicz(float3 x)
     return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
 }
 
-// Luminance-guided chromaticity-preserving filmic tone curve:
-// Preserves rich spectral jade, orchid-magenta, and molten-amber saturation in bright glass highlights
-// while gently rolling off ultra-high specular peaks without hard channel clipping.
+// Legacy Narkowicz ACES luminance-guided tone curve (retained only under BOO_TONEMAP_LEGACY).
 float3 tonemapChromaPreservingFilmic(float3 hdr)
 {
     hdr = max(hdr, 0.0.xxx);
@@ -107,12 +106,121 @@ float3 tonemapChromaPreservingFilmic(float3 hdr)
     float maxCh = max(lumScaled.r, max(lumScaled.g, lumScaled.b));
     if (maxCh > 1.0)
     {
-        // Soft gamut compression toward tone-mapped luminance rather than bleaching to grey-white
         float compress = (maxCh - 1.0) / max(maxCh - lumTm, 1e-4);
         lumScaled = lerp(lumScaled, lumTm.xxx, saturate(compress * 0.65));
     }
     float3 perChannel = acesNarkowicz(hdr);
     return saturate(lerp(lumScaled, perChannel, 0.24 * smoothstep(0.35, 0.98, lumTm)));
+}
+#else
+// Asymptotic filmic tone curve matching mid-gray (0.18 -> 0.26689871) and reference white (1.0 -> 0.80379747)
+// while asymptotically approaching 1.0 without hard clipping (7.2417 -> 0.97419429).
+float filmicAsymp(float x)
+{
+    x = max(x, 0.0f);
+    return (x * (x + 0.019175f)) / (x * (x + 0.202468f) + 0.065482f);
+}
+
+float3 filmicAsymp3(float3 x)
+{
+    x = max(x, 0.0f.xxx);
+    return (x * (x + 0.019175f)) / (x * (x + 0.202468f) + 0.065482f);
+}
+
+float3 linearSrgbToOklab(float3 c)
+{
+    float l = 0.4122214708f * c.r + 0.5363325363f * c.g + 0.0514459929f * c.b;
+    float m = 0.2119034982f * c.r + 0.6806995451f * c.g + 0.1073969566f * c.b;
+    float s = 0.0883024619f * c.r + 0.2817188376f * c.g + 0.6299787005f * c.b;
+    float3 lms_ = pow(max(float3(l, m, s), 0.0f.xxx), (1.0f / 3.0f).xxx);
+    return float3(
+        0.2104542553f * lms_.x + 0.7936177850f * lms_.y - 0.0040720468f * lms_.z,
+        1.9779984951f * lms_.x - 2.4285922050f * lms_.y + 0.4505937099f * lms_.z,
+        0.0259040371f * lms_.x + 0.7827717662f * lms_.y - 0.8086757660f * lms_.z);
+}
+
+float3 oklabToLinearSrgb(float3 lab)
+{
+    float l_ = lab.x + 0.3963377774f * lab.y + 0.2158037573f * lab.z;
+    float m_ = lab.x - 0.1055613458f * lab.y - 0.0638541728f * lab.z;
+    float s_ = lab.x - 0.0894841775f * lab.y - 1.2914855480f * lab.z;
+    float l = l_ * l_ * l_;
+    float m = m_ * m_ * m_;
+    float s = s_ * s_ * s_;
+    return float3(
+         4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s,
+        -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s,
+        -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s);
+}
+
+// Asymptotic filmic tone curve with OkLab hue preservation and 3-step chroma-only gamut compression.
+float3 tonemapChromaPreservingFilmic(float3 hdr)
+{
+    hdr = max(hdr, 0.0f.xxx);
+    if (max(hdr.r, max(hdr.g, hdr.b)) <= 0.0f) return 0.0f.xxx;
+
+    float lum = dot(hdr, float3(0.2126f, 0.7152f, 0.0722f));
+    float lumTm = filmicAsymp(lum);
+    float hi = max(lumTm, min(0.994f, 0.5f * (lumTm + 0.996f)));
+    float3 lumScaled = hdr * (lumTm / max(lum, 1e-5f));
+    float maxCh = max(lumScaled.r, max(lumScaled.g, lumScaled.b));
+    // Exact identity fast-path: below the per-channel shoulder (lumTm <= 0.35) and already in-gamut,
+    // lumScaled is a pure positive scalar multiple of hdr (identical OkLab hue, all channels in [0, hi]).
+    if (lumTm <= 0.35f && maxCh <= hi)
+    {
+        return lumScaled;
+    }
+    if (maxCh > hi)
+    {
+        float compress = (maxCh - hi) / max(maxCh - lumTm, 1e-4f);
+        lumScaled = lerp(lumScaled, lumTm.xxx, saturate(compress * 0.65f));
+    }
+    float3 perChannel = filmicAsymp3(hdr);
+    float3 blended = lerp(lumScaled, perChannel, 0.24f * smoothstep(0.35f, 0.98f, lumTm));
+
+    float3 labSrc = linearSrgbToOklab(hdr);
+    float3 labOut = linearSrgbToOklab(blended);
+    float srcC = length(labSrc.yz);
+    float outC = length(labOut.yz);
+    if (srcC < 1e-5f || outC < 1e-5f)
+    {
+        return clamp(blended, 0.0f.xxx, hi.xxx);
+    }
+
+    float2 hueDir = labSrc.yz / srcC;
+    float maxL = pow(max(hi, 0.0f), 1.0f / 3.0f);
+    float L = (labOut.x > maxL) ? pow(max(lumTm, 0.0f), 1.0f / 3.0f) : labOut.x;
+    float3 res = oklabToLinearSrgb(float3(L, hueDir * outC));
+    if (min(res.r, min(res.g, res.b)) < 0.0f || max(res.r, max(res.g, res.b)) > hi)
+    {
+        float loS = 0.0f;
+        float hiS = 1.0f;
+        [unroll] for (int iter = 0; iter < 3; ++iter)
+        {
+            float midS = 0.5f * (loS + hiS);
+            float3 testRgb = oklabToLinearSrgb(float3(L, hueDir * (outC * midS)));
+            bool inBounds = (min(testRgb.r, min(testRgb.g, testRgb.b)) >= 0.0f) &&
+                            (max(testRgb.r, max(testRgb.g, testRgb.b)) <= hi);
+            if (inBounds) loS = midS;
+            else hiS = midS;
+        }
+        res = oklabToLinearSrgb(float3(L, hueDir * (outC * loS)));
+    }
+    return clamp(res, 0.0f.xxx, hi.xxx);
+}
+#endif
+
+float softDisplayShoulderScalar(float x)
+{
+    return (x <= 0.96f) ? x : (0.96f + 0.038f * tanh((x - 0.96f) / 0.038f));
+}
+
+float3 softDisplayShoulder(float3 x)
+{
+    return float3(
+        softDisplayShoulderScalar(x.r),
+        softDisplayShoulderScalar(x.g),
+        softDisplayShoulderScalar(x.b));
 }
 
 float3 linearToSrgbExact(float3 lin)
@@ -1529,23 +1637,58 @@ float3 softThresholdAndClamp(float3 c, float threshold)
 float4 PSBloomDownsample(VSOut pin) : SV_Target
 {
     float2 d = gSrcTexelSize * gBloomRadiusScale;
-    float3 c0 = gSrcTex.SampleLevel(gLinearClamp, pin.uv, 0.0).rgb;
-    float3 c1 = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2(-d.x, -d.y), 0.0).rgb;
-    float3 c2 = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2( d.x, -d.y), 0.0).rgb;
-    float3 c3 = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2(-d.x,  d.y), 0.0).rgb;
-    float3 c4 = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2( d.x,  d.y), 0.0).rgb;
+    float3 a  = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2(-2.0f * d.x, -2.0f * d.y), 0.0f).rgb;
+    float3 b  = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2( 0.0f,       -2.0f * d.y), 0.0f).rgb;
+    float3 c  = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2( 2.0f * d.x, -2.0f * d.y), 0.0f).rgb;
+    float3 d0 = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2(-2.0f * d.x,  0.0f      ), 0.0f).rgb;
+    float3 e  = gSrcTex.SampleLevel(gLinearClamp, pin.uv,                                    0.0f).rgb;
+    float3 f  = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2( 2.0f * d.x,  0.0f      ), 0.0f).rgb;
+    float3 g  = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2(-2.0f * d.x,  2.0f * d.y), 0.0f).rgb;
+    float3 h  = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2( 0.0f,        2.0f * d.y), 0.0f).rgb;
+    float3 i  = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2( 2.0f * d.x,  2.0f * d.y), 0.0f).rgb;
+    float3 j  = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2(-d.x,        -d.y       ), 0.0f).rgb;
+    float3 k  = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2( d.x,        -d.y       ), 0.0f).rgb;
+    float3 l  = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2(-d.x,         d.y       ), 0.0f).rgb;
+    float3 m  = gSrcTex.SampleLevel(gLinearClamp, pin.uv + float2( d.x,         d.y       ), 0.0f).rgb;
 
     if (gIsFirstDownsample != 0u)
     {
-        c0 = softThresholdAndClamp(c0, gBloomThreshold);
-        c1 = softThresholdAndClamp(c1, gBloomThreshold);
-        c2 = softThresholdAndClamp(c2, gBloomThreshold);
-        c3 = softThresholdAndClamp(c3, gBloomThreshold);
-        c4 = softThresholdAndClamp(c4, gBloomThreshold);
+        a  = softThresholdAndClamp(a,  gBloomThreshold);
+        b  = softThresholdAndClamp(b,  gBloomThreshold);
+        c  = softThresholdAndClamp(c,  gBloomThreshold);
+        d0 = softThresholdAndClamp(d0, gBloomThreshold);
+        e  = softThresholdAndClamp(e,  gBloomThreshold);
+        f  = softThresholdAndClamp(f,  gBloomThreshold);
+        g  = softThresholdAndClamp(g,  gBloomThreshold);
+        h  = softThresholdAndClamp(h,  gBloomThreshold);
+        i  = softThresholdAndClamp(i,  gBloomThreshold);
+        j  = softThresholdAndClamp(j,  gBloomThreshold);
+        k  = softThresholdAndClamp(k,  gBloomThreshold);
+        l  = softThresholdAndClamp(l,  gBloomThreshold);
+        m  = softThresholdAndClamp(m,  gBloomThreshold);
+
+        float3 g0 = 0.25f * (j + k + l + m);
+        float3 g1 = 0.25f * (a + b + d0 + e);
+        float3 g2 = 0.25f * (b + c + e + f);
+        float3 g3 = 0.25f * (d0 + e + g + h);
+        float3 g4 = 0.25f * (e + f + h + i);
+
+        float kw0 = 0.500f / (1.0f + dot(g0, float3(0.2126f, 0.7152f, 0.0722f)));
+        float kw1 = 0.125f / (1.0f + dot(g1, float3(0.2126f, 0.7152f, 0.0722f)));
+        float kw2 = 0.125f / (1.0f + dot(g2, float3(0.2126f, 0.7152f, 0.0722f)));
+        float kw3 = 0.125f / (1.0f + dot(g3, float3(0.2126f, 0.7152f, 0.0722f)));
+        float kw4 = 0.125f / (1.0f + dot(g4, float3(0.2126f, 0.7152f, 0.0722f)));
+        float3 filtered = (g0 * kw0 + g1 * kw1 + g2 * kw2 + g3 * kw3 + g4 * kw4) / max(kw0 + kw1 + kw2 + kw3 + kw4, 1e-6f);
+        return float4(filtered * gBloomIntensity, 1.0f);
     }
 
-    float3 filtered = c0 * 0.50 + (c1 + c2 + c3 + c4) * 0.125;
-    return float4(filtered, 1.0);
+    float3 g0 = 0.25f * (j + k + l + m);
+    float3 g1 = 0.25f * (a + b + d0 + e);
+    float3 g2 = 0.25f * (b + c + e + f);
+    float3 g3 = 0.25f * (d0 + e + g + h);
+    float3 g4 = 0.25f * (e + f + h + i);
+    float3 filtered = g0 * 0.500f + (g1 + g2 + g3 + g4) * 0.125f;
+    return float4(filtered, 1.0f);
 }
 #endif
 
@@ -1691,6 +1834,8 @@ VSCompositeOut VSCompositeCanvas(uint vertexId : SV_VertexID)
 Texture2D<float4> gSceneHdrTex  : register(t1);
 Texture2D<float4> gBloomMip0    : register(t2);
 Texture2D<float>  gDofDistTex   : register(t3);
+Texture2D<float4> gBloomHaloA   : register(t4);
+Texture2D<float4> gBloomHaloB   : register(t5);
 SamplerState      gLinearClamp  : register(s0);
 
 float loadDofDistance(int2 p, int2 size)
@@ -1755,14 +1900,15 @@ float3 applyActPrintGrade(float3 combinedHdr)
     float3 cdlPow = max(pow(cdlLin + 1e-6f.xxx, power) - pow(1e-6f.xxx, power), 0.0f.xxx);
     float3 sdr = linearToSrgbExact(tonemapChromaPreservingFilmic(cdlPow));
     float lumGrade = dot(sdr, float3(0.2126f, 0.7152f, 0.0722f));
-    sdr = saturate(lerp(lumGrade.xxx, sdr, gGrade0.w));
+    sdr = max(lerp(lumGrade.xxx, sdr, gGrade0.w), 0.0f.xxx);
 
     // Multiplicative dye cannot subtract a fixed amount and clip near-black detail.
-    float lumSplit = dot(sdr, float3(0.2126f, 0.7152f, 0.0722f));
+    float lumSplit = saturate(dot(sdr, float3(0.2126f, 0.7152f, 0.0722f)));
     float shMask = (1.0f - lumSplit) * (1.0f - lumSplit) * smoothstep(0.0f, 0.06f, lumSplit);
     float hiMask = lumSplit * lumSplit;
-    return saturate(sdr * lerp(1.0f.xxx, shadowTint, shMask)
-                        * lerp(1.0f.xxx, highlightTint, hiMask));
+    float3 tinted = max(sdr * lerp(1.0f.xxx, shadowTint, shMask)
+                            * lerp(1.0f.xxx, highlightTint, hiMask), 0.0f.xxx);
+    return softDisplayShoulder(tinted);
 }
 
 float4 PSCompositeCanvas(VSCompositeOut pin) : SV_Target
@@ -1771,6 +1917,8 @@ float4 PSCompositeCanvas(VSCompositeOut pin) : SV_Target
     uint lensFlags = (gIsFirstDownsample >> 8u) & 3u;
     bool lite = (gIsFirstDownsample & 0x400u) != 0u;
     bool tiledRender = (gIsFirstDownsample & 0x800u) != 0u;
+    uint bloomLevels = (gIsFirstDownsample >> 12u) & 0xFu;
+    bool suppressDither = (gIsFirstDownsample & 0x10000u) != 0u;
     float2 pxPos = floor(pin.position.xy);
     float3 hdrCenter = gSceneHdrTex.SampleLevel(gLinearClamp, pin.uv, 0.0).rgb;
     float3 sdr;
@@ -1786,7 +1934,11 @@ float4 PSCompositeCanvas(VSCompositeOut pin) : SV_Target
         }
         else
         {
+#if defined(BOO_TONEMAP_LEGACY)
             sdr = linearToSrgbExact(tonemapChromaPreservingFilmic(max(hdrCenter, 0.0.xxx) * gPreExposure));
+#else
+            sdr = linearToSrgbExact(filmicAsymp3(max(hdrCenter, 0.0f.xxx) * gPreExposure));
+#endif
         }
     }
     else
@@ -1865,23 +2017,38 @@ float4 PSCompositeCanvas(VSCompositeOut pin) : SV_Target
                             gBloomMip0.SampleLevel(gLinearClamp, saturate(huv - hDisp), 0.0).b) * (wH * hKnee * 0.16);
         }
 
-        // Film halation: highlights scatter a warm red fringe back through the emulsion base.
-        float3 halation = bloom * float3(0.050, 0.012, 0.002);
+        // Film halation: coarser bloom levels scatter a warm red fringe back through the emulsion base.
+        float3 haloA = tiledRender ? 0.0f.xxx : gBloomHaloA.SampleLevel(gLinearClamp, pin.uv, 0.0f).rgb;
+        float3 haloB = tiledRender ? 0.0f.xxx : gBloomHaloB.SampleLevel(gLinearClamp, pin.uv, 0.0f).rgb;
+        float haloGain = (bloomLevels <= 1u) ? 1.000000f
+                       : (bloomLevels == 3u ? 2.535714f
+                       : (bloomLevels == 4u ? 2.218407f : 1.553557f));
+        float3 halation = 0.5f * (haloA + haloB) * float3(0.050f, 0.012f, 0.002f) * haloGain;
 
         float3 combined = (hdr + bloom * gBloomIntensity + flare * 0.012f + halation) * gPreExposure * vignette;
         sdr = applyActPrintGrade(combined);
 
-        // Luminance-weighted film grain (strongest in the mid-tones, absent in pure black and white).
-        float lumS = dot(sdr, float3(0.2126, 0.7152, 0.0722));
-        float grain = triangularDither(pxPos * 0.5 + 7.0, gDitherSeed ^ 0x2545F491u);
-        sdr += grain * 0.014 * lumS * (1.0 - lumS) * 4.0;
+        // Luminance-weighted film grain (strongest in the mid-tones, headroom-bounded near peak white).
+        float lumS = saturate(dot(sdr, float3(0.2126f, 0.7152f, 0.0722f)));
+        float grain = triangularDither(pxPos * 0.5f + 7.0f, gDitherSeed ^ 0x2545F491u);
+        const float kGrainPeak = 0.014f;
+        float grainDelta = grain * kGrainPeak * lumS * (1.0f - lumS) * 4.0f;
+        if (grainDelta > 0.0f)
+        {
+            float maxC = max(sdr.r, max(sdr.g, sdr.b));
+            grainDelta *= saturate((0.9995f - maxC) / kGrainPeak);
+        }
+        sdr = clamp(sdr + grainDelta.xxx, 0.0f.xxx, 0.9995f.xxx);
     }
 
     // Sample-deterministic 10-bit Triangular-PDF IGN dither (zero dependency on presentationFrame!)
-    float dither = triangularDither(pxPos, gDitherSeed) / 1023.0;
-    sdr = saturate(sdr + dither.xxx);
+    if (!suppressDither)
+    {
+        float dither = triangularDither(pxPos, gDitherSeed) / 1023.0f;
+        sdr = saturate(sdr + dither.xxx);
+    }
 
-    return float4(sdr, 1.0);
+    return float4(sdr, 1.0f);
 }
 #endif // BOO_M1_COMPOSITE_PS
 #endif // BOO_M1_COMPOSITE_VS || BOO_M1_COMPOSITE_PS

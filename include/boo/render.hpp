@@ -497,6 +497,8 @@ public:
         std::string* outError = nullptr,
         SoloWipeCaptureStatus* wipeStatus = nullptr);
     bool hasCleanCapturePipelineForTest() const noexcept;
+    uint32_t canvasBloomCountForTest() const noexcept;
+    uint64_t canvasBundleBytesForTest() const noexcept;
 
 private:
     struct Impl;

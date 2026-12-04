@@ -48,7 +48,60 @@ namespace {
 
 constexpr uint32_t kNumTlasInstances = 112;
 constexpr uint32_t kNumBlasMeshes    = 5;
-constexpr uint32_t kNumBloomMips     = 3;
+constexpr uint32_t kNumBloomMips     = 6;
+
+constexpr uint32_t bloomLevelsFor(QualityPresetId preset) noexcept {
+    switch (preset) {
+        case QualityPresetId::Lite:           return 1u;
+        case QualityPresetId::Safe:           return 3u;
+        case QualityPresetId::Balanced:       return 4u;
+        case QualityPresetId::Showcase:       return 6u;
+        case QualityPresetId::Experimental4K: return 6u;
+    }
+    return 4u;
+}
+
+constexpr uint32_t bloomRtvIndex(uint32_t mip) noexcept {
+    return (mip < 3u) ? (2u + mip) : (5u + mip);
+}
+
+constexpr std::array<float, kNumBloomMips> kBloomUpsampleWeights{
+    0.28f, 0.24f, 0.19f, 0.14f, 0.09f, 0.06f
+};
+
+constexpr float bloomPrefilterGainM(uint32_t levels) noexcept {
+    const uint32_t n = (levels < 1u) ? 1u : (levels > kNumBloomMips ? kNumBloomMips : levels);
+    if (n == 1u) return 1.000000f;
+    float sumW = 0.0f;
+    for (uint32_t i = 0; i < n; ++i) sumW += kBloomUpsampleWeights[i];
+    return 2.5725f * kBloomUpsampleWeights[0] / sumW;
+}
+static_assert(bloomPrefilterGainM(1u) == 1.000000f);
+static_assert(bloomPrefilterGainM(3u) > 1.014506f && bloomPrefilterGainM(3u) < 1.014508f);
+static_assert(bloomPrefilterGainM(4u) > 0.847411f && bloomPrefilterGainM(4u) < 0.847413f);
+static_assert(bloomPrefilterGainM(6u) > 0.720299f && bloomPrefilterGainM(6u) < 0.720301f);
+
+constexpr float bloomConstantFieldMipEnergy(uint32_t levels, uint32_t targetMip) noexcept {
+    const uint32_t n = (levels < 1u) ? 1u : (levels > kNumBloomMips ? kNumBloomMips : levels);
+    const uint32_t m = targetMip < n ? targetMip : (n - 1u);
+    float val = bloomPrefilterGainM(n);
+    for (int i = static_cast<int>(n) - 2; i >= static_cast<int>(m); --i) {
+        val = bloomPrefilterGainM(n) + val * (kBloomUpsampleWeights[static_cast<size_t>(i + 1)] /
+                                              kBloomUpsampleWeights[static_cast<size_t>(i)]);
+    }
+    return val;
+}
+constexpr bool bloomNear(float a, float b, float eps = 1e-3f) noexcept {
+    return (a > b ? a - b : b - a) <= eps;
+}
+static_assert(bloomNear(bloomConstantFieldMipEnergy(1u, 0u), 1.0000f));
+static_assert(bloomNear(bloomConstantFieldMipEnergy(3u, 0u), 2.5725f));
+static_assert(bloomNear(bloomConstantFieldMipEnergy(4u, 0u), 2.5725f));
+static_assert(bloomNear(bloomConstantFieldMipEnergy(6u, 0u), 2.5725f));
+static_assert(bloomNear(0.5f * (bloomConstantFieldMipEnergy(1u, 0u) + bloomConstantFieldMipEnergy(1u, 0u)) * 1.000000f, 1.0000f));
+static_assert(bloomNear(0.5f * (bloomConstantFieldMipEnergy(3u, 2u) + bloomConstantFieldMipEnergy(3u, 2u)) * 2.535714f, 2.5725f));
+static_assert(bloomNear(0.5f * (bloomConstantFieldMipEnergy(4u, 2u) + bloomConstantFieldMipEnergy(4u, 3u)) * 2.218407f, 2.5725f));
+static_assert(bloomNear(0.5f * (bloomConstantFieldMipEnergy(6u, 2u) + bloomConstantFieldMipEnergy(6u, 3u)) * 1.553557f, 2.5725f));
 constexpr uint32_t kFrameSlots       = D3D12Context::kFrameCount;
 constexpr uint32_t kHeadlessSlot     = kFrameSlots;
 constexpr uint32_t kTotalUploadSlots = kFrameSlots + 1u;
@@ -1334,15 +1387,17 @@ struct M1TaipeiSliceEffect::Impl {
     bool presentFgAttempted = false;
 
     // Owned descriptor heaps:
-    // rtvHeap (7 entries):
-    //   [0]=sceneHdr, [1]=sceneDepth, [2..4]=bloomMips[0..2], [5]=canvasClean, [6]=canvasAbCompare
-    // srvUavHeap (23 entries):
+    // rtvHeap (11 entries):
+    //   [0]=sceneHdr, [1]=sceneDepth, [2..4]=bloomMips[0..2], [5]=canvasClean, [6]=canvasAbCompare,
+    //   [7]=hudCache, [8..10]=bloomMips[3..5]
+    // srvUavHeap (32 entries):
     //   [0]=UAV sceneHdr (u1), [1]=UAV sceneDepth (u2),
-    //   [2]=SRV sceneDepth, [3]=SRV sceneHdr, [4..6]=SRV bloomMips[0..2], [7]=SRV tensorFieldTex,
+    //   [2]=SRV sceneDepth, [3]=SRV sceneHdr, [4..6]=legacy bloomMips[0..2] aliases, [7]=SRV tensorFieldTex,
     //   [8]=SRV canvasClean, [9]=SRV canvasAbCompare, [10]=SRV codecDecodedTex,
     //   [11]=UAV tensorFieldTex, [12]=RAW UAV nv12PackBuf, [13]=Structured UAV particleGpuBuf,
-    //   [14..17]=present-pass table: SRV canvasClean, canvasAbCompare, codecDecodedTex, uiTextTex
-    //   [19..22]=composite table: physical distance, HDR, bloom, DoF distance
+    //   [14..18]=present-pass table: SRV canvasClean, canvasAbCompare, codecDecodedTex, uiTextTex, hudCache
+    //   [19..24]=composite table: physical distance, HDR, bloom0, DoF distance, bloom[min(2,N-1)], bloom[min(3,N-1)]
+    //   [25..31]=bloom-pass table: [25]=sceneHdr, [26..31]=bloomMips[0..5]
     ComPtr<ID3D12DescriptorHeap> rtvHeap;
     ComPtr<ID3D12DescriptorHeap> srvUavHeap;
     uint32_t rtvDescSize = 0;
@@ -1370,8 +1425,8 @@ struct M1TaipeiSliceEffect::Impl {
     ComPtr<ID3D12Resource> sceneDepth;
     ComPtr<ID3D12Resource> sceneDofDepth;
     std::array<ComPtr<ID3D12Resource>, kNumBloomMips> bloomMips;
-    std::array<uint32_t, kNumBloomMips> bloomW{0, 0, 0};
-    std::array<uint32_t, kNumBloomMips> bloomH{0, 0, 0};
+    std::array<uint32_t, kNumBloomMips> bloomW{};
+    std::array<uint32_t, kNumBloomMips> bloomH{};
     ComPtr<ID3D12Resource> canvasClean;
     ComPtr<ID3D12Resource> canvasAbCompare;
 
@@ -1496,7 +1551,7 @@ struct M1TaipeiSliceEffect::Impl {
         return {spec.id, std::clamp(spec.renderWidth, 320u, 3840u), std::clamp(spec.renderHeight, 180u, 2160u)};
     }
     bool canvasMatches(const CanvasRequest& request) const noexcept {
-        const uint32_t bloomCount = request.preset == QualityPresetId::Lite ? 1u : kNumBloomMips;
+        const uint32_t bloomCount = bloomLevelsFor(request.preset);
         const bool useDof = trilogy && request.preset != QualityPresetId::Lite && request.preset != QualityPresetId::Safe;
         return canvasW == request.width && canvasH == request.height &&
                canvasBloomCount == bloomCount && bool(sceneDofDepth) == useDof;
@@ -2097,7 +2152,7 @@ bool M1TaipeiSliceEffect::Impl::buildCanvasBundle(
         D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
 
     const bool useDof = trilogy && preset != QualityPresetId::Lite && preset != QualityPresetId::Safe;
-    const uint32_t bloomCount = preset == QualityPresetId::Lite ? 1u : kNumBloomMips;
+    const uint32_t bloomCount = bloomLevelsFor(preset);
     std::array<uint32_t, kNumBloomMips> mw{};
     std::array<uint32_t, kNumBloomMips> mh{};
     std::array<D3D12_RESOURCE_DESC, kNumBloomMips> mipDescs{};
@@ -2191,20 +2246,23 @@ bool M1TaipeiSliceEffect::Impl::buildCanvasBundle(
     bloomH = mh;
     currentCanvasBundleBytes = newBundleBytes;
 
-    // RTVs: [0]=sceneHdr, [1]=sceneDepth, [2..4]=bloomMips[0..2], [5]=canvasClean, [6]=canvasAbCompare
+    // RTVs: [0]=sceneHdr, [1]=sceneDepth, [2..4]=bloomMips[0..2], [5]=canvasClean, [6]=canvasAbCompare,
+    //       [7]=hudCache (preserved), [8..10]=bloomMips[3..5]
     dev->CreateRenderTargetView(sceneHdr.Get(), nullptr, rtvAt(0u));
     dev->CreateRenderTargetView(sceneDepth.Get(), nullptr, rtvAt(1u));
     D3D12_RENDER_TARGET_VIEW_DESC nullBloomRtv{};
     nullBloomRtv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     nullBloomRtv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
     for (uint32_t m = 0; m < kNumBloomMips; ++m) {
-        dev->CreateRenderTargetView(bloomMips[m].Get(), bloomMips[m] ? nullptr : &nullBloomRtv, rtvAt(2u + m));
+        dev->CreateRenderTargetView(bloomMips[m].Get(), bloomMips[m] ? nullptr : &nullBloomRtv, rtvAt(bloomRtvIndex(m)));
     }
     dev->CreateRenderTargetView(canvasClean.Get(), nullptr, rtvAt(5u));
     dev->CreateRenderTargetView(canvasAbCompare.Get(), nullptr, rtvAt(6u));
 
     // Dynamic SRV/UAVs: [0]=UAV sceneHdr, [1]=UAV sceneDepth, [2]=SRV sceneDepth, [3]=SRV sceneHdr,
-    //                   [4..6]=SRV bloomMips[0..2], [8]=SRV canvasClean, [9]=SRV canvasAbCompare
+    //                   [4..6]=legacy SRV bloomMips[0..2] aliases (slot 7 = tensorFieldTex preserved),
+    //                   [8]=SRV canvasClean, [9]=SRV canvasAbCompare,
+    //                   [19..24]=composite table, [25..31]=bloom table
     D3D12_UNORDERED_ACCESS_VIEW_DESC uavHdr{};
     uavHdr.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     uavHdr.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
@@ -2221,7 +2279,7 @@ bool M1TaipeiSliceEffect::Impl::buildCanvasBundle(
     srvDepth.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
     srvDepth.Texture2D.MipLevels = 1;
     dev->CreateShaderResourceView(sceneDepth.Get(), &srvDepth, srvCpuAt(2u));
-    // Dedicated contiguous composite table: physical distance, HDR, bloom, optical distance.
+    // Dedicated contiguous composite table: physical distance, HDR, bloom0, optical distance, haloA, haloB.
     dev->CreateShaderResourceView(sceneDepth.Get(), &srvDepth, srvCpuAt(19u));
     dev->CreateShaderResourceView(sceneDofDepth ? sceneDofDepth.Get() : sceneDepth.Get(), &srvDepth, srvCpuAt(22u));
 
@@ -2229,11 +2287,21 @@ bool M1TaipeiSliceEffect::Impl::buildCanvasBundle(
     srvHdr.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     dev->CreateShaderResourceView(sceneHdr.Get(), &srvHdr, srvCpuAt(3u));
     dev->CreateShaderResourceView(sceneHdr.Get(), &srvHdr, srvCpuAt(20u));
-    for (uint32_t m = 0; m < kNumBloomMips; ++m) {
+    dev->CreateShaderResourceView(sceneHdr.Get(), &srvHdr, srvCpuAt(25u));
+    // Legacy aliases [4..6] capped at 3 so slot 7 (tensorFieldTex SRV) is never overwritten.
+    for (uint32_t m = 0; m < 3u; ++m) {
         dev->CreateShaderResourceView(bloomMips[m].Get(), &srvHdr, srvCpuAt(4u + m));
     }
+    // Dedicated bloom table [26..31] = bloomMips[0..5] (unallocated mips receive typed null views).
+    for (uint32_t m = 0; m < kNumBloomMips; ++m) {
+        dev->CreateShaderResourceView(bloomMips[m].Get(), &srvHdr, srvCpuAt(26u + m));
+    }
 
+    const uint32_t haloAIdx = std::min<uint32_t>(2u, bloomCount - 1u);
+    const uint32_t haloBIdx = std::min<uint32_t>(3u, bloomCount - 1u);
     dev->CreateShaderResourceView(bloomMips[0].Get(), &srvHdr, srvCpuAt(21u));
+    dev->CreateShaderResourceView(bloomMips[haloAIdx].Get(), &srvHdr, srvCpuAt(23u));
+    dev->CreateShaderResourceView(bloomMips[haloBIdx].Get(), &srvHdr, srvCpuAt(24u));
 
     D3D12_SHADER_RESOURCE_VIEW_DESC srvClean = srvHdr;
     srvClean.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
@@ -2947,7 +3015,7 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
         return SUCCEEDED(createRootSignatureForPsdb(dev, 0, outBlob->GetBufferPointer(), outBlob->GetBufferSize(), IID_PPV_ARGS(&outSig))) && outSig;
     };
     if (!buildPostRootSig(1u, D3D12_SHADER_VISIBILITY_PIXEL, gfxSigBlob, impl_->gfxRootSig) ||
-        !buildPostRootSig(4u, D3D12_SHADER_VISIBILITY_ALL, compositeSigBlob, impl_->compositeRootSig)) {
+        !buildPostRootSig(6u, D3D12_SHADER_VISIBILITY_ALL, compositeSigBlob, impl_->compositeRootSig)) {
         res.status = BackendStatus::Faulted;
         res.health = HealthState::Faulted;
         res.diagnosticCode = "M1_GFX_ROOTSIG_FAILED";
@@ -3208,10 +3276,10 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
     startupStage(StartupWork::Scene);
 
     D3D12_DESCRIPTOR_HEAP_DESC rtvHd{};
-    rtvHd.NumDescriptors = 8;
+    rtvHd.NumDescriptors = 11;
     rtvHd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     D3D12_DESCRIPTOR_HEAP_DESC suHd{};
-    suHd.NumDescriptors = 23;
+    suHd.NumDescriptors = 32;
     suHd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     suHd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(dev->CreateDescriptorHeap(&rtvHd, IID_PPV_ARGS(&impl_->rtvHeap))) ||
@@ -3878,15 +3946,16 @@ void M1TaipeiSliceEffect::Impl::recordBloomAndCompositeToTarget(
     cmd->SetGraphicsRootSignature(gfxRootSig.Get());
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
-    // Pass 2: 3-Mip Dual-Kawase HDR Bloom (disciplined threshold preserving crystal petal internal detail)
+    // Pass 2: Six-Level Karis 13-Tap Downsample + Weighted 9-Tap Tent HDR Bloom
     cmd->SetPipelineState(psoBloomDown.Get());
-    const uint32_t bloomCount = ctx.qualityPreset == QualityPresetId::Lite ? 1u : kNumBloomMips;
+    const uint32_t bloomCount = std::clamp(canvasBloomCount, 1u, kNumBloomMips);
+    const float prefilterGain = bloomPrefilterGainM(bloomCount);
     for (uint32_t m = 0; m < bloomCount; ++m) {
         const uint32_t srcW = (m == 0) ? canvasW : bloomW[m - 1];
         const uint32_t srcH = (m == 0) ? canvasH : bloomH[m - 1];
         transitionResource(cmd, bloomMips[m].Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
 
-        const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvAt(2u + m);
+        const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvAt(bloomRtvIndex(m));
         D3D12_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(bloomW[m]), static_cast<float>(bloomH[m]), 0.0f, 1.0f};
         D3D12_RECT scis{0, 0, static_cast<LONG>(bloomW[m]), static_cast<LONG>(bloomH[m])};
         cmd->RSSetViewports(1, &vp);
@@ -3897,12 +3966,13 @@ void M1TaipeiSliceEffect::Impl::recordBloomAndCompositeToTarget(
         pc.invSize[0] = 1.0f / static_cast<float>(srcW);
         pc.invSize[1] = 1.0f / static_cast<float>(srcH);
         // Low enough that a lit window (about 0.3 to 0.8) glows a little, as light does in a real lens;
-        // the soft knee keeps unlit facades out.
+        // the soft knee keeps unlit facades out. M(N) scales mip 0 once after Karis weighting.
         pc.bloomThreshold = 0.80f;
         pc.scaleOrVignette = 1.0f;
         pc.isFirstDownsample = (m == 0) ? 1u : 0u;
+        pc.bloomIntensity = (m == 0) ? prefilterGain : 1.0f;
         cmd->SetGraphicsRoot32BitConstants(0, sizeof(GpuM1PostConstants) / 4, &pc, 0);
-        cmd->SetGraphicsRootDescriptorTable(1, srvGpuAt(3u + m)); // [3]=sceneHdr, [4]=mip0, [5]=mip1
+        cmd->SetGraphicsRootDescriptorTable(1, srvGpuAt(25u + m)); // [25]=sceneHdr, [26..30]=bloom[0..4]
         cmd->DrawInstanced(3, 1, 0, 0);
 
         transitionResource(cmd, bloomMips[m].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -3914,7 +3984,7 @@ void M1TaipeiSliceEffect::Impl::recordBloomAndCompositeToTarget(
         const uint32_t srcIdx = dstIdx + 1u;
         transitionResource(cmd, bloomMips[dstIdx].Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
 
-        const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvAt(2u + dstIdx);
+        const D3D12_CPU_DESCRIPTOR_HANDLE rtv = rtvAt(bloomRtvIndex(dstIdx));
         D3D12_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(bloomW[dstIdx]), static_cast<float>(bloomH[dstIdx]), 0.0f, 1.0f};
         D3D12_RECT scis{0, 0, static_cast<LONG>(bloomW[dstIdx]), static_cast<LONG>(bloomH[dstIdx])};
         cmd->RSSetViewports(1, &vp);
@@ -3924,11 +3994,10 @@ void M1TaipeiSliceEffect::Impl::recordBloomAndCompositeToTarget(
         GpuM1PostConstants pc{};
         pc.invSize[0] = 1.0f / static_cast<float>(bloomW[srcIdx]);
         pc.invSize[1] = 1.0f / static_cast<float>(bloomH[srcIdx]);
-        // The coarser levels carry more of the glow, so it spreads into a soft halo, not a tight rim.
-        pc.scaleOrVignette = 1.25f;
-        pc.bloomIntensity = 0.85f;
+        pc.scaleOrVignette = 1.0f;
+        pc.bloomIntensity = kBloomUpsampleWeights[srcIdx] / kBloomUpsampleWeights[dstIdx];
         cmd->SetGraphicsRoot32BitConstants(0, sizeof(GpuM1PostConstants) / 4, &pc, 0);
-        cmd->SetGraphicsRootDescriptorTable(1, srvGpuAt(4u + srcIdx)); // [6]=mip2, [5]=mip1
+        cmd->SetGraphicsRootDescriptorTable(1, srvGpuAt(26u + srcIdx)); // [27..31]=bloom[1..5]
         cmd->DrawInstanced(3, 1, 0, 0);
 
         transitionResource(cmd, bloomMips[dstIdx].Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -3961,6 +4030,7 @@ void M1TaipeiSliceEffect::Impl::recordBloomAndCompositeToTarget(
         // Cross-pixel optical effects would change completed tiles as adjacent
         // tiles are rendered. Keep the pointwise film grade for this test.
         if (ctx.interactive.renderTileEnabled) pc.isFirstDownsample = 0xC00u;
+        pc.isFirstDownsample |= (bloomCount & 0xFu) << 12u;
         pc.ditherSeed = static_cast<uint32_t>((sampleBucket ^ ctx.randomSeed) & 0xFFFFFFFFULL);
         pc.preExposure = 0.94f;
         pc.bloomIntensity = (curAov != 0u) ? 0.0f : (0.18f + 0.06f * cam.revealOpen01);
@@ -6201,6 +6271,14 @@ bool M1TaipeiSliceEffect::renderHeadlessPresentedFrameForTest(
 
 bool M1TaipeiSliceEffect::hasCleanCapturePipelineForTest() const noexcept {
     return impl_ && impl_->psoCaptureClean != nullptr;
+}
+
+uint32_t M1TaipeiSliceEffect::canvasBloomCountForTest() const noexcept {
+    return impl_ ? impl_->canvasBloomCount : 0u;
+}
+
+uint64_t M1TaipeiSliceEffect::canvasBundleBytesForTest() const noexcept {
+    return impl_ ? impl_->currentCanvasBundleBytes : 0ULL;
 }
 
 bool M1TaipeiSliceEffect::captureClean(const FrameContext& ctx, const std::filesystem::path& directory, std::string* error) {
