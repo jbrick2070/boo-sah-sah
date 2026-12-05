@@ -16,6 +16,7 @@ height = 1080
 fullscreen = false
 vsync = true
 quality_preset = "balanced"
+lock_quality = false
 effects_detail = "normal"
 show_overlay = true
 # Upper-left dashboard: "full", "mini" (two-line strip) or "hidden" (small HUD+ tab). Backtick cycles.

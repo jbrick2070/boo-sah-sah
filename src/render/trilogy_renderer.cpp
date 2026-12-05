@@ -1941,23 +1941,24 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             rrCutoutDesc=rrFormats(rtCutoutDesc);
             rrSkyDesc=rrFormats(rtSkyDesc);
             rtDescsPrepared = true;
-            rtCompiler.start("M2 ray-traced city",vs.size()+rps.size(),[&s,d,opaque=rtOpaqueDesc,rr=rrOpaqueDesc,rootBlob=blob,&rrOpaqueOk] {
+            const bool buildRr = !s.context.benchmark() || s.context.benchmark()->rayReconstruction;
+            rtCompiler.start("M2 ray-traced city",vs.size()+rps.size(),[&s,d,opaque=rtOpaqueDesc,rr=rrOpaqueDesc,rootBlob=blob,&rrOpaqueOk,buildRr] {
                 const bool rtOk = SUCCEEDED(createGraphicsPipelineStateWithSerializedRootSig(d,&opaque,rootBlob->GetBufferPointer(),rootBlob->GetBufferSize(),IID_PPV_ARGS(&s.rt)));
-                if (!s.context.benchmark()) {
+                if (buildRr) {
                     rrOpaqueOk = SUCCEEDED(createGraphicsPipelineStateWithSerializedRootSig(d,&rr,rootBlob->GetBufferPointer(),rootBlob->GetBufferSize(),IID_PPV_ARGS(&s.rrOpaque)));
                 }
                 return rtOk;
             });
-            rtCompiler.start("M2 ray-traced city, alpha cutout",vs.size()+rpsCut.size(),[&s,d,cutout=rtCutoutDesc,rr=rrCutoutDesc,rootBlob=blob,&rrCutoutOk] {
+            rtCompiler.start("M2 ray-traced city, alpha cutout",vs.size()+rpsCut.size(),[&s,d,cutout=rtCutoutDesc,rr=rrCutoutDesc,rootBlob=blob,&rrCutoutOk,buildRr] {
                 const bool rtOk = SUCCEEDED(createGraphicsPipelineStateWithSerializedRootSig(d,&cutout,rootBlob->GetBufferPointer(),rootBlob->GetBufferSize(),IID_PPV_ARGS(&s.rtCutout)));
-                if (!s.context.benchmark()) {
+                if (buildRr) {
                     rrCutoutOk = SUCCEEDED(createGraphicsPipelineStateWithSerializedRootSig(d,&rr,rootBlob->GetBufferPointer(),rootBlob->GetBufferSize(),IID_PPV_ARGS(&s.rrCutout)));
                 }
                 return rtOk;
             });
-            rtCompiler.start("M2 ray-traced sky",skyvs.size()+skyRtPs.size(),[&s,d,skyDesc=rtSkyDesc,rr=rrSkyDesc,rootBlob=blob,&rrSkyOk] {
+            rtCompiler.start("M2 ray-traced sky",skyvs.size()+skyRtPs.size(),[&s,d,skyDesc=rtSkyDesc,rr=rrSkyDesc,rootBlob=blob,&rrSkyOk,buildRr] {
                 const bool rtOk = SUCCEEDED(createGraphicsPipelineStateWithSerializedRootSig(d,&skyDesc,rootBlob->GetBufferPointer(),rootBlob->GetBufferSize(),IID_PPV_ARGS(&s.skyRt)));
-                if (!s.context.benchmark()) {
+                if (buildRr) {
                     rrSkyOk = SUCCEEDED(createGraphicsPipelineStateWithSerializedRootSig(d,&rr,rootBlob->GetBufferPointer(),rootBlob->GetBufferSize(),IID_PPV_ARGS(&s.rrSky)));
                 }
                 return rtOk;
@@ -2230,7 +2231,7 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             if (!s.rtCutout) (void)retryLegacyGfx("m2_mesh_rt_cutout_ps.cso", rtCutoutDesc, s.rtCutout);
             if (!s.skyRt) (void)retryLegacyGfx("m2_sky_rt_ps.cso", rtSkyDesc, s.skyRt);
             rtEffectiveOk = (s.rt != nullptr && s.rtCutout != nullptr && s.skyRt != nullptr);
-            if (rtEffectiveOk && !s.context.benchmark()) {
+            if (rtEffectiveOk && (!s.context.benchmark() || s.context.benchmark()->rayReconstruction)) {
                 if (!s.rrOpaque) rrOpaqueOk = SUCCEEDED(retryLegacyGfx("m2_mesh_rt_ps.cso (RR)", rrOpaqueDesc, s.rrOpaque));
                 if (!s.rrCutout) rrCutoutOk = SUCCEEDED(retryLegacyGfx("m2_mesh_rt_cutout_ps.cso (RR)", rrCutoutDesc, s.rrCutout));
                 if (!s.rrSky) rrSkyOk = SUCCEEDED(retryLegacyGfx("m2_sky_rt_ps.cso (RR)", rrSkyDesc, s.rrSky));
@@ -3210,6 +3211,10 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     if (act == 1u && !orbital && !iv.lampsOff && curAov == 0u &&
         !s.graphicsSwitches.noSkylineStage && !s.context.benchmark()) {
         c.interFlags |= 1u << 26u;
+    }
+    if (f.qualityPreset != QualityPresetId::Lite && !orbital && curAov == 0u &&
+        !s.graphicsSwitches.noAnisoMetals && !s.context.benchmark()) {
+        c.interFlags |= 1u << 27u;
     }
     // A synchronized lighting comparison must use the same spatial resolve on both sides.
     const bool temporalAllowed = canonical && !compareDirectorLighting && !rr;

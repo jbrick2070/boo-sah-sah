@@ -128,6 +128,9 @@ struct HudTelemetrySnapshot {
     BakedClothInfo bakedCloth{};   // baked PhysX cloth on screen: the row reads BAKED when the dial is off
     float fullscreenPill = 0.0f;   // opacity of the top-right FULL SCREEN / EXIT FULL SCREEN pill
     float presetBannerAlpha = 0.0f; // opacity of the top-center Q preset + live resolution banner
+    bool qualityStabilized = false; // true when QualityLadder stepped below viewer-chosen preset or safety resolution
+    bool qualityLocked = false;     // true when discrete-GPU --lock-quality is active
+    float qualityStabilizePulse = 0.0f; // 4 s gentle accent pulse [1..0] after an automatic quality stabilization step
 };
 
 // Holds the Q preset/resolution banner at full opacity for 3.5 s, then fades smoothly over 0.5 s.

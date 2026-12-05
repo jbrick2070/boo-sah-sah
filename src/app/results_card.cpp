@@ -327,8 +327,15 @@ std::vector<ResultCardRow> runRows(const ResultsDialogContext& context, const Be
         ? std::format(L"RC{}", proto)
         : s.mode == BenchmarkMode::PathTracing
             ? std::format(L"PT{}", proto)
-            : std::format(L"DLSS-Q{}", proto);
-    const auto canvas = rtl ? L"\u202d1280 × 720\u202c" : L"1280 × 720";
+            : s.rayReconstruction
+                ? std::format(L"DLSS-RR{}", proto)
+                : std::format(L"DLSS-Q{}", proto);
+    const uint32_t cw = (s.width && s.height) ? s.width
+                      : ((s.targetWidth && s.targetHeight) ? s.targetWidth : 1280u);
+    const uint32_t ch = (s.width && s.height) ? s.height
+                      : ((s.targetWidth && s.targetHeight) ? s.targetHeight : 720u);
+    const std::wstring canvas = rtl ? std::format(L"\u202d{} × {}\u202c", cw, ch)
+                                    : std::format(L"{} × {}", cw, ch);
     const auto interval = rtl ? L"\u202d00:08–00:14\u202c" : L"00:08–00:14";
     field(T::Workload, std::format(L"{} · {} · {} · {} · taipei_intro · {}",
         protocol, resultText(resultsModeText(s.mode)), resultText(T::SafeFamily), canvas, interval));

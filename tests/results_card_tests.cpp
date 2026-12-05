@@ -513,6 +513,63 @@ int main() {
             CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 24u)));
             CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 25u)));
             CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 26u)));
+            CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 27u)));
+        }
+        // #15a: Dynamic 1440p Workload formatting, target-size fallback, request validation, and reference non-match.
+        {
+            BenchmarkRequest req{};
+            CHECK(isValidBenchmarkRequest(req));
+            req.mode = BenchmarkMode::DlssQuality;
+            req.targetWidth = 2560; req.targetHeight = 1440; req.rayReconstruction = true;
+            CHECK(isValidBenchmarkRequest(req));
+            req.targetWidth = 0; req.targetHeight = 0;
+            CHECK(!isValidBenchmarkRequest(req)); // RR disallowed at 720p
+            req.targetWidth = 2560; req.targetHeight = 1440; req.mode = BenchmarkMode::Raster;
+            CHECK(!isValidBenchmarkRequest(req)); // RR disallowed on Raster
+            req.rayReconstruction = false;
+            CHECK(isValidBenchmarkRequest(req));
+            req.mode = BenchmarkMode::FilmTour;
+            CHECK(!isValidBenchmarkRequest(req)); // 1440p disallowed on FilmTour
+            req.mode = BenchmarkMode::RenderTest;
+            CHECK(!isValidBenchmarkRequest(req)); // explicit target disallowed on RenderTest
+            req.mode = BenchmarkMode::Raster; req.targetWidth = 1920; req.targetHeight = 1080;
+            CHECK(!isValidBenchmarkRequest(req)); // arbitrary non-1440p size disallowed
+
+            auto qhd = s;
+            qhd.protocol = 2u;
+            qhd.mode = BenchmarkMode::DlssQuality;
+            qhd.width = 2560; qhd.height = 1440;
+            qhd.targetWidth = 2560; qhd.targetHeight = 1440;
+            qhd.inputWidth = 1707; qhd.inputHeight = 960;
+            qhd.rayReconstruction = true;
+            qhd.evidence[static_cast<size_t>(BenchmarkFeature::Lighting)] = BenchmarkEvidence::PathTracingGpu;
+            qhd.evidence[static_cast<size_t>(BenchmarkFeature::Upscaling)] = BenchmarkEvidence::DlssGpu;
+            CHECK(resultsReferenceFor(qhd) == nullptr);
+            const auto qhdCard = makeResultsCard(viewer, qhd);
+            const auto wl = field(qhdCard, T::Workload);
+            CHECK(wl.find(L"DLSS-RR2") != std::wstring::npos);
+            CHECK(wl.find(L"2560 × 1440") != std::wstring::npos);
+            CHECK(wl.find(L"1280 × 720") == std::wstring::npos);
+
+            // Failed 1440p run with 0x0 measured canvas still preserves target 2560 x 1440 in Workload row.
+            auto failedQhd = qhd;
+            failedQhd.width = 0; failedQhd.height = 0;
+            failedQhd.outcome = ResultsOutcome::Unavailable;
+            const auto failedWl = field(makeResultsCard(viewer, failedQhd), T::Workload);
+            CHECK(failedWl.find(L"2560 × 1440") != std::wstring::npos);
+
+            // Failed 720p run with 0x0 canvas and 0x0 target falls back to 1280 x 720.
+            auto zeroDefault = s;
+            zeroDefault.width = 0; zeroDefault.height = 0;
+            zeroDefault.targetWidth = 0; zeroDefault.targetHeight = 0;
+            CHECK(field(makeResultsCard(viewer, zeroDefault), T::Workload).find(L"1280 × 720") != std::wstring::npos);
+
+            // RTL (ar-SA) formats 2560 x 1440 with LRO bidi wrap.
+            auto& strings = UiStrings::instance();
+            CHECK(strings.load("assets/strings", "ar-SA"));
+            const auto rtlWl = field(makeResultsCard(viewer, qhd), T::Workload);
+            CHECK(rtlWl.find(L"\u202d2560 × 1440\u202c") != std::wstring::npos);
+            strings.clear();
         }
     }
     {

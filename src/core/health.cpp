@@ -350,10 +350,27 @@ int qualityRank(QualityPresetId preset) noexcept {
 }
 
 double downgradeThresholdMs(QualityPresetId preset) noexcept {
+    switch (preset) {
+        case QualityPresetId::Lite:           return 55.0; // median (p50)
+        case QualityPresetId::Safe:           return 40.0; // p95
+        case QualityPresetId::Balanced:       return 30.0; // p95 (~33 fps floor; protects DXR on mid-range GPUs)
+        case QualityPresetId::Showcase:       return 33.0; // p95 (~30 fps floor; monotonically rises across DXR tiers)
+        case QualityPresetId::Experimental4K: return 42.0; // p95 (~24 fps cinema floor)
+    }
+    return 40.0;
+}
+
+// Dedicated threshold for the integrated/WARP EmergencyWallTime TDR guard so tiering DXR
+// presets never loosens integrated-GPU wall-time protection.
+double emergencyWallTimeThresholdMs(QualityPresetId preset) noexcept {
     return preset == QualityPresetId::Lite ? 55.0 :
            preset == QualityPresetId::Safe ? 40.0 : 18.0;
 }
 } // namespace
+
+bool QualityLadder::isStabilized() const noexcept {
+    return qualityRank(currentPreset_) < qualityRank(desiredPreset_) || safetyResolutionActive_;
+}
 
 QualityPresetSpec QualityLadder::effectiveSpec(QualityPresetSpec spec) const noexcept {
     if (safetyResolutionActive_ && spec.id == QualityPresetId::Lite) {
@@ -364,7 +381,8 @@ QualityPresetSpec QualityLadder::effectiveSpec(QualityPresetSpec spec) const noe
 }
 
 QualityLadder::QualityLadder(QualityPresetId initialPreset, size_t windowFrames)
-    : currentPreset_(initialPreset), windowFrames_(std::max<size_t>(8, windowFrames)) {}
+    : currentPreset_(initialPreset), desiredPreset_(initialPreset),
+      windowFrames_(std::max<size_t>(8, windowFrames)) {}
 
 void QualityLadder::resetTiming() noexcept {
     samplesMs_.clear();
@@ -380,6 +398,11 @@ void QualityLadder::setPreset(QualityPresetId preset, QualityChangeCause cause) 
     const QualityPresetId oldPreset = currentPreset_;
     const bool oldSafetyResolution = safetyResolutionActive_;
     currentPreset_ = preset;
+    if (cause == QualityChangeCause::Startup ||
+        cause == QualityChangeCause::Explicit ||
+        cause == QualityChangeCause::Recovery) {
+        desiredPreset_ = preset;
+    }
     resetTiming();
     safetyResolutionActive_ = false;
     lastAutoUpgradeRank_ = -1;
@@ -488,9 +511,10 @@ void QualityLadder::pushFrameSample(
     if (updateMemoryPressure(estimatedVramBytes, softVramCapBytes, localVideoMemoryBudgetBytes)) return;
 
     const double downgradeMs = downgradeThresholdMs(currentPreset_);
+    const double emergencyMs = emergencyWallTimeThresholdMs(currentPreset_);
     const bool atSafetyFloor = currentPreset_ == QualityPresetId::Lite && safetyResolutionActive_;
     if (freshGpuSample && integratedGraphics_ && !atSafetyFloor) {
-        if (gpuFrameMs > downgradeMs) {
+        if (gpuFrameMs > emergencyMs) {
             // At most 1 s per sample: one isolated multi-second hitch must never reach the 2 s limit alone.
             slowFrameSeconds_ += elapsedSeconds > 0.0f ? std::min(elapsedSeconds, 1.0f) : 0.0f;
         } else {
@@ -510,6 +534,15 @@ void QualityLadder::pushFrameSample(
                          {}, gpuFrameMs, slowFrameSeconds_);
             return;
         }
+    }
+
+    // When discrete-GPU quality lock is active (--lock-quality), skip both SlowFrames downgrades
+    // and SustainedHeadroom auto-upgrades while keeping MemoryPressure and EmergencyWallTime armed.
+    if (slowFrameDowngradesLocked()) {
+        consecutiveOverBudgetWindows_ = 0;
+        consecutiveHeadroomWindows_ = 0;
+        fastSeconds_ = 0.0f;
+        return;
     }
 
     const float upgradeMs = integratedGraphics_ ? 15.0f : 11.5f;

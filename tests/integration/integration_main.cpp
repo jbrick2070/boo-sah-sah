@@ -3143,7 +3143,7 @@ int main(int argc, char** argv) {
                       << "  --capture-dir <folder> | --film-capture-seconds <seconds>\n"
                       << "  --capture-start-seconds <seconds> | --stress-iterations <count>\n"
                       << "  --no-froxel-fog | --no-practical-lights | --no-wetness-v2 | --force-froxel-fog\n"
-                      << "  --no-ca-defocus-fix | --no-skyline-stage\n";
+                      << "  --no-ca-defocus-fix | --no-skyline-stage | --no-aniso-metals\n";
             return 0;
         }
         else if (option == "--no-froxel-fog") gGraphicsSwitches.noFroxelFog = true;
@@ -3152,6 +3152,7 @@ int main(int argc, char** argv) {
         else if (option == "--force-froxel-fog") gGraphicsSwitches.forceFroxelFog = true;
         else if (option == "--no-ca-defocus-fix") gGraphicsSwitches.noCaDefocusFix = true;
         else if (option == "--no-skyline-stage") gGraphicsSwitches.noSkylineStage = true;
+        else if (option == "--no-aniso-metals") gGraphicsSwitches.noAnisoMetals = true;
         else if (option == "--require-debug-layer") gRequireDebugLayer = true;
         else if (option == "--trilogy-captures") trilogyCaptures = true;
         else if (option == "--city-baseline") cityBaseline = true;

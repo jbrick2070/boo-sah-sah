@@ -224,7 +224,7 @@ bool hasHeadroom(IDXGIAdapter3* adapter, uint64_t viewerUsage, uint64_t required
 }
 
 FrameContext makeFrame(const ResultsSample& sample, BenchmarkMode mode, const SceneCue& cue,
-                       ScriptedDirector& director, uint32_t actIndex = 0) {
+                       ScriptedDirector& director, uint32_t actIndex = 0, bool rayReconstruction = false) {
     FrameContext frame{};
     frame.presentationFrame = sample.tag;
     frame.samplePosition = sample.sample48k;
@@ -238,9 +238,10 @@ FrameContext makeFrame(const ResultsSample& sample, BenchmarkMode mode, const Sc
     frame.effectsDetail = 0;
     frame.hudMode = 3;
     frame.showOverlay = false;
-    frame.pathTracing = mode == BenchmarkMode::PathTracing ? PathTracingLevel::High : PathTracingLevel::Off;
+    frame.pathTracing = (mode == BenchmarkMode::PathTracing || rayReconstruction)
+        ? PathTracingLevel::High : PathTracingLevel::Off;
     frame.dlssMode = mode == BenchmarkMode::DlssQuality ? DlssMode::Quality : DlssMode::Off;
-    frame.rayReconstruction = false;
+    frame.rayReconstruction = rayReconstruction;
     frame.frameGeneration = FrameGenerationMode::Off;
     frame.reflex = ReflexMode::Off;
     const auto mood = director.evaluate(frame, &cue);
@@ -362,9 +363,13 @@ BenchmarkReason measureRenderTest(const BenchmarkRequest& request, BenchmarkRepo
 BenchmarkReason measure(const BenchmarkRequest& request, BenchmarkReporter& reporter, BenchmarkSnapshot& state,
                         D3D12Context& device, std::unique_ptr<M1TaipeiSliceEffect>& scene,
                         ResultsMeasurements& timings) {
+    if (!isValidBenchmarkRequest(request)) return BenchmarkReason::WorkloadChanged;
     if (request.mode == BenchmarkMode::RenderTest) return measureRenderTest(request, reporter, state, device, scene);
     if (request.mode != BenchmarkMode::Raster && request.mode != BenchmarkMode::PathTracing &&
         request.mode != BenchmarkMode::DlssQuality && request.mode != BenchmarkMode::FilmTour) return BenchmarkReason::UnsupportedDevice;
+    const uint32_t targetW = request.targetWidth ? request.targetWidth : 1280u;
+    const uint32_t targetH = request.targetHeight ? request.targetHeight : 720u;
+    const uint64_t prepBudget = (targetW > 1280u || targetH > 720u) ? renderFullBudget : preparationBudget;
     const LUID luid{static_cast<DWORD>(request.luidLow), request.luidHigh};
     ComPtr<IDXGIFactory4> factory;
     ComPtr<IDXGIAdapter3> adapter;
@@ -375,14 +380,14 @@ BenchmarkReason measure(const BenchmarkRequest& request, BenchmarkReporter& repo
     state.vendorId = desc.VendorId;
     state.deviceId = desc.DeviceId;
     if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) return BenchmarkReason::SoftwareRenderer;
-    if (!hasHeadroom(adapter.Get(), request.viewerLocalUsage, preparationBudget)) return BenchmarkReason::MemoryBudget;
+    if (!hasHeadroom(adapter.Get(), request.viewerLocalUsage, prepBudget)) return BenchmarkReason::MemoryBudget;
     const auto driver = lookupDriver(luid);
     if (!reporter.publish(state) || reporter.cancelled()) return BenchmarkReason::Cancelled;
 
-    const bool trace = request.mode == BenchmarkMode::PathTracing;
+    const bool trace = request.mode == BenchmarkMode::PathTracing || request.rayReconstruction;
     device.selectBenchmarkAdapter(request);
     device.setRayTracingAllowed(trace);
-    if (!device.initialize(nullptr, 1280, 720, false, false)) return BenchmarkReason::UnsupportedDevice;
+    if (!device.initialize(nullptr, targetW, targetH, false, false)) return BenchmarkReason::UnsupportedDevice;
     if (device.isWarp()) return BenchmarkReason::SoftwareRenderer;
     if (device.adapterLuidLow() != request.luidLow || device.adapterLuidHigh() != request.luidHigh)
         return BenchmarkReason::AdapterMismatch;
@@ -410,6 +415,8 @@ BenchmarkReason measure(const BenchmarkRequest& request, BenchmarkReporter& repo
     auto safe = findQualityPresetSpec(presets, QualityPresetId::Safe);
     if (safe.id != QualityPresetId::Safe || safe.renderWidth != 1280 || safe.renderHeight != 720 ||
         safe.allowDxr || safe.allowNpu || safe.allowCuda || safe.allowTensor) return BenchmarkReason::WorkloadChanged;
+    safe.renderWidth = targetW;
+    safe.renderHeight = targetH;
     safe.allowDxr = trace;
     scene = std::make_unique<M1TaipeiSliceEffect>(device, safe, !trace, false, true, true, true, false,
                                                   true, false, ShowVisualMode::FullFilm360s);
@@ -420,7 +427,7 @@ BenchmarkReason measure(const BenchmarkRequest& request, BenchmarkReporter& repo
     if (!scene->hasAllAuthoredSceneAssets()) return BenchmarkReason::WorkloadChanged;
     state.width = scene->canvasWidth();
     state.height = scene->canvasHeight();
-    if (state.width != 1280 || state.height != 720) return BenchmarkReason::WorkloadChanged;
+    if (state.width != targetW || state.height != targetH) return BenchmarkReason::WorkloadChanged;
     if (request.mode == BenchmarkMode::DlssQuality) {
         const auto support = scene->dlssBenchmarkAvailability();
         if (support != BenchmarkReason::None) return support;
@@ -520,7 +527,7 @@ BenchmarkReason measure(const BenchmarkRequest& request, BenchmarkReporter& repo
         if (reporter.cancelled()) return BenchmarkReason::Cancelled;
         if (!device.checkDeviceHealthy()) return BenchmarkReason::GraphicsReset;
         if (!hasHeadroom(adapter.Get(), request.viewerLocalUsage, betweenFrameMargin)) return BenchmarkReason::MemoryBudget;
-        const FrameContext frame = makeFrame(sample, request.mode, sheet.scenes[0], director);
+        const FrameContext frame = makeFrame(sample, request.mode, sheet.scenes[0], director, 0u, request.rayReconstruction);
         double milliseconds = 0;
         const auto reason = scene->drawBenchmarkFrame(frame, sample, state, milliseconds);
         if (reason != BenchmarkReason::None) return reason;
@@ -547,6 +554,9 @@ bool resultsDlssInBuild() noexcept {
 void runResultsBenchmark(const BenchmarkRequest& request, BenchmarkReporter& reporter) {
     BenchmarkSnapshot state{};
     state.mode = request.mode;
+    state.targetWidth = request.targetWidth;
+    state.targetHeight = request.targetHeight;
+    state.rayReconstruction = request.rayReconstruction;
     state.protocol = kBenchmarkProtocol;
     state.power = readPower();
     if (!reporter.publish(state)) return;

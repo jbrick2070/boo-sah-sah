@@ -25,7 +25,19 @@ struct BenchmarkRequest {
     int32_t luidLow = 0, luidHigh = 0; // Internal only. Never copied to a result card.
     uint64_t viewerLocalUsage = 0;
     std::uintptr_t ownerWindow = 0; // Used only to select the progress window's monitor.
+    uint32_t targetWidth = 0, targetHeight = 0; // 0,0 -> canonical 1280x720; CLI-only 2560x1440 supported.
+    bool rayReconstruction = false;             // CLI-only 1440p Safe + PT High + DLSS Quality + RR.
 };
+constexpr bool isValidBenchmarkRequest(const BenchmarkRequest& r) noexcept {
+    if (r.mode > BenchmarkMode::FilmTour) return false;
+    const bool defaultSize = (r.targetWidth == 0u && r.targetHeight == 0u);
+    const bool qhdSize = (r.targetWidth == 2560u && r.targetHeight == 1440u) &&
+        (r.mode == BenchmarkMode::Raster || r.mode == BenchmarkMode::PathTracing ||
+         r.mode == BenchmarkMode::DlssQuality);
+    if (!defaultSize && !qhdSize) return false;
+    if (r.rayReconstruction && !(qhdSize && r.mode == BenchmarkMode::DlssQuality)) return false;
+    return true;
+}
 inline constexpr uint32_t kBenchmarkProtocol = 2u;
 
 struct BenchmarkSnapshot {
@@ -37,6 +49,8 @@ struct BenchmarkSnapshot {
     uint32_t warmupCount = 0, measuredCount = 0;
     uint32_t width = 0, height = 0;
     uint32_t inputWidth = 0, inputHeight = 0;
+    uint32_t targetWidth = 0, targetHeight = 0;
+    bool rayReconstruction = false;
     uint32_t vendorId = 0, deviceId = 0; // Public PCI chip codes, no device instance information.
     uint64_t driverVersion = 0; // Four packed 16-bit version fields. Zero means unknown.
     BenchmarkPower power = BenchmarkPower::Unknown;

@@ -271,6 +271,7 @@ bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& ioSett
         else if (fullKey == "display.fullscreen") parseBoolVal(val, ioSettings.fullscreen);
         else if (fullKey == "display.vsync") parseBoolVal(val, ioSettings.vsync);
         else if (fullKey == "display.quality_preset") parseQualityPreset(unquoteTomlString(val), ioSettings.qualityPreset);
+        else if (fullKey == "display.lock_quality") parseBoolVal(val, ioSettings.lockQuality);
         else if (fullKey == "display.show_overlay") parseBoolVal(val, ioSettings.showOverlay);
         else if (fullKey == "display.dashboard") {
             constexpr std::array<std::string_view, 3> panels{"full", "mini", "hidden"};
@@ -544,6 +545,10 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.graphicsSwitches.noCaDefocusFix = true;
         } else if (a == "--no-skyline-stage") {
             ioSettings.graphicsSwitches.noSkylineStage = true;
+        } else if (a == "--no-aniso-metals") {
+            ioSettings.graphicsSwitches.noAnisoMetals = true;
+        } else if (a == "--lock-quality") {
+            ioSettings.lockQuality = true;
         } else if (a == "--start-seconds") {
             const auto* v = requireNext(i, a); if (!v) return false;
             ioSettings.startSeconds = std::max(0.0, std::atof(v->c_str()));
@@ -685,6 +690,8 @@ std::string buildCliHelpText() {
         "  --force-froxel-fog          Test only: request froxel fog on eligible DXR adapters\n"
         "  --no-ca-defocus-fix         Disable defocused chromatic-aberration fade in composite\n"
         "  --no-skyline-stage          Disable Shenzhen rotor-corridor skyline emission staging\n"
+        "  --no-aniso-metals           Disable primary-only anisotropic GGX on brushed metals\n"
+        "  --lock-quality              Discrete GPUs only: hold chosen quality preset (keeps VRAM/TDR guards)\n"
         "  --inject-shader-fail        Force fallback to embedded precompiled safe shader\n"
         "  --inject-audio-fail         Simulate missing audio endpoint\n"
         "  --simulate-video-budget-mb <N>  Test only: override the DXGI local video-memory budget\n"

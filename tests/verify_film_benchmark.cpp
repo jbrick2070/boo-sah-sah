@@ -94,9 +94,28 @@ int verifyFilmBenchmarkIfRequested(int argc, char** argv) {
     BenchmarkRequest request{};
     BenchmarkReason expected = BenchmarkReason::None;
     if (test == "raster" || test == "integrated") request.mode = BenchmarkMode::Raster;
-    else if (test == "path" || test == "fidelity" || test == "viewer-path") request.mode = BenchmarkMode::PathTracing;
-    else if (test == "dlss") request.mode = BenchmarkMode::DlssQuality;
-    else if (test == "render") request.mode = BenchmarkMode::RenderTest;
+    else if (test == "raster-1440p") {
+        request.mode = BenchmarkMode::Raster;
+        request.targetWidth = 2560;
+        request.targetHeight = 1440;
+    } else if (test == "path" || test == "fidelity" || test == "viewer-path") request.mode = BenchmarkMode::PathTracing;
+    else if (test == "path-1440p") {
+        request.mode = BenchmarkMode::PathTracing;
+        request.targetWidth = 2560;
+        request.targetHeight = 1440;
+    } else if (test == "dlss") request.mode = BenchmarkMode::DlssQuality;
+    else if (test == "dlss-1440p") {
+        request.mode = BenchmarkMode::DlssQuality;
+        request.targetWidth = 2560;
+        request.targetHeight = 1440;
+    } else if (test == "dlss-rr-1440p") {
+        // Distinct from path-1440p: runs under BenchmarkMode::DlssQuality (Safe + PT High + DLSS Quality + RR),
+        // keeping practical lights (bit 23) enabled and skipping the 720p PT-only checkPathTracingBenchmarkWorkload.
+        request.mode = BenchmarkMode::DlssQuality;
+        request.targetWidth = 2560;
+        request.targetHeight = 1440;
+        request.rayReconstruction = true;
+    } else if (test == "render") request.mode = BenchmarkMode::RenderTest;
     else if (test == "tour") request.mode = BenchmarkMode::FilmTour;
     else if (test == "warp") expected = BenchmarkReason::SoftwareRenderer;
     else if (test == "wrong-adapter") expected = BenchmarkReason::AdapterMismatch;
@@ -204,7 +223,10 @@ int verifyFilmBenchmarkIfRequested(int argc, char** argv) {
                 !std::isfinite(s.tourWorstMs[i]) || s.tourWorstMs[i] < s.tourMediansMs[i]) return 7;
         return 0;
     }
-    const auto light = request.mode == BenchmarkMode::PathTracing ? BenchmarkEvidence::PathTracingGpu : BenchmarkEvidence::RasterGpu;
+    const uint32_t expectedW = request.targetWidth ? request.targetWidth : 1280u;
+    const uint32_t expectedH = request.targetHeight ? request.targetHeight : 720u;
+    const auto light = (request.mode == BenchmarkMode::PathTracing || request.rayReconstruction)
+        ? BenchmarkEvidence::PathTracingGpu : BenchmarkEvidence::RasterGpu;
     const auto upscale = request.mode == BenchmarkMode::DlssQuality ? BenchmarkEvidence::DlssGpu : BenchmarkEvidence::Off;
     const auto materials = s.evidence[static_cast<size_t>(BenchmarkFeature::NeuralMaterial)];
     // The field dispatch alone cannot establish a material's visible contribution. The shader may
@@ -214,7 +236,10 @@ int verifyFilmBenchmarkIfRequested(int argc, char** argv) {
         materials, BenchmarkEvidence::ScriptedCpu, BenchmarkEvidence::Off, upscale};
     if (s.mode != request.mode || s.outcome != ResultsOutcome::Completed || s.warmupCount != kResultsWarmupCount ||
         s.measuredCount != kResultsMeasuredCount || s.vendorId != desc.VendorId || s.deviceId != desc.DeviceId ||
-        s.width != 1280 || s.height != 720 || !std::isfinite(s.medianMs) || !std::isfinite(s.worstMs) ||
+        s.width != expectedW || s.height != expectedH ||
+        s.targetWidth != request.targetWidth || s.targetHeight != request.targetHeight ||
+        s.rayReconstruction != request.rayReconstruction ||
+        !std::isfinite(s.medianMs) || !std::isfinite(s.worstMs) ||
         s.medianMs < 0.0 || s.worstMs < s.medianMs || s.evidence != wanted) return 7;
     const bool dimensionsMatch = request.mode == BenchmarkMode::DlssQuality ?
         s.inputWidth > 0 && s.inputHeight > 0 && s.inputWidth < s.width && s.inputHeight < s.height :

@@ -2762,6 +2762,16 @@ float sampleUintCompact(float2 px, float2 origin, float scale, uint val, out flo
     return m;
 }
 
+// Crisp small downward chevron (triangle) inside a [w x h] box with top-left at org.
+float sampleDownChevron(float2 px, float2 org, float2 sz)
+{
+    float2 u = (px - org) / max(sz, 1e-3.xx);
+    if (u.x < 0.0 || u.x > 1.0 || u.y < 0.0 || u.y > 1.0) return 0.0;
+    float halfSpan = 0.5 * (1.0 - u.y);
+    float d = abs(u.x - 0.5) - halfSpan;
+    return 1.0 - smoothstep(-0.08, 0.08, d);
+}
+
 float sampleResolutionLine(float2 px, float2 origin, float scale, uint outW, uint outH)
 {
     float stepX = 5.0 * scale;
@@ -3640,10 +3650,19 @@ void presentHud(VSOut pin, inout float3 sdr, inout float uiAlpha)
                     }
                 }
                 if (gVolumeAndPadding.w > 0.0) {
+                    const bool qualStab = (gInteractiveMeta.y & 1u) != 0u;
+                    const bool qualLock = (gInteractiveMeta.y & 2u) != 0u;
+                    const float qualPulse = float((gInteractiveMeta.y >> 8u) & 255u) / 255.0;
                     float2 fpsAt = liveMin + float2(150.0, y2) * uiScale;
                     float fps = max(sampleUint4(px, fpsAt, sc, uint(round(gVolumeAndPadding.w))),
                                     sampleWord4(px, fpsAt + float2(26.0 * sc, 0), sc * .85, 70u, 80u, 83u, 32u));
-                    sdr = hudOver(uiAlpha, sdr, colEnamel, fps);
+                    float3 fpsCol = qualStab ? lerp(colEnamel, colAmber, 0.55 + 0.35 * qualPulse)
+                                             : (qualLock ? lerp(colEnamel, colCyan, 0.45) : colEnamel);
+                    sdr = hudOver(uiAlpha, sdr, fpsCol, fps);
+                    if (qualStab) {
+                        float chev = sampleDownChevron(px, liveMin + float2(144.0, y2 + 2.0) * uiScale, float2(3.5, 2.5) * uiScale);
+                        sdr = hudOver(uiAlpha, sdr, lerp(colAmber * 0.85, colAmber, qualPulse), chev);
+                    }
                 }
                 // Row 3: GPU sensors.
                 {
@@ -3799,11 +3818,21 @@ void presentHud(VSOut pin, inout float3 sdr, inout float uiAlpha)
                 float2 displayAt = at + float2(compactTable ? 112.0 : 142.0, 0) * uiScale;
                 float display = sampleWord8(px,displayAt,sc,68u,73u,83u,80u,76u,65u,89u,32u);
                 display = max(display,sampleWord4(px,displayAt+float2(40.0*sc,0),sc,70u,80u,83u,32u));
+                const bool qualStab = (gInteractiveMeta.y & 1u) != 0u;
+                const bool qualLock = (gInteractiveMeta.y & 2u) != 0u;
+                const float qualPulse = float((gInteractiveMeta.y >> 8u) & 255u) / 255.0;
                 float captions = max(uiLabel(px,at,sc,12.0,UI_LBL_RENDER_FPS,render),
                                      uiLabel(px,displayAt,sc,12.0,UI_LBL_DISPLAY_FPS,display));
-                float values = max(sampleUint4(px,at+float2(73.0,0)*uiScale,sc,uint(round(gVolumeAndPadding.w))),
-                                   sampleUint4(px,displayAt+float2(73.0,0)*uiScale,sc,gInteractiveMeta.w));
-                sdr = hudOver(uiAlpha, sdr,colEnamel,max(captions,values));
+                float renderVal  = sampleUint4(px,at+float2(73.0,0)*uiScale,sc,uint(round(gVolumeAndPadding.w)));
+                float displayVal = sampleUint4(px,displayAt+float2(73.0,0)*uiScale,sc,gInteractiveMeta.w);
+                sdr = hudOver(uiAlpha, sdr, colEnamel, max(captions, displayVal));
+                float3 renderCol = qualStab ? lerp(colEnamel, colAmber, 0.55 + 0.35 * qualPulse)
+                                            : (qualLock ? lerp(colEnamel, colCyan, 0.45) : colEnamel);
+                sdr = hudOver(uiAlpha, sdr, renderCol, renderVal);
+                if (qualStab) {
+                    float chev = sampleDownChevron(px, liveMin + float2(106.5, footerTop + 5.5) * uiScale, float2(3.5, 2.5) * uiScale);
+                    sdr = hudOver(uiAlpha, sdr, lerp(colAmber * 0.85, colAmber, qualPulse), chev);
+                }
             }
             const uint neuralMeta = gNeuralMeta.x;
             const bool neuralMaster = (neuralMeta & (1u << 10u)) != 0u;
@@ -5041,10 +5070,25 @@ void presentHud(VSOut pin, inout float3 sdr, inout float uiAlpha)
                 const float textW = (float(digitsW + 1u + digitsH) * 5.0 - 1.0) * rTextScale;
                 const float textH = 6.0 * rTextScale;
                 const float2 textOrg = rMin + 0.5 * (rSize - float2(textW, textH));
+                const bool qualStab = (gInteractiveMeta.y & 1u) != 0u;
+                const bool qualLock = (gInteractiveMeta.y & 2u) != 0u;
+                const float qualPulse = float((gInteractiveMeta.y >> 8u) & 255u) / 255.0;
                 sdr = hudOver(uiAlpha, sdr, float3(0.015, 0.025, 0.044), 0.84);
                 const bool rb = (px.x - rMin.x < 1.2) || (rMin.x + rSize.x - px.x < 1.2) ||
                                 (px.y - rMin.y < 1.2) || (rMin.y + rSize.y - px.y < 1.2);
-                if (rb) sdr = hudOver(uiAlpha, sdr, lerp(colJade, colCyan, 0.35), 0.85);
+                const float3 bdrCol = qualStab ? lerp(colAmber * 0.72, colAmber, qualPulse)
+                                               : (qualLock ? lerp(colCyan * 0.65, colCyan, 0.45)
+                                                           : lerp(colJade, colCyan, 0.35));
+                if (rb) sdr = hudOver(uiAlpha, sdr, bdrCol, 0.85);
+                if (qualStab) {
+                    float chev = sampleDownChevron(px, rMin + float2(2.8, 6.5) * uiScale, float2(4.5, 3.0) * uiScale);
+                    sdr = hudOver(uiAlpha, sdr, lerp(colAmber * 0.85, colAmber, qualPulse), chev);
+                } else if (qualLock) {
+                    if (px.x >= rMin.x + 2.5 * uiScale && px.x < rMin.x + 4.3 * uiScale &&
+                        px.y >= rMin.y + 4.0 * uiScale && px.y < rMin.y + 12.0 * uiScale) {
+                        sdr = hudOver(uiAlpha, sdr, colCyan * 0.72, 0.85);
+                    }
+                }
                 float rm = sampleResolutionLine(px, textOrg, rTextScale, outW, outH);
                 sdr = hudOver(uiAlpha, sdr, colEnamel, rm);
             }

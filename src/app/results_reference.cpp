@@ -174,7 +174,8 @@ const ResultsReference* resultsReferenceFor(const BenchmarkSnapshot& s) noexcept
     for (const auto& measured : references) {
         const auto& r = measured.snapshot;
         if (s.protocol == r.protocol && s.mode == r.mode && s.width == r.width && s.height == r.height &&
-            s.inputWidth == r.inputWidth && s.inputHeight == r.inputHeight && s.power == r.power &&
+            s.inputWidth == r.inputWidth && s.inputHeight == r.inputHeight &&
+            s.rayReconstruction == r.rayReconstruction && s.power == r.power &&
             s.evidence[static_cast<size_t>(F::Film)] == r.evidence[static_cast<size_t>(F::Film)] &&
             s.evidence[static_cast<size_t>(F::Lighting)] == r.evidence[static_cast<size_t>(F::Lighting)] &&
             s.evidence[static_cast<size_t>(F::Director)] == r.evidence[static_cast<size_t>(F::Director)] &&

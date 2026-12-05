@@ -82,6 +82,7 @@ bool practicalLightsEnabled() { return (interFlags & (1u << 23u)) != 0u; }
 bool wetnessV2Enabled() { return (interFlags & (1u << 24u)) != 0u; }
 bool froxelFogEnabled() { return (interFlags & (1u << 25u)) != 0u; }
 bool skylineStageEnabled() { return (interFlags & (1u << 26u)) != 0u; }
+bool anisoMetalsEnabled() { return (interFlags & (1u << 27u)) != 0u; }
 
 // Phase 1 (#2): Restrained, C1-feathered static Shenzhen skyline staging behind the eVTOL rotor arc (act == 1).
 // Preserves Spring Bamboo tapered supertall landmark (16.5, 69.0, max radius 4.53), vertiport pad (part 1),
@@ -1422,7 +1423,8 @@ float3 shopLightbox(float2 uv, float footprint, uint seed) {
 // At street-block distances, occupied wings and floor plates survive the pixel filter
 // longer than individual rooms. Use the same averaged elevation in a reflection cone.
 float3 shadeBlockWindows(uint m, uint buildingSeed, float3 p, float3 n, float3 footprint,
-                         out float3 base, out float rough, out float metallic) {
+                         out float3 base, out float rough, out float metallic,
+                         out float blockPane, out float blockSillWick) {
     bool housing = m == 13u;
     bool jade = m == 5u;
     bool xAxis = abs(n.z) >= abs(n.x);
@@ -1442,6 +1444,16 @@ float3 shadeBlockWindows(uint m, uint buildingSeed, float3 p, float3 n, float3 f
     float bay = 1.0 - facadeStripe(u, housing ? 0.20f : 0.12f, du);
     float service = facadeStripe(level, housing ? 0.14f : 0.20f, dv / stackHeight);
     float glass = (1.0 - pier) * (1.0 - floorPlate) * bay * (1.0 - service);
+    blockPane = glass;
+    blockSillWick = 0.0f;
+    [branch] if (wetnessV2Enabled()) {
+        float spandrelHalf = (housing ? 0.39f : 0.24f) * 0.5f;
+        float fv = frac(v);
+        float topRamp = max(0.05f, dv);
+        float belowSill = smoothstep(0.0f, spandrelHalf, fv) * (1.0f - smoothstep(spandrelHalf, spandrelHalf + topRamp, fv));
+        float sillResolved = 1.0f - smoothstep(0.08f, 0.32f, dv);
+        blockSillWick = floorPlate * belowSill * bay * (1.0f - service) * sillResolved;
+    }
     float3 cladding = housing ? float3(0.31, 0.22, 0.14) :
                      (jade ? float3(0.10, 0.20, 0.19) : float3(0.12, 0.17, 0.23));
     float3 glazing = housing ? float3(0.035, 0.049, 0.048) :
@@ -1500,25 +1512,32 @@ float3 shadeBlockWindows(uint m, uint buildingSeed, float3 p, float3 n, float3 f
 
 // Near glass keeps motion parallax. Crossfade to the compact elevation as panes shrink.
 float3 shadeDistrictFacade(uint m, uint buildingSeed, float3 p, float3 geomNormal, float3 toViewer, float3 footprint,
-                           inout float3 base, inout float rough, inout float metallic) {
+                           inout float3 base, inout float rough, inout float metallic,
+                           out float paneMask, out float sillWick) {
     float wall = 1.0 - smoothstep(0.32, 0.82, abs(geomNormal.y));
     if (wall < 0.001) {
         base = lerp(float3(0.035, 0.053, 0.066), base, 0.12);
         rough = 0.46;
         metallic = 0.26;
+        paneMask = 0.0f;
+        sillWick = 0.0f;
         return 0.0.xxx;
     }
 
     float3 blockBase = 0.0.xxx, blockLight = 0.0.xxx;
     float blockRough = 0.0, blockMetallic = 0.0;
+    float blockPane = 0.0f, blockSillWick = 0.0f;
     float faceWidth = abs(geomNormal.z) >= abs(geomNormal.x) ? footprint.x : footprint.z;
     float blockWeight = cityExterior() ? smoothstep(0.012, 0.046, max(faceWidth, footprint.y)) : 0.0;
     if (blockWeight > 0.0) {
-        blockLight = shadeBlockWindows(m, buildingSeed, p, geomNormal, footprint, blockBase, blockRough, blockMetallic) * wall;
+        blockLight = shadeBlockWindows(m, buildingSeed, p, geomNormal, footprint,
+                                       blockBase, blockRough, blockMetallic, blockPane, blockSillWick) * wall;
         if (blockWeight >= 1.0) {
             base = blockBase;
             rough = blockRough;
             metallic = blockMetallic;
+            paneMask = blockPane * wall;
+            sillWick = blockSillWick * wall;
             return blockLight;
         }
     }
@@ -1631,6 +1650,19 @@ float3 shadeDistrictFacade(uint m, uint buildingSeed, float3 p, float3 geomNorma
     base = lerp(base, blockBase, blockWeight);
     rough = lerp(rough, blockRough, blockWeight);
     metallic = lerp(metallic, blockMetallic, blockWeight);
+    paneMask = lerp(glass, blockPane, blockWeight) * wall;
+    sillWick = 0.0f;
+    [branch] if (wetnessV2Enabled()) {
+        float nearSpandrelHalf = (hotel ? 0.36f : 0.25f) * 0.5f;
+        float nearFv = frac(v);
+        float nearTopRamp = max(0.05f, dv);
+        float nearBelowSill = smoothstep(0.0f, nearSpandrelHalf, nearFv)
+                            * (1.0f - smoothstep(nearSpandrelHalf, nearSpandrelHalf + nearTopRamp, nearFv));
+        float nearSillResolved = 1.0f - smoothstep(0.08f, 0.32f, dv);
+        float nearSillWick = spandrel * nearBelowSill * (1.0f - fin) * (1.0f - mullion) * (1.0f - service) * nearSillResolved;
+        float crossfadeMask = 1.0f - 4.0f * blockWeight * (1.0f - blockWeight);
+        sillWick = lerp(nearSillWick, blockSillWick, blockWeight) * crossfadeMask * wall;
+    }
     if (duskOpening() && time > 18.0f && time < 32.0f) {
         float3 ignition = facadeIgnition(m, buildingSeed, p, geomNormal, footprint);
         float floorNight = min(night, 0.1f);
@@ -1971,37 +2003,84 @@ float3 evalGgxDirect(float3 n, float3 v, float3 l, float3 base, float rough, flo
     return (diff + spec + coatSpec) * nl;
 }
 
-// Replace only the isotropic metal lobe with a circularly brushed lobe. The
-// transformed object origin follows each vane's baked pivot motion.
+// Replace only the isotropic metal lobe with a circularly brushed lobe (iris parts 220..223)
+// or Phase 3 (#6) primary-only UV-tangent brushed lobe (allow-listed mat 8/23/38 & part 173 mat 15 UV bezel).
+// Sharing the single anisotropic GGX body avoids doubling GGX register pressure in PSMain on Intel Xe iGPUs.
+// Callers in traceSceneEx pass allowPrimaryAniso=false so DXC constant-folds #6 out of secondary hits.
 float3 irisDirect(uint material, uint part, float3 p, float3 centre, float footprint,
-                  float3 n, float3 v, float3 l, float3 base, float rough, float metallic, float coat) {
+                  float3 n, float3 v, float3 l, float3 base, float rough, float metallic, float coat,
+                  bool allowPrimaryAniso, float2 uv, float3 T) {
     float3 ordinary = evalGgxDirect(n, v, l, base, rough, metallic, coat);
-    if (part < 220u || part > 223u || (material != 8u && material != 23u) || effectsDetail() == 0u) return ordinary;
-    float3 tangent = cross(n, p - centre);
-    float t2 = dot(tangent, tangent);
-    if (t2 < 1e-8f) return ordinary;
-    tangent *= rsqrt(t2);
-    float3 radial = cross(n, tangent);
-    float visible = 1.0f - smoothstep(0.002f, 0.02f, footprint);
+    if (effectsDetail() == 0u) return ordinary;
+
+    bool isIris = (part >= 220u && part <= 223u && (material == 8u || material == 23u));
+    bool isMetalAniso = false;
+    bool isParcelBezel = false;
+    if (!isIris && allowPrimaryAniso && anisoMetalsEnabled() && !duskOpening() && !(part >= 220u && part <= 223u)) {
+        bool isEvtolMetal = (act == 1u) && (part == 100u || (part >= 110u && part <= 113u)) &&
+                            (material == 8u || material == 23u || material == 38u);
+        bool isSanctuaryMetal = (act == 2u) &&
+            ((part == 1u && (material == 8u || material == 38u)) ||
+             (part >= 200u && part <= 219u && (material == 8u || material == 23u || material == 38u)) ||
+             (part == 237u && material == 38u));
+        isParcelBezel = (act == 2u && part == 173u && material == 15u);
+        isMetalAniso = isEvtolMetal || isSanctuaryMetal || isParcelBezel;
+    }
+    if (!isIris && !isMetalAniso) return ordinary;
+
+    float3 tangent;
+    float3 radial;
+    float blend = 1.0f;
+    float alpha = max(rough * rough, 0.0012f);
+    float ax;
+    float ay;
     float nl = saturate(dot(n, l));
+    if (isIris) {
+        tangent = cross(n, p - centre);
+        float t2 = dot(tangent, tangent);
+        if (t2 < 1e-8f) return ordinary;
+        tangent *= rsqrt(t2);
+        radial = cross(n, tangent);
+        float visible = 1.0f - smoothstep(0.002f, 0.02f, footprint);
+        ax = lerp(alpha, max(alpha * 0.55f, 0.008f), visible);
+        ay = lerp(alpha, min(alpha * 1.8f, 0.8f), visible);
+    } else {
+        float weight = isParcelBezel
+            ? (1.0f - smoothstep(0.015f, 0.075f, min(min(uv.x, 1.0f - uv.x), min(uv.y, 1.0f - uv.y))))
+            : 1.0f;
+        float visible = 1.0f - smoothstep(0.004f, isParcelBezel ? 0.035f : 0.045f, footprint);
+        blend = weight * visible;
+        if (blend <= 0.0f || nl <= 1e-4f) return ordinary;
+        tangent = T - n * dot(n, T);
+        float t2 = dot(tangent, tangent);
+        if (t2 < 1e-8f) return ordinary;
+        tangent *= rsqrt(t2);
+        radial = cross(n, tangent);
+        // Match gen_pbr_textures.py periodic_fbm aniso: mat 8 (18,1) grooves along V -> widen T;
+        // mat 23 (1,26) & mat 38 (1,16) grooves along U -> widen B.
+        float axScale = (material == 8u) ? 1.58f : (isParcelBezel ? 0.60f : 0.62f);
+        float ayScale = (material == 8u) ? 0.64f : (isParcelBezel ? 1.65f : 1.62f);
+        ax = clamp(alpha * axScale, 0.008f, 0.8f);
+        ay = clamp(alpha * ayScale, 0.008f, 0.8f);
+    }
+
     float nv = max(dot(n, v), 0.001f);
     float3 h = norm(v + l);
     float nh = saturate(dot(n, h));
-    float alpha = max(rough * rough, 0.0012f);
-    float ax = lerp(alpha, max(alpha * 0.55f, 0.008f), visible);
-    float ay = lerp(alpha, min(alpha * 1.8f, 0.8f), visible);
     float x = dot(tangent, h) / ax;
     float y = dot(radial, h) / ay;
     float den = x * x + y * y + nh * nh;
     float dAniso = 1.0f / max(kPi * ax * ay * den * den, 1e-6f);
-    float dIsoDen = nh * nh * (alpha * alpha - 1.0f) + 1.0f;
-    float dIso = alpha * alpha / max(kPi * dIsoDen * dIsoDen, 1e-6f);
+    float a2 = alpha * alpha;
+    float dIsoDen = nh * nh * (a2 - 1.0f) + 1.0f;
+    float dIso = isIris ? (a2 / max(kPi * dIsoDen * dIsoDen, 1e-6f))
+                        : (a2 / (kPi * dIsoDen * dIsoDen));
     float k = (rough + 1.0f) * (rough + 1.0f) * 0.125f;
     float g = (nv / (nv * (1.0f - k) + k)) * (nl / (nl * (1.0f - k) + k));
     float3 f0 = lerp(0.04f.xxx, base, metallic);
     float3 f = f0 + (1.0f - f0) * pow(1.0f - saturate(dot(v, h)), 5.0f);
     float3 common = g * f / max(4.0f * nv * nl, 0.004f);
-    return max(ordinary + (min(dAniso * common, 14.0f.xxx) - min(dIso * common, 14.0f.xxx)) * nl, 0.0f.xxx);
+    return max(ordinary + (min(dAniso * common, 14.0f.xxx) - min(dIso * common, 14.0f.xxx)) * (nl * blend), 0.0f.xxx);
 }
 
 float2 envBrdfApprox(float rough, float nv) {
@@ -2420,8 +2499,11 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
                 facadePos = (p - taipeiKit.xyz) * taipeiKit.w;
                 hitWidth *= taipeiKit.w;
             }
+            float secPaneMask = 0.0f;
+            float secSillWick = 0.0f;
             facadeLight = shadeDistrictFacade(hm, sceneInstances[q.CommittedInstanceID()].buildingSeed,
-                                             facadePos, hitNGeom, -direction, hitWidth.xxx, hBase, hRough, hMetal);
+                                             facadePos, hitNGeom, -direction, hitWidth.xxx, hBase, hRough, hMetal,
+                                             secPaneMask, secSillWick);
             InstanceData roomInstance = sceneInstances[q.CommittedInstanceID()];
             if ((roomInstance.flags & (1u << 24)) && hitPart >= 60u && hitPart <= 62u && abs(hitNGeom.y) < 0.55) {
                 float metersPerUnit = (act == 2u ? taipeiKit.w : 1.0) / 0.08;
@@ -2467,7 +2549,7 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
         }
 
         float3 irisCentre = mul(q.CommittedObjectToWorld3x4(), float4(0.0f, 0.0f, 0.0f, 1.0f));
-        float3 direct2 = irisDirect(hm, hitPart, p, irisCentre, hitWorldWidth, hitN, V2, sunDir, hBase, hRough, hMetal, hCoat) * sunRad * sunVis2;
+        float3 direct2 = irisDirect(hm, hitPart, p, irisCentre, hitWorldWidth, hitN, V2, sunDir, hBase, hRough, hMetal, hCoat, false, 0.0f.xx, T) * sunRad * sunVis2;
         bool wovenRibbon = hm == 21u && hitPart >= 216u && hitPart <= 219u && effectsDetail() > 0u;
         if (wovenRibbon) direct2 *= 1.0f - 0.06f * 0.26f;
         if (wovenRibbon)
@@ -2493,7 +2575,7 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
                 if (hm == 21u)
                     direct2 += wovenSpecular(hitUv, hitUvWidths, hitN, V2, l, T, B) * incident;
                 else
-                    direct2 += irisDirect(hm, hitPart, p, irisCentre, hitWorldWidth, hitN, V2, l, hBase, hRough, hMetal, hCoat) * incident;
+                    direct2 += irisDirect(hm, hitPart, p, irisCentre, hitWorldWidth, hitN, V2, l, hBase, hRough, hMetal, hCoat, false, 0.0f.xx, T) * incident;
             }
         }
         if (hTrans > 0.05) {
@@ -3255,6 +3337,8 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     }
 
     float3 facadeLight = 0.0.xxx;
+    float facadePaneMask = 1.0f;
+    float facadeSillWick = 0.0f;
     if (districtFacade) {
         float3 facadePos = i.world;
         float3 facadeFootprint = worldFootprint;
@@ -3264,7 +3348,8 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
             facadePos = (facadePos - taipeiKit.xyz) * districtScale;
             facadeFootprint *= districtScale;
         }
-        facadeLight = shadeDistrictFacade(matId, i.seed, facadePos, nGeom, v, facadeFootprint, base, rough, metallic);
+        facadeLight = shadeDistrictFacade(matId, i.seed, facadePos, nGeom, v, facadeFootprint, base, rough, metallic,
+                                          facadePaneMask, facadeSillWick);
         if ((i.flags & (1u << 24)) && partId >= 60u && partId <= 62u && abs(nGeom.y) < 0.55) {
             float metersPerUnit = (act == 2u ? taipeiKit.w : 1.0) / 0.08;
             facadeLight = roomEmission(facadeLight, i.seed, i.roomMeters, roomWidth, v, nGeom, T, B, dist * metersPerUnit, partId == 62u);
@@ -3282,25 +3367,48 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         float panelVar = 0.88 + 0.24 * hash21(floor(float2((i.world.x + i.world.z) / bayW, i.world.y / floorH)));
         base = lerp(base * 0.42, base * panelVar, cwPane);
         rough = lerp(0.38, rough, cwPane);
+        facadePaneMask = cwPane;
+        [branch] if (doWetnessV2) {
+            float cwDv = worldFootprint.y / floorH;
+            float cwTopRamp = max(0.06f, cwDv);
+            float cwBelowSill = smoothstep(0.0f, 0.14f, fy) * (1.0f - smoothstep(0.14f, 0.14f + cwTopRamp, fy))
+                              * smoothstep(0.08f, 0.15f, fx) * (1.0f - smoothstep(0.85f, 0.92f, fx));
+            float cwResolved = 1.0f - smoothstep(0.08f, 0.32f, cwDv);
+            facadeSillWick = cwBelowSill * cwResolved;
+        }
     }
 
     bool isGlass = (matId == 3u || matId == 4u || matId == 18u || matId == 35u || matId == 40u);
     bool isCanopy = (aircraft || partId == 184u) && matId == 18u;
 
     // Preserve unperturbed normal before exterior glass rivulets so transmission rays are NEVER bent.
+    // Phase 3 (#4): Mask exterior rivulets strictly by facadePaneMask (flat glass/canopy = 1.0; mullions/spandrels = 0.0).
     float3 nPreRivulet = n;
     bool isExteriorRivulettedGlass = doWetnessV2 &&
         ((act == 2u && matId == 40u && partId == 0u) ||
          (act == 2u && matId == 40u && partId == 237u && i.world.z > 6.80f) ||
          (isCanopy && nGeom.y > -0.25f) ||
          ((districtFacade || isCurtainWall(matId)) && abs(nGeom.y) < 0.45f && dist < 32.0f));
-    if (isExteriorRivulettedGlass) {
+    if (isExteriorRivulettedGlass && facadePaneMask > 0.01f) {
         float rivSlopeVar = 0.0f;
         float3 riv = evalExteriorGlassRivulets(i.world, T, worldFootprintSq, rivSlopeVar);
         if (riv.z > 0.0f) {
+            riv *= facadePaneMask;
+            rivSlopeVar *= (facadePaneMask * facadePaneMask);
             n = norm(n + (T * riv.x + float3(0.0f, 1.0f, 0.0f) * riv.y));
             rough = lerp(rough, 0.035f, riv.z);
             procSlopeVar += rivSlopeVar;
+        }
+    }
+    // Phase 3 (#4): Primary-only capillary damp wicking on porous cladding (1 - paneMask) below window sills/aprons.
+    // Runs strictly before JCGT Eq. 13 Specular AA; gated on doWetnessV2 (!phase3Protected && !duskOpening() && !Lite).
+    if (doWetnessV2 && (districtFacade || isCurtainWall(matId)) && abs(nGeom.y) < 0.45f &&
+        dist < 48.0f && facadeSillWick > 0.001f) {
+        float cladMask = (1.0f - facadePaneMask) * facadeSillWick * (1.0f - smoothstep(26.0f, 48.0f, dist));
+        if (cladMask > 0.001f) {
+            float porosity = saturate((rough - 0.28f) / 0.32f) * (1.0f - metallic * 0.85f);
+            base *= lerp(1.0f, lerp(0.92f, 0.64f, porosity), cladMask * 0.85f);
+            rough = lerp(rough, min(rough, 0.24f), cladMask * 0.60f);
         }
     }
 
@@ -3760,7 +3868,8 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
 
     // 1. Direct Sun / Key GGX + Clearcoat + Curved-Glass Caustics (restirDirect routed to denoised path!)
     float3 diffConservBase = (translucency > 0.02) ? (base * (1.0 - 0.24 * translucency)) : base;
-    float3 directSunOnly = irisDirect(matId, partId, i.world, i.objectOrigin, length(worldFootprint), n, v, sunDir, diffConservBase, rough, metallic, clearcoat) * sunRad * sunTrans;
+    float footprintLen = length(worldFootprint);
+    float3 directSunOnly = irisDirect(matId, partId, i.world, i.objectOrigin, footprintLen, n, v, sunDir, diffConservBase, rough, metallic, clearcoat, !phase3Protected, i.uv.xy, T) * sunRad * sunTrans;
     float3 stageIrradiance = 0.0.xxx;
     float3 ribbonSpot = 0.0f.xxx;
     if (sanctuarySpotsOn()) {
@@ -3783,7 +3892,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
             float cut = 1.0 - smoothstep(boundary - 0.025, boundary + 0.025, radius);
             cone *= 0.28 + 0.72 * cut;
             float3 incident = spot.radiance * (48.0 * cone / (1.0 + radiusSq));
-            directSunOnly += irisDirect(matId, partId, i.world, i.objectOrigin, length(worldFootprint), n, v, lightDirection, diffConservBase, rough, metallic, clearcoat) * incident;
+            directSunOnly += irisDirect(matId, partId, i.world, i.objectOrigin, footprintLen, n, v, lightDirection, diffConservBase, rough, metallic, clearcoat, !phase3Protected, i.uv.xy, T) * incident;
             if (matId == 21u && partId >= 216u && partId <= 219u)
                 ribbonSpot += wovenSpecular(i.uv.xy, uvWidth, n, v, lightDirection, T, B) * incident;
             stageIrradiance += incident * (0.28 + 0.72 * abs(dot(nGeom, lightDirection)));

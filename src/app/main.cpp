@@ -2283,6 +2283,10 @@ int main(int argc, char** argv) {
     const auto startupVideoMemory = d3d.queryLocalVideoMemory();
     const uint64_t startupVideoBudgetBytes = videoMemoryBudgetBytes(startupVideoMemory.budgetBytes, settings);
     qualityLadder.setIntegratedGraphics(integrated || d3d.isWarp());
+    qualityLadder.setSlowFrameDowngrades(!settings.lockQuality);
+    if (settings.lockQuality && (integrated || d3d.isWarp())) {
+        BOO_LOG_WARN("Quality", "--lock-quality ignored on integrated/WARP graphics; stability protection stays active.");
+    }
     // The 85% DXGI-budget cap is for shared-memory graphics only. Dedicated cards keep their preset limits, so a
     // brief budget dip caused by another app cannot drop them a preset.
     bool budgetCapsQuality = integrated || d3d.isWarp();
@@ -2551,6 +2555,7 @@ int main(int argc, char** argv) {
     std::wstring transientNoticeText;
     auto transientNoticeUntil = std::chrono::steady_clock::time_point{};
     PresetBannerTimer presetBannerTimer{};
+    double qualityStabilizePulseStartSec = -10.0;
     const auto showTransientNotice = [&](std::string_view key, std::wstring_view english) {
         transientNoticeText = UiStrings::instance().textOr(key, english);
         transientNoticeUntil = std::chrono::steady_clock::now() + std::chrono::seconds(4);
@@ -2845,11 +2850,16 @@ int main(int argc, char** argv) {
                 const bool newIntegrated = d3d.integratedAdapter();
                 const uint64_t recoveryVideoBudgetBytes = videoMemoryBudgetBytes(d3d.queryLocalVideoMemory().budgetBytes, settings);
                 qualityLadder.setIntegratedGraphics(newIntegrated || d3d.isWarp());
+                qualityLadder.setSlowFrameDowngrades(!settings.lockQuality);
+                if (settings.lockQuality && (newIntegrated || d3d.isWarp())) {
+                    BOO_LOG_WARN("Quality", "--lock-quality ignored on integrated/WARP graphics; stability protection stays active.");
+                }
                 budgetCapsQuality = newIntegrated || d3d.isWarp(); // read on this thread only after the worker joins
                 if (d3d.isWarp() || oldWarp != d3d.isWarp() || oldVendor != d3d.adapterVendorId() || oldDevice != d3d.adapterDeviceId()) {
                     qualityLadder.setPreset(selectStartupPreset(qualityLadder.currentPreset(), settings.presetFromCommandLine,
                         newIntegrated, d3d.isWarp(), d3d.adapterVendorId(), d3d.adapterDeviceId(),
                         caps.totalSystemRamBytes, recoveryVideoBudgetBytes), QualityChangeCause::Recovery);
+                    qualityStabilizePulseStartSec = -10.0;
                     if (qualityLadder.lastChange().serial != loggedQualityChangeSerial) {
                         logQualityChange(qualityLadder.lastChange());
                         loggedQualityChangeSerial = qualityLadder.lastChange().serial;
@@ -3439,6 +3449,7 @@ int main(int argc, char** argv) {
                 case TransportCommand::CycleQualityPreset: {
                     const uint8_t nextP = (static_cast<uint8_t>(qualityLadder.currentPreset()) + 1u) % 5u;
                     qualityLadder.setPreset(static_cast<QualityPresetId>(nextP), QualityChangeCause::Explicit);
+                    qualityStabilizePulseStartSec = -10.0;
                     presetBannerTimer.arm();
                     if (qualityLadder.lastChange().serial != loggedQualityChangeSerial) {
                         logQualityChange(qualityLadder.lastChange());
@@ -4254,7 +4265,8 @@ int main(int argc, char** argv) {
             }
         }
         if (automaticQualityNotice) {
-            showTransientNotice("notice.quality_lowered", L"Lowered detail to keep the film smooth on this PC");
+            // Quiet stabilization indicator in top-right badge & side-stats FPS row (no center-screen banner).
+            qualityStabilizePulseStartSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - wallStart).count();
         }
         const bool otherHardwareSolo = interactiveCtrl.soloEngine != 0u && interactiveCtrl.soloEngine != 3u;
         const bool inspectDirector = npuViewReturn.has_value() || (comparingDirector && activeCue.allowDirectorModulation &&
@@ -4531,6 +4543,11 @@ int main(int argc, char** argv) {
             hud.fullscreenPill = interactiveCtrl.fullscreenPillOpacity;
             const double bannerNowSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - wallStart).count();
             hud.presetBannerAlpha = presetBannerTimer.previewAlpha(bannerNowSec);
+            hud.qualityStabilized = qualityLadder.isStabilized();
+            hud.qualityLocked = qualityLadder.slowFrameDowngradesLocked();
+            hud.qualityStabilizePulse = hud.qualityStabilized
+                ? static_cast<float>(std::clamp(1.0 - (bannerNowSec - qualityStabilizePulseStartSec) / 4.0, 0.0, 1.0))
+                : 0.0f;
             hud.workoutFloorFps = static_cast<uint32_t>(std::lround(settings.workoutFloorFps));
             hud.workoutState = fctx.gpuWorkout == 0u ? 0u : workoutGovernor.atFloor() ? 2u
                 : (workoutGovernor.releasing() || workoutGovernor.released() < workoutBirdCount(fctx.gpuWorkout)) ? 1u : 0u;

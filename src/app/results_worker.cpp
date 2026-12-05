@@ -174,6 +174,8 @@ struct Reporter final : BenchmarkReporter {
     HANDLE pipe;
 };
 bool validUpdate(const BenchmarkSnapshot& next, const BenchmarkSnapshot& prev) {
+    if (next.targetWidth != prev.targetWidth || next.targetHeight != prev.targetHeight ||
+        next.rayReconstruction != prev.rayReconstruction) return false;
     if (next.mode == BenchmarkMode::FilmTour) {
         constexpr auto total = static_cast<uint32_t>(kFilmTourSceneCount) * kFilmTourFramesPerScene;
         if (next.mode != prev.mode || next.stage < prev.stage || next.stage > BenchmarkStage::Finished ||
@@ -429,12 +431,15 @@ ResultsWorker::ResultsWorker() : shared_(std::make_shared<Shared>()) {}
 ResultsWorker::~ResultsWorker() { cancel(); }
 
 bool ResultsWorker::start(const BenchmarkRequest& request) {
-    if (request.mode > BenchmarkMode::FilmTour) return false;
+    if (!isValidBenchmarkRequest(request)) return false;
     {
         std::lock_guard lock(shared_->mutex);
         if (shared_->state != ResultsWorkerState::idle || workerActive.exchange(true)) return false;
         shared_->state = ResultsWorkerState::starting;
         shared_->last.mode = request.mode;
+        shared_->last.targetWidth = request.targetWidth;
+        shared_->last.targetHeight = request.targetHeight;
+        shared_->last.rayReconstruction = request.rayReconstruction;
         auto start = Clock::now();
         // The render test may measure for 10 minutes after preparation; add the preparation budget.
         shared_->absolute = start + (request.mode == BenchmarkMode::RenderTest ? preparationLimit + 600s + 30s : absoluteLimit);
@@ -490,7 +495,7 @@ int runResultsWorkerIfRequested(int argc, char** argv) {
     if (!IsProcessInJob(GetCurrentProcess(), nullptr, &inJob) || !inJob) return 2;
     Mapping mapping;
     mapping.channel = static_cast<Channel*>(MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, sizeof(Channel)));
-    if (!mapping.channel || mapping.channel->version != protocol || mapping.channel->request.mode > BenchmarkMode::FilmTour) return 2;
+    if (!mapping.channel || mapping.channel->version != protocol || !isValidBenchmarkRequest(mapping.channel->request)) return 2;
     // Cancel and workload admission are ordered by the same interprocess atomic. This also covers a
     // cancellation that happens inside CreateProcessW, before the supervisor gets a process handle.
     if (InterlockedCompareExchange(&mapping.channel->permit, admitted, permitted) != permitted) return 2;

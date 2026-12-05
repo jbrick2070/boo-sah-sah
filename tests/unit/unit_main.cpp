@@ -353,19 +353,30 @@ bool testQualityLadderHysteresisAndVramPressure() {
     const uint64_t cap = 12ULL << 30;
     const uint64_t normalVram = 2ULL << 30;
 
-    // 1 single window > 18 ms should NOT step down yet (requires 2 consecutive windows)
-    for (int i = 0; i < 10; ++i) ladder.pushFrameSample(22.0, normalVram, cap, false);
+    // Tiered Showcase threshold is 33 ms: sustained 30 ms must NOT step down Showcase!
+    for (int i = 0; i < 30; ++i) ladder.pushFrameSample(30.0, normalVram, cap, false);
+    BOO_CHECK(ladder.currentPreset() == QualityPresetId::Showcase);
+    BOO_CHECK(!ladder.isStabilized());
+
+    // 1 single window > 33 ms should NOT step down yet (requires 2 consecutive windows)
+    for (int i = 0; i < 10; ++i) ladder.pushFrameSample(36.0, normalVram, cap, false);
     BOO_CHECK(ladder.currentPreset() == QualityPresetId::Showcase);
 
-    // 2nd consecutive window > 18 ms -> steps down to Balanced
-    for (int i = 0; i < 10; ++i) ladder.pushFrameSample(22.0, normalVram, cap, false);
+    // 2nd consecutive window > 33 ms -> steps down to Balanced and marks stabilized
+    for (int i = 0; i < 10; ++i) ladder.pushFrameSample(36.0, normalVram, cap, false);
     BOO_CHECK(ladder.currentPreset() == QualityPresetId::Balanced);
+    BOO_CHECK(ladder.isStabilized());
     BOO_CHECK(ladder.lastChange().cause == QualityChangeCause::SlowFrames);
-    BOO_CHECK(ladder.lastChange().p50Ms > 20.0 && ladder.lastChange().p95Ms > 20.0);
+    BOO_CHECK(ladder.lastChange().p50Ms > 34.0 && ladder.lastChange().p95Ms > 34.0);
+
+    // Tiered Balanced threshold is 30 ms: sustained 28 ms stays on Balanced (preserves DXR)
+    for (int i = 0; i < 30; ++i) ladder.pushFrameSample(28.0, normalVram, cap, false);
+    BOO_CHECK(ladder.currentPreset() == QualityPresetId::Balanced);
 
     // Immediate VRAM pressure (> cap) sheds immediately to Safe even with fast GPU frame time!
     ladder.pushFrameSample(4.0, 13ULL << 30, cap, false);
     BOO_CHECK(ladder.currentPreset() == QualityPresetId::Safe);
+    BOO_CHECK(ladder.isStabilized());
     BOO_CHECK(ladder.memoryPressureActive());
     BOO_CHECK(ladder.lastChange().cause == QualityChangeCause::MemoryPressure);
     BOO_CHECK(ladder.lastChange().usageBytes == (13ULL << 30));
@@ -377,6 +388,41 @@ bool testQualityLadderHysteresisAndVramPressure() {
     }
     BOO_CHECK(ladder.currentPreset() == QualityPresetId::Balanced);
     BOO_CHECK(ladder.upgradeCount() == 1);
+    // Explicit user selection clears stabilized state
+    ladder.setPreset(QualityPresetId::Balanced, QualityChangeCause::Explicit);
+    BOO_CHECK(!ladder.isStabilized());
+
+    // Tiered Experimental4K threshold is 42 ms: 38 ms holds 4K, 44 ms x 2 windows steps down
+    QualityLadder uhd(QualityPresetId::Experimental4K, 10);
+    for (int i = 0; i < 30; ++i) uhd.pushFrameSample(38.0, normalVram, cap, false);
+    BOO_CHECK(uhd.currentPreset() == QualityPresetId::Experimental4K);
+    for (int i = 0; i < 20; ++i) uhd.pushFrameSample(44.0, normalVram, cap, false);
+    BOO_CHECK(uhd.currentPreset() == QualityPresetId::Showcase);
+    BOO_CHECK(uhd.isStabilized());
+
+    // Discrete-GPU --lock-quality disables SlowFrames & SustainedHeadroom, but ALWAYS keeps MemoryPressure armed
+    QualityLadder locked(QualityPresetId::Showcase, 10);
+    locked.setSlowFrameDowngrades(false);
+    BOO_CHECK(locked.slowFrameDowngradesLocked());
+    for (int i = 0; i < 40; ++i) locked.pushFrameSample(50.0, normalVram, cap, false);
+    BOO_CHECK(locked.currentPreset() == QualityPresetId::Showcase);
+    locked.pushFrameSample(4.0, 13ULL << 30, cap, false);
+    BOO_CHECK(locked.currentPreset() == QualityPresetId::Balanced);
+    BOO_CHECK(locked.isStabilized());
+    BOO_CHECK(locked.lastChange().cause == QualityChangeCause::MemoryPressure);
+    // Locked discrete GPU also skips SustainedHeadroom auto-upgrade
+    for (int i = 0; i < 40; ++i) locked.pushFrameSample(5.0, normalVram, cap, true);
+    BOO_CHECK(locked.currentPreset() == QualityPresetId::Balanced);
+
+    // Integrated GPU ignores --lock-quality AND keeps the 18 ms EmergencyWallTime threshold on Balanced+
+    QualityLadder igpuLocked(QualityPresetId::Balanced, 10);
+    igpuLocked.setIntegratedGraphics(true);
+    igpuLocked.setSlowFrameDowngrades(false);
+    BOO_CHECK(!igpuLocked.slowFrameDowngradesLocked());
+    // 22 ms exceeds legacy 18 ms emergency guard (>2 s accumulated) even though Balanced SlowFrames is 30 ms
+    for (int i = 0; i < 4; ++i) igpuLocked.pushFrameSample(22.0, normalVram, cap, false, 0.6f);
+    BOO_CHECK(igpuLocked.currentPreset() == QualityPresetId::Safe);
+    BOO_CHECK(igpuLocked.lastChange().cause == QualityChangeCause::EmergencyWallTime);
     return true;
 }
 
@@ -765,10 +811,12 @@ bool testSettingsAndPathRedaction() {
         AppSettings sw{};
         std::string swErr;
         BOO_CHECK(parseCommandLineArgs({"--no-froxel-fog", "--no-practical-lights", "--no-wetness-v2",
-                                        "--force-froxel-fog", "--no-ca-defocus-fix", "--no-skyline-stage"}, sw, &swErr));
+                                        "--force-froxel-fog", "--no-ca-defocus-fix", "--no-skyline-stage",
+                                        "--no-aniso-metals", "--lock-quality"}, sw, &swErr));
         BOO_CHECK(sw.graphicsSwitches.noFroxelFog && sw.graphicsSwitches.noPracticalLights &&
                   sw.graphicsSwitches.noWetnessV2 && sw.graphicsSwitches.forceFroxelFog &&
-                  sw.graphicsSwitches.noCaDefocusFix && sw.graphicsSwitches.noSkylineStage);
+                  sw.graphicsSwitches.noCaDefocusFix && sw.graphicsSwitches.noSkylineStage &&
+                  sw.graphicsSwitches.noAnisoMetals && sw.lockQuality);
     }
     return true;
 }

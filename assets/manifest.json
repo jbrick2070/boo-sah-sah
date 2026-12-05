@@ -111,7 +111,7 @@
       "author": "Jeffrey A Brick",
       "license": "MIT",
       "attribution_required": true,
-      "sha256": "8809f50fd55a7e207e44e69a3dd6b29e16d1fd0ed0cbf18fff370d77ae968211"
+      "sha256": "e14023fa795ca15d798c221cb73d546b8d8686d61579291e4fff883940bfacb9"
     },
     {
       "id": "cue_m1_taipei_60s",
@@ -202,7 +202,7 @@
       "upstream_sources": [
         "https://github.com/NVIDIA-RTX/RTXDI"
       ],
-      "sha256": "0a7fcecf08cc3d15bf679b504affeee81ad53b1cea4cd700f24f5dc5c396b1af"
+      "sha256": "ad5f0231c4c9a702cccd37c604e2422586477496c2b531590b74ef67ab68d93a"
     },
     {
       "id": "model_madame_n_director_xml",

@@ -118,6 +118,10 @@ public:
         QualityPresetId preset,
         QualityChangeCause cause = QualityChangeCause::Explicit) noexcept;
     void setIntegratedGraphics(bool integrated) noexcept { integratedGraphics_ = integrated; }
+    void setSlowFrameDowngrades(bool enabled) noexcept { slowFrameDowngradesEnabled_ = enabled; }
+    bool slowFrameDowngradesLocked() const noexcept { return !slowFrameDowngradesEnabled_ && !integratedGraphics_; }
+    QualityPresetId desiredPreset() const noexcept { return desiredPreset_; }
+    bool isStabilized() const noexcept;
     QualityPresetId currentPreset() const noexcept { return currentPreset_; }
     bool safetyResolutionActive() const noexcept { return safetyResolutionActive_; }
     QualityPresetSpec effectiveSpec(QualityPresetSpec spec) const noexcept;
@@ -159,6 +163,7 @@ private:
         uint64_t budgetBytes = 0) noexcept;
 
     QualityPresetId currentPreset_ = QualityPresetId::Balanced;
+    QualityPresetId desiredPreset_ = QualityPresetId::Balanced;
     size_t windowFrames_ = 60;
     std::deque<double> samplesMs_;
     size_t framesSinceEval_ = 0;
@@ -168,6 +173,7 @@ private:
     uint32_t upgradeCount_ = 0;
     bool memoryPressure_ = false;
     bool integratedGraphics_ = false;
+    bool slowFrameDowngradesEnabled_ = true;
     float fastSeconds_ = 0.0f;
     double slowFrameSeconds_ = 0.0;
     uint32_t consecutiveVerySlowFrames_ = 0;

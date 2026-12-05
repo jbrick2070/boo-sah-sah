@@ -1376,6 +1376,7 @@ struct M1TaipeiSliceEffect::Impl {
     uint32_t hudRefreshGroup = 0;
     uint32_t hudLastPillAlpha = 0;
     uint32_t hudLastPresetBannerAlpha = 0;
+    uint32_t hudLastStabilizePulse = 0;
     uint64_t hudLastFrameMs = 0;
     uint64_t hudInteractionSerial = 0;
     float hudLastFilmTime = 0.0f;
@@ -5013,7 +5014,10 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
     if (ctx.interactive.customAudioActive)       interFlags |= (1u << 28u);
     if (ctx.interactive.audioMuted)              interFlags |= (1u << 29u);
     pc.interactiveMeta[0] = interFlags;
-    pc.interactiveMeta[1] = 0u;
+    const uint32_t qualPulse8 = static_cast<uint32_t>(std::clamp(hud.qualityStabilizePulse, 0.0f, 1.0f) * 255.0f + 0.5f);
+    pc.interactiveMeta[1] = (hud.qualityStabilized ? 1u : 0u) |
+                            (hud.qualityLocked ? 2u : 0u) |
+                            ((qualPulse8 & 0xFFu) << 8u);
     const uint32_t trkSlot = std::min<uint32_t>(ctx.interactive.audioTrackSlot, 5u);
     const uint32_t toastA8 = static_cast<uint32_t>(std::clamp(ctx.interactive.audioToastAlpha, 0.0f, 1.0f) * 255.0f + 0.5f);
     const uint32_t presetBits = static_cast<uint32_t>(hud.preset) & 0x7u;
@@ -5143,6 +5147,7 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
             std::memcmp(pc.letterboxRect, old.letterboxRect, sizeof(pc.letterboxRect)) != 0 ||
             std::memcmp(pc.interactiveState, old.interactiveState, 3 * sizeof(float)) != 0 ||
             pc.interactiveMeta[0] != old.interactiveMeta[0] ||
+            (pc.interactiveMeta[1] & 0x3u) != (old.interactiveMeta[1] & 0x3u) ||
             pc.swapchainAndCanvas[2] != old.swapchainAndCanvas[2] || pc.swapchainAndCanvas[3] != old.swapchainAndCanvas[3] ||
             (pc.interactiveMeta[2] & 255u) != (old.interactiveMeta[2] & 255u) ||
             (((pc.interactiveMeta[2] >> 8u) & 255u) == 0u) != (((old.interactiveMeta[2] >> 8u) & 255u) == 0u) ||
@@ -5273,6 +5278,20 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
             }
         }
         hudLastPresetBannerAlpha = presetBannerAlpha;
+        const uint32_t stabilizePulse = (pc.interactiveMeta[1] >> 8u) & 255u;
+        if (!changed && stabilizePulse != hudLastStabilizePulse && overlay && mode < 2u && w >= 480.0f && h >= 300.0f) {
+            const float rw = BOO_HUD_RES_BADGE_W(u);
+            const float rh = BOO_HUD_RES_BADGE_H(u);
+            const float rx = BOO_HUD_RES_BADGE_X(w, u);
+            const float ry = BOO_HUD_RES_BADGE_Y(u);
+            addRect(rx - 2.0f, ry - 2.0f, rx + rw + 2.0f, ry + rh + 2.0f);
+            if (panel == 0u) {
+                panelRect(78.0f, footer, 114.0f, footer + 19.0f);
+            } else if (panel == 1u) {
+                panelRect(90.0f, 19.0f, 196.0f, 32.0f);
+            }
+        }
+        hudLastStabilizePulse = stabilizePulse;
         if (!changed && overlay && w >= 480.0f && h >= 300.0f) {
             if (mode == 0u || mode == 2u) {
                 // Thumb can extend beyond both ends of the timeline.
@@ -5294,7 +5313,7 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
                     if (mode < 2u && panel == 0u) {
                         panelRect(78.0f, footer, 114.0f, footer + 19.0f);
                         panelRect(compact ? 190.0f : 220.0f, footer, compact ? 220.0f : 260.0f, footer + 19.0f);
-                    } else if (mode < 2u && panel == 1u) panelRect(90.0f, 19.0f, 193.0f, 32.0f);
+                    } else if (mode < 2u && panel == 1u) panelRect(90.0f, 19.0f, 196.0f, 32.0f);
                     break;
                 case 1: // Hardware SIZE / MS / RATE and director counters.
                     if (mode < 2u && panel == 0u && !compact) panelRect(116.0f, 21.0f, 305.0f, 119.0f);
@@ -5565,9 +5584,11 @@ BenchmarkReason M1TaipeiSliceEffect::drawBenchmarkFrame(
     const uint32_t tourIndex = sample.kind == ResultsSampleKind::Warmup ? sample.tag :
         sample.tag - static_cast<uint32_t>(kResultsWarmupCount) + kFilmTourWarmupCount;
     const auto expected = tour ? filmTourSampleAt(snapshot.tourScene, tourIndex) : resultsSampleAt(sample.tag);
+    const uint32_t expectedW = d3d_.benchmark()->targetWidth ? d3d_.benchmark()->targetWidth : 1280u;
+    const uint32_t expectedH = d3d_.benchmark()->targetHeight ? d3d_.benchmark()->targetHeight : 720u;
     if (!expected || expected->sample48k != sample.sample48k || expected->kind != sample.kind ||
         frame.samplePosition != sample.sample48k ||
-        impl_->canvasW != 1280 || impl_->canvasH != 720) return BenchmarkReason::WorkloadChanged;
+        impl_->canvasW != expectedW || impl_->canvasH != expectedH) return BenchmarkReason::WorkloadChanged;
 
     auto& scene = *impl_;
     const bool measured = sample.kind == ResultsSampleKind::Measured;
@@ -5631,11 +5652,14 @@ BenchmarkReason M1TaipeiSliceEffect::drawBenchmarkFrame(
     const bool dlss = frame.dlssMode == DlssMode::Quality;
     const bool dlssRan = dlssState() == RendererFeatureState::Active && dlssInputWidth() && dlssInputHeight() &&
                          dlssInputWidth() < scene.canvasW && dlssInputHeight() < scene.canvasH;
+    const bool expectRr = d3d_.benchmark()->rayReconstruction;
+    const bool rrRan = rayReconstructionState() == RendererFeatureState::Active;
     evidence[static_cast<size_t>(BenchmarkFeature::Upscaling)] = dlssRan ? BenchmarkEvidence::DlssGpu :
         (dlss ? BenchmarkEvidence::Failed : BenchmarkEvidence::Off);
     if (dlss && !dlssRan) return BenchmarkReason::DlssInitFailed;
+    if (expectRr && !rrRan) return BenchmarkReason::DlssInitFailed;
     if (trace != pathRan || (!trace && !scene.orbitalViewActive && stats.rayInstances) || dlss != dlssRan ||
-        rayReconstructionState() == RendererFeatureState::Active)
+        (!expectRr && rrRan))
         return BenchmarkReason::WorkloadChanged;
     const uint32_t inputW = dlss ? dlssInputWidth() : scene.canvasW;
     const uint32_t inputH = dlss ? dlssInputHeight() : scene.canvasH;

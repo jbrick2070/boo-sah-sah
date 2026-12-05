@@ -60,6 +60,7 @@ struct AppSettings {
     bool vsync = true;
     bool noActivateWindow = false;
     QualityPresetId qualityPreset = QualityPresetId::Balanced;
+    bool lockQuality = false; // Discrete GPUs only: disable SlowFrames/SustainedHeadroom auto-stepping (keeps VRAM OOM & iGPU guards)
     bool showOverlay = true;
     uint32_t dashboardPanel = 0; // Upper-left dashboard: 0 full, 1 mini strip, 2 hidden tab (backtick cycles)
     bool showCaptions = true;
