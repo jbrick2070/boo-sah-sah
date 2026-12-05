@@ -906,50 +906,22 @@ float cityHazeWeight(float distance, float startHeight, float endHeight) {
     return 0.90 * (1.0 - exp(-max(distance - 8.0, 0.0) * density));
 }
 
-// Value and analytic slope from the same four lattice corners. The slope
-// lets the sun catch individual lobes without additional lighting samples.
-float3 cloudNoise(float2 p) {
-    int2 cell = int2(floor(p));
-    float2 f = frac(p);
-    float2 w = f * f * (3.0 - 2.0 * f);
-    uint seed = asuint(cell.x) * 0x8da6b343u + asuint(cell.y) * 0xd8163841u;
-    uint4 h = seed + uint4(0u, 0x8da6b343u, 0xd8163841u, 0x65bceb84u);
-    h ^= h >> 16u;
-    h *= 0x7feb352du;
-    h ^= h >> 15u;
-    float4 n = float4(h >> 8u) * (1.0 / 16777216.0);
-    float2 rows = lerp(n.xz, n.yw, w.x);
-    float2 slope = 6.0 * f * (1.0 - f) * float2(lerp(n.y - n.x, n.w - n.z, w.y), rows.y - rows.x);
-    return float3(lerp(rows.x, rows.y, w.y), slope);
-}
-
-float2 cloudLayerPoint(float3 origin, float3 d, float altitude) {
-    // A gently curved deck has a finite sightline even along the horizon.
-    // Both wind and camera motion translate this plane in world coordinates.
-    float heightAboveEye = max(altitude - origin.y, 1.0);
-    float travel = 2.0 * heightAboveEye / (sqrt(d.y * d.y + heightAboveEye / 4800.0) + d.y);
-    return origin.xz + travel * d.xz;
-}
+#include "cloud_common.hlsli"
 
 float2 cloudWind() {
     return (interFlags & (1u << 14u)) != 0u ? float2(0.0, 0.0) : time * float2(0.70, 0.24);
 }
 
-static const float2x2 kCloudTurn = float2x2(0.8, -0.6, 0.6, 0.8);
 float2 cloudBankDomain(float3 origin, float3 direction) {
     return (cloudLayerPoint(origin, direction, 145.0) - cloudWind()) * 0.013;
 }
-float2 cloudLobeDomain(float2 p) { return mul(kCloudTurn, p) * 2.14 + float2(13.4, 8.2); }
 
 bool cityWeatherLighting() { return showFlags == 0u || cityExterior(); }
 
 float cloudKeyTransmission(float3 p, float3 light) {
     if (!cityWeatherLighting() || light.y <= 0.008 || p.y >= 145.0) return 1.0;
     float2 domain = cloudBankDomain(p, light);
-    // The projected shadow uses the two broad lobes. Integrate out the
-    // small detail so the penumbra travels smoothly across blocks.
-    float density = 0.54 * cloudNoise(domain).x + 0.31 * cloudNoise(cloudLobeDomain(domain)).x + 0.075;
-    float opacity = smoothstep(0.46, 0.68, density) * smoothstep(0.008, 0.095, light.y);
+    float opacity = cloudProjectedOpacity(domain, light.y);
     return 1.0 - lerp(0.27, 0.44, daylight) * opacity;
 }
 

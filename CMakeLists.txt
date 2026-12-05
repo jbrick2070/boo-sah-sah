@@ -293,6 +293,7 @@ set(M2_MESH_DEPS
     "${CMAKE_SOURCE_DIR}/assets/shaders/m2_mesh.hlsl"
     "${CMAKE_SOURCE_DIR}/assets/shaders/city_lights.hlsli"
     "${CMAKE_SOURCE_DIR}/assets/shaders/fog_common.hlsli"
+    "${CMAKE_SOURCE_DIR}/assets/shaders/cloud_common.hlsli"
 )
 add_custom_command(OUTPUT "${BOO_OUT_SHADER_DIR}/m2_mesh_vs.cso"
  COMMAND "${BOO_DXC_EXECUTABLE}" -nologo -T vs_6_0 -E VSMain  -Ges -WX -O3 "${CMAKE_SOURCE_DIR}/assets/shaders/m2_mesh.hlsl" -Fo "${BOO_OUT_SHADER_DIR}/m2_mesh_vs.cso"
@@ -353,11 +354,13 @@ function(boo_variant_shader name source profile entry)
     elseif(source STREQUAL "m2_mesh")
         list(APPEND extra_dependencies
             "${CMAKE_SOURCE_DIR}/assets/shaders/city_lights.hlsli"
-            "${CMAKE_SOURCE_DIR}/assets/shaders/fog_common.hlsli")
+            "${CMAKE_SOURCE_DIR}/assets/shaders/fog_common.hlsli"
+            "${CMAKE_SOURCE_DIR}/assets/shaders/cloud_common.hlsli")
     elseif(source STREQUAL "froxel_fog")
         list(APPEND extra_dependencies
             "${CMAKE_SOURCE_DIR}/assets/shaders/city_lights.hlsli"
-            "${CMAKE_SOURCE_DIR}/assets/shaders/fog_common.hlsli")
+            "${CMAKE_SOURCE_DIR}/assets/shaders/fog_common.hlsli"
+            "${CMAKE_SOURCE_DIR}/assets/shaders/cloud_common.hlsli")
     endif()
     add_custom_command(OUTPUT "${output}"
         COMMAND "${BOO_DXC_EXECUTABLE}" -nologo -T ${profile} -E ${entry} ${ARGN} -Ges -WX -O3
