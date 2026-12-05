@@ -213,9 +213,8 @@ constexpr uint32_t kInitialRasterBirds = 64;
 static_assert(kInitialRasterBirds >= kLastLightKites);
 constexpr uint32_t kMaxBirdParts = 8;
 constexpr uint32_t kFlockChunk = 256; // birds one task poses and writes
-// Taipei 101's tuned mass damper, split out of the tower at load time so it can swing on its baked
-// PhysX pendulum. The committed tower mesh is untouched (its CRC still selects the basin relief).
-constexpr uint32_t kTaipeiDamperPart = 178;
+// Taipei 101's tuned mass damper (kTaipeiDamperPart = 178 in city_modules.hpp), split out of the
+// tower at load time so it can swing on its baked PhysX pendulum.
 constexpr float kDamperCentre[3] = {0.f, 409.5f, 0.f};  // kit-local, Y up (tools/gen_trilogy_meshes.py: (0,0,409.5) Z up)
 constexpr float kDamperPivotY = 426.8f;                  // where its suspension rods meet the tower
 
@@ -485,8 +484,18 @@ struct TrilogyMeshRenderer::Impl {
         std::array<float,3> detailCenter{};
         std::array<float,3> glassBoundsMin{}, glassBoundsMax{};
         bool glassBoundsValid=false;
+        bool rasterOnly=false;
+    };
+    struct HorizonSectorParts {
+        std::vector<Part> parts;
+        std::array<float,3> center{};
+        float radius=0.f;
+        uint32_t kit=2u;
+        uint32_t tier=0u;
+        uint32_t seed=0u;
     };
     std::vector<Part> parts;
+    std::vector<HorizonSectorParts> horizonSectors;
     std::array<std::vector<Part>,3> birdTemplates;
     struct Chunk {
         uint32_t kit = 0;
@@ -1432,27 +1441,60 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         startupStage(StartupWork::Files);
         const char* names[]={"shanghai_trestle","shenzhen_evtol","taipei_101_hero","glass_orchid_hero"};
         std::array<Bmesh, 3> lightSourceMeshes{};
+        std::vector<HorizonSector> pendingHorizonSectors;
+        auto assertNoReservedPartOverlap = [](const Bmesh& m, const char* label) {
+            for (const auto& sub : m.submeshes) {
+                if (sub.part >= kHorizonSilhouette && sub.part <= kTrafficCapsule) {
+                    throw std::runtime_error(std::string("Loaded mesh ") + label +
+                        " collides with reserved v2.4.2 part ID " + std::to_string(sub.part));
+                }
+            }
+        };
         for(uint32_t k=0;k<4;++k) {
             Bmesh mesh;std::string why;
             if(fault||!loadBmesh(resolveResourcePath(std::string("assets/meshes/")+names[k]+".bmesh"),mesh,&why)) {
                 mesh=buildTrilogyFallbackKit(k);++s.fallbacks;BOO_LOG_WARN("M2Mesh",std::string(names[k])+": procedural fallback "+why);
+            } else {
+                assertNoReservedPartOverlap(mesh, names[k]);
             }
             if ((k == 1 || k == 2) && !mesh.proceduralFallback && !fault) appendCityModules(s.city, k, mesh);
             auto appendKit=[&](const Bmesh& source) {
                 appendMesh(source,k,s.parts);
             };
-            if (k == 2 && mesh.sourcePayloadCrc == 0x252bd557u) {
-                // This version of Xinyi has a rectangular floor and hills on its north side only.
-                // Keep its district placements and swap only that backdrop for the surveyed basin.
-                Bmesh relief;
-                if (loadBmesh(resolveResourcePath("assets/meshes/taipei_basin_relief.bmesh"), relief, &why) &&
-                    relief.submeshes.size() == 1 && relief.submeshes.front().part == 6 &&
-                    relief.submeshes.front().material == 19) {
-                    std::erase_if(mesh.submeshes, [](const auto& sub) {
-                        return sub.part == 6 && (sub.material == 2 || sub.material == 19);
-                    });
-                    appendKit(relief);
+            if (k == 2) {
+                if (!fault && !mesh.proceduralFallback && mesh.sourcePayloadCrc == 0x252bd557u) {
+                    // This version of Xinyi has a rectangular floor and hills on its north side only.
+                    // Keep its district placements and swap only that backdrop for the surveyed basin.
+                    Bmesh relief;
+                    if (loadBmesh(resolveResourcePath("assets/meshes/taipei_basin_relief.bmesh"), relief, &why) &&
+                        relief.submeshes.size() == 1 && relief.submeshes.front().part == 6 &&
+                        relief.submeshes.front().material == 19) {
+                        assertNoReservedPartOverlap(relief, "taipei_basin_relief");
+                        std::erase_if(mesh.submeshes, [](const auto& sub) {
+                            return sub.part == 6 && (sub.material == 2 || sub.material == 19);
+                        });
+                        appendKit(relief);
+                        if (s.graphicsSwitches.noHorizonBelt) {
+                            BOO_LOG_INFO("M2Mesh", "Taipei horizon belt disabled by --no-horizon-belt");
+                        } else {
+                            pendingHorizonSectors = buildTaipeiHorizonSectors(relief, s.city, mesh);
+                            uint32_t totalBlocks = 0, totalTris = 0;
+                            for (const auto& sec : pendingHorizonSectors) {
+                                totalBlocks += sec.blockCount;
+                                totalTris += static_cast<uint32_t>(sec.mesh.indices.size() / 3u);
+                            }
+                            BOO_LOG_INFO("M2Mesh", "Taipei horizon belt built: sectors=" +
+                                std::to_string(pendingHorizonSectors.size()) +
+                                ", blocks=" + std::to_string(totalBlocks) +
+                                ", triangles=" + std::to_string(totalTris));
+                        }
+                    } else {
+                        BOO_LOG_WARN("M2Mesh", "Taipei horizon belt skipped: taipei_basin_relief unavailable (" + why + ")");
+                    }
+                } else {
+                    BOO_LOG_INFO("M2Mesh", "Taipei horizon belt skipped: fallback/fault/CRC mismatch");
                 }
+                startupStep("taipei horizon basin");
             }
             if (k == 2 && !mesh.proceduralFallback && !fault) {
                 const uint32_t damperTriangles = splitTaipeiDamper(mesh);
@@ -1499,6 +1541,8 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
                     const uint32_t lo=k==0?200u:(k==1?220u:230u),hi=k==0?219u:(k==1?227u:235u);
                     std::erase_if(micro.submeshes,[&](const auto& sub){return sub.part<lo||sub.part>hi;});
                     BOO_LOG_WARN("FilmMesh",std::string(heroes[k])+": deterministic fallback "+why);
+                } else {
+                    assertNoReservedPartOverlap(micro, heroes[k]);
                 }
                 for(auto sub:micro.submeshes) {sub.firstIndex+=static_cast<uint32_t>(indices.size());sub.firstVertex+=static_cast<uint32_t>(vertices.size());s.parts.push_back({sub,k+4u,{}});}
                 for(auto i:micro.indices)indices.push_back(i+static_cast<uint32_t>(vertices.size()));
@@ -1548,6 +1592,11 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             vertices.insert(vertices.end(), mesh.vertices.begin(), mesh.vertices.end());
         }
         s.city.modules.clear();
+        // Record RT vertex count before any raster-only geometry is tail-appended so every RT BLAS
+        // receives the exact same VertexCount and buffer layout regardless of raster-only additions.
+        const uint32_t rtVertexCount = static_cast<uint32_t>(vertices.size());
+        size_t horizonInstanceCount = 0;
+        for (const auto& sec : pendingHorizonSectors) horizonInstanceCount += sec.mesh.submeshes.size();
         // A film shot selects exactly one city. Reserve its worst-case near detail
         // across every visible and ray-only placement, including headless/A-B slots.
         std::array<size_t,3> cityCapacity{};
@@ -1564,6 +1613,7 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             + kPlanterOrchids*orchidParts + kMaxDriftingPetals + taipeiPlaneParts
             + size_t(kCityBirdCount + 1u) * s.birdParts + s.physxCapacity
             + *std::max_element(cityCapacity.begin(),cityCapacity.end());
+        s.baseSceneInstances += horizonInstanceCount;
         // Keep the authored opening kettle on raster, and grow on demand for workouts.
         s.workoutBirdCapacity = s.context.rayTracingAllowed() ? kInitialWorkoutBirds : kInitialRasterBirds;
         s.maxSceneInstances = s.baseSceneInstances + size_t(s.workoutBirdCapacity) * s.birdParts;
@@ -1602,6 +1652,24 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
                 part->glassBoundsValid=true;
             }
         }
+        const uint32_t firstRasterMeshId = static_cast<uint32_t>(firstIndices.size());
+        for (const auto& sec : pendingHorizonSectors) {
+            Impl::HorizonSectorParts dst{};
+            dst.center = sec.center;
+            dst.radius = sec.radius;
+            dst.kit = sec.kit;
+            dst.tier = sec.tier;
+            dst.seed = sec.seed;
+            appendMesh(sec.mesh, sec.kit, dst.parts);
+            for (auto& part : dst.parts) {
+                part.rasterOnly = true;
+                part.compactBlas = 0;
+                part.meshId = static_cast<uint32_t>(firstIndices.size());
+                firstIndices.push_back(part.sub.firstIndex);
+            }
+            s.horizonSectors.push_back(std::move(dst));
+        }
+        pendingHorizonSectors.clear();
         s.meshOffsets = buffer(d, firstIndices.size()*sizeof(uint32_t), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
         upload(s.meshOffsets.Get(),firstIndices.data(),firstIndices.size()*sizeof(uint32_t));
         s.configureDeformingSurfaces();
@@ -2127,7 +2195,7 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
                 Impl::Part& pRef = *geometriesById[i];
                 auto& g=geometries[i];g.Type=D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
                 g.Flags=isCutoutMaterial(pRef.sub.material)?D3D12_RAYTRACING_GEOMETRY_FLAG_NONE:D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
-                g.Triangles.VertexBuffer={s.vb->GetGPUVirtualAddress(),sizeof(BmeshVertex)};g.Triangles.VertexCount=static_cast<UINT>(vertices.size());g.Triangles.VertexFormat=DXGI_FORMAT_R32G32B32_FLOAT;
+                g.Triangles.VertexBuffer={s.vb->GetGPUVirtualAddress(),sizeof(BmeshVertex)};g.Triangles.VertexCount=rtVertexCount;g.Triangles.VertexFormat=DXGI_FORMAT_R32G32B32_FLOAT;
                 g.Triangles.IndexBuffer=s.ib->GetGPUVirtualAddress()+uint64_t(pRef.sub.firstIndex)*4;g.Triangles.IndexCount=pRef.sub.indexCount;g.Triangles.IndexFormat=DXGI_FORMAT_R32_UINT;
                 auto& in=inputs[i];in.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;in.Flags=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION;in.NumDescs=1;in.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;in.pGeometryDescs=&g;
                 D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO pre{};d5->GetRaytracingAccelerationStructurePrebuildInfo(&in,&pre);scratchBytes=std::max(scratchBytes,pre.ScratchDataSizeInBytes);
@@ -2187,6 +2255,16 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
                 uav(cmd.Get(),s.compactBlasPool.Get());
             },error))return false;
             for (auto* part : geometriesById) part->blas.Reset();
+            for (const auto* part : geometriesById) {
+                if (part->rasterOnly || part->compactBlas == 0)
+                    throw std::runtime_error("RT part missing compacted BLAS");
+            }
+            for (const auto& sec : s.horizonSectors) {
+                for (const auto& part : sec.parts) {
+                    if (!part.rasterOnly || part.compactBlas != 0 || part.meshId < firstRasterMeshId)
+                        throw std::runtime_error("Raster-only horizon part failed startup invariant");
+                }
+            }
             startupCheckpoint(); // acceleration structures built and compacted
             startupStep("trilogy acceleration structures");
             const auto poolDesc=s.compactBlasPool->GetDesc();
@@ -2431,8 +2509,7 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     if (canonical) {
         // Hard editorial cuts must clear motion, NRD, and reconstruction
         // history even when two cameras are close enough to pass the pose heuristic.
-        const bool crown=s.visualMode==ShowVisualMode::FullFilm360s &&
-            filmTime>=kCrownOrbitStartSeconds && filmTime<kCrownOrbitEndSeconds;
+        const bool crown=isCrownOrbitWindow(s.visualMode, filmTime);
         const uint32_t shot=(act<<8u) | (camera.shotIndex<<4u) | (uint32_t(camera.insert)<<16u) |
                             (orbital?1u:0u) | (riverSample>=0?2u:0u) | (crown?4u:0u);
         const auto previous = s.pathTracingState;
@@ -2621,7 +2698,8 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
             s.previousRows.push_back(!s.dlssReset && prior.frame+1u==s.dlssFrame ? prior.rows : current);
             prior={current,s.dlssFrame};
         }
-        if (useRt) {
+        if (part.rasterOnly) ++stats.rasterOnlyInstances;
+        if (useRt && !part.rasterOnly) {
             const uint32_t m=draw.mat;
             const bool glass=(m==3 || m==4 || m==18 || m==21 || m==35 || m==40);
             auto& ray=inst.emplace_back();
@@ -2904,6 +2982,43 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
 
         // Dynamic marbles use the seed DWORD for the two remaining FP16 motion components.
         append(tpl,dc,dc.pad,true,false,m);
+    }
+
+    // Append raster-only Taipei basin horizon sectors strictly after marbles (before workout flock)
+    // so all existing instance IDs and draw-batch order remain identical.
+    if (!s.horizonSectors.empty() &&
+        isHorizonBeltActive(s.visualMode, act, filmTime, orbital, s.context.benchmark().has_value(), s.graphicsSwitches)) {
+        float hFwd[3], hRight[3], hUp[3];
+        for (int a = 0; a < 3; ++a) hFwd[a] = camera.target[a] - camera.eye[a];
+        normalize(hFwd); cross(camera.up, hFwd, hRight); normalize(hRight); cross(hFwd, hRight, hUp);
+        const float hTanY = std::tan(camera.fovYRadians * 0.5f);
+        const float hTanX = hTanY * (float(width) / float(std::max(1u, height)));
+        const float hSideX = std::hypot(1.f, hTanX), hSideY = std::hypot(1.f, hTanY);
+        const float hScale = taipei.rows[0];
+        const bool liteSkipOuter = (f.qualityPreset == QualityPresetId::Lite);
+        for (size_t si = 0; si < s.horizonSectors.size(); ++si) {
+            const auto& sec = s.horizonSectors[si];
+            if (sec.kit != act) continue;
+            if (liteSkipOuter && sec.tier > 0u) continue;
+            const float rel[3]{
+                sec.center[0] * hScale + taipei.rows[3] - camera.eye[0],
+                sec.center[1] * hScale + taipei.rows[7] - camera.eye[1],
+                sec.center[2] * hScale + taipei.rows[11] - camera.eye[2]};
+            const float r = sec.radius * hScale;
+            const float pz = rel[0] * hFwd[0] + rel[1] * hFwd[1] + rel[2] * hFwd[2];
+            const float px = rel[0] * hRight[0] + rel[1] * hRight[1] + rel[2] * hRight[2];
+            const float py = rel[0] * hUp[0] + rel[1] * hUp[1] + rel[2] * hUp[2];
+            if (pz + r < 0.1f || pz - r > 3200.f ||
+                std::abs(px) > pz * hTanX + r * hSideX ||
+                std::abs(py) > pz * hTanY + r * hSideY) continue;
+            for (const auto& part : sec.parts) {
+                DrawConstants draw = taipei;
+                draw.first = part.sub.firstIndex;
+                draw.mat = part.sub.material;
+                draw.part = part.sub.part;
+                append(part, draw, sec.seed, true, false, static_cast<uint32_t>(si));
+            }
+        }
     }
 
     const size_t frameSlot=slot&3u;
@@ -3227,7 +3342,7 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         const bool isHijack=(s.visualMode==ShowVisualMode::FullFilm360s&&c.time>=245.f&&c.time<275.f);
         c.showFlags=1u|((f.edition==Edition::Midnight)?2u:0u)|(std::min<uint32_t>(camera.shotIndex,7u)<<2u);
         if (orbital) c.showFlags |= 128u;
-        const bool atCrown = filmTime >= kCrownOrbitStartSeconds && filmTime < kCrownOrbitEndSeconds;
+        const bool atCrown = isCrownOrbitWindow(s.visualMode, filmTime);
         if (s.visualMode == ShowVisualMode::FullFilm360s && (filmTime < 45.f || isHijack || atCrown))
             c.showFlags |= 64u;
         if (s.visualMode == ShowVisualMode::SoloNPU ||
@@ -3297,7 +3412,7 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     const bool fogWindow = (s.visualMode == ShowVisualMode::FullFilm360s) && !orbital && !isM2 &&
         (filmTime < 45.0f || riverSample >= 0 ||
          (filmTime >= 245.0f && filmTime < 275.0f) ||
-         (filmTime >= kCrownOrbitStartSeconds && filmTime < kCrownOrbitEndSeconds));
+         isCrownOrbitWindow(s.visualMode, filmTime));
     const bool fogPresetEligible =
         (f.qualityPreset == QualityPresetId::Balanced ||
          f.qualityPreset == QualityPresetId::Showcase ||

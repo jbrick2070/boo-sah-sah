@@ -243,6 +243,21 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
     BOO_CHECK(stats.visibleCityPlacements <= stats.cityPlacements);
     BOO_CHECK(stats.cityDrawBatches <= stats.visibleCityInstances);
     if (gCityForceRaster) BOO_CHECK(stats.rayInstances == 0);
+    if (!gCityForceRaster && dxrActive && !shot.disableRt && !isOrbitalCutaway(resolveShowVisualMode(cue), context(0))) {
+        BOO_CHECK(stats.rayInstances == stats.activeInstances - stats.rasterOnlyInstances);
+    }
+    const std::string_view shotName(shot.name);
+    const bool isProtectedShot =
+        shotName == "film_taipei_8s" || shotName == "film_pool_103s" || shotName == "film_ribbon_134s" ||
+        shotName == "film_sanctuary_168s" || shotName == "film_sanctuary_176s" ||
+        shotName == "film_orbit_298s" || shotName == "film_dawn_352s";
+    if (isProtectedShot || gGraphicsSwitches.noHorizonBelt) {
+        BOO_CHECK(stats.rasterOnlyInstances == 0u);
+    }
+    if ((shotName == "film_taipei_crown_318s" || shotName == "fog_taipei_crown_318s" ||
+         shotName == "balanced_fog_taipei_crown_318s") && !gGraphicsSwitches.noHorizonBelt && !gRoomBaseline) {
+        BOO_CHECK(stats.rasterOnlyInstances > 0u);
+    }
     if (gRoomBaseline) {
         BOO_CHECK(stats.lodPlacements[0] > 0 && stats.visibleCityInstances > 0);
     } else if (std::string_view(shot.sceneId) == "signal_hijack" || std::string_view(shot.sceneId) == "taipei_sanctuary") {
@@ -256,6 +271,7 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
     city["city_color_draws"] = uint64_t(stats.cityDrawBatches);
     city["color_draws"] = uint64_t(stats.rasterBatches);
     city["ray_instances"] = uint64_t(stats.rayInstances);
+    city["raster_only_instances"] = uint64_t(stats.rasterOnlyInstances);
     city["module_blases"] = uint64_t(stats.templateBlases);
     city["blas_bytes"] = stats.blasBytes;
     city["tlas_bytes"] = stats.tlasBytes;

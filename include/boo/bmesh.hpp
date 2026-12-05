@@ -23,6 +23,10 @@ struct Bmesh {
     bool proceduralFallback=false;
     uint32_t sourcePayloadCrc = 0; // Populated after file integrity verification.
 };
+struct BmeshValidationOptions {
+    bool checkWinding = false;
+};
+bool validateBmesh(const Bmesh& mesh, std::string* error=nullptr, BmeshValidationOptions options={}) noexcept;
 bool loadBmesh(const std::filesystem::path& path, Bmesh& output, std::string* error=nullptr);
 // Original deterministic low-detail fallback authored in m1_scene.cpp.
 Bmesh buildTrilogyFallbackKit(uint32_t kit);

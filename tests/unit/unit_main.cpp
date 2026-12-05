@@ -22,11 +22,13 @@
 #include "../../src/app/world_portal.h"
 #include "../../src/render/bird_flight.hpp"
 #include "boo/ui_text.hpp"
+#include "boo/wind_banner.hpp"
 #include "boo/results_text.hpp"
 #include "boo/results_card.hpp"
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -814,13 +816,13 @@ bool testSettingsAndPathRedaction() {
         BOO_CHECK(parseCommandLineArgs({"--no-froxel-fog", "--no-practical-lights", "--no-wetness-v2",
                                         "--force-froxel-fog", "--no-ca-defocus-fix", "--no-skyline-stage",
                                         "--no-aniso-metals", "--no-ms-ggx", "--no-local-probes",
-                                        "--no-resolve-firefly-clamp", "--lock-quality"}, sw, &swErr));
+                                        "--no-resolve-firefly-clamp", "--no-horizon-belt", "--lock-quality"}, sw, &swErr));
         BOO_CHECK(sw.graphicsSwitches.noFroxelFog && sw.graphicsSwitches.noPracticalLights &&
                   sw.graphicsSwitches.noWetnessV2 && sw.graphicsSwitches.forceFroxelFog &&
                   sw.graphicsSwitches.noCaDefocusFix && sw.graphicsSwitches.noSkylineStage &&
                   sw.graphicsSwitches.noAnisoMetals && sw.graphicsSwitches.noMsGgx &&
                   sw.graphicsSwitches.noLocalProbes &&
-                  sw.graphicsSwitches.noResolveFireflyClamp && sw.lockQuality);
+                  sw.graphicsSwitches.noResolveFireflyClamp && sw.graphicsSwitches.noHorizonBelt && sw.lockQuality);
     }
     {
         // Phase 4 BTEX format & fallback validation (R16G16_UNORM MS-GGX LUT & R11G11B10_FLOAT local probes)
@@ -3279,10 +3281,141 @@ bool testCityPracticalLightTable() {
     return true;
 }
 
+constexpr bool checkProceduralPartIdRegistry() noexcept {
+    using namespace boo;
+    constexpr std::array<uint32_t, 42> all{
+        kSkyPlane, kSkyDrone,
+        kShenzhenRelay, kShenzhenRelayReceiver, kShenzhenRelayHose,
+        kHorizonSilhouette, kHorizonApron, kMediaFacadeBand,
+        kHuangpuVessel, kHuangpuWake, kShenzhenBuoy, kRooftopStrobe, kTrafficCapsule,
+        kKiteBody, kKiteBody + 1u, kKiteBody + 2u, kKiteBody + 3u, kKiteBody + 4u,
+        kEgretBody, kEgretBody + 1u, kEgretBody + 2u, kEgretBody + 3u, kEgretBody + 4u,
+        kSkyBlimp,
+        kParcelCase, kParcelLine, kParcelDock,
+        kTaipeiDamperPart,
+        kObservatoryLiftShaft, kObservatoryLiftCab, kWaterfrontLiftRails, kWaterfrontLiftCab,
+        kShanghaiPoliceCabin, kShanghaiPoliceRotor, kShanghaiPoliceFan,
+        kBannerMast, kBannerCloth,
+        kNightHeronBody, kNightHeronBody + 1u, kNightHeronBody + 2u, kNightHeronBody + 3u, kNightHeronBody + 4u
+    };
+    static_assert(kAllProceduralPartIds.size() + 2u == all.size());
+    for (size_t i = 0; i < all.size(); ++i) {
+        const uint32_t p = all[i];
+        if (p <= 16u || (p >= 60u && p <= 65u) || (p >= 100u && p <= 125u) ||
+            (p >= 200u && p <= 249u) || (p >= 900u && p <= 919u))
+            return false;
+        for (size_t j = i + 1u; j < all.size(); ++j) {
+            if (p == all[j]) return false;
+        }
+    }
+    return true;
+}
+static_assert(checkProceduralPartIdRegistry(), "Procedural part IDs must be pairwise unique and non-colliding");
+
+bool testTaipeiHorizonBeltAndPartRegistry() {
+    using namespace boo;
+    GraphicsFeatureSwitches sw{};
+    // Pure visibility gate truth table: FullFilm crown orbit [301, 331) only.
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 8.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 45.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 0u, 86.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 103.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 134.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 168.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 176.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 195.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 1u, 258.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 298.0f, true, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 300.99f, false, false, sw));
+    BOO_CHECK(isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 301.0f, false, false, sw));
+    BOO_CHECK(isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 318.0f, false, false, sw));
+    BOO_CHECK(isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 330.99f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 331.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 352.0f, false, false, sw));
+    // Benchmark, orbital, other acts, Trilogy, Solo modes, and --no-horizon-belt stay off.
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 318.0f, false, true, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 318.0f, true, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 0u, 318.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 1u, 318.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::M2Trilogy180s, 2u, 318.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::SoloRT, 2u, 318.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::SoloTensor, 2u, 318.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::SoloNPU, 2u, 318.0f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::SoloCUDA, 2u, 318.0f, false, false, sw));
+    sw.noHorizonBelt = true;
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 318.0f, false, false, sw));
+
+    // Real Taipei assets determinism, validation, distance floor, and winding check.
+    Bmesh taipei{}, relief{};
+    std::string err;
+    BOO_CHECK(loadBmesh(resolveResourcePath("assets/meshes/taipei_101_hero.bmesh"), taipei, &err));
+    BOO_CHECK(loadBmesh(resolveResourcePath("assets/meshes/taipei_basin_relief.bmesh"), relief, &err));
+    BOO_CHECK(taipei.sourcePayloadCrc == 0x252bd557u);
+    BOO_CHECK(relief.sourcePayloadCrc == 0x1edae9cau);
+
+    CityModuleLayout layout{};
+    appendCityModules(layout, 2u, taipei);
+    const auto sectors = buildTaipeiHorizonSectors(relief, layout, taipei);
+    BOO_CHECK(!sectors.empty());
+
+    uint32_t totalBlocks = 0u;
+    uint32_t totalTris = 0u;
+    uint64_t posHash = 14695981039346656037ULL;
+    auto fnvU32 = [&](uint32_t v) noexcept {
+        for (int b = 0; b < 4; ++b) {
+            posHash ^= static_cast<uint64_t>((v >> (b * 8)) & 0xFFu);
+            posHash *= 1099511628211ULL;
+        }
+    };
+    bool hasInner = false, hasOuter = false;
+    for (const auto& sec : sectors) {
+        BOO_CHECK(sec.kit == 2u && sec.blockCount > 0u && sec.radius > 0.0f);
+        if (sec.tier == 0u) hasInner = true;
+        if (sec.tier == 1u) hasOuter = true;
+        BOO_CHECK(validateBmesh(sec.mesh, &err, BmeshValidationOptions{true}));
+        totalBlocks += sec.blockCount;
+        totalTris += static_cast<uint32_t>(sec.mesh.indices.size() / 3u);
+        for (const auto& sub : sec.mesh.submeshes) {
+            BOO_CHECK(sub.part == kHorizonSilhouette);
+            BOO_CHECK(sub.material == 2u || sub.material == 5u || sub.material == 13u || sub.material == 14u);
+        }
+        for (const auto& v : sec.mesh.vertices) {
+            const float x = v.positionMaterial[0];
+            const float y = v.positionMaterial[1];
+            const float z = v.positionMaterial[2];
+            BOO_CHECK(std::hypot(x, z) >= 1249.5f);
+            BOO_CHECK(std::hypot(x + 231.25f, z + 681.25f) >= 1599.5f);
+            fnvU32(std::bit_cast<uint32_t>(x));
+            fnvU32(std::bit_cast<uint32_t>(y));
+            fnvU32(std::bit_cast<uint32_t>(z));
+        }
+    }
+    BOO_CHECK(hasInner && hasOuter);
+    // Exact deterministic geometry & raw IEEE-754 float bit-pattern checksum pinned against
+    // taipei_101_hero.bmesh (0x252bd557) + taipei_basin_relief.bmesh (0x1edae9ca).
+    constexpr size_t kExpectedTaipeiHorizonSectors = 14u;
+    constexpr uint32_t kExpectedTaipeiHorizonBlocks = 544u;
+    constexpr uint32_t kExpectedTaipeiHorizonTriangles = 6752u;
+    constexpr uint64_t kExpectedTaipeiHorizonChecksum = 0x62e53dcc089b9fb5ULL;
+    BOO_CHECK(sectors.size() == kExpectedTaipeiHorizonSectors);
+    BOO_CHECK(totalBlocks == kExpectedTaipeiHorizonBlocks);
+    BOO_CHECK(totalTris == kExpectedTaipeiHorizonTriangles);
+    BOO_CHECK(posHash == kExpectedTaipeiHorizonChecksum);
+    // Flip one triangle's winding and confirm checkWinding catches it while default validateBmesh accepts it.
+    {
+        Bmesh flipped = sectors.front().mesh;
+        std::swap(flipped.indices[1], flipped.indices[2]);
+        BOO_CHECK(validateBmesh(flipped, &err, BmeshValidationOptions{false}));
+        BOO_CHECK(!validateBmesh(flipped, &err, BmeshValidationOptions{true}));
+    }
+    return true;
+}
+
 int main() {
     boo::Logger::instance().setConsoleEnabled(false);
 
     runTest("CityPracticalLightTable", testCityPracticalLightTable);
+    runTest("TaipeiHorizonBeltAndPartRegistry", testTaipeiHorizonBeltAndPartRegistry);
 
     runTest("GamepadSlotSelectionAndArbitration", testGamepadSlotSelectionAndArbitration);
     runTest("GamepadAnalogNormalization", testGamepadAnalogNormalization);

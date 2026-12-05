@@ -553,6 +553,8 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.graphicsSwitches.noLocalProbes = true;
         } else if (a == "--no-resolve-firefly-clamp") {
             ioSettings.graphicsSwitches.noResolveFireflyClamp = true;
+        } else if (a == "--no-horizon-belt") {
+            ioSettings.graphicsSwitches.noHorizonBelt = true;
         } else if (a == "--lock-quality") {
             ioSettings.lockQuality = true;
         } else if (a == "--start-seconds") {

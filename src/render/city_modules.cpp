@@ -2226,4 +2226,278 @@ CityPracticalLightTable buildCityPracticalLights(
     }
     return table;
 }
+
+std::vector<HorizonSector> buildTaipeiHorizonSectors(
+    const Bmesh& relief,
+    const CityModuleLayout& existingLayout,
+    const Bmesh& authoredTaipei)
+{
+    std::vector<HorizonSector> out;
+    if (relief.vertices.empty() || relief.indices.size() < 3u) return out;
+
+    // Taipei kit-local metre frame (world = local * 0.08 + (18.5, 0, 60)).
+    // Sanctuary terrace world (0, 2.63, 5.5) -> kit-local (-231.25, 32.875, -681.25) m.
+    constexpr float kSanctuaryX = -231.25f;
+    constexpr float kSanctuaryZ = -681.25f;
+    constexpr float kMinSanctuaryDist = 1600.0f;
+    constexpr float kMaxSanctuaryDist = 7200.0f;
+    constexpr float kMinTaipei101Dist = 1250.0f;
+    constexpr float kMaxTaipei101Dist = 6800.0f;
+    constexpr float kInnerTierMaxDist = 4000.0f;
+    constexpr float kGridExtent = 8000.0f; // [-8000, +8000] m
+
+    // 1. 64x64 2D triangle acceleration grid over [-8000, +8000] m for exact relief barycentric sampling.
+    constexpr int kTriGridN = 64;
+    constexpr float kTriCell = (2.0f * kGridExtent) / float(kTriGridN);
+    std::vector<std::vector<uint32_t>> triCells(size_t(kTriGridN * kTriGridN));
+    const uint32_t numReliefTris = static_cast<uint32_t>(relief.indices.size() / 3u);
+    auto triCellCoord = [&](float v) noexcept -> int {
+        return std::clamp(int(std::floor((v + kGridExtent) / kTriCell)), 0, kTriGridN - 1);
+    };
+    for (uint32_t t = 0; t < numReliefTris; ++t) {
+        const auto& v0 = relief.vertices[relief.indices[t * 3u + 0u]].positionMaterial;
+        const auto& v1 = relief.vertices[relief.indices[t * 3u + 1u]].positionMaterial;
+        const auto& v2 = relief.vertices[relief.indices[t * 3u + 2u]].positionMaterial;
+        const float minX = std::min({v0[0], v1[0], v2[0]});
+        const float maxX = std::max({v0[0], v1[0], v2[0]});
+        const float minZ = std::min({v0[2], v1[2], v2[2]});
+        const float maxZ = std::max({v0[2], v1[2], v2[2]});
+        if (maxX < -kGridExtent || minX > kGridExtent || maxZ < -kGridExtent || minZ > kGridExtent) continue;
+        const int cx0 = triCellCoord(minX), cx1 = triCellCoord(maxX);
+        const int cz0 = triCellCoord(minZ), cz1 = triCellCoord(maxZ);
+        for (int cz = cz0; cz <= cz1; ++cz) {
+            for (int cx = cx0; cx <= cx1; ++cx) {
+                triCells[size_t(cz * kTriGridN + cx)].push_back(t);
+            }
+        }
+    }
+
+    auto sampleReliefY = [&](float px, float pz, float& outY) noexcept -> bool {
+        if (px < -kGridExtent || px > kGridExtent || pz < -kGridExtent || pz > kGridExtent) return false;
+        const int cx = triCellCoord(px), cz = triCellCoord(pz);
+        const auto& list = triCells[size_t(cz * kTriGridN + cx)];
+        bool hit = false;
+        float bestY = -1e20f;
+        for (const uint32_t t : list) {
+            const auto& a = relief.vertices[relief.indices[t * 3u + 0u]].positionMaterial;
+            const auto& b = relief.vertices[relief.indices[t * 3u + 1u]].positionMaterial;
+            const auto& c = relief.vertices[relief.indices[t * 3u + 2u]].positionMaterial;
+            const float v0x = b[0] - a[0], v0z = b[2] - a[2];
+            const float v1x = c[0] - a[0], v1z = c[2] - a[2];
+            const float det = v0x * v1z - v1x * v0z;
+            if (std::abs(det) < 1e-6f) continue;
+            const float invDet = 1.0f / det;
+            const float dx = px - a[0], dz = pz - a[2];
+            const float u = (dx * v1z - v1x * dz) * invDet;
+            const float v = (v0x * dz - dx * v0z) * invDet;
+            const float w = 1.0f - u - v;
+            if (u >= -1e-4f && v >= -1e-4f && w >= -1e-4f) {
+                const float y = w * a[1] + u * b[1] + v * c[1];
+                if (!hit || y > bestY) { bestY = y; hit = true; }
+            }
+        }
+        if (hit) outY = bestY;
+        return hit;
+    };
+
+    // 2. 160x160 occupancy mask (100 m cells) from existing kit-2 placements + remaining hero parts 2/3/4.
+    constexpr int kOccN = 160;
+    constexpr float kOccCell = (2.0f * kGridExtent) / float(kOccN);
+    constexpr float kOccPad = 140.0f;
+    std::vector<uint8_t> occupied(size_t(kOccN * kOccN), 0u);
+    auto occCoord = [&](float v) noexcept -> int {
+        return std::clamp(int(std::floor((v + kGridExtent) / kOccCell)), 0, kOccN - 1);
+    };
+    auto markDisk = [&](float x, float z, float radius) {
+        if (x + radius < -kGridExtent || x - radius > kGridExtent ||
+            z + radius < -kGridExtent || z - radius > kGridExtent) return;
+        const int x0 = occCoord(x - radius), x1 = occCoord(x + radius);
+        const int z0 = occCoord(z - radius), z1 = occCoord(z + radius);
+        const float r2 = radius * radius;
+        for (int iz = z0; iz <= z1; ++iz) {
+            const float cz = -kGridExtent + (float(iz) + 0.5f) * kOccCell;
+            for (int ix = x0; ix <= x1; ++ix) {
+                const float cx = -kGridExtent + (float(ix) + 0.5f) * kOccCell;
+                const float dx = cx - x, dz = cz - z;
+                if (dx * dx + dz * dz <= r2) occupied[size_t(iz * kOccN + ix)] = 1u;
+            }
+        }
+    };
+    for (const auto& p : existingLayout.placements) {
+        if (p.kit != 2u) continue;
+        markDisk(p.center[0], p.center[2], p.radius + kOccPad);
+    }
+    for (const auto& sub : authoredTaipei.submeshes) {
+        if (sub.part != 2u && sub.part != 3u && sub.part != 4u) continue;
+        for (uint32_t i = 0; i < sub.vertexCount; ++i) {
+            const auto& pos = authoredTaipei.vertices[sub.firstVertex + i].positionMaterial;
+            markDisk(pos[0], pos[2], kOccPad);
+        }
+    }
+    auto isOccupied = [&](float x, float z) noexcept -> bool {
+        if (x < -kGridExtent || x > kGridExtent || z < -kGridExtent || z > kGridExtent) return true;
+        return occupied[size_t(occCoord(z) * kOccN + occCoord(x))] != 0u;
+    };
+
+    // 3. Emit stepped closed 6-face urban silhouette blocks into 8 compass sectors x 2 detail tiers.
+    // Zero coplanar faces: when an upper setback tier is added, the lower roof is emitted as 4
+    // non-overlapping perimeter strips framing the setback footprint.
+    constexpr uint32_t kNumSectors = 8u;
+    constexpr uint32_t kNumTiers = 2u;
+    struct Bucket {
+        ModuleBuilder builder{kHorizonSilhouette, {}};
+        uint32_t blockCount = 0u;
+    };
+    std::array<std::array<Bucket, kNumTiers>, kNumSectors> buckets{};
+
+    auto emitClosedBlock = [](ModuleBuilder& mb, uint32_t wallMat,
+                              float cx, float cz, float w, float d,
+                              float bottom, float top, bool setback,
+                              float topW, float topD, float upperTop) {
+        constexpr uint32_t kCapMat = 2u; // Dark matte concrete/stone roofs & undersides (zero upward glow).
+        const float hw = 0.5f * w, hd = 0.5f * d;
+        const std::array<Point, 4> a{
+            Point{cx - hw, bottom, cz - hd}, Point{cx - hw, bottom, cz + hd},
+            Point{cx + hw, bottom, cz + hd}, Point{cx + hw, bottom, cz - hd}};
+        const std::array<Point, 4> b{
+            Point{cx - hw, top, cz - hd}, Point{cx - hw, top, cz + hd},
+            Point{cx + hw, top, cz + hd}, Point{cx + hw, top, cz - hd}};
+        // Underside (outward -Y) and 4 vertical perimeter walls.
+        mb.quad(kCapMat, a[3], a[2], a[1], a[0]);
+        for (size_t i = 0; i < 4; ++i) {
+            const size_t j = (i + 1u) % 4u;
+            mb.quad(wallMat, a[i], a[j], b[j], b[i]);
+        }
+        if (!setback) {
+            mb.quad(kCapMat, b[0], b[1], b[2], b[3]);
+            return;
+        }
+        const float uhw = 0.5f * topW, uhd = 0.5f * topD;
+        // 4 non-overlapping lower roof perimeter strips around [cx-uhw, cx+uhw] x [cz-uhd, cz+uhd].
+        mb.quad(kCapMat, {cx - hw, top, cz - hd}, {cx - hw, top, cz + hd},
+                         {cx - uhw, top, cz + hd}, {cx - uhw, top, cz - hd});
+        mb.quad(kCapMat, {cx + uhw, top, cz - hd}, {cx + uhw, top, cz + hd},
+                         {cx + hw, top, cz + hd}, {cx + hw, top, cz - hd});
+        mb.quad(kCapMat, {cx - uhw, top, cz - hd}, {cx - uhw, top, cz - uhd},
+                         {cx + uhw, top, cz - uhd}, {cx + uhw, top, cz - hd});
+        mb.quad(kCapMat, {cx - uhw, top, cz + uhd}, {cx - uhw, top, cz + hd},
+                         {cx + uhw, top, cz + hd}, {cx + uhw, top, cz + uhd});
+        // Upper setback tier walls + roof cap (starts flush at y = top with zero coplanar interior floor).
+        const std::array<Point, 4> u0{
+            Point{cx - uhw, top, cz - uhd}, Point{cx - uhw, top, cz + uhd},
+            Point{cx + uhw, top, cz + uhd}, Point{cx + uhw, top, cz - uhd}};
+        const std::array<Point, 4> u1{
+            Point{cx - uhw, upperTop, cz - uhd}, Point{cx - uhw, upperTop, cz + uhd},
+            Point{cx + uhw, upperTop, cz + uhd}, Point{cx + uhw, upperTop, cz - uhd}};
+        for (size_t i = 0; i < 4; ++i) {
+            const size_t j = (i + 1u) % 4u;
+            mb.quad(wallMat, u0[i], u0[j], u1[j], u1[i]);
+        }
+        mb.quad(kCapMat, u1[0], u1[1], u1[2], u1[3]);
+    };
+
+    constexpr float kStep = 230.0f;
+    constexpr int kHalfSteps = 30; // [-6900, +6900] m
+    constexpr float kRadToDeg = 57.295779513f;
+    for (int gz = -kHalfSteps; gz <= kHalfSteps; ++gz) {
+        for (int gx = -kHalfSteps; gx <= kHalfSteps; ++gx) {
+            const uint32_t cellSeed = mixBits(
+                static_cast<uint32_t>(gx + 4096) * 73856093u ^
+                static_cast<uint32_t>(gz + 4096) * 19349663u ^ 0x24200001u);
+            auto unitHash = [&](uint32_t salt) noexcept -> float {
+                return float(mixBits(cellSeed ^ salt) & 0xFFFFu) / 65535.0f;
+            };
+            const float cx = float(gx) * kStep + (unitHash(0x11u) - 0.5f) * 104.0f;
+            const float cz = float(gz) * kStep + (unitHash(0x22u) - 0.5f) * 104.0f;
+
+            const float r101 = std::hypot(cx, cz);
+            const float rSanc = std::hypot(cx - kSanctuaryX, cz - kSanctuaryZ);
+            if (r101 < kMinTaipei101Dist || r101 > kMaxTaipei101Dist) continue;
+            if (rSanc < kMinSanctuaryDist || rSanc > kMaxSanctuaryDist) continue;
+
+            // Feather outer urban density organically into the foothills.
+            const float rNorm = std::clamp((r101 - 3200.0f) / (kMaxTaipei101Dist - 3200.0f), 0.0f, 1.0f);
+            const float keepProb = std::lerp(0.86f, 0.34f, rNorm);
+            if (unitHash(0x33u) > keepProb) continue;
+
+            const float w = std::lerp(62.0f, 128.0f, unitHash(0x44u));
+            const float d = std::lerp(56.0f, 122.0f, unitHash(0x55u));
+            const float hw = 0.5f * w, hd = 0.5f * d;
+
+            // Enforce minimum exclusion radii on all 4 footprint corners too.
+            const std::array<Vec2, 5> samplePts{{
+                {cx, cz}, {cx - hw, cz - hd}, {cx - hw, cz + hd}, {cx + hw, cz + hd}, {cx + hw, cz - hd}}};
+            bool blocked = false;
+            float minY = 1e20f, maxY = -1e20f;
+            for (const auto& pt : samplePts) {
+                if (std::hypot(pt[0], pt[1]) < kMinTaipei101Dist ||
+                    std::hypot(pt[0] - kSanctuaryX, pt[1] - kSanctuaryZ) < kMinSanctuaryDist ||
+                    isOccupied(pt[0], pt[1])) {
+                    blocked = true;
+                    break;
+                }
+                float hY = 0.0f;
+                if (!sampleReliefY(pt[0], pt[1], hY)) { blocked = true; break; }
+                minY = std::min(minY, hY);
+                maxY = std::max(maxY, hY);
+            }
+            if (blocked) continue;
+            const float slopeSpan = maxY - minY;
+            if (maxY > 14.0f || slopeSpan > 8.0f) continue;
+
+            // Datum: legacy blocks sit at kit-local -11.25 m; submerge below lowest corner by >= 14 m or slope + 8 m.
+            const float bottom = minY - std::max(14.0f, slopeSpan + 8.0f);
+            const float hTaper = 1.0f - std::clamp((r101 - kMinTaipei101Dist) / (kMaxTaipei101Dist - kMinTaipei101Dist), 0.0f, 1.0f);
+            const float hLo = std::lerp(13.0f, 28.0f, hTaper);
+            const float hHi = std::lerp(32.0f, 78.0f, hTaper);
+            const float hRand = unitHash(0x66u);
+            const float totalH = std::lerp(hLo, hHi, hRand * hRand);
+            const float top = maxY + totalH;
+
+            const float matRoll = unitHash(0x77u);
+            const uint32_t wallMat = matRoll < 0.50f ? 13u : (matRoll < 0.80f ? 14u : 5u);
+            const bool setback = (totalH > 44.0f && w > 72.0f && d > 72.0f && unitHash(0x88u) < 0.55f);
+            const float lowerTop = setback ? (maxY + totalH * 0.68f) : top;
+            const float topW = w * std::lerp(0.54f, 0.68f, unitHash(0x99u));
+            const float topD = d * std::lerp(0.54f, 0.68f, unitHash(0xAAu));
+
+            // Sector 0..7 around Taipei 101 (+Z = 0 deg, clockwise toward +X).
+            float deg = std::atan2(cx, cz) * kRadToDeg;
+            if (deg < 0.0f) deg += 360.0f;
+            const uint32_t sectorIdx = std::min<uint32_t>(kNumSectors - 1u, static_cast<uint32_t>(deg / 45.0f));
+            const uint32_t tier = (r101 < kInnerTierMaxDist) ? 0u : 1u;
+
+            auto& bucket = buckets[sectorIdx][tier];
+            emitClosedBlock(bucket.builder, wallMat, cx, cz, w, d, bottom, lowerTop, setback, topW, topD, top);
+            ++bucket.blockCount;
+        }
+    }
+
+    for (uint32_t sIdx = 0; sIdx < kNumSectors; ++sIdx) {
+        for (uint32_t tier = 0; tier < kNumTiers; ++tier) {
+            auto& bucket = buckets[sIdx][tier];
+            if (bucket.blockCount == 0u) continue;
+            Bmesh mesh = bucket.builder.finish();
+            std::string err;
+            if (!validateBmesh(mesh, &err, BmeshValidationOptions{true})) continue;
+            HorizonSector sec{};
+            sec.center = {
+                0.5f * (mesh.bounds[0] + mesh.bounds[3]),
+                0.5f * (mesh.bounds[1] + mesh.bounds[4]),
+                0.5f * (mesh.bounds[2] + mesh.bounds[5])};
+            sec.radius = 0.5f * std::hypot(
+                mesh.bounds[3] - mesh.bounds[0],
+                mesh.bounds[4] - mesh.bounds[1],
+                mesh.bounds[5] - mesh.bounds[2]);
+            sec.kit = 2u;
+            sec.sectorIndex = sIdx;
+            sec.tier = tier;
+            sec.blockCount = bucket.blockCount;
+            sec.seed = mixBits(0x140000u ^ (sIdx << 4u) ^ tier);
+            sec.mesh = std::move(mesh);
+            out.push_back(std::move(sec));
+        }
+    }
+    return out;
+}
 } // namespace boo

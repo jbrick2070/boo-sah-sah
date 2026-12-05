@@ -65,6 +65,11 @@ CityPracticalLightTable buildCityPracticalLights(
 void appendCityModules(CityModuleLayout& layout, uint32_t kit, Bmesh& authored);
 inline constexpr uint32_t kSkyPlane = 76, kSkyDrone = 77;
 Bmesh buildCityAircraft(uint32_t part);
+inline constexpr uint32_t kHorizonSilhouette = 140u, kHorizonApron = 141u;
+inline constexpr uint32_t kMediaFacadeBand = 142u;
+inline constexpr uint32_t kHuangpuVessel = 143u, kHuangpuWake = 144u;
+inline constexpr uint32_t kShenzhenBuoy = 145u, kRooftopStrobe = 146u, kTrafficCapsule = 147u;
+inline constexpr uint32_t kTaipeiDamperPart = 178u;
 inline constexpr uint32_t kShanghaiPoliceCabin=184, kShanghaiPoliceRotor=185, kShanghaiPoliceFan=186;
 inline constexpr std::array<float,3> kShanghaiMainHub{0.f,1.39f,-.28f};
 inline constexpr std::array<float,3> kShanghaiTailHub{0.f,.57f,-5.18f};
@@ -116,6 +121,41 @@ struct BlimpSigns {
 };
 const BlimpSigns& cityBlimpSigns(std::string_view languageTag) noexcept;
 Bmesh buildCityBlimp(const BlimpSigns& signs = cityBlimpSigns("en-US"));
+inline constexpr std::array<uint32_t, 40> kAllProceduralPartIds{
+    kSkyPlane, kSkyDrone,
+    kShenzhenRelay, kShenzhenRelayReceiver, kShenzhenRelayHose,
+    kHorizonSilhouette, kHorizonApron, kMediaFacadeBand,
+    kHuangpuVessel, kHuangpuWake, kShenzhenBuoy, kRooftopStrobe, kTrafficCapsule,
+    kKiteBody, kKiteBody + 1u, kKiteBody + 2u, kKiteBody + 3u, kKiteBody + 4u,
+    kEgretBody, kEgretBody + 1u, kEgretBody + 2u, kEgretBody + 3u, kEgretBody + 4u,
+    kSkyBlimp,
+    kParcelCase, kParcelLine, kParcelDock,
+    kTaipeiDamperPart,
+    kObservatoryLiftShaft, kObservatoryLiftCab, kWaterfrontLiftRails, kWaterfrontLiftCab,
+    kShanghaiPoliceCabin, kShanghaiPoliceRotor, kShanghaiPoliceFan,
+    kNightHeronBody, kNightHeronBody + 1u, kNightHeronBody + 2u, kNightHeronBody + 3u, kNightHeronBody + 4u
+};
+// unit_main.cpp verifies all 42 procedural part IDs including kBannerMast/kBannerCloth (190..191).
+
+struct HorizonSector {
+    Bmesh mesh;
+    std::array<float, 3> center{};
+    float radius = 0.0f;
+    uint32_t kit = 2u;
+    uint32_t sectorIndex = 0u; // 0..7 compass arc
+    uint32_t tier = 0u;        // 0 = inner basin (all presets), 1 = outer feather (skipped on Lite)
+    uint32_t blockCount = 0u;
+    uint32_t seed = 0u;
+};
+
+// Deterministically builds arc-split Taipei mid-distance basin horizon silhouettes
+// in Taipei kit-local metres, avoiding existing placements, hero parts 2/3/4,
+// Taipei 101 (>= 1250 m), Sanctuary terrace (>= 1600 m), and foothill slopes.
+std::vector<HorizonSector> buildTaipeiHorizonSectors(
+    const Bmesh& relief,
+    const CityModuleLayout& existingLayout,
+    const Bmesh& authoredTaipei);
+
 std::array<float,3> sanctuaryCourierPosition(float filmTime,float motionScale=1.f,float* heading=nullptr) noexcept;
 uint32_t selectCityModuleLod(float distanceWorld, float worldUnitsPerMeter, uint32_t seed) noexcept;
 float cityDetailScale(float distanceWorld, float worldUnitsPerMeter, uint32_t seed, uint32_t detailTier) noexcept;

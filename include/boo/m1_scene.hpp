@@ -26,6 +26,16 @@ EvtolPose evaluateEvtolPose(ShowVisualMode mode, float filmSeconds) noexcept;
 bool isOrbitalCutaway(ShowVisualMode mode, const FrameContext& frame) noexcept;
 inline constexpr double kCrownOrbitStartSeconds = 301.0;
 inline constexpr double kCrownOrbitEndSeconds = 331.0;
+inline bool isCrownOrbitWindow(ShowVisualMode mode, float filmTime) noexcept {
+    return mode == ShowVisualMode::FullFilm360s &&
+           filmTime >= kCrownOrbitStartSeconds && filmTime < kCrownOrbitEndSeconds;
+}
+inline bool isHorizonBeltActive(ShowVisualMode mode, uint32_t act, float filmTime,
+                                bool orbital, bool isBenchmark,
+                                const GraphicsFeatureSwitches& switches) noexcept {
+    return !switches.noHorizonBelt && !isBenchmark && !orbital && act == 2u &&
+           isCrownOrbitWindow(mode, filmTime);
+}
 // The full film borrows the river camera from the trilogy. A negative sample keeps its usual view.
 int64_t shanghaiRiverSample(ShowVisualMode mode, const FrameContext& frame) noexcept;
 void writeModelTransform(float rows[12], const float position[3], float yaw, float pitch, float roll, float scale = 1.0f) noexcept;

@@ -12,6 +12,7 @@ struct CityDrawStats {
     uint32_t cityDrawBatches = 0;
     uint32_t rasterBatches = 0;
     uint32_t rayInstances = 0;
+    uint32_t rasterOnlyInstances = 0;
     uint32_t templateBlases = 0;
     uint64_t blasBytes = 0;
     uint64_t tlasBytes = 0;
