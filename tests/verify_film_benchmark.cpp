@@ -96,6 +96,8 @@ int verifyFilmBenchmarkIfRequested(int argc, char** argv) {
     if (test == "raster" || test == "integrated") request.mode = BenchmarkMode::Raster;
     else if (test == "path" || test == "fidelity" || test == "viewer-path") request.mode = BenchmarkMode::PathTracing;
     else if (test == "dlss") request.mode = BenchmarkMode::DlssQuality;
+    else if (test == "render") request.mode = BenchmarkMode::RenderTest;
+    else if (test == "tour") request.mode = BenchmarkMode::FilmTour;
     else if (test == "warp") expected = BenchmarkReason::SoftwareRenderer;
     else if (test == "wrong-adapter") expected = BenchmarkReason::AdapterMismatch;
     else if (test == "low-budget") {
@@ -162,18 +164,46 @@ int verifyFilmBenchmarkIfRequested(int argc, char** argv) {
         std::this_thread::sleep_for(10ms);
     } while (true);
     const auto s = worker.snapshot();
-    std::printf("%s state=%u reason=%u outcome=%u warmup=%u measured=%u vendor=%04x device=%04x "
+    std::printf("%s state=%u reason=%u outcome=%u protocol=%u power=%u warmup=%u measured=%u vendor=%04x device=%04x "
                 "driver=%llu canvas=%ux%u input=%ux%u median_ms=%.4f worst_ms=%.4f evidence=",
-        argv[2], unsigned(terminal), unsigned(s.reason), unsigned(s.outcome), s.warmupCount, s.measuredCount,
-        s.vendorId, s.deviceId, static_cast<unsigned long long>(s.driverVersion), s.width, s.height,
-        s.inputWidth, s.inputHeight, s.medianMs, s.worstMs);
+        argv[2], unsigned(terminal), unsigned(s.reason), unsigned(s.outcome), s.protocol, unsigned(s.power),
+        s.warmupCount, s.measuredCount, s.vendorId, s.deviceId, static_cast<unsigned long long>(s.driverVersion),
+        s.width, s.height, s.inputWidth, s.inputHeight, s.medianMs, s.worstMs);
     for (const auto row : s.evidence) std::printf(" %u", unsigned(row));
+    if (request.mode == BenchmarkMode::RenderTest) {
+        std::printf(" render_pt=%u tiles=%u/%u spp=%u render_s=%.4f gpu_s=%.4f msps=%.4f",
+            unsigned(s.renderPathTraced), s.tilesDone, s.tilesTotal, s.samplesPerPixel,
+            s.renderSeconds, s.gpuSeconds, s.megaSamplesPerSecond);
+    } else if (request.mode == BenchmarkMode::FilmTour) {
+        std::printf(" tour_frames=%u scenes=", s.tourFramesDone);
+        for (size_t i = 0; i < kFilmTourSceneCount; ++i)
+            std::printf("%s%.4f/%.4f", i ? "," : "", s.tourMediansMs[i], s.tourWorstMs[i]);
+    }
     std::puts("");
     std::fflush(stdout);
     if (terminal != ResultsWorkerState::completed || s.stage != BenchmarkStage::Finished || s.reason != expected) return 5;
     if (expected != BenchmarkReason::None)
         return s.outcome == ResultsOutcome::Unavailable && !s.warmupCount && !s.measuredCount &&
                !s.medianMs && !s.worstMs ? 0 : 6;
+    if (request.mode == BenchmarkMode::RenderTest) {
+        if (s.mode != BenchmarkMode::RenderTest || s.outcome != ResultsOutcome::Completed ||
+            s.vendorId != desc.VendorId || s.deviceId != desc.DeviceId ||
+            !s.tilesTotal || s.tilesDone != s.tilesTotal || !s.samplesPerPixel ||
+            !std::isfinite(s.renderSeconds) || s.renderSeconds <= 0.0 ||
+            !std::isfinite(s.megaSamplesPerSecond) || s.megaSamplesPerSecond <= 0.0) return 7;
+        return 0;
+    }
+    if (request.mode == BenchmarkMode::FilmTour) {
+        constexpr uint32_t expectedTourFrames = kFilmTourSceneCount * kFilmTourFramesPerScene;
+        if (s.mode != BenchmarkMode::FilmTour || s.outcome != ResultsOutcome::Completed ||
+            s.vendorId != desc.VendorId || s.deviceId != desc.DeviceId ||
+            s.width != 1280 || s.height != 720 || s.inputWidth != 1280 || s.inputHeight != 720 ||
+            s.tourFramesDone != expectedTourFrames || !std::isfinite(s.medianMs) || s.medianMs <= 0.0) return 7;
+        for (size_t i = 0; i < kFilmTourSceneCount; ++i)
+            if (!std::isfinite(s.tourMediansMs[i]) || s.tourMediansMs[i] <= 0.0 ||
+                !std::isfinite(s.tourWorstMs[i]) || s.tourWorstMs[i] < s.tourMediansMs[i]) return 7;
+        return 0;
+    }
     const auto light = request.mode == BenchmarkMode::PathTracing ? BenchmarkEvidence::PathTracingGpu : BenchmarkEvidence::RasterGpu;
     const auto upscale = request.mode == BenchmarkMode::DlssQuality ? BenchmarkEvidence::DlssGpu : BenchmarkEvidence::Off;
     const auto materials = s.evidence[static_cast<size_t>(BenchmarkFeature::NeuralMaterial)];

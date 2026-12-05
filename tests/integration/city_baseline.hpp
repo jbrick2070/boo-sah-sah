@@ -115,23 +115,25 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
     entry["froxel_fog_dispatches"] = fogDispatches;
     entry["froxel_fog_volumes_allocated"] = fogVolumesAllocated;
     entry["quality_preset"] = int(preset);
-    const bool inFogWindow = resolveShowVisualMode(cue) == ShowVisualMode::FullFilm360s &&
+    const bool shotOrbital = isOrbitalCutaway(resolveShowVisualMode(cue), context(0));
+    const bool inFogWindow = resolveShowVisualMode(cue) == ShowVisualMode::FullFilm360s && !shotOrbital &&
         ((shot.seconds >= 0 && shot.seconds < 45) ||
          (shot.seconds >= 82 && shot.seconds < 90) ||
          (shot.seconds >= 245 && shot.seconds < 275) ||
          (shot.seconds >= 301 && shot.seconds < 331));
     const bool presetEligible = preset == QualityPresetId::Balanced ||
         preset == QualityPresetId::Showcase || preset == QualityPresetId::Experimental4K;
+    const bool adapterDxrCapable = !d3d.isWarp() && d3d.rayTracingAllowed();
     const bool dxrActive = [&]() {
         HardwareResult rt{};
         return fx.queryLiveEngineStatus(EngineKind::RT, rt) && rt.status == BackendStatus::Accelerated;
     }();
     constexpr uint64_t kForceFogMinDedicatedVramBytes = 7500ULL * 1024ULL * 1024ULL;
     const bool measuredAdapter = (d3d.adapterVendorId() == 0x10DEu && d3d.adapterDeviceId() == 0x2C59u);
-    const bool forceEligible = gGraphicsSwitches.forceFroxelFog && !d3d.isWarp() && !d3d.integratedAdapter() &&
-        dxrActive && d3d.dedicatedVideoMemoryBytes() >= kForceFogMinDedicatedVramBytes;
-    const bool adapterAdmitted = (measuredAdapter && dxrActive) || forceEligible;
-    const bool expectFroxelFog = inFogWindow && presetEligible && adapterAdmitted &&
+    const bool forceEligible = gGraphicsSwitches.forceFroxelFog && adapterDxrCapable && !d3d.integratedAdapter() &&
+        d3d.dedicatedVideoMemoryBytes() >= kForceFogMinDedicatedVramBytes;
+    const bool adapterAdmitted = (measuredAdapter && adapterDxrCapable) || forceEligible;
+    const bool expectFroxelFog = inFogWindow && presetEligible && adapterAdmitted && dxrActive &&
         !gCityForceRaster && !shot.disableRt && !gGraphicsSwitches.noFroxelFog && !gRoomBaseline;
     if (gCityForceRaster || gGraphicsSwitches.noFroxelFog || !adapterAdmitted) {
         BOO_CHECK(!fogVolumesAllocated && fogDispatches == 0 && !fogActive);

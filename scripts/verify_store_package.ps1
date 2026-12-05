@@ -12,7 +12,8 @@ param(
     [Parameter(Mandatory)][string]$Path,
     [switch]$Strict,
     [string]$ExpectedVersion = "",
-    [int64]$MaxMsixBytes = 501967589
+    # 2.3.1.0 baseline was 496,967,589 B; 2.4.0.0 adds 4 froxel fog PSOs + Phases 1-3 shaders across 40 PSDBs (~503.33 MB).
+    [int64]$MaxMsixBytes = 506000000
 )
 
 $ErrorActionPreference = 'Stop'

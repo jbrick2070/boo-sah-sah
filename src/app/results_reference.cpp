@@ -9,21 +9,25 @@ namespace boo {
 namespace {
 using E = BenchmarkEvidence;
 using F = BenchmarkFeature;
-constexpr std::string_view referenceBuild = "2.1.0.0";
-constexpr uint32_t referenceProtocol = 1u;
+constexpr std::string_view referenceBuildP1 = "2.1.0.0";
+constexpr std::string_view referenceBuildP2 = "2.4.0.0";
+constexpr uint32_t referenceProtocolP1 = 1u;
+constexpr uint32_t referenceProtocolP2 = 2u;
 constexpr double referenceColdStartupSeconds = 36.7; // 35.8 and 37.7 s with --cold-shader-cache, 2026-11-28
 constexpr double referenceWarmStartupSeconds = 7.4;  // 7.25 and 7.52 s, 2026-11-28
-constexpr uint64_t referenceDriver = (32ull << 48) | (16ull << 16) | 2140ull;
+constexpr uint64_t referenceDriverP1 = (32ull << 48) | (16ull << 16) | 2140ull;
+constexpr uint64_t referenceDriverP2 = (32ull << 48) | (16ull << 16) | 2147ull;
 
 // First completed mains-powered measurement per protocol, documented in
 // docs/BENCHMARK_REFERENCE.md. These data are public hardware and timing fields.
-constexpr ResultsReference reference(BenchmarkMode mode, unsigned inputWidth, unsigned inputHeight,
+constexpr ResultsReference reference(std::string_view build, uint32_t protocol, uint64_t driver,
+                                     BenchmarkMode mode, unsigned inputWidth, unsigned inputHeight,
                                      double median, double maximum, std::array<E, 7> evidence) {
     BenchmarkSnapshot s{};
     s.mode = mode;
     s.stage = BenchmarkStage::Finished;
     s.outcome = ResultsOutcome::Completed;
-    s.protocol = referenceProtocol;
+    s.protocol = protocol;
     s.warmupCount = kResultsWarmupCount;
     s.measuredCount = kResultsMeasuredCount;
     s.width = 1280;
@@ -32,66 +36,96 @@ constexpr ResultsReference reference(BenchmarkMode mode, unsigned inputWidth, un
     s.inputHeight = inputHeight;
     s.vendorId = 0x10de;
     s.deviceId = 0x2c59;
-    s.driverVersion = referenceDriver;
+    s.driverVersion = driver;
     s.power = BenchmarkPower::Mains;
     s.evidence = evidence;
     s.medianMs = median;
     s.worstMs = maximum;
-    return {referenceBuild.data(), s, {ResultsCpuModel::IntelCoreUltra9_275HX, ResultsNpuModel::IntelAiBoost},
+    return {build.data(), s, {ResultsCpuModel::IntelCoreUltra9_275HX, ResultsNpuModel::IntelAiBoost},
             referenceColdStartupSeconds, referenceWarmStartupSeconds};
 }
 constexpr auto references = std::to_array<ResultsReference>({
-    reference(BenchmarkMode::Raster, 1280, 720, 0.5819, 0.6006,
+    // Protocol 1 (immutable 2.1.0.0 baseline, 2026-11-28, driver 32.0.16.2140).
+    reference(referenceBuildP1, referenceProtocolP1, referenceDriverP1,
+              BenchmarkMode::Raster, 1280, 720, 0.5819, 0.6006,
               {E::FilmGpu, E::RasterGpu, E::HlslGpu, E::Unknown, E::ScriptedCpu, E::Off, E::Off}),
-    reference(BenchmarkMode::PathTracing, 1280, 720, 4.0999, 5.0287,
+    reference(referenceBuildP1, referenceProtocolP1, referenceDriverP1,
+              BenchmarkMode::PathTracing, 1280, 720, 4.0999, 5.0287,
               {E::FilmGpu, E::PathTracingGpu, E::HlslGpu, E::Unknown, E::ScriptedCpu, E::Off, E::Off}),
-    reference(BenchmarkMode::DlssQuality, 853, 480, 0.9440, 1.3090,
+    reference(referenceBuildP1, referenceProtocolP1, referenceDriverP1,
+              BenchmarkMode::DlssQuality, 853, 480, 0.9440, 1.3090,
+              {E::FilmGpu, E::RasterGpu, E::HlslGpu, E::Unknown, E::ScriptedCpu, E::Off, E::DlssGpu}),
+    // Protocol 2 (2.4.0.0 baseline with v2.4.0.0 shading/post/atmosphere, 2026-12-04, driver 32.0.16.2147).
+    reference(referenceBuildP2, referenceProtocolP2, referenceDriverP2,
+              BenchmarkMode::Raster, 1280, 720, 0.8135, 1.5665,
+              {E::FilmGpu, E::RasterGpu, E::HlslGpu, E::Unknown, E::ScriptedCpu, E::Off, E::Off}),
+    reference(referenceBuildP2, referenceProtocolP2, referenceDriverP2,
+              BenchmarkMode::PathTracing, 1280, 720, 6.9582, 9.5294,
+              {E::FilmGpu, E::PathTracingGpu, E::HlslGpu, E::Unknown, E::ScriptedCpu, E::Off, E::Off}),
+    reference(referenceBuildP2, referenceProtocolP2, referenceDriverP2,
+              BenchmarkMode::DlssQuality, 853, 480, 1.1690, 2.1181,
               {E::FilmGpu, E::RasterGpu, E::HlslGpu, E::Unknown, E::ScriptedCpu, E::Off, E::DlssGpu}),
 });
-// Median of three path-traced runs on 2026-11-28: 25.0, 23.3, 23.0 s.
-constexpr ResultsReference renderReference() {
+constexpr ResultsReference renderReference(const char* build, uint32_t protocol, uint64_t driver,
+                                           double renderSeconds, double megaSamplesPerSecond) {
     BenchmarkSnapshot s{};
     s.mode = BenchmarkMode::RenderTest;
     s.stage = BenchmarkStage::Finished;
     s.outcome = ResultsOutcome::Completed;
-    s.protocol = referenceProtocol;
+    s.protocol = protocol;
     s.width = s.inputWidth = 1920;
     s.height = s.inputHeight = 1080;
     s.vendorId = 0x10de;
     s.deviceId = 0x2c59;
-    s.driverVersion = referenceDriver;
+    s.driverVersion = driver;
     s.power = BenchmarkPower::Mains;
     s.tilesDone = s.tilesTotal = 510;
     s.samplesPerPixel = 24;
     s.renderPathTraced = true;
-    s.renderSeconds = 23.3;
-    s.megaSamplesPerSecond = 2.1;
-    return {"2.1.1.0", s, {ResultsCpuModel::IntelCoreUltra9_275HX, ResultsNpuModel::IntelAiBoost},
+    s.renderSeconds = renderSeconds;
+    s.megaSamplesPerSecond = megaSamplesPerSecond;
+    return {build, s, {ResultsCpuModel::IntelCoreUltra9_275HX, ResultsNpuModel::IntelAiBoost},
             referenceColdStartupSeconds, referenceWarmStartupSeconds};
 }
-constexpr auto renderReferenceData = renderReference();
-// RTX 5080 laptop, 2026-11-28, build 2.2.0.0: middle value of three runs (overall 0.5445 / 0.5461 / 0.5493 ms).
-constexpr ResultsReference tourReference() {
+constexpr auto renderReferences = std::to_array<ResultsReference>({
+    // Protocol 1: median of three path-traced runs on 2026-11-28: 25.0, 23.3, 23.0 s.
+    renderReference("2.1.1.0", referenceProtocolP1, referenceDriverP1, 23.3, 2.1),
+    // Protocol 2: median of three path-traced runs on 2026-12-04: 31.3780, 31.4446, 28.5914 s.
+    renderReference("2.4.0.0", referenceProtocolP2, referenceDriverP2, 31.3780, 1.5860),
+});
+constexpr ResultsReference tourReference(const char* build, uint32_t protocol, uint64_t driver,
+                                         double medianMs,
+                                         std::array<double, kFilmTourSceneCount> sceneMedians,
+                                         std::array<double, kFilmTourSceneCount> sceneWorst) {
     BenchmarkSnapshot s{};
     s.mode = BenchmarkMode::FilmTour;
     s.stage = BenchmarkStage::Finished;
     s.outcome = ResultsOutcome::Completed;
-    s.protocol = referenceProtocol;
+    s.protocol = protocol;
     s.width = s.inputWidth = 1280;
     s.height = s.inputHeight = 720;
     s.vendorId = 0x10de;
     s.deviceId = 0x2c59;
-    s.driverVersion = referenceDriver;
+    s.driverVersion = driver;
     s.power = BenchmarkPower::Mains;
     s.evidence = {E::FilmGpu, E::RasterGpu, E::HlslGpu, E::Unknown, E::ScriptedCpu, E::Off, E::Off};
     s.tourFramesDone = kFilmTourSceneCount * (kFilmTourWarmupCount + kFilmTourMeasuredCount);
-    s.medianMs = 0.5461;
-    s.tourMediansMs = {0.6928, 1.1889, 0.8103, 0.5055, 0.1405, 0.5590};
-    s.tourWorstMs = {1.0172, 1.5664, 0.8580, 0.5749, 0.1761, 0.6084};
-    return {"2.2.0.0", s, {ResultsCpuModel::IntelCoreUltra9_275HX, ResultsNpuModel::IntelAiBoost},
+    s.medianMs = medianMs;
+    s.tourMediansMs = sceneMedians;
+    s.tourWorstMs = sceneWorst;
+    return {build, s, {ResultsCpuModel::IntelCoreUltra9_275HX, ResultsNpuModel::IntelAiBoost},
             referenceColdStartupSeconds, referenceWarmStartupSeconds};
 }
-constexpr auto tourReferenceData = tourReference();
+constexpr auto tourReferences = std::to_array<ResultsReference>({
+    // Protocol 1: RTX 5080 laptop, 2026-11-28, build 2.2.0.0: middle of three runs (0.5445 / 0.5461 / 0.5493 ms).
+    tourReference("2.2.0.0", referenceProtocolP1, referenceDriverP1, 0.5461,
+                  {0.6928, 1.1889, 0.8103, 0.5055, 0.1405, 0.5590},
+                  {1.0172, 1.5664, 0.8580, 0.5749, 0.1761, 0.6084}),
+    // Protocol 2: RTX 5080 laptop, 2026-12-04, build 2.4.0.0: middle of three runs (0.7599 / 0.7955 / 0.8097 ms).
+    tourReference("2.4.0.0", referenceProtocolP2, referenceDriverP2, 0.7955,
+                  {0.9225, 2.4312, 1.2459, 0.7098, 0.1562, 0.8177},
+                  {1.8183, 3.2983, 2.2623, 1.5769, 0.1775, 1.5863}),
+});
 } // namespace
 
 const ResultsReference* resultsReferenceFor(const BenchmarkSnapshot& s) noexcept {
@@ -103,28 +137,35 @@ const ResultsReference* resultsReferenceFor(const BenchmarkSnapshot& s) noexcept
         nativeMachine != IMAGE_FILE_MACHINE_AMD64 || processMachine != IMAGE_FILE_MACHINE_UNKNOWN)
         return nullptr;
     if (s.mode == BenchmarkMode::FilmTour) {
-        const auto& r = tourReferenceData.snapshot;
-        if (s.protocol != r.protocol ||
-            s.width != r.width || s.height != r.height || s.inputWidth != r.inputWidth ||
-            s.inputHeight != r.inputHeight || s.tourFramesDone != r.tourFramesDone ||
-            !std::isfinite(s.medianMs) || s.medianMs <= 0 ||
+        if (!std::isfinite(s.medianMs) || s.medianMs <= 0 ||
             s.evidence[static_cast<size_t>(F::Film)] != E::FilmGpu ||
             s.evidence[static_cast<size_t>(F::Lighting)] != E::RasterGpu ||
             s.evidence[static_cast<size_t>(F::Upscaling)] != E::Off) return nullptr;
         for (size_t i = 0; i < kFilmTourSceneCount; ++i)
             if (!std::isfinite(s.tourMediansMs[i]) || s.tourMediansMs[i] <= 0 ||
                 !std::isfinite(s.tourWorstMs[i]) || s.tourWorstMs[i] < s.tourMediansMs[i]) return nullptr;
-        return &tourReferenceData;
+        for (const auto& measured : tourReferences) {
+            const auto& r = measured.snapshot;
+            if (s.protocol == r.protocol &&
+                s.width == r.width && s.height == r.height && s.inputWidth == r.inputWidth &&
+                s.inputHeight == r.inputHeight && s.tourFramesDone == r.tourFramesDone)
+                return &measured;
+        }
+        return nullptr;
     }
     if (s.mode == BenchmarkMode::RenderTest) {
-        const auto& r = renderReferenceData.snapshot;
-        if (s.protocol == r.protocol && s.renderPathTraced &&
-            s.width == r.width && s.height == r.height && s.inputWidth == r.inputWidth &&
-            s.inputHeight == r.inputHeight && s.power == r.power && s.tilesTotal == r.tilesTotal &&
-            s.tilesDone == s.tilesTotal && s.samplesPerPixel == r.samplesPerPixel &&
-            std::isfinite(s.renderSeconds) && s.renderSeconds > 0 &&
-            std::isfinite(s.megaSamplesPerSecond) && s.megaSamplesPerSecond > 0)
-            return &renderReferenceData;
+        if (!s.renderPathTraced ||
+            !std::isfinite(s.renderSeconds) || s.renderSeconds <= 0 ||
+            !std::isfinite(s.megaSamplesPerSecond) || s.megaSamplesPerSecond <= 0)
+            return nullptr;
+        for (const auto& measured : renderReferences) {
+            const auto& r = measured.snapshot;
+            if (s.protocol == r.protocol &&
+                s.width == r.width && s.height == r.height && s.inputWidth == r.inputWidth &&
+                s.inputHeight == r.inputHeight && s.power == r.power && s.tilesTotal == r.tilesTotal &&
+                s.tilesDone == s.tilesTotal && s.samplesPerPixel == r.samplesPerPixel)
+                return &measured;
+        }
         return nullptr;
     }
     if (s.warmupCount != kResultsWarmupCount || s.measuredCount != kResultsMeasuredCount ||
