@@ -38,7 +38,7 @@ constexpr bool isValidBenchmarkRequest(const BenchmarkRequest& r) noexcept {
     if (r.rayReconstruction && !(qhdSize && r.mode == BenchmarkMode::DlssQuality)) return false;
     return true;
 }
-inline constexpr uint32_t kBenchmarkProtocol = 3u;
+inline constexpr uint32_t kBenchmarkProtocol = 4u;
 
 struct BenchmarkSnapshot {
     BenchmarkMode mode = BenchmarkMode::Raster;

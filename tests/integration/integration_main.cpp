@@ -464,12 +464,22 @@ bool testM1HeadlessDeterminismAndDxrVerification() {
         dxrSpec.allowDxr = true;
         dxrSpec.rtBounces = 1;
 
+        // Balanced uses 4 Karis bloom mips while Safe uses 3 (since v2.4.0.0), so compare
+        // live RT toggle ('X') byte-for-byte against a fresh Balanced raster instance.
+        std::vector<uint8_t> balancedRasterImg48s;
+        uint32_t w = 0, h = 0;
+        {
+            M1TaipeiSliceEffect balancedRasterFx(d3d, dxrSpec, /*disableRT=*/true, false);
+            BOO_CHECK(balancedRasterFx.probeAndInitialize().status == BackendStatus::Substituted);
+            BOO_CHECK(balancedRasterFx.renderHeadlessCanvasForTest(makeM1TestContext(2304000, 0), balancedRasterImg48s, w, h, &err));
+            balancedRasterFx.shutdown();
+        }
+
         M1TaipeiSliceEffect dxrFx(d3d, dxrSpec, /*disableRT=*/false, false);
         const auto initRes = dxrFx.probeAndInitialize();
         BOO_CHECK(initRes.capabilityDetected);
 
         std::vector<uint8_t> dxrImg48s;
-        uint32_t w = 0, h = 0;
         BOO_CHECK(dxrFx.renderHeadlessCanvasForTest(makeM1TestContext(2304000, 0), dxrImg48s, w, h, &err));
 
         HardwareResult liveRt{};
@@ -478,10 +488,10 @@ bool testM1HeadlessDeterminismAndDxrVerification() {
         BOO_CHECK(liveRt.successfullyExecutedTestWork);
         BOO_CHECK(dxrFx.lastVerifiedRayHits() > 0);
 
-        const double dxrVsRasterDiff = computeMeanAbsDiffRgb01(dxrImg48s, img48Fresh);
+        const double dxrVsRasterDiff = computeMeanAbsDiffRgb01(dxrImg48s, balancedRasterImg48s);
         BOO_CHECK(dxrVsRasterDiff > 0.003 && dxrVsRasterDiff < 0.35);
 
-        // Live RT toggle ('X') must immediately drop to Substituted & match raster byte-for-byte
+        // Live RT toggle ('X') must immediately drop to Substituted & match Balanced raster byte-for-byte
         dxrFx.setDisableRt(true);
         std::vector<uint8_t> dxrDisabledImg48s;
         BOO_CHECK(dxrFx.renderHeadlessCanvasForTest(makeM1TestContext(2304000, 5), dxrDisabledImg48s, w, h, &err));
@@ -490,7 +500,7 @@ bool testM1HeadlessDeterminismAndDxrVerification() {
         BOO_CHECK(dxrFx.queryLiveEngineStatus(EngineKind::RT, disabledRt));
         BOO_CHECK(disabledRt.status == BackendStatus::Substituted);
         BOO_CHECK(!disabledRt.successfullyExecutedTestWork);
-        BOO_CHECK(dxrDisabledImg48s == img48Fresh);
+        BOO_CHECK(dxrDisabledImg48s == balancedRasterImg48s);
 
         dxrFx.shutdown();
     }

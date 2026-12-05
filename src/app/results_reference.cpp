@@ -12,14 +12,17 @@ using F = BenchmarkFeature;
 constexpr std::string_view referenceBuildP1 = "2.1.0.0";
 constexpr std::string_view referenceBuildP2 = "2.4.0.0";
 constexpr std::string_view referenceBuildP3 = "2.4.1.0";
+constexpr std::string_view referenceBuildP4 = "2.4.2.0";
 constexpr uint32_t referenceProtocolP1 = 1u;
 constexpr uint32_t referenceProtocolP2 = 2u;
 constexpr uint32_t referenceProtocolP3 = 3u;
+constexpr uint32_t referenceProtocolP4 = 4u;
 constexpr double referenceColdStartupSeconds = 36.7; // 35.8 and 37.7 s with --cold-shader-cache, 2026-11-28
 constexpr double referenceWarmStartupSeconds = 7.4;  // 7.25 and 7.52 s, 2026-11-28
 constexpr uint64_t referenceDriverP1 = (32ull << 48) | (16ull << 16) | 2140ull;
 constexpr uint64_t referenceDriverP2 = (32ull << 48) | (16ull << 16) | 2147ull;
 constexpr uint64_t referenceDriverP3 = (32ull << 48) | (16ull << 16) | 2147ull;
+constexpr uint64_t referenceDriverP4 = (32ull << 48) | (16ull << 16) | 2147ull;
 
 // First completed mains-powered measurement per protocol, documented in
 // docs/BENCHMARK_REFERENCE.md. These data are public hardware and timing fields.
@@ -78,6 +81,16 @@ constexpr auto references = std::to_array<ResultsReference>({
     reference(referenceBuildP3, referenceProtocolP3, referenceDriverP3,
               BenchmarkMode::DlssQuality, 853, 480, 1.0740, 2.0114,
               {E::FilmGpu, E::RasterGpu, E::HlslGpu, E::Unknown, E::ScriptedCpu, E::Off, E::DlssGpu}),
+    // Protocol 4 (2.4.2.0 Living-City Craft & Story Pack, 2026-12-05, driver 32.0.16.2147).
+    reference(referenceBuildP4, referenceProtocolP4, referenceDriverP4,
+              BenchmarkMode::Raster, 1280, 720, 0.7552, 0.7848,
+              {E::FilmGpu, E::RasterGpu, E::HlslGpu, E::Unknown, E::ScriptedCpu, E::Off, E::Off}),
+    reference(referenceBuildP4, referenceProtocolP4, referenceDriverP4,
+              BenchmarkMode::PathTracing, 1280, 720, 6.8709, 10.3137,
+              {E::FilmGpu, E::PathTracingGpu, E::HlslGpu, E::Unknown, E::ScriptedCpu, E::Off, E::Off}),
+    reference(referenceBuildP4, referenceProtocolP4, referenceDriverP4,
+              BenchmarkMode::DlssQuality, 853, 480, 1.3811, 2.1685,
+              {E::FilmGpu, E::RasterGpu, E::HlslGpu, E::Unknown, E::ScriptedCpu, E::Off, E::DlssGpu}),
 });
 constexpr ResultsReference renderReference(const char* build, uint32_t protocol, uint64_t driver,
                                            double renderSeconds, double megaSamplesPerSecond) {
@@ -107,6 +120,8 @@ constexpr auto renderReferences = std::to_array<ResultsReference>({
     renderReference("2.4.0.0", referenceProtocolP2, referenceDriverP2, 31.3780, 1.5860),
     // Protocol 3: median of three path-traced runs on 2026-12-05: 31.2178, 30.3898, 31.2711 s.
     renderReference("2.4.1.0", referenceProtocolP3, referenceDriverP3, 31.2178, 1.5942),
+    // Protocol 4: median of three path-traced runs on 2026-12-05: 63.7374, 31.4830, 32.5016 s.
+    renderReference("2.4.2.0", referenceProtocolP4, referenceDriverP4, 32.5016, 1.5312),
 });
 constexpr ResultsReference tourReference(const char* build, uint32_t protocol, uint64_t driver,
                                          double medianMs,
@@ -144,6 +159,10 @@ constexpr auto tourReferences = std::to_array<ResultsReference>({
     tourReference("2.4.1.0", referenceProtocolP3, referenceDriverP3, 0.7424,
                   {0.8501, 1.9933, 1.1078, 0.6863, 0.1600, 0.8121},
                   {1.7697, 2.9820, 2.0452, 1.5427, 0.1820, 1.2363}),
+    // Protocol 4: RTX 5080 laptop, 2026-12-05, build 2.4.2.0: middle of three runs (0.7297 / 0.7474 / 0.7598 ms).
+    tourReference("2.4.2.0", referenceProtocolP4, referenceDriverP4, 0.7474,
+                  {0.8697, 1.8947, 1.1687, 0.7000, 0.1662, 0.7776},
+                  {1.8772, 2.7811, 2.2438, 2.0097, 0.1811, 1.7184}),
 });
 } // namespace
 
