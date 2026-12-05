@@ -12,7 +12,7 @@
       "author": "Jeffrey A Brick",
       "license": "MIT",
       "attribution_required": true,
-      "sha256": "29e0c85ae885bb982c65cc92b34dfb5b1c6b6f71d706b2de235091fe4fba447d"
+      "sha256": "8376650e71ff66b4c2b3caa1796159207109e917fae045fafb60390e913ab534"
     },
     {
       "id": "shader_fog_common_header",
@@ -202,7 +202,7 @@
       "upstream_sources": [
         "https://github.com/NVIDIA-RTX/RTXDI"
       ],
-      "sha256": "ad5f0231c4c9a702cccd37c604e2422586477496c2b531590b74ef67ab68d93a"
+      "sha256": "9e427b34f2282beb381f6c9aa2d70ee411734185b1e368877c8a0e5f554304c6"
     },
     {
       "id": "model_madame_n_director_xml",
@@ -490,6 +490,28 @@
       "license": "CC0-1.0",
       "attribution_required": false,
       "sha256": "5df914b059f7a67b05c4e2d0f8828198d21f1cc665a8e2764c2a8d4552b9ad66"
+    },
+    {
+      "id": "tex_ms_ggx_lut",
+      "path": "assets/textures/ms_ggx_lut.btex",
+      "kind": "texture",
+      "provenance": "64x64 RG16_UNORM Height-Correlated Smith-GGX split-sum DFG LUT generated deterministically by tools/gen_ms_ggx_lut.py",
+      "source_url": "https://github.com/jbrick2070/boo-sah-sah/blob/main/tools/gen_ms_ggx_lut.py",
+      "author": "Jeffrey A Brick",
+      "license": "CC0-1.0",
+      "attribution_required": false,
+      "sha256": "0e1cd25cc6a4293e971e5f4fe6a1d87632b65048eaec696941dde792f4d228da"
+    },
+    {
+      "id": "tex_local_probes",
+      "path": "assets/textures/local_probes.btex",
+      "kind": "texture",
+      "provenance": "Two 64x64x6 7-mip R11G11B10_FLOAT 3D-GGX-prefiltered local HDR reflection probes (Shanghai Riverfront & Shenzhen Waterfront) generated deterministically by tools/gen_local_probes.py",
+      "source_url": "https://github.com/jbrick2070/boo-sah-sah/blob/main/tools/gen_local_probes.py",
+      "author": "Jeffrey A Brick",
+      "license": "CC0-1.0",
+      "attribution_required": false,
+      "sha256": "6d10c7d413d38b122bedd33a23a31ae9c6cc4cec2b0f3c7ce9d4424b737f8745"
     },
     {
       "id": "neural_networks",
@@ -883,6 +905,28 @@
       "license": "MIT",
       "attribution_required": true,
       "sha256": "cdfc9e1c1601d4b2be19ed91ed8d27c3f47fccad2abc64f2bc5b10ffedb28103"
+    },
+    {
+      "id": "tool_gen_ms_ggx_lut",
+      "path": "tools/gen_ms_ggx_lut.py",
+      "kind": "tool",
+      "provenance": "First-party deterministic generator for the 64x64 RG16_UNORM multi-scattering GGX DFG LUT",
+      "source_url": "https://github.com/jbrick2070/boo-sah-sah/blob/main/tools/gen_ms_ggx_lut.py",
+      "author": "Jeffrey A Brick",
+      "license": "MIT",
+      "attribution_required": true,
+      "sha256": "746816e840f51f51cf0ba75f98127661b20a5f38090e0ede5aa02b36b6ff1589"
+    },
+    {
+      "id": "tool_gen_local_probes",
+      "path": "tools/gen_local_probes.py",
+      "kind": "tool",
+      "provenance": "First-party deterministic generator for the Shanghai and Shenzhen 64x64x12 R11G11B10_FLOAT local HDR reflection probes",
+      "source_url": "https://github.com/jbrick2070/boo-sah-sah/blob/main/tools/gen_local_probes.py",
+      "author": "Jeffrey A Brick",
+      "license": "MIT",
+      "attribution_required": true,
+      "sha256": "f1cbf951aff31f1caf3c8036ba593ecc165fe32343e5e190647fc81233bc4610"
     }
   ],
   "source_audio": [

@@ -2,6 +2,7 @@
 #include "boo/audio.hpp"
 #include "boo/audio_reactive.hpp"
 #include "boo/bmesh.hpp"
+#include "boo/btex.hpp"
 #include "boo/canopy_cloth.hpp"
 #include "boo/city_modules.hpp"
 #include <fstream>
@@ -812,11 +813,31 @@ bool testSettingsAndPathRedaction() {
         std::string swErr;
         BOO_CHECK(parseCommandLineArgs({"--no-froxel-fog", "--no-practical-lights", "--no-wetness-v2",
                                         "--force-froxel-fog", "--no-ca-defocus-fix", "--no-skyline-stage",
-                                        "--no-aniso-metals", "--lock-quality"}, sw, &swErr));
+                                        "--no-aniso-metals", "--no-ms-ggx", "--no-local-probes",
+                                        "--no-resolve-firefly-clamp", "--lock-quality"}, sw, &swErr));
         BOO_CHECK(sw.graphicsSwitches.noFroxelFog && sw.graphicsSwitches.noPracticalLights &&
                   sw.graphicsSwitches.noWetnessV2 && sw.graphicsSwitches.forceFroxelFog &&
                   sw.graphicsSwitches.noCaDefocusFix && sw.graphicsSwitches.noSkylineStage &&
-                  sw.graphicsSwitches.noAnisoMetals && sw.lockQuality);
+                  sw.graphicsSwitches.noAnisoMetals && sw.graphicsSwitches.noMsGgx &&
+                  sw.graphicsSwitches.noLocalProbes &&
+                  sw.graphicsSwitches.noResolveFireflyClamp && sw.lockQuality);
+    }
+    {
+        // Phase 4 BTEX format & fallback validation (R16G16_UNORM MS-GGX LUT & R11G11B10_FLOAT local probes)
+        Btex msLut{}, probes{};
+        std::string btexErr;
+        BOO_CHECK(loadBtex(resolveResourcePath("assets/textures/ms_ggx_lut.btex"), msLut, &btexErr));
+        BOO_CHECK(msLut.dxgiFormat == 35u && msLut.width == 64u && msLut.height == 64u &&
+                  msLut.arraySize == 1u && msLut.mipCount == 1u && msLut.subresources.size() == 1u);
+        BOO_CHECK(loadBtex(resolveResourcePath("assets/textures/local_probes.btex"), probes, &btexErr));
+        BOO_CHECK(probes.dxgiFormat == 26u && probes.width == 64u && probes.height == 64u &&
+                  probes.arraySize == 12u && probes.mipCount == 7u && probes.subresources.size() == 84u);
+        const Btex fbLut = buildFallbackMsGgxLut();
+        BOO_CHECK(fbLut.dxgiFormat == 35u && fbLut.width == 4u && fbLut.height == 4u &&
+                  fbLut.arraySize == 1u && fbLut.mipCount == 1u && fbLut.payload.size() == 64u);
+        const Btex fbProbes = buildFallbackLocalProbes(2u);
+        BOO_CHECK(fbProbes.dxgiFormat == 26u && fbProbes.width == 4u && fbProbes.height == 4u &&
+                  fbProbes.arraySize == 12u && fbProbes.mipCount == 1u && fbProbes.payload.size() == 12u * 64u);
     }
     return true;
 }

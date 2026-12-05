@@ -514,6 +514,14 @@ int main() {
             CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 25u)));
             CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 26u)));
             CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 27u)));
+            CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 28u)));
+            CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 29u)));
+            // Phase 4 (#11): PSDeterministicResolve firefly clamp must be 0 under benchmark, accumulate, or rollback.
+            CHECK(deterministicResolveFlags(false, false, false) == 1u);
+            CHECK(deterministicResolveFlags(true,  false, false) == 0u);
+            CHECK(deterministicResolveFlags(false, true,  false) == 0u);
+            CHECK(deterministicResolveFlags(false, false, true)  == 0u);
+            CHECK(deterministicResolveFlags(false, true,  true)  == 0u);
         }
         // #15a: Dynamic 1440p Workload formatting, target-size fallback, request validation, and reference non-match.
         {

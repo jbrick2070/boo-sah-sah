@@ -33,5 +33,7 @@ Btex buildFallbackAlbedoArray(uint32_t arraySize = 48);
 Btex buildFallbackNormalArray(uint32_t arraySize = 48);
 Btex buildFallbackOrmtArray(uint32_t arraySize = 48);
 Btex buildFallbackEnvIblArray(uint32_t arraySize = 3);
+Btex buildFallbackMsGgxLut();
+Btex buildFallbackLocalProbes(uint32_t cubeCount = 2);
 
 } // namespace boo

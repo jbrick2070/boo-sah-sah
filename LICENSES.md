@@ -26,7 +26,7 @@ Taipei map data © OpenStreetMap contributors, licensed under the Open Database 
 
 The offline Taipei relief generator uses global SRTM terrain data courtesy of the U.S. Geological Survey, distributed through Mapzen Terrain Tiles. The project sampled the N24E121 and N25E121 tiles on a coarser grid around Taipei 101 and flattened low urban surface returns beneath the building geometry. [Mapzen Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) · [Terrain data attribution](https://github.com/tilezen/joerd/blob/master/docs/attribution.md)
 
-The seven distributed mesh assets are `shanghai_trestle`, `shenzhen_evtol`, `taipei_101_hero`, `glass_orchid_hero`, `enamel_cathedral`, `microbial_sanctuary`, and `dawn_alcove`. The four distributed GPU texture-array assets are `pbr_albedo_alpha.btex` (`BC7_UNORM_SRGB`), `pbr_normal.btex` (`BC5_UNORM`), `pbr_ormt.btex` (`BC7_UNORM`), and `pbr_ibl_env.btex` (`RGBA16F`). The limited Chinese title glyphs do not constitute a general Chinese font.
+The seven distributed mesh assets are `shanghai_trestle`, `shenzhen_evtol`, `taipei_101_hero`, `glass_orchid_hero`, `enamel_cathedral`, `microbial_sanctuary`, and `dawn_alcove`. The seven distributed GPU texture assets are `pbr_albedo_alpha.btex` (`BC7_UNORM_SRGB`), `pbr_normal.btex` (`BC5_UNORM`), `pbr_ormt.btex` (`BC7_UNORM`), `pbr_ibl_env.btex` (`RGBA16F`), `city_rooms.btex` (`R8G8B8A8_UNORM`), `ms_ggx_lut.btex` (`R16G16_UNORM`), and `local_probes.btex` (`R11G11B10_FLOAT`). The limited Chinese title glyphs do not constitute a general Chinese font.
 
 ### Manifest fields
 

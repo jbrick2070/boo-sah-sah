@@ -111,6 +111,12 @@ inline void checkPathTracingBenchmarkWorkload(
         throw BenchmarkWorkloadChanged{};
 }
 
+// Phase 4 (#11): PSDeterministicResolve firefly clamp must stay off during benchmarks, progressive
+// accumulation (avoiding convergent darkening bias), or explicit rollback (--no-resolve-firefly-clamp).
+inline uint32_t deterministicResolveFlags(bool noResolveFireflyClamp, bool benchmark, bool accumulate) noexcept {
+    return (!noResolveFireflyClamp && !benchmark && !accumulate) ? 1u : 0u;
+}
+
 class BenchmarkReporter {
 public:
     virtual ~BenchmarkReporter() = default;

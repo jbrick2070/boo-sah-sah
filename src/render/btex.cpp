@@ -40,6 +40,12 @@ bool computeMipLayout(uint32_t dxgiFormat, uint32_t mw, uint32_t mh, uint32_t& o
         outNumRows = mh;
         return true;
     }
+    // DXGI_FORMAT_R11G11B10_FLOAT = 26, DXGI_FORMAT_R16G16_UNORM = 35
+    if (dxgiFormat == 26u || dxgiFormat == 35u) {
+        outRowBytes = mw * 4u;
+        outNumRows = mh;
+        return true;
+    }
     return false;
 }
 
@@ -224,6 +230,48 @@ Btex buildFallbackEnvIblArray(uint32_t arraySize) {
         uint8_t* dst = tex.payload.data() + uint64_t(s) * sliceBytes;
         for (uint32_t px = 0; px < 16u; ++px) {
             std::memcpy(dst + px * 8u, eighth, 8u);
+        }
+    }
+    return tex;
+}
+
+Btex buildFallbackMsGgxLut() {
+    // DXGI_FORMAT_R16G16_UNORM = 35; 4x4x1 identity-albedo fallback (A=1.0, B=0.0 => Ess=1.0, msFactor=1.0)
+    Btex tex{};
+    tex.dxgiFormat = 35u;
+    tex.width = 4u;
+    tex.height = 4u;
+    tex.arraySize = 1u;
+    tex.mipCount = 1u;
+    tex.proceduralFallback = true;
+    const uint64_t sliceBytes = 4u * 4u * 4u;
+    tex.payload.resize(static_cast<size_t>(sliceBytes), 0u);
+    tex.subresources.push_back(BtexSubresource{0u, sliceBytes, 16u, 4u, 4u, 4u});
+    const uint16_t rg[2] = {65535u, 0u};
+    for (uint32_t px = 0; px < 16u; ++px) {
+        std::memcpy(tex.payload.data() + px * 4u, rg, 4u);
+    }
+    return tex;
+}
+
+Btex buildFallbackLocalProbes(uint32_t cubeCount) {
+    // DXGI_FORMAT_R11G11B10_FLOAT = 26; 4x4x(6*cubeCount) 1-mip packed dark-night fallback
+    // Packed texel: R=0.03125 (0x280), G=0.046875 (0x2A0), B=0.078125 (0x168) => 0x5A150280u
+    Btex tex{};
+    tex.dxgiFormat = 26u;
+    tex.width = 4u;
+    tex.height = 4u;
+    tex.arraySize = std::max(1u, cubeCount) * 6u;
+    tex.mipCount = 1u;
+    tex.proceduralFallback = true;
+    const uint64_t sliceBytes = 4u * 4u * 4u;
+    tex.payload.resize(static_cast<size_t>(tex.arraySize * sliceBytes), 0u);
+    const uint32_t packed = 0x280u | (0x2A0u << 11u) | (0x168u << 22u);
+    for (uint32_t s = 0; s < tex.arraySize; ++s) {
+        tex.subresources.push_back(BtexSubresource{uint64_t(s) * sliceBytes, sliceBytes, 16u, 4u, 4u, 4u});
+        uint8_t* dst = tex.payload.data() + uint64_t(s) * sliceBytes;
+        for (uint32_t px = 0; px < 16u; ++px) {
+            std::memcpy(dst + px * 4u, &packed, 4u);
         }
     }
     return tex;

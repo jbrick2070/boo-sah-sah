@@ -67,6 +67,8 @@ Texture2D<float> gSceneDepthCopy : register(t14);
 #include "fog_common.hlsli"
 StructuredBuffer<CityPracticalLight> gCityLights : register(t15);
 StructuredBuffer<uint> gCityLightCells : register(t16);
+Texture2D<float2> gMsGgxLut : register(t17);
+TextureCubeArray<float4> gLocalProbes : register(t18);
 
 SamplerState linearClamp     : register(s0);
 SamplerState anisoWrap       : register(s1);
@@ -83,6 +85,8 @@ bool wetnessV2Enabled() { return (interFlags & (1u << 24u)) != 0u; }
 bool froxelFogEnabled() { return (interFlags & (1u << 25u)) != 0u; }
 bool skylineStageEnabled() { return (interFlags & (1u << 26u)) != 0u; }
 bool anisoMetalsEnabled() { return (interFlags & (1u << 27u)) != 0u; }
+bool msGgxEnabled() { return (interFlags & (1u << 28u)) != 0u; }
+bool localProbesEnabled() { return (interFlags & (1u << 29u)) != 0u; }
 
 // Phase 1 (#2): Restrained, C1-feathered static Shenzhen skyline staging behind the eVTOL rotor arc (act == 1).
 // Preserves Spring Bamboo tapered supertall landmark (16.5, 69.0, max radius 4.53), vertiport pad (part 1),
@@ -332,7 +336,8 @@ float2 unpackHalf2(uint u) {
 }
 
 void unpackModViewZ(uint4 m, out float3 diffMod, out float3 specMod, out float viewZ) {
-    float2 xy0 = unpackHalf2(m.x);
+    // Strip bit 15 of m.x (Phase 4 #11 per-pixel resolveProtect flag stored in unused sign bit of non-negative diffMod.r).
+    float2 xy0 = unpackHalf2(m.x & ~0x00008000u);
     float2 xy1 = unpackHalf2(m.y);
     float2 xy2 = unpackHalf2(m.z);
     diffMod = float3(xy0.x, xy0.y, xy1.x);
@@ -1964,7 +1969,7 @@ float3 emissive(uint m, float3 p, float filterW) {
     return (float3)0.0;
 }
 
-float3 evalGgxDirect(float3 n, float3 v, float3 l, float3 base, float rough, float metallic, float clearcoat) {
+float3 evalGgxDirect(float3 n, float3 v, float3 l, float3 base, float rough, float metallic, float clearcoat, float msBoost = 0.0f) {
     float nl = saturate(dot(n, l));
     if (nl <= 1e-4) return (float3)0.0;
     float nv = max(dot(n, v), 1e-3);
@@ -1982,7 +1987,9 @@ float3 evalGgxDirect(float3 n, float3 v, float3 l, float3 base, float rough, flo
 
     float k = (rough + 1.0) * (rough + 1.0) * 0.125;
     float G = (nv / (nv * (1.0 - k) + k)) * (nl / (nl * (1.0 - k) + k));
-    float3 spec = min(D * G * F / max(4.0 * nv * nl, 0.004), 14.0.xxx);
+    float3 specRaw = D * G * F / max(4.0 * nv * nl, 0.004);
+    if (msBoost > 0.0f) specRaw *= (1.0f + f0 * msBoost);
+    float3 spec = min(specRaw, 14.0.xxx);
 
     float3 kd = (1.0 - F) * (1.0 - metallic);
     float3 diff = kd * base / kPi;
@@ -2009,8 +2016,8 @@ float3 evalGgxDirect(float3 n, float3 v, float3 l, float3 base, float rough, flo
 // Callers in traceSceneEx pass allowPrimaryAniso=false so DXC constant-folds #6 out of secondary hits.
 float3 irisDirect(uint material, uint part, float3 p, float3 centre, float footprint,
                   float3 n, float3 v, float3 l, float3 base, float rough, float metallic, float coat,
-                  bool allowPrimaryAniso, float2 uv, float3 T) {
-    float3 ordinary = evalGgxDirect(n, v, l, base, rough, metallic, coat);
+                  bool allowPrimaryAniso, float2 uv, float3 T, float msBoost = 0.0f) {
+    float3 ordinary = evalGgxDirect(n, v, l, base, rough, metallic, coat, msBoost);
     if (effectsDetail() == 0u) return ordinary;
 
     bool isIris = (part >= 220u && part <= 223u && (material == 8u || material == 23u));
@@ -2080,7 +2087,14 @@ float3 irisDirect(uint material, uint part, float3 p, float3 centre, float footp
     float3 f0 = lerp(0.04f.xxx, base, metallic);
     float3 f = f0 + (1.0f - f0) * pow(1.0f - saturate(dot(v, h)), 5.0f);
     float3 common = g * f / max(4.0f * nv * nl, 0.004f);
-    return max(ordinary + (min(dAniso * common, 14.0f.xxx) - min(dIso * common, 14.0f.xxx)) * (nl * blend), 0.0f.xxx);
+    float3 anisoSpec = dAniso * common;
+    float3 isoSpec = dIso * common;
+    if (msBoost > 0.0f) {
+        float3 msScale = 1.0f + f0 * msBoost;
+        anisoSpec *= msScale;
+        isoSpec *= msScale;
+    }
+    return max(ordinary + (min(anisoSpec, 14.0f.xxx) - min(isoSpec, 14.0f.xxx)) * (nl * blend), 0.0f.xxx);
 }
 
 float2 envBrdfApprox(float rough, float nv) {
@@ -2089,6 +2103,18 @@ float2 envBrdfApprox(float rough, float nv) {
     float4 r = rough * c0 + c1;
     float a004 = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
     return float2(-1.04, 1.04) * a004 + r.zw;
+}
+
+// Phase 4 (#7): 64x64 RG16_UNORM Height-Correlated Smith-GGX DFG LUT lookup (endpoint-aligned texel centers)
+// and Turquin conductor multi-scattering energy compensation.
+float2 sampleMsGgxDfg(float rough, float nv) {
+    float2 uv = (saturate(float2(nv, rough)) * 63.0f + 0.5f) / 64.0f;
+    return gMsGgxLut.SampleLevel(linearClamp, uv, 0.0f);
+}
+
+float3 msGgxCompensation(float2 dfg, float3 f0) {
+    float ess = max(dfg.x + dfg.y, 0.15f);
+    return 1.0f + f0 * (1.0f / ess - 1.0f);
 }
 
 float clearcoatForMaterial(uint m, float aux, float wetPuddle) {
@@ -2361,7 +2387,7 @@ void traceBathroomGiRay(float3 origin, float3 direction, out float3 giRad, out f
 
 bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, float coneSpread, float coneTravel, bool traceSunShadow, out float3 color, out float outHitT,
                   out uint outHitMat, out float3 outHitPos, out float3 outHitGeomNormal, out float3 outHitNormal,
-                  out float3 outMirrorIbl, out float3 outMirrorWeight, bool skipHitHaze = false) {
+                  out float3 outMirrorIbl, out float3 outMirrorWeight, bool skipHitHaze = false, bool protectReceiver = false) {
     outHitT = distance;
     outHitMat = 0u;
     outHitPos = 0.0.xxx;
@@ -2548,8 +2574,21 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
             sunVis2 = traceShadow(shOrig, sunDir, inBath ? 16.0f : 22.0f) ? 0.0f : 1.0f;
         }
 
+        float3 f0_2 = lerp(float3(0.04, 0.04, 0.04), hBase, hMetal);
+        float2 brdf2 = envBrdfApprox(hRough, nv2);
+        float3 specBrdf2 = f0_2 * brdf2.x + brdf2.y;
+        float msBoost2 = 0.0f;
+        [branch] if (msGgxEnabled() && !protectReceiver && !inBath && !isDawnFinale() && !duskOpening() && !liteMode() && hMetal > 0.05f) {
+            float mW2 = smoothstep(0.05f, 0.35f, hMetal);
+            float2 lut2 = sampleMsGgxDfg(hRough, nv2);
+            float invEss2 = 1.0f / max(lut2.x + lut2.y, 0.15f) - 1.0f;
+            float3 msRaw2 = 1.0f + f0_2 * invEss2;
+            specBrdf2 = lerp(specBrdf2, (f0_2 * lut2.x + lut2.y) * msRaw2, mW2);
+            msBoost2 = mW2 * invEss2;
+        }
+
         float3 irisCentre = mul(q.CommittedObjectToWorld3x4(), float4(0.0f, 0.0f, 0.0f, 1.0f));
-        float3 direct2 = irisDirect(hm, hitPart, p, irisCentre, hitWorldWidth, hitN, V2, sunDir, hBase, hRough, hMetal, hCoat, false, 0.0f.xx, T) * sunRad * sunVis2;
+        float3 direct2 = irisDirect(hm, hitPart, p, irisCentre, hitWorldWidth, hitN, V2, sunDir, hBase, hRough, hMetal, hCoat, false, 0.0f.xx, T, msBoost2) * sunRad * sunVis2;
         bool wovenRibbon = hm == 21u && hitPart >= 216u && hitPart <= 219u && effectsDetail() > 0u;
         if (wovenRibbon) direct2 *= 1.0f - 0.06f * 0.26f;
         if (wovenRibbon)
@@ -2575,7 +2614,7 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
                 if (hm == 21u)
                     direct2 += wovenSpecular(hitUv, hitUvWidths, hitN, V2, l, T, B) * incident;
                 else
-                    direct2 += irisDirect(hm, hitPart, p, irisCentre, hitWorldWidth, hitN, V2, l, hBase, hRough, hMetal, hCoat, false, 0.0f.xx, T) * incident;
+                    direct2 += irisDirect(hm, hitPart, p, irisCentre, hitWorldWidth, hitN, V2, l, hBase, hRough, hMetal, hCoat, false, 0.0f.xx, T, msBoost2) * incident;
             }
         }
         if (hTrans > 0.05) {
@@ -2583,8 +2622,6 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
             direct2 += hBase * sunRad * (back2 * hTrans * (0.30 + 0.70 * sunVis2) * 0.48);
         }
 
-        float3 f0_2 = lerp(float3(0.04, 0.04, 0.04), hBase, hMetal);
-        float2 brdf2 = envBrdfApprox(hRough, nv2);
         float3 diffEnv2 = sampleIblEnv(hitN, 0.92, inBath);
         float3 specEnv2 = sampleIblEnv(reflect(-V2, hitN), hRough, inBath);
 
@@ -2614,7 +2651,7 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
         }
 
         float3 kd2 = (1.0 - f0_2) * (1.0 - hMetal);
-        float3 ibl2 = (kd2 * hBase * diffEnv2 + specEnv2 * (f0_2 * brdf2.x + brdf2.y)) * hOrm.x;
+        float3 ibl2 = (kd2 * hBase * diffEnv2 + specEnv2 * specBrdf2) * hOrm.x;
         if (wovenRibbon) ibl2 *= 1.0f - 0.06f * 0.26f;
         ibl2 += egretFeatherScatter(hitPart, hm, hitNGeom);
         ibl2 += policeAirframeFill(hitPart, hm, hitNGeom, V2);
@@ -2658,7 +2695,7 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
         }
         if (hm == 12u) {
             // Replace only the stela's IBL specular term when tracing a further bounce.
-            float3 specWeight = (f0_2 * brdf2.x + brdf2.y) * hOrm.x;
+            float3 specWeight = specBrdf2 * hOrm.x;
             outMirrorIbl = specEnv2 * specWeight * fogTransmission;
             outMirrorWeight = saturate(specWeight) * fogTransmission;
         }
@@ -2670,16 +2707,16 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
     return false;
 }
 
-bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, float coneSpread, out float3 color, out float outHitT, bool skipHitHaze = false) {
+bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, float coneSpread, out float3 color, out float outHitT, bool skipHitHaze = false, bool protectReceiver = false) {
     uint hitMat;
     float3 hitPos, hitGeomNormal, hitNormal, mirrorIbl, mirrorWeight;
     return traceSceneEx(origin, direction, distance, mask, coneSpread, 0.0f, false, color, outHitT,
-                        hitMat, hitPos, hitGeomNormal, hitNormal, mirrorIbl, mirrorWeight, skipHitHaze);
+                        hitMat, hitPos, hitGeomNormal, hitNormal, mirrorIbl, mirrorWeight, skipHitHaze, protectReceiver);
 }
 
-bool traceScene(float3 origin, float3 direction, float distance, uint mask, float coneSpread, out float3 color) {
+bool traceScene(float3 origin, float3 direction, float distance, uint mask, float coneSpread, out float3 color, bool protectReceiver = false) {
     float dummyT = distance;
-    return traceSceneEx(origin, direction, distance, mask, coneSpread, color, dummyT);
+    return traceSceneEx(origin, direction, distance, mask, coneSpread, color, dummyT, false, protectReceiver);
 }
 
 bool traceMirrorScene(float3 origin, float3 direction, bool stela, out float3 color, out uint extraQueries, out float firstHitDistance) {
@@ -2698,7 +2735,8 @@ bool traceMirrorScene(float3 origin, float3 direction, bool stela, out float3 co
         float3 hitPos, hitGeomNormal, hitNormal, mirrorIbl, mirrorWeight, segmentColor;
         bool hitOpq = traceSceneEx(rayOrigin, rayDir, 180.0f, 0x01u,
                                    0.0015f + (float)bounce * 0.002f, traveled, true,
-                                   segmentColor, opqT, hitMat, hitPos, hitGeomNormal, hitNormal, mirrorIbl, mirrorWeight);
+                                   segmentColor, opqT, hitMat, hitPos, hitGeomNormal, hitNormal, mirrorIbl, mirrorWeight,
+                                   false, true);
         ++extraQueries;
         if (bounce == 0u && hitOpq) firstHitDistance = opqT;
 
@@ -3505,7 +3543,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     if (isGlass) {
         uint reflMask = (matId == 40u || isWaterDroplet) ? 0x01u : 0x03u;
         float gReflT = 180.0;
-        reflHit = traceSceneEx(i.world + nGeom * 0.018, reflect(-v, n), 180.0, reflMask, 0.004 + rough * rough * 0.14, reflected, gReflT);
+        reflHit = traceSceneEx(i.world + nGeom * 0.018, reflect(-v, n), 180.0, reflMask, 0.004 + rough * rough * 0.14, reflected, gReflT, false, phase3Protected);
         specHitDist = reflHit ? gReflT : 24.0;
         rrHitDistance = reflHit ? length(nGeom * 0.018 + reflect(-v,n) * gReflT) : 65504.0;
 
@@ -3513,7 +3551,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
             float3 thinDir = (matId == 40u) ? -v : refrDir;
             float3 paneOrigin = i.world - nGeom * 0.018f;
             bool replaceGlassHaze = froxelFogEnabled() && !inBath;
-            refrHit = traceSceneEx(paneOrigin, thinDir, 180.0f, 0x01u, 0.003f, transmitted, paneHitT, replaceGlassHaze);
+            refrHit = traceSceneEx(paneOrigin, thinDir, 180.0f, 0x01u, 0.003f, transmitted, paneHitT, replaceGlassHaze, phase3Protected);
             if (replaceGlassHaze) {
                 float d2 = refrHit ? min(paneHitT, kFogZFar) : kFogZFar;
                 float4 behindFog = fogIntegrateAnalyticSegment(
@@ -3571,13 +3609,13 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
                 }
             }
 
-            refrHit = traceScene(exitOrigin, exitDir, 180.0, 0x01u, 0.008, transmitted);
+            refrHit = traceScene(exitOrigin, exitDir, 180.0, 0x01u, 0.008, transmitted, phase3Protected);
             queries += 2u;
 
             if (!glassTir && dist < 8.0 && (tempSamp || isWaterDroplet || isDynamicMarble || matId == 35u || (inBath && (matId == 3u || matId == 4u)))) {
                 float3 tirDir = reflect(refrDir1, -n);
                 float3 internalCol = transmitted;
-                if (traceScene(i.world + nGeom * 0.012, tirDir, 24.0, 0x01u, 0.018, internalCol)) {
+                if (traceScene(i.world + nGeom * 0.012, tirDir, 24.0, 0x01u, 0.018, internalCol, phase3Protected)) {
                     transmitted = lerp(transmitted, internalCol * float3(1.06, 1.00, 0.94), 0.22 * (1.0 - ndotv));
                 }
                 ++queries;
@@ -3621,7 +3659,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
                     if (dot(jDir, nGeom) > 0.03) rDir0 = jDir;
                 }
                 float rHitT0 = 180.0;
-                reflHit = traceSceneEx(i.world + nGeom * 0.016, rDir0, 180.0, 0x03u, spread, reflected, rHitT0);
+                reflHit = traceSceneEx(i.world + nGeom * 0.016, rDir0, 180.0, 0x03u, spread, reflected, rHitT0, false, phase3Protected);
                 specHitDist = reflHit ? rHitT0 : 32.0;
                 rrHitDistance = reflHit ? length(nGeom * 0.016 + rDir0 * rHitT0) : 65504.0;
                 // A ray that escapes returns the real sky (traceSceneEx); in "Last Light" the pool shows that
@@ -3638,7 +3676,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
                     if (dot(rDir1, nGeom) > 0.02) {
                         float3 refl2 = reflected;
                         float rHitT1 = 60.0;
-                        bool hit2 = traceSceneEx(i.world + nGeom * 0.016, rDir1, 60.0, 0x03u, spread * 1.25, refl2, rHitT1);
+                        bool hit2 = traceSceneEx(i.world + nGeom * 0.016, rDir1, 60.0, 0x03u, spread * 1.25, refl2, rHitT1, false, phase3Protected);
                         if (hit2 || reflHit) {
                             reflected = 0.5 * (reflected + refl2);
                             if (hit2) specHitDist = min(specHitDist, rHitT1);
@@ -3866,10 +3904,18 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         f0 = lerp(float3(0.95, 0.955, 0.95), float3(0.80, 0.89, 0.86), pow(1.0 - ndotv, 3.2));
     }
 
+    // Phase 4 (#7): Conductor multi-scattering GGX scalar boost across direct lights (1 live float vs 6,
+    // keeping Intel Xe SIMD16 register pressure flat); IBL specBrdf is evaluated late at its original site.
+    float msBoost = 0.0f;
+    [branch] if (msGgxEnabled() && !phase3Protected && !isDawnFinale() && !duskOpening() && !liteMode() && metallic > 0.05f) {
+        float2 lutDfgDir = sampleMsGgxDfg(rough, ndotv);
+        msBoost = smoothstep(0.05f, 0.35f, metallic) * (1.0f / max(lutDfgDir.x + lutDfgDir.y, 0.15f) - 1.0f);
+    }
+
     // 1. Direct Sun / Key GGX + Clearcoat + Curved-Glass Caustics (restirDirect routed to denoised path!)
     float3 diffConservBase = (translucency > 0.02) ? (base * (1.0 - 0.24 * translucency)) : base;
     float footprintLen = length(worldFootprint);
-    float3 directSunOnly = irisDirect(matId, partId, i.world, i.objectOrigin, footprintLen, n, v, sunDir, diffConservBase, rough, metallic, clearcoat, !phase3Protected, i.uv.xy, T) * sunRad * sunTrans;
+    float3 directSunOnly = irisDirect(matId, partId, i.world, i.objectOrigin, footprintLen, n, v, sunDir, diffConservBase, rough, metallic, clearcoat, !phase3Protected, i.uv.xy, T, msBoost) * sunRad * sunTrans;
     float3 stageIrradiance = 0.0.xxx;
     float3 ribbonSpot = 0.0f.xxx;
     if (sanctuarySpotsOn()) {
@@ -3892,7 +3938,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
             float cut = 1.0 - smoothstep(boundary - 0.025, boundary + 0.025, radius);
             cone *= 0.28 + 0.72 * cut;
             float3 incident = spot.radiance * (48.0 * cone / (1.0 + radiusSq));
-            directSunOnly += irisDirect(matId, partId, i.world, i.objectOrigin, footprintLen, n, v, lightDirection, diffConservBase, rough, metallic, clearcoat, !phase3Protected, i.uv.xy, T) * incident;
+            directSunOnly += irisDirect(matId, partId, i.world, i.objectOrigin, footprintLen, n, v, lightDirection, diffConservBase, rough, metallic, clearcoat, !phase3Protected, i.uv.xy, T, msBoost) * incident;
             if (matId == 21u && partId >= 216u && partId <= 219u)
                 ribbonSpot += wovenSpecular(i.uv.xy, uvWidth, n, v, lightDirection, T, B) * incident;
             stageIrradiance += incident * (0.28 + 0.72 * abs(dot(nGeom, lightDirection)));
@@ -3911,7 +3957,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
             float3 L = toLamp * rsqrt(distanceSq);
             float3 incident = float3(1.0, 0.52, 0.18) *
                 (26.0 * courierLamp.w * mask * (1.0 - smoothstep(7.0, 9.0, height)) / (1.0 + distanceSq));
-            directSunOnly += evalGgxDirect(n, v, L, diffConservBase, rough, metallic, clearcoat) * incident;
+            directSunOnly += evalGgxDirect(n, v, L, diffConservBase, rough, metallic, clearcoat, msBoost) * incident;
             stageIrradiance += incident * (0.25 + 0.75 * abs(dot(nGeom, L)));
         }
     }
@@ -3955,7 +4001,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         }
     } else {
         float3 rimTint = lerp(float3(0.26, 0.40, 0.58), float3(0.72, 0.56, 0.42), daylight);
-        directSunOnly += evalGgxDirect(n, v, rimDir, base, max(rough, 0.22), metallic, 0.0) * rimTint * 0.42 * combinedAO;
+        directSunOnly += evalGgxDirect(n, v, rimDir, base, max(rough, 0.22), metallic, 0.0, msBoost) * rimTint * 0.42 * combinedAO;
     }
     // The terminal lounge has an 18.4 m strip facing the harbor. Find the
     // point on its long axis closest to the reflection ray, so the highlight
@@ -3971,7 +4017,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         float3 l = toStrip * rsqrt(d2);
         float falloff = (1.0 - daylight) / (1.0 + 0.014 * d2);
         float3 warm = float3(2.6, 1.52, 0.68) * falloff;
-        directSunOnly += evalGgxDirect(n, v, l, base, max(rough, 0.20), metallic, 0.0) * warm * combinedAO;
+        directSunOnly += evalGgxDirect(n, v, l, base, max(rough, 0.20), metallic, 0.0, msBoost) * warm * combinedAO;
         terminalHighlight = warm * (0.32 * pow(saturate(dot(mirrorDir, l)), 96.0));
     }
     // City practical lights (Phase 2A): evaluated once on the primary surface after final roughness/normal edits
@@ -3985,13 +4031,19 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
             float3 lightSpacePos = worldToCityLightSpace(i.world, lightSet, taipeiKit);
             float3 practical = cityPracticalSpill(
                 gCityLights, gCityLightCells, lightSet, lightSpacePos, n, v,
-                diffConservBase, rough, metallic, clearcoat, wetPuddle);
+                diffConservBase, rough, metallic, clearcoat, wetPuddle, msBoost);
             directSunOnly += practical * (nightWeight * combinedAO);
         }
     }
 
     // 4. Image-Based Lighting + Ray-Traced Bathroom Hemisphere GI + Ray-Traced Specular Blend
     float2 envBrdf = envBrdfApprox(rough, ndotv);
+    float3 specBrdf = f0 * envBrdf.x + envBrdf.y;
+    [branch] if (msBoost > 0.0f) {
+        float mW = smoothstep(0.05f, 0.35f, metallic);
+        float2 lutDfg = sampleMsGgxDfg(rough, ndotv);
+        specBrdf = lerp(specBrdf, (f0 * lutDfg.x + lutDfg.y) * msGgxCompensation(lutDfg, f0), mW);
+    }
     float3 diffIrr = sampleIblEnv(n, 0.94, inBath);
     if (inBath) {
         if (hasTracedBathGi) {
@@ -4007,11 +4059,61 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     if (pathWeight > 0.0) diffIrr = lerp(diffIrr, min(pathIrradiance, 12.0.xxx), pathWeight);
 #endif
 
-    float3 iblSpecEnv = sampleIblEnv(reflect(-v, n), rough, inBath);
+    float3 reflDir = reflect(-v, n);
+    float3 iblSpecEnv = sampleIblEnv(reflDir, rough, inBath);
+    float3 coatRefl = (!hasTracedReflection && clearcoat > 0.02f) ? sampleIblEnv(reflDir, 0.06f, inBath) : 0.0f.xxx;
+    // Phase 4 (#9): Box-projected local HDR reflection probes (Shanghai Riverfront & Shenzhen Waterfront).
+    // Inserted BEFORE the raster weather-sky blend so live moving clouds overhead remain authoritative;
+    // clearcoat probe sampling stays inside this branch so zero probe temporaries escape into PSMain.
+    [branch] if (localProbesEnabled() && !phase3Protected && !isDawnFinale() && !duskOpening() && !liteMode() && !lampsOff() && (act == 0u || act == 1u)) {
+        float3 bMin = (act == 0u) ? float3(-48.0f, -1.55f, -54.0f) : float3(-62.0f, -1.25f, -11.2f);
+        float3 bMax = (act == 0u) ? float3( 48.0f, 42.0f, 128.0f) : float3( 62.0f, 44.0f,  82.0f);
+        float3 pCtr = (act == 0u) ? float3(  0.0f,  3.2f,  22.0f) : float3(  0.0f,  5.2f,   8.0f);
+        float dx = min(i.world.x - bMin.x, bMax.x - i.world.x);
+        float dTop = bMax.y - i.world.y;
+        float dFloor = i.world.y - bMin.y;
+        float horizFade;
+        if (act == 0u) {
+            float dz = min(i.world.z - bMin.z, bMax.z - i.world.z);
+            horizFade = smoothstep(0.0f, 10.0f, min(dx, dz));
+        } else {
+            // Shenzhen: start south ramp at z = -9.6 so the entire dropoff apron (z in [-14.0, -9.6]) and
+            // coastal boulevard behind the terminal lounge receive 0.0 probe fade.
+            float dzNorth = bMax.z - i.world.z;
+            horizFade = smoothstep(0.0f, 10.0f, min(dx, dzNorth)) * smoothstep(-9.6f, -6.0f, i.world.z);
+        }
+        float localProbeW = horizFade * smoothstep(0.0f, 8.0f, dTop) * smoothstep(-2.0f, -0.5f, dFloor) * cityNightAmount();
+        if (localProbeW > 0.001f) {
+            float3 safeR = float3(
+                reflDir.x >= 0.0f ? max(reflDir.x, 1e-4f) : min(reflDir.x, -1e-4f),
+                reflDir.y >= 0.0f ? max(reflDir.y, 1e-4f) : min(reflDir.y, -1e-4f),
+                reflDir.z >= 0.0f ? max(reflDir.z, 1e-4f) : min(reflDir.z, -1e-4f));
+            float3 evalPos = clamp(i.world, bMin + 0.05f, bMax - 0.05f);
+            float3 t0 = (bMin - evalPos) / safeR;
+            float3 t1 = (bMax - evalPos) / safeR;
+            float3 tFar = max(t0, t1);
+            float tHit = min(tFar.x, min(tFar.y, tFar.z));
+            float3 localProbeDir = (evalPos + reflDir * max(tHit, 0.0f)) - pCtr;
+            float mip = clamp(rough * 6.0f, 0.0f, 6.0f);
+            float3 probeCol = gLocalProbes.SampleLevel(linearClamp, float4(localProbeDir, (float)act), mip).rgb;
+            if ((showFlags & 2u) != 0u) {
+                probeCol = lerp(probeCol, probeCol.bgr * float3(1.15f, 0.75f, 1.25f), 0.35f);
+            }
+            iblSpecEnv = lerp(iblSpecEnv, probeCol, localProbeW);
+            if (!hasTracedReflection && clearcoat > 0.02f) {
+                float3 coatProbe = gLocalProbes.SampleLevel(linearClamp, float4(localProbeDir, (float)act), 0.06f * 6.0f).rgb;
+                if ((showFlags & 2u) != 0u) {
+                    coatProbe = lerp(coatProbe, coatProbe.bgr * float3(1.15f, 0.75f, 1.25f), 0.35f);
+                }
+                float coatSkyKeep = cityWeatherLighting() ? smoothstep(0.008f, 0.17f, reflDir.y) : 0.0f;
+                coatRefl = lerp(coatRefl, coatProbe, localProbeW * (1.0f - coatSkyKeep));
+            }
+        }
+    }
 #if !defined(M2_RT)
     // A glossy outdoor surface can reflect the weather over its horizon.
     // DXR selects between the actual hit and the sky using the reflected ray.
-    float3 weatherRay = reflect(-v, n);
+    float3 weatherRay = reflDir;
     float skyWeight = smoothstep(0.008, 0.17, weatherRay.y) * (1.0 - smoothstep(0.20, 0.42, rough));
     if (cityWeatherLighting() && skyWeight > 0.01) {
         iblSpecEnv = lerp(iblSpecEnv, skyImpl(weatherRay, i.world, !liteMode()), skyWeight);
@@ -4025,7 +4127,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     float3 specRadiance = lerp(iblSpecEnv, reflected, rayConfidence);
     if (mirrorSteam > 0.0f) {
         // Ray cones filter textures, not silhouettes; rough IBL supplies stable fog scatter.
-        float3 mistEnv = sampleIblEnv(reflect(-v, n), 0.52f, true);
+        float3 mistEnv = sampleIblEnv(reflDir, 0.52f, true);
         specRadiance = lerp(specRadiance, mistEnv, 0.78f * mirrorSteam);
         specRadiance += mistEnv * float3(0.20f, 0.15f, 0.10f) * (0.12f + 0.08f * (1.0f - ndotv)) * mirrorSteam;
     }
@@ -4040,8 +4142,11 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     diffIndirectTerm += policeAirframeFill(partId, matId, nGeom, v);
     float2 coatBrdf = envBrdfApprox(0.06, ndotv);
     float3 coatWeight = (clearcoat > 0.02) ? ((0.04 * coatBrdf.x + coatBrdf.y) * clearcoat * 0.65).xxx : 0.0.xxx;
-    float3 coatRefl = hasTracedReflection ? lerp(reflected, iblSpecEnv, 0.12) : sampleIblEnv(reflect(-v, n), 0.06, inBath);
-    float3 specIndirectTerm = (specRadiance * (f0 * envBrdf.x + envBrdf.y) + coatRefl * coatWeight) * specOcclusion;
+    if (hasTracedReflection && clearcoat > 0.02f) {
+        coatRefl = lerp(reflected, iblSpecEnv, 0.12f);
+    }
+
+    float3 specIndirectTerm = (specRadiance * specBrdf + coatRefl * coatWeight) * specOcclusion;
 
     float3 sheenIrradiance = diffIrr * diffOcclusion + sunRad * sunTrans * saturate(dot(n, sunDir)) + stageIrradiance;
     float3 emissiveTerm = (matId == 12u ? stageTrim : 0.0f.xxx) + streetLight + (districtFacade ? facadeLight : emissive(matId, i.world, dist * 0.0022));
@@ -4379,7 +4484,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         o.color      = float4(max(color, 0.0.xxx), 1.0);
         o.normRough  = float4(n, rough);
         o.diffRadHit = float4(isGlass ? 0.0.xxx : saturate(kd * base), 1.0);
-        o.specRadHit = float4(saturate(f0 * envBrdf.x + envBrdf.y + coatWeight), 1.0);
+        o.specRadHit = float4(saturate(specBrdf + coatWeight), 1.0);
         o.modViewZ   = uint4(0u, 0u, 0u, asuint(viewZ));
         o.worldMv    = float4(rrHitDistance, 0, 0, 0); // R16_FLOAT target in the RR pipeline.
     } else if (splitDenoiseOutputs() && curAov == 0u && isDenoisable) {
@@ -4387,18 +4492,28 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         float3 diffModBase = max(diffWeight, float3(0.02, 0.02, 0.02));
         float3 rawDiffIrr = (diffIndirectTerm + restirDirect * (1.0 - metallic)) / diffModBase;
 
-        float3 specWeight = (f0 * envBrdf.x + envBrdf.y) + coatWeight;
+        float3 specWeight = specBrdf + coatWeight;
         float3 specModBase = max(specWeight, float3(0.02, 0.02, 0.02));
         float3 rawSpecRad = (specIndirectTerm + restirDirect * metallic) / specModBase;
 
         float3 outDiffMod = diffModBase * transScale;
         float3 outSpecMod = specModBase * transScale;
+        float3 safeDiffMod = float3(
+            isnan(outDiffMod.x) ? 0.0f : max(outDiffMod.x, 0.0f),
+            isnan(outDiffMod.y) ? 0.0f : max(outDiffMod.y, 0.0f),
+            isnan(outDiffMod.z) ? 0.0f : max(outDiffMod.z, 0.0f));
+        float3 safeSpecMod = float3(
+            isnan(outSpecMod.x) ? 0.0f : max(outSpecMod.x, 0.0f),
+            isnan(outSpecMod.y) ? 0.0f : max(outSpecMod.y, 0.0f),
+            isnan(outSpecMod.z) ? 0.0f : max(outSpecMod.z, 0.0f));
+        bool resolveProtect = phase3Protected || isDawnFinale() || duskOpening();
+        uint packedRG = (packHalf2(safeDiffMod.rg) & ~0x00008000u) | (resolveProtect ? 0x00008000u : 0u);
 
         o.color      = float4(max(nonIndirectColor, 0.0.xxx), 1.0);
         o.normRough  = float4(n, rough);
         o.diffRadHit = float4(clamp(rawDiffIrr, 0.0.xxx, 65504.0.xxx), diffHitDist);
         o.specRadHit = float4(clamp(rawSpecRad, 0.0.xxx, 65504.0.xxx), specHitDist);
-        o.modViewZ   = uint4(packHalf2(outDiffMod.rg), packHalf2(float2(outDiffMod.b, outSpecMod.r)), packHalf2(outSpecMod.gb), asuint(viewZ));
+        o.modViewZ   = uint4(packedRG, packHalf2(float2(safeDiffMod.b, safeSpecMod.r)), packHalf2(safeSpecMod.gb), asuint(viewZ));
         o.worldMv    = float4(unpackDrawMotion(i.flags, i.seed), 0.0);
     } else {
         o.color      = float4(max(color, 0.0.xxx), 1.0);
@@ -4798,10 +4913,12 @@ Texture2D<uint4>  gResModViewZ   : register(t3, space1);
 
 float4 PSDeterministicResolve(float4 pos : SV_Position) : SV_Target0 {
     int2 p = int2(pos.xy);
+    uint4 m0 = gResModViewZ.Load(int3(p, 0));
+    bool isProtected = (m0.x & 0x00008000u) != 0u;
     float3 diffMod;
     float3 specMod;
     float centerZ;
-    unpackModViewZ(gResModViewZ.Load(int3(p, 0)), diffMod, specMod, centerZ);
+    unpackModViewZ(m0, diffMod, specMod, centerZ);
     if (centerZ > 500.0) {
         return float4(0.0, 0.0, 0.0, 0.0);
     }
@@ -4825,10 +4942,13 @@ float4 PSDeterministicResolve(float4 pos : SV_Position) : SV_Target0 {
     float dClampMax = max(dLum0 * 5.0 + 2.5, 3.0);
     float sClampMax = max(sLum0 * 6.0 + 4.0, 6.0);
 
+    bool centerClampOn = ((gResFlags & 1u) != 0u) && !isProtected;
     float3 diffAcc = d0.rgb;
     float  diffW   = 1.0;
     float3 specAcc = s0.rgb;
     float  specW   = 1.0;
+    float dLumAcc = 0.0, dMaxTapLum = 0.0, dMaxTapW = 0.0;
+    float sLumAcc = 0.0, sMaxTapLum = 0.0, sMaxTapW = 0.0;
 
     int2 maxCoord = int2(gResTexSize) - int2(1, 1);
     float zScale = 1.0 / max(0.018 * centerZ, 0.008);
@@ -4859,6 +4979,9 @@ float4 PSDeterministicResolve(float4 pos : SV_Position) : SV_Target0 {
                 if (dLum > dClampMax) dTap *= (dClampMax / dLum);
                 diffAcc += dTap * wK;
                 diffW += wK;
+                float dTapLum = min(dLum, dClampMax);
+                dLumAcc += dTapLum * wK;
+                if (dTapLum > dMaxTapLum) { dMaxTapLum = dTapLum; dMaxTapW = wK; }
             }
         }
 
@@ -4880,7 +5003,35 @@ float4 PSDeterministicResolve(float4 pos : SV_Position) : SV_Target0 {
                     if (sLum > sClampMax) sTap *= (sClampMax / sLum);
                     specAcc += sTap * wKs;
                     specW += wKs;
+                    float sTapLum = min(sLum, sClampMax);
+                    sLumAcc += sTapLum * wKs;
+                    if (sTapLum > sMaxTapLum) { sMaxTapLum = sTapLum; sMaxTapW = wKs; }
                 }
+            }
+        }
+    }
+
+    // Phase 4 (#11): 0-ULP delta-form center-pixel firefly clamp (1-outlier-trimmed bilateral neighborhood).
+    // Disabled on protected pixels (Gate A/B), near-mirrors (rough0 < 0.065), benchmarks, and accumulation.
+    if (centerClampOn) {
+        float dNeighW = diffW - 1.0;
+        if (dNeighW >= 1.5) {
+            float dTrimW = dNeighW - dMaxTapW;
+            float dMeanLum = (dTrimW >= 0.75) ? ((dLumAcc - dMaxTapLum * dMaxTapW) / dTrimW) : (dLumAcc / dNeighW);
+            float dCenterMax = max(dMeanLum * 3.5 + 1.5, 2.5);
+            if (dLum0 > dCenterMax) {
+                float3 d0Use = d0.rgb * (dCenterMax / dLum0);
+                diffAcc = max(diffAcc + (d0Use - d0.rgb), 0.0.xxx);
+            }
+        }
+        float sNeighW = specW - 1.0;
+        if (specRadPx > 0.4 && sNeighW >= 1.0) {
+            float sTrimW = sNeighW - sMaxTapW;
+            float sMeanLum = (sTrimW >= 0.75) ? ((sLumAcc - sMaxTapLum * sMaxTapW) / sTrimW) : (sLumAcc / sNeighW);
+            float sCenterMax = max(sMeanLum * 4.0 + 2.5, 4.0);
+            if (sLum0 > sCenterMax) {
+                float3 s0Use = s0.rgb * (sCenterMax / sLum0);
+                specAcc = max(specAcc + (s0Use - s0.rgb), 0.0.xxx);
             }
         }
     }

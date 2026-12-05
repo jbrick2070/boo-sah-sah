@@ -85,7 +85,8 @@ float3 cityPracticalSpill(
     float rough,
     float metallic,
     float clearcoat,
-    float wetPuddle)
+    float wetPuddle,
+    float msBoost)
 {
     uint packed = lookupCityLightCell(cells, set, setPos.xz);
     if (packed == 0xFFFFFFFFu) return 0.0f.xxx;
@@ -156,7 +157,9 @@ float3 cityPracticalSpill(
             float G = (nv / (nv * (1.0f - kSchlick) + kSchlick))
                     * (nlSpec / (nlSpec * (1.0f - kSchlick) + kSchlick));
             float3 F = f0 + (1.0f - f0) * pow(1.0f - vh, 5.0f);
-            float3 ggx = min(D * G * F * specNorm / max(4.0f * nv * nlSpec, 0.004f), 10.0f.xxx);
+            float3 ggxRaw = D * G * F * specNorm / max(4.0f * nv * nlSpec, 0.004f);
+            if (msBoost > 0.0f) ggxRaw *= (1.0f + f0 * msBoost);
+            float3 ggx = min(ggxRaw, 10.0f.xxx);
 
             // Ground-contact wet curb / road spray sheen within 0.45 m of fixture ground plane
             float unitsPerMeter = ((lt.flags & 4u) != 0u) ? 1.0f : 0.080f;

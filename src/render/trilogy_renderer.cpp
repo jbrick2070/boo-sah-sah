@@ -522,6 +522,9 @@ struct TrilogyMeshRenderer::Impl {
     std::array<uint32_t, 3> cityLightSetCounts{};
     bool tlasBuiltLastPass = false;
     ComPtr<ID3D12Resource> albedoTex,normalTex,ormtTex,envIblTex,roomTex,fallbackTensorTex;
+    ComPtr<ID3D12Resource> msGgxLutTex,localProbesTex;
+    bool msGgxLutReady = false;
+    bool localProbesReady = false;
     ComPtr<ID3D12Resource> gbufNormRough,gbufDiffRadHit,gbufSpecRadHit,gbufModViewZ,nrdMv;
     ComPtr<ID3D12Resource> nrdNormRough,nrdViewZ,nrdDiffIn,nrdSpecIn;
     ComPtr<ID3D12DescriptorHeap> rtv,dsv,srvHeap;
@@ -1666,12 +1669,36 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             rooms = buildFallbackAlbedoArray(30u);
             BOO_LOG_WARN("M2Tex", "Using fallback city rooms");
         }
+        Btex bMsLut;
+        if (fault || !loadBtex(resolveResourcePath("assets/textures/ms_ggx_lut.btex"), bMsLut, &texWhy) ||
+            bMsLut.dxgiFormat != DXGI_FORMAT_R16G16_UNORM || bMsLut.width != 64u || bMsLut.height != 64u ||
+            bMsLut.arraySize != 1u || bMsLut.mipCount != 1u) {
+            s.usedFallbackTexture = true;
+            s.msGgxLutReady = false;
+            bMsLut = buildFallbackMsGgxLut();
+            BOO_LOG_WARN("M2Tex", "ms_ggx_lut.btex fallback: " + (texWhy.empty() ? std::string("format/dimension mismatch") : texWhy));
+        } else {
+            s.msGgxLutReady = true;
+        }
+        Btex bProbes;
+        if (fault || !loadBtex(resolveResourcePath("assets/textures/local_probes.btex"), bProbes, &texWhy) ||
+            bProbes.dxgiFormat != DXGI_FORMAT_R11G11B10_FLOAT || bProbes.width != 64u || bProbes.height != 64u ||
+            bProbes.arraySize != 12u || bProbes.mipCount != 7u) {
+            s.usedFallbackTexture = true;
+            s.localProbesReady = false;
+            bProbes = buildFallbackLocalProbes(2u);
+            BOO_LOG_WARN("M2Tex", "local_probes.btex fallback: " + (texWhy.empty() ? std::string("format/dimension mismatch") : texWhy));
+        } else {
+            s.localProbesReady = true;
+        }
         startupStage(StartupWork::Scene);
         s.roomTex = uploadBtexArray(d, s.context, rooms, error);
         s.albedoTex = uploadBtexArray(d, s.context, bAlb, error);
         s.normalTex = uploadBtexArray(d, s.context, bNor, error);
         s.ormtTex   = uploadBtexArray(d, s.context, bOrm, error);
         s.envIblTex = uploadBtexArray(d, s.context, bEnv, error);
+        s.msGgxLutTex    = uploadBtexArray(d, s.context, bMsLut, error);
+        s.localProbesTex = uploadBtexArray(d, s.context, bProbes, error);
         startupCheckpoint(); // textures are on the GPU
         startupStep("trilogy textures");
 
@@ -1745,7 +1772,28 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             cellSrv.Buffer.StructureByteStride = sizeof(uint32_t);
             d->CreateShaderResourceView(s.cityLightCellBuf.Get(), &cellSrv, srvAt(roomIndex + 4u));
         }
-        D3D12_DESCRIPTOR_RANGE ranges[5]{};
+        // Static Phase 4 SRVs at slots 90 (t17: MS-GGX DFG LUT) and 91 (t18: local reflection probes).
+        // Views are built dynamically from the loaded/fallback Btex metadata so 4x4 1-mip fallbacks stay valid.
+        {
+            D3D12_SHADER_RESOURCE_VIEW_DESC lutSrv{};
+            lutSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            lutSrv.Format = static_cast<DXGI_FORMAT>(bMsLut.dxgiFormat);
+            lutSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            lutSrv.Texture2D.MostDetailedMip = 0;
+            lutSrv.Texture2D.MipLevels = bMsLut.mipCount;
+            d->CreateShaderResourceView(s.msGgxLutTex.Get(), &lutSrv, srvAt(roomIndex + 5u));
+
+            D3D12_SHADER_RESOURCE_VIEW_DESC probeSrv{};
+            probeSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            probeSrv.Format = static_cast<DXGI_FORMAT>(bProbes.dxgiFormat);
+            probeSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBEARRAY;
+            probeSrv.TextureCubeArray.MostDetailedMip = 0;
+            probeSrv.TextureCubeArray.MipLevels = bProbes.mipCount;
+            probeSrv.TextureCubeArray.First2DArrayFace = 0;
+            probeSrv.TextureCubeArray.NumCubes = bProbes.arraySize / 6u;
+            d->CreateShaderResourceView(s.localProbesTex.Get(), &probeSrv, srvAt(roomIndex + 6u));
+        }
+        D3D12_DESCRIPTOR_RANGE ranges[7]{};
         ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         ranges[0].NumDescriptors = 5;
         ranges[0].BaseShaderRegister = 3;
@@ -1765,14 +1813,22 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         ranges[4].NumDescriptors = 1;
         ranges[4].BaseShaderRegister = 16;
         ranges[4].OffsetInDescriptorsFromTableStart = roomIndex+4u;
-        static_assert(roomIndex + 4u < 96u, "City light SRV slots 88/89 must fit inside 96-descriptor M2 srvHeap");
-        // M2 graphics root signature cost budget: must remain exactly 64 DWORDs (0 extra root DWORDs for t15/t16).
+        ranges[5].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        ranges[5].NumDescriptors = 1;
+        ranges[5].BaseShaderRegister = 17;
+        ranges[5].OffsetInDescriptorsFromTableStart = roomIndex+5u;
+        ranges[6].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        ranges[6].NumDescriptors = 1;
+        ranges[6].BaseShaderRegister = 18;
+        ranges[6].OffsetInDescriptorsFromTableStart = roomIndex+6u;
+        static_assert(roomIndex + 6u < 96u, "Phase 4 SRV slots 90/91 must fit inside 96-descriptor M2 srvHeap");
+        // M2 graphics root signature cost budget: must remain exactly 64 DWORDs (0 extra root DWORDs for t15..t18).
         constexpr UINT kM2RootCostDwords = kSceneDwords + 5u + 3u * 2u + 1u + 2u + 3u * 2u + 2u + 2u;
         static_assert(kM2RootCostDwords == 64u, "M2 root signature cost must remain exactly 64 DWORDs");
         D3D12_ROOT_PARAMETER params[12]{};
         for(UINT i=0;i<2;++i) {params[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;params[i].Constants.ShaderRegister=i;params[i].Constants.Num32BitValues=i?5:kSceneDwords;}
         for(UINT i=0;i<3;++i) {params[2+i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[2+i].Descriptor.ShaderRegister=i;}
-        params[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;params[5].DescriptorTable={5,ranges};
+        params[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;params[5].DescriptorTable={7,ranges};
         params[6].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;params[6].Descriptor.ShaderRegister=0;
         params[7].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[7].Descriptor.ShaderRegister=8;
         params[8].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[8].Descriptor.ShaderRegister=9;
@@ -3216,6 +3272,14 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         !s.graphicsSwitches.noAnisoMetals && !s.context.benchmark()) {
         c.interFlags |= 1u << 27u;
     }
+    if (s.msGgxLutReady && f.qualityPreset != QualityPresetId::Lite && !orbital && curAov == 0u &&
+        !s.graphicsSwitches.noMsGgx && !s.context.benchmark()) {
+        c.interFlags |= 1u << 28u;
+    }
+    if (s.localProbesReady && (act == 0u || act == 1u) && f.qualityPreset != QualityPresetId::Lite && !orbital &&
+        !iv.lampsOff && curAov == 0u && !s.graphicsSwitches.noLocalProbes && !s.context.benchmark()) {
+        c.interFlags |= 1u << 29u;
+    }
     // A synchronized lighting comparison must use the same spatial resolve on both sides.
     const bool temporalAllowed = canonical && !compareDirectorLighting && !rr;
     if (temporalAllowed && curAov == 0u && iv.accumulate && !s.accum && s.accumBlend && s.w == width && s.h == height) {
@@ -3522,7 +3586,9 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         sd.Format = DXGI_FORMAT_R32G32B32A32_UINT;
         d->CreateShaderResourceView(s.gbufModViewZ.Get(),   &sd, cpuAt(b + 3u));
 
-        struct { uint32_t w, h; float scale; uint32_t flags; } rcb{width, height, spatialScale, 0u};
+        const uint32_t resFlags = deterministicResolveFlags(
+            s.graphicsSwitches.noResolveFireflyClamp, static_cast<bool>(s.context.benchmark()), accumulate);
+        struct { uint32_t w, h; float scale; uint32_t flags; } rcb{width, height, spatialScale, resFlags};
         cmd->SetDescriptorHeaps(1, m2Heaps);
         cmd->OMSetRenderTargets(1u, &handle, FALSE, nullptr);
         cmd->SetGraphicsRootSignature(s.denoiseRoot.Get());

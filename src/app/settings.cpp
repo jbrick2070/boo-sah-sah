@@ -547,6 +547,12 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.graphicsSwitches.noSkylineStage = true;
         } else if (a == "--no-aniso-metals") {
             ioSettings.graphicsSwitches.noAnisoMetals = true;
+        } else if (a == "--no-ms-ggx") {
+            ioSettings.graphicsSwitches.noMsGgx = true;
+        } else if (a == "--no-local-probes") {
+            ioSettings.graphicsSwitches.noLocalProbes = true;
+        } else if (a == "--no-resolve-firefly-clamp") {
+            ioSettings.graphicsSwitches.noResolveFireflyClamp = true;
         } else if (a == "--lock-quality") {
             ioSettings.lockQuality = true;
         } else if (a == "--start-seconds") {
@@ -691,6 +697,9 @@ std::string buildCliHelpText() {
         "  --no-ca-defocus-fix         Disable defocused chromatic-aberration fade in composite\n"
         "  --no-skyline-stage          Disable Shenzhen rotor-corridor skyline emission staging\n"
         "  --no-aniso-metals           Disable primary-only anisotropic GGX on brushed metals\n"
+        "  --no-ms-ggx                 Disable conductor multi-scattering GGX LUT compensation\n"
+        "  --no-local-probes           Disable Shanghai/Shenzhen box-projected local reflection probes\n"
+        "  --no-resolve-firefly-clamp  Disable PSDeterministicResolve center-pixel firefly clamp\n"
         "  --lock-quality              Discrete GPUs only: hold chosen quality preset (keeps VRAM/TDR guards)\n"
         "  --inject-shader-fail        Force fallback to embedded precompiled safe shader\n"
         "  --inject-audio-fail         Simulate missing audio endpoint\n"

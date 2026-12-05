@@ -63,7 +63,7 @@ FrameGenerationMode availableFrameGenerationMode(FrameGenerationMode request, ui
 FrameGenerationMode nextFrameGenerationMode(FrameGenerationMode current, uint32_t maxGenerated) noexcept;
 enum class ReflexMode : uint8_t { Off, On, Boost };
 
-// Phase 0..3 / v2.4.1 graphics feature switches (parsed in both main app and integration harness).
+// Phase 0..4 / v2.4.1 graphics feature switches (parsed in both main app and integration harness).
 struct GraphicsFeatureSwitches {
     bool noFroxelFog = false;
     bool noPracticalLights = false;
@@ -72,6 +72,9 @@ struct GraphicsFeatureSwitches {
     bool noCaDefocusFix = false;
     bool noSkylineStage = false;
     bool noAnisoMetals = false;
+    bool noMsGgx = false;
+    bool noLocalProbes = false;
+    bool noResolveFireflyClamp = false;
 };
 
 // Neural rendering suite (include/boo/neural_rendering.hpp). Solo shows one feature on its own.
