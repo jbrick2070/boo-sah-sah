@@ -912,6 +912,12 @@ void SessionReaperRegistry::reapCompletedNonBlocking() noexcept {
 }
 
 void SessionReaperRegistry::reaperLoop() noexcept {
+    // Media Foundation Flush/Shutdown require an initialized COM apartment on this thread.
+    const HRESULT comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    struct ReaperComGuard {
+        bool active = false;
+        ~ReaperComGuard() { if (active) CoUninitialize(); }
+    } comGuard{SUCCEEDED(comHr)};
     for (;;) {
         std::shared_ptr<OpenSession> toCancel;
         std::vector<std::shared_ptr<OpenSession>> readyToJoin;

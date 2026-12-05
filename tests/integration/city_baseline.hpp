@@ -122,11 +122,18 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
          (shot.seconds >= 301 && shot.seconds < 331));
     const bool presetEligible = preset == QualityPresetId::Balanced ||
         preset == QualityPresetId::Showcase || preset == QualityPresetId::Experimental4K;
-    const bool adapterAdmitted = (d3d.adapterVendorId() == 0x10DEu && d3d.adapterDeviceId() == 0x2C59u) ||
-        gGraphicsSwitches.forceFroxelFog;
+    const bool dxrActive = [&]() {
+        HardwareResult rt{};
+        return fx.queryLiveEngineStatus(EngineKind::RT, rt) && rt.status == BackendStatus::Accelerated;
+    }();
+    constexpr uint64_t kForceFogMinDedicatedVramBytes = 7500ULL * 1024ULL * 1024ULL;
+    const bool measuredAdapter = (d3d.adapterVendorId() == 0x10DEu && d3d.adapterDeviceId() == 0x2C59u);
+    const bool forceEligible = gGraphicsSwitches.forceFroxelFog && !d3d.isWarp() && !d3d.integratedAdapter() &&
+        dxrActive && d3d.dedicatedVideoMemoryBytes() >= kForceFogMinDedicatedVramBytes;
+    const bool adapterAdmitted = (measuredAdapter && dxrActive) || forceEligible;
     const bool expectFroxelFog = inFogWindow && presetEligible && adapterAdmitted &&
         !gCityForceRaster && !shot.disableRt && !gGraphicsSwitches.noFroxelFog && !gRoomBaseline;
-    if (gCityForceRaster || gGraphicsSwitches.noFroxelFog) {
+    if (gCityForceRaster || gGraphicsSwitches.noFroxelFog || !adapterAdmitted) {
         BOO_CHECK(!fogVolumesAllocated && fogDispatches == 0 && !fogActive);
     } else if (expectFroxelFog) {
         BOO_CHECK(fogVolumesAllocated && fogActive && fogDispatches >= uint64_t(count));
