@@ -540,6 +540,10 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.graphicsSwitches.noWetnessV2 = true;
         } else if (a == "--force-froxel-fog") {
             ioSettings.graphicsSwitches.forceFroxelFog = true;
+        } else if (a == "--no-ca-defocus-fix") {
+            ioSettings.graphicsSwitches.noCaDefocusFix = true;
+        } else if (a == "--no-skyline-stage") {
+            ioSettings.graphicsSwitches.noSkylineStage = true;
         } else if (a == "--start-seconds") {
             const auto* v = requireNext(i, a); if (!v) return false;
             ioSettings.startSeconds = std::max(0.0, std::atof(v->c_str()));
@@ -679,6 +683,8 @@ std::string buildCliHelpText() {
         "  --no-practical-lights       Disable city practical light spill and fog practical injection\n"
         "  --no-wetness-v2             Disable wetness v2, specular AA, rivulets, and floor clusters\n"
         "  --force-froxel-fog          Test only: request froxel fog on eligible DXR adapters\n"
+        "  --no-ca-defocus-fix         Disable defocused chromatic-aberration fade in composite\n"
+        "  --no-skyline-stage          Disable Shenzhen rotor-corridor skyline emission staging\n"
         "  --inject-shader-fail        Force fallback to embedded precompiled safe shader\n"
         "  --inject-audio-fail         Simulate missing audio endpoint\n"
         "  --simulate-video-budget-mb <N>  Test only: override the DXGI local video-memory budget\n"

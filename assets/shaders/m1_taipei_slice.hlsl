@@ -1919,6 +1919,7 @@ float4 PSCompositeCanvas(VSCompositeOut pin) : SV_Target
     bool tiledRender = (gIsFirstDownsample & 0x800u) != 0u;
     uint bloomLevels = (gIsFirstDownsample >> 12u) & 0xFu;
     bool suppressDither = (gIsFirstDownsample & 0x10000u) != 0u;
+    bool caDefocusFade = (gIsFirstDownsample & 0x20000u) != 0u;
     float2 pxPos = floor(pin.position.xy);
     float3 hdrCenter = gSceneHdrTex.SampleLevel(gLinearClamp, pin.uv, 0.0).rgb;
     float3 sdr;
@@ -1946,9 +1947,11 @@ float4 PSCompositeCanvas(VSCompositeOut pin) : SV_Target
         int2 size = canvasSizePx();
         float scale = (float)size.y / 1440.0;
         float3 hdr = hdrCenter;
-        if ((lensFlags & 1u) != 0u)
+        bool dofValid = (lensFlags & 1u) != 0u;
+        float focus = gFocusDistance;
+        float centerD = 0.0f;
+        if (dofValid)
         {
-            float focus = gFocusDistance;
             if (gFocusWeight < 1.0)
             {
                 // Interpolate in diopters as Explore takes over or the film leaves the aircraft.
@@ -1957,7 +1960,7 @@ float4 PSCompositeCanvas(VSCompositeOut pin) : SV_Target
                     ? rcp(lerp(rcp(max(autoFocus, 0.05)), rcp(max(gFocusDistance, 0.05)), gFocusWeight))
                     : autoFocus;
             }
-            float centerD = loadDofDistance(int2(pxPos), size);
+            centerD = loadDofDistance(int2(pxPos), size);
             hdr = bokehDepthOfField(pxPos, size, min(hdrCenter, 64.0.xxx), centerD, focus, scale);
         }
 
@@ -1965,12 +1968,27 @@ float4 PSCompositeCanvas(VSCompositeOut pin) : SV_Target
         float r2 = dot(centered, centered);
 
         // Lateral chromatic aberration: red and blue image planes magnify slightly differently toward the corners.
+        // When bit 17 (caDefocusFade) is active alongside DoF, attenuate the sharp-sampled R/B residual on
+        // defocused pixels and defocused tap neighbors so blurred highlights never gain sharp color fringes.
         if (!lite)
         {
             float2 caShift = (pin.uv - 0.5) * (0.0022 * r2 * (1.0 + 0.45 * gAudioKick));
             float caR = gSceneHdrTex.SampleLevel(gLinearClamp, pin.uv + caShift, 0.0).r;
             float caB = gSceneHdrTex.SampleLevel(gLinearClamp, pin.uv - caShift, 0.0).b;
-            hdr += float3(caR - hdrCenter.r, 0.0, caB - hdrCenter.b);
+            if (caDefocusFade && dofValid)
+            {
+                float cCenter = circleOfConfusionPx(centerD, focus, 1.0f);
+                float gCenter = 1.0f - smoothstep(0.5f, 2.0f, cCenter);
+                float cTapR = circleOfConfusionPx(loadDofDistance(int2(floor((pin.uv + caShift) * float2(size))), size), focus, 1.0f);
+                float cTapB = circleOfConfusionPx(loadDofDistance(int2(floor((pin.uv - caShift) * float2(size))), size), focus, 1.0f);
+                float caGainR = min(gCenter, 1.0f - smoothstep(0.5f, 2.0f, cTapR));
+                float caGainB = min(gCenter, 1.0f - smoothstep(0.5f, 2.0f, cTapB));
+                hdr += float3((caR - hdrCenter.r) * caGainR, 0.0, (caB - hdrCenter.b) * caGainB);
+            }
+            else
+            {
+                hdr += float3(caR - hdrCenter.r, 0.0, caB - hdrCenter.b);
+            }
         }
 
         float vignette = saturate(1.14 - gVignetteStrength * r2);

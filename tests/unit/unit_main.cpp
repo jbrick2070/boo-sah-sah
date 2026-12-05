@@ -764,9 +764,11 @@ bool testSettingsAndPathRedaction() {
     {
         AppSettings sw{};
         std::string swErr;
-        BOO_CHECK(parseCommandLineArgs({"--no-froxel-fog", "--no-practical-lights", "--no-wetness-v2", "--force-froxel-fog"}, sw, &swErr));
+        BOO_CHECK(parseCommandLineArgs({"--no-froxel-fog", "--no-practical-lights", "--no-wetness-v2",
+                                        "--force-froxel-fog", "--no-ca-defocus-fix", "--no-skyline-stage"}, sw, &swErr));
         BOO_CHECK(sw.graphicsSwitches.noFroxelFog && sw.graphicsSwitches.noPracticalLights &&
-                  sw.graphicsSwitches.noWetnessV2 && sw.graphicsSwitches.forceFroxelFog);
+                  sw.graphicsSwitches.noWetnessV2 && sw.graphicsSwitches.forceFroxelFog &&
+                  sw.graphicsSwitches.noCaDefocusFix && sw.graphicsSwitches.noSkylineStage);
     }
     return true;
 }

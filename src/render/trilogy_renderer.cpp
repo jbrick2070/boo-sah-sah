@@ -3207,6 +3207,10 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     std::memcpy(&c.pad, &packedAudio, sizeof(packedAudio));
 
     const uint32_t curAov = std::min<uint32_t>(iv.aovMode, 7u);
+    if (act == 1u && !orbital && !iv.lampsOff && curAov == 0u &&
+        !s.graphicsSwitches.noSkylineStage && !s.context.benchmark()) {
+        c.interFlags |= 1u << 26u;
+    }
     // A synchronized lighting comparison must use the same spatial resolve on both sides.
     const bool temporalAllowed = canonical && !compareDirectorLighting && !rr;
     if (temporalAllowed && curAov == 0u && iv.accumulate && !s.accum && s.accumBlend && s.w == width && s.h == height) {

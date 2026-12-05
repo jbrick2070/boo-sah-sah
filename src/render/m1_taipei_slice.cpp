@@ -1596,7 +1596,8 @@ struct M1TaipeiSliceEffect::Impl {
         const ActGrade& grade,
         ID3D12Resource* targetCanvas,
         uint32_t targetRtvIndex,
-        D3D12Context* timestampCtx);
+        D3D12Context* timestampCtx,
+        bool allowCaDefocusFade);
 
     void recordScenePipelineToCanvas(
         D3D12Context& d3d,
@@ -3946,7 +3947,8 @@ void M1TaipeiSliceEffect::Impl::recordBloomAndCompositeToTarget(
     const ActGrade& grade,
     ID3D12Resource* targetCanvas,
     uint32_t targetRtvIndex,
-    D3D12Context* timestampCtx) {
+    D3D12Context* timestampCtx,
+    bool allowCaDefocusFade) {
     cmd->SetGraphicsRootSignature(gfxRootSig.Get());
     cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
@@ -4034,6 +4036,10 @@ void M1TaipeiSliceEffect::Impl::recordBloomAndCompositeToTarget(
         // Cross-pixel optical effects would change completed tiles as adjacent
         // tiles are rendered. Keep the pointwise film grade for this test.
         if (ctx.interactive.renderTileEnabled) pc.isFirstDownsample = 0xC00u;
+        // Bit 17: fade sharp-sampled lateral CA on defocused pixels (strictly Act 0/1 exterior allowlist).
+        if (allowCaDefocusFade && !ctx.interactive.renderTileEnabled && (pc.isFirstDownsample & 0x100u) != 0u) {
+            pc.isFirstDownsample |= 0x20000u;
+        }
         pc.isFirstDownsample |= (bloomCount & 0xFu) << 12u;
         pc.ditherSeed = static_cast<uint32_t>((sampleBucket ^ ctx.randomSeed) & 0xFFFFFFFFULL);
         pc.preExposure = 0.94f;
@@ -4590,6 +4596,14 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
     M1CameraState compositeCam = cam;
     if (!meshUsedRt && compositeCam.rasterFocusDistance > 0.0f)
         compositeCam.focusDistance = compositeCam.rasterFocusDistance;
+    const float postFilmSec = static_cast<float>(double(ctx.samplePosition) / std::max(ctx.sampleRate, 1));
+    const bool exteriorAct0Or1 = !orbital && (
+        (visualMode == ShowVisualMode::FullFilm360s &&
+         (shanghaiRiverSample(visualMode, ctx) >= 0 || (postFilmSec >= 245.0f && postFilmSec < 275.0f))) ||
+        (visualMode == ShowVisualMode::M2Trilogy180s &&
+         std::clamp<int64_t>(ctx.samplePosition / 2880000LL, 0LL, 2LL) < 2LL));
+    const bool allowCaDefocusFade = trilogyMesh && exteriorAct0Or1 && !d3d.benchmark() &&
+        !trilogyMesh->graphicsFeatureSwitches().noCaDefocusFix;
     recordBloomAndCompositeToTarget(
         cmd,
         ctx,
@@ -4597,7 +4611,8 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
         grade,
         targetCanvas,
         targetRtvIndex,
-        recordTimestamps ? &d3d : nullptr);
+        recordTimestamps ? &d3d : nullptr,
+        allowCaDefocusFade);
 }
 
 void M1TaipeiSliceEffect::Impl::recordNv12PackAndReadback(

@@ -81,6 +81,27 @@ bool liteMode() { return (interFlags & (1u << 20u)) != 0u; }
 bool practicalLightsEnabled() { return (interFlags & (1u << 23u)) != 0u; }
 bool wetnessV2Enabled() { return (interFlags & (1u << 24u)) != 0u; }
 bool froxelFogEnabled() { return (interFlags & (1u << 25u)) != 0u; }
+bool skylineStageEnabled() { return (interFlags & (1u << 26u)) != 0u; }
+
+// Phase 1 (#2): Restrained, C1-feathered static Shenzhen skyline staging behind the eVTOL rotor arc (act == 1).
+// Preserves Spring Bamboo tapered supertall landmark (16.5, 69.0, max radius 4.53), vertiport pad (part 1),
+// aircraft, navigation lights, train signage, and sky at 1.00; smoothly tones overlapping waterfront podium
+// and district tower facade emission so outer dark rotor blades read cleanly in both raster and RR.
+float shenzhenSkylineStageGain(uint partId, float3 worldPos) {
+    if (act != 1u || !skylineStageEnabled()) return 1.0f;
+    if (partId != 2u && partId != 3u && partId != 4u && partId != 60u) return 1.0f;
+    float landmarkDist = length(worldPos.xz - float2(16.5f, 69.0f));
+    float landmarkProtect = 1.0f - smoothstep(5.0f, 8.5f, landmarkDist);
+    float xBand = smoothstep(-66.0f, -52.0f, worldPos.x) * (1.0f - smoothstep(46.0f, 62.0f, worldPos.x));
+    float zBand = smoothstep(34.0f, 44.0f, worldPos.z) * (1.0f - smoothstep(112.0f, 148.0f, worldPos.z));
+    float corridorWeight = xBand * zBand * (1.0f - landmarkProtect);
+    if (corridorWeight <= 0.0f) return 1.0f;
+    float lowBand = 1.0f - smoothstep(12.0f, 24.0f, worldPos.y);
+    float targetGain = (partId == 2u) ? 0.74f
+                     : (partId == 60u ? lerp(0.95f, 0.82f, lowBand)
+                                      : lerp(0.94f, 0.78f, lowBand));
+    return lerp(1.0f, targetGain, corridorWeight);
+}
 
 // Unified floor-cluster helper (Phase 3): shared identically by near facade, shadeBlockWindows,
 // traced facade, and roomEmission under bit 24 (wetnessV2Enabled()).
@@ -2436,6 +2457,9 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
                 facadeLight = roomEmission(facadeLight, roomInstance.buildingSeed, meters, (hitWidth/0.08).xx,
                                            -direction, hitNGeom, T, B, length(p-eye)*metersPerUnit, hitPart == 62u);
             }
+            if (act == 1u && skylineStageEnabled()) {
+                facadeLight *= shenzhenSkylineStageGain(hitPart, p);
+            }
         } else if (isCurtainWall(hm)) {
             float floorH = (hm == 5u) ? 0.34f : 0.38f;
             float bayW   = (hm == 5u) ? 0.25f : 0.32f;
@@ -3272,6 +3296,9 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         if ((i.flags & (1u << 24)) && partId >= 60u && partId <= 62u && abs(nGeom.y) < 0.55) {
             float metersPerUnit = (act == 2u ? taipeiKit.w : 1.0) / 0.08;
             facadeLight = roomEmission(facadeLight, i.seed, i.roomMeters, roomWidth, v, nGeom, T, B, dist * metersPerUnit, partId == 62u);
+        }
+        if (act == 1u && skylineStageEnabled()) {
+            facadeLight *= shenzhenSkylineStageGain(partId, i.world);
         }
     } else if (isCurtainWall(matId)) {
         float floorH = (matId == 5u) ? 0.34f : 0.38f;

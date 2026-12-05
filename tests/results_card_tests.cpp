@@ -497,7 +497,7 @@ int main() {
             }
         }
         // Exact-value path-tracing benchmark guard must pass on opening flags (with or without bit 21)
-        // and throw BenchmarkWorkloadChanged if any of interFlags bits 23, 24, or 25 is set.
+        // and throw BenchmarkWorkloadChanged if any of interFlags bits 23..26 is set.
         {
             auto guardThrew = [](uint32_t interFlags) {
                 try {
@@ -512,6 +512,7 @@ int main() {
             CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 23u)));
             CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 24u)));
             CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 25u)));
+            CHECK(guardThrew(kPathTracingBenchmarkOpeningInterFlags | (1u << 26u)));
         }
     }
     {
