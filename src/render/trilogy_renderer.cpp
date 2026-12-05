@@ -3193,6 +3193,10 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         (act <= 2u && s.cityLightSetCounts[act == 2u ? 0u : (act == 0u ? 1u : 2u)] > 0u)) {
         c.interFlags |= 1u << 23u;
     }
+    if (f.qualityPreset != QualityPresetId::Lite && !orbital &&
+        std::min<uint32_t>(iv.aovMode, 7u) == 0u && !s.graphicsSwitches.noWetnessV2 && !isPtBenchmark) {
+        c.interFlags |= 1u << 24u;
+    }
     if (canonical && s.context.benchmark()) c.interFlags |= 1u << 19u;
     if (traceIndirect) c.interFlags |= static_cast<uint32_t>(f.pathTracing) << 15u;
     if (f.reducedFlash || f.motionScale < 0.99f) c.interFlags |= 1u << 14u;

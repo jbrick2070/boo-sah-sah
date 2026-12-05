@@ -79,7 +79,150 @@ static const float kSceneFar = 3200.0; // Includes Taipei's surveyed northern mo
 
 bool liteMode() { return (interFlags & (1u << 20u)) != 0u; }
 bool practicalLightsEnabled() { return (interFlags & (1u << 23u)) != 0u; }
+bool wetnessV2Enabled() { return (interFlags & (1u << 24u)) != 0u; }
 bool froxelFogEnabled() { return (interFlags & (1u << 25u)) != 0u; }
+
+// Unified floor-cluster helper (Phase 3): shared identically by near facade, shadeBlockWindows,
+// traced facade, and roomEmission under bit 24 (wetnessV2Enabled()).
+// Returns float4(occupancy [0..1], warmth [0..1], brightness [0.72..1.28], clusterHash [0..1]).
+float4 facadeCluster(uint buildingSeed, int bay, int storey) {
+    uint bHash = (buildingSeed * 0x9e3779b9u) ^ (buildingSeed >> 13u);
+    int suiteLen = 2 + int(bHash & 3u);
+    int wingStagger = int((bHash >> 4u) & 3u);
+    int shiftedBay = bay + storey * wingStagger;
+    int suiteCol = (shiftedBay >= 0) ? (shiftedBay / suiteLen) : ((shiftedBay - suiteLen + 1) / suiteLen);
+    int floorBand = storey >> 1;
+
+    uint hFloor = asuint(storey) * 0x846ca68bu ^ (buildingSeed * 0x27d4eb2du);
+    hFloor ^= hFloor >> 15u; hFloor *= 0x7feb352du; hFloor ^= hFloor >> 16u;
+    float floorActive = float(hFloor & 1023u) * (1.0f / 1023.0f);
+
+    uint hWing = asuint(suiteCol) * 0x7feb352du ^ asuint(floorBand) * 0x846ca68bu ^ buildingSeed;
+    hWing ^= hWing >> 15u; hWing *= 0x9e3779b9u; hWing ^= hWing >> 16u;
+    float wingVal = float(hWing & 1023u) * (1.0f / 1023.0f);
+
+    uint hSuite = asuint(suiteCol) * 0x517cc1b7u ^ asuint(storey) * 0x2c1b3c6du ^ (buildingSeed * 0x9e3779b9u);
+    hSuite ^= hSuite >> 15u; hSuite *= 0x85ebca6bu; hSuite ^= hSuite >> 13u;
+    float suiteVal = float(hSuite & 1023u) * (1.0f / 1023.0f);
+    float tempVal  = float((hSuite >> 10u) & 1023u) * (1.0f / 1023.0f);
+    float lumaVal  = float((hSuite >> 20u) & 1023u) * (1.0f / 1023.0f);
+
+    float leaseScore = 0.45f * floorActive + 0.35f * wingVal + 0.20f * suiteVal;
+    float occupancy = (floorActive < 0.14f) ? 0.0f : smoothstep(0.36f, 0.72f, leaseScore);
+    float warmth = saturate(0.20f + 0.72f * tempVal + (wingVal - 0.5f) * 0.22f);
+    float brightness = lerp(0.72f, 1.28f, lumaVal);
+    return float4(occupancy, warmth, brightness, suiteVal);
+}
+
+// Stateless animated exterior glass raindrops and thin rivulet trails (Phase 3).
+// Highlight and normal ONLY (zero transmission bend; exact 0.0 between drops).
+// Returns float3(tangentSlopeX, tangentSlopeY, dropMask [0..1]) and analytic slopeVar.
+float rivHash21(float2 p) {
+    float3 p3 = frac(float3(p.xyx) * float3(0.1031f, 0.1030f, 0.0973f));
+    p3 += dot(p3, p3.yzx + 33.33f);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+float3 evalExteriorGlassRivulets(float3 worldPos, float3 T, float worldFootprintSq, out float slopeVar) {
+    slopeVar = 0.0f;
+    float px = sqrt(max(worldFootprintSq, 0.0f));
+    float resolveFade = 1.0f - smoothstep(0.012f, 0.055f, px);
+    if (resolveFade <= 0.001f) return 0.0f.xxx;
+
+    float2 uv = float2(dot(worldPos, T), worldPos.y);
+    float2 totalGrad = 0.0f.xx;
+    float totalMask = 0.0f;
+
+    // Layer 0: sliding teardrop beads + thin vertical wet trails
+    {
+        float2 p = uv * float2(5.2f, 2.4f);
+        float2 cellId = floor(p);
+        float colHash = rivHash21(float2(cellId.x, 17.3f));
+        float rowSpeed = 0.35f + 0.55f * colHash;
+        float slide = time * rowSpeed + colHash * 6.283185f;
+        float2 q = float2(p.x, p.y + slide);
+        float2 id = floor(q);
+        float2 f = frac(q) - 0.5f;
+        float h = rivHash21(id + float2(3.1f, 9.7f));
+        if (h > 0.42f) {
+            float wobble = sin(p.y * 3.1f + colHash * 12.0f) * 0.14f;
+            float2 dPos = float2(f.x - (h - 0.71f) * 0.65f - wobble, f.y - sin(slide + h * 6.283185f) * 0.18f);
+            float2 headVec = float2(dPos.x * 1.45f, dPos.y * 0.85f);
+            float r = length(headVec);
+            float headR = lerp(0.11f, 0.19f, frac(h * 7.3f));
+            float headMask = 1.0f - smoothstep(headR * 0.25f, headR, r);
+            if (headMask > 0.0f) {
+                totalGrad += (headVec / max(r, 1e-3f)) * (headMask * 0.22f);
+                totalMask = max(totalMask, headMask);
+            }
+            float trailY = smoothstep(0.0f, 0.12f, dPos.y) * (1.0f - smoothstep(0.18f, 0.46f, dPos.y));
+            float trailX = 1.0f - smoothstep(0.0f, headR * 0.38f, abs(dPos.x));
+            float trailMask = trailY * trailX * 0.55f;
+            if (trailMask > 0.0f) {
+                totalGrad += float2((dPos.x / max(headR * 0.38f, 1e-3f)) * 0.08f, 0.0f) * trailMask;
+                totalMask = max(totalMask, trailMask * 0.65f);
+            }
+        }
+    }
+
+    // Layer 1: static micro-condensation beads between tracks
+    {
+        float2 p = uv * float2(13.5f, 13.5f);
+        float2 id = floor(p);
+        float2 f = frac(p) - 0.5f;
+        float h = rivHash21(id + float2(41.7f, 19.3f));
+        if (h > 0.68f) {
+            float2 offs = float2(frac(h * 13.1f) - 0.5f, frac(h * 29.7f) - 0.5f) * 0.45f;
+            float2 dPos = f - offs;
+            float r = length(dPos);
+            float beadR = lerp(0.08f, 0.15f, frac(h * 5.7f));
+            float beadMask = 1.0f - smoothstep(beadR * 0.20f, beadR, r);
+            if (beadMask > 0.0f) {
+                totalGrad += (dPos / max(r, 1e-3f)) * (beadMask * 0.16f);
+                totalMask = max(totalMask, beadMask * 0.85f);
+            }
+        }
+    }
+
+    totalGrad *= resolveFade;
+    totalMask *= resolveFade;
+    if (totalMask <= 0.0f) return 0.0f.xxx;
+    slopeVar = dot(totalGrad, totalGrad) * saturate(worldFootprintSq * 360.0f);
+    return float3(totalGrad, saturate(totalMask));
+}
+
+// Per-act local ground height and wick/spray heights (world units) for Wetness v2 (Phase 3).
+// Returns float3(localGroundY, wickHeight, sprayHeight) with wickHeight <= 0 when not a ground-wicked receiver.
+float3 wetnessV2LocalGround(uint actIdx, uint partId, float3 worldPos) {
+    bool isDistrictPart = (partId >= 2u && partId <= 8u) || (partId >= 60u && partId <= 62u);
+    if (actIdx == 2u) {
+        // Sanctuary rooftop terrace deck sits at y = 2.630 (Sanctuary pool y = 2.665 is excluded by caller).
+        if ((partId == 1u || partId >= 200u) && worldPos.y >= 2.50f && worldPos.y <= 3.60f) {
+            return float3(2.630f, 0.35f, 0.25f);
+        }
+        // Taipei district: scale wick/spray by kit scale s = 0.08 / taipeiKit.w (0.028/0.020 normal, 0.0224/0.0160 at full Dawn reveal).
+        if (isDistrictPart || partId == 0u) {
+            float kitScale = clamp(0.08f / max(taipeiKit.w, 1e-4f), 0.25f, 4.0f);
+            return float3(taipeiKit.y, 0.028f * kitScale, 0.020f * kitScale);
+        }
+        return float3(0.0f, 0.0f, 0.0f);
+    }
+    if (actIdx == 0u) {
+        // Shanghai trestle bridge deck (y = 0.0) and Bund/Pudong waterfront promenade (y = 0.32).
+        float gY = (partId >= 1u && partId <= 16u) ? 0.0f : 0.32f;
+        return float3(gY, 0.35f, 0.25f);
+    }
+    if (actIdx == 1u) {
+        if (isDistrictPart) {
+            return float3(0.0f, 0.028f, 0.020f);
+        }
+        if (partId == 0u || partId == 1u) {
+            float gY = (partId == 1u) ? -0.58f : 0.05f;
+            return float3(gY, 0.35f, 0.25f);
+        }
+    }
+    return float3(0.0f, 0.0f, 0.0f);
+}
 
 float3 norm(float3 v) {
     return v * rsqrt(max(dot(v, v), 1e-10));
@@ -1231,11 +1374,17 @@ float3 roomEmission(float3 broad, uint seed, float2 meters, float2 meterWidth,
     float mip = log2(max(1.0, 64.0 * max(filterWidth.x, filterWidth.y) / max(facing, 0.15)));
     float3 room = roomFaces.SampleLevel(linearClamp, float3(saturate(uv), (h % 6u)*5u + face), mip).rgb;
     float occupancy = ((h >> 8) & 7u) < 3u ? 0.13f : 1.0f;
-    if (streetFront && occupancy == 1.0 && ((h >> 12u) & 3u) == 0u) {
+    float3 clusterTint = 1.0f.xxx;
+    if (wetnessV2Enabled()) {
+        float4 cl = facadeCluster(seed, cell.x, cell.y);
+        occupancy = lerp(0.13f, 1.0f, cl.x);
+        clusterTint = lerp(float3(0.88f, 0.95f, 1.06f), float3(1.08f, 0.96f, 0.82f), cl.y) * cl.z;
+    }
+    if (streetFront && occupancy > 0.70f && ((h >> 12u) & 3u) == 0u) {
         room *= 1.0 - 0.89 * shopperMask(window, ray, wallDistance, filterWidth, h);
     }
     float trim = (1.0 - pane.x*pane.y);
-    float3 behindGlass = room * occupancy * (0.75 + 0.25*audioBandForBuilding(float(seed & 255u)));
+    float3 behindGlass = room * clusterTint * occupancy * (0.75 + 0.25*audioBandForBuilding(float(seed & 255u)));
     return lerp(broad, behindGlass * (1.0 - trim) + 0.08*broad*trim, blend);
 }
 
@@ -1322,7 +1471,15 @@ float3 shadeBlockWindows(uint m, uint buildingSeed, float3 p, float3 n, float3 f
     float3 interior = housing ? float3(0.74, 0.32, 0.12) :
                      (jade ? float3(0.13, 0.48, 0.40) : float3(0.30, 0.43, 0.63));
     float warmth = saturate(2.3 * frac(tenant * 8.7) - 1.35) * groupsResolved;
-    interior = lerp(interior, housing ? float3(0.58, 0.40, 0.22) : float3(0.55, 0.45, 0.33), warmth * 0.58);
+    float clusterBright = 1.0f;
+    if (wetnessV2Enabled()) {
+        float rawU = (xAxis ? p.x : p.z) / width;
+        float4 cl = facadeCluster(buildingSeed, (int)floor(rawU), (int)floor(v));
+        occupancy = lerp(typicalOccupancy, cl.x, groupsResolved);
+        warmth = cl.y * groupsResolved;
+        clusterBright = lerp(1.0f, cl.z, groupsResolved);
+    }
+    interior = lerp(interior, housing ? float3(0.58, 0.40, 0.22) : float3(0.55, 0.45, 0.33), warmth * 0.58) * clusterBright;
     float3 rooms = interior * ((0.024 + 0.78 * occupancy) * glass);
     // Recessed apartment stairwells, vertical facade fins, and double-height
     // office sky lobbies give each family a distinct rhythm across the block.
@@ -1417,11 +1574,19 @@ float3 shadeDistrictFacade(uint m, uint buildingSeed, float3 p, float3 geomNorma
     // A suite spans multiple panes. Adjacent floors share tenants and colour temperature.
     float occupancy = smoothstep(0.38, 0.76, 0.62 * wingId + 0.38 * suiteId);
     float suiteResolved = 1.0 - smoothstep(0.34, 1.32, max(dv, du / bayGroup));
-    occupancy = lerp(0.32, occupancy, suiteResolved);
     float3 cool = campus ? float3(0.32, 0.71, 0.66) : float3(0.43, 0.64, 0.78);
     float warm = apartments ? 0.78 : (hotel ? 0.78 : (campus ? 0.20f : 0.32f));
-    warm = saturate(warm + (wingId - 0.5) * 0.65 * suiteResolved);
-    float3 room = lerp(cool, float3(0.96, 0.58, 0.29), warm);
+    float clusterBright = 1.0f;
+    if (wetnessV2Enabled()) {
+        float4 cl = facadeCluster(buildingSeed, (int)floor(u), (int)floor(v));
+        occupancy = lerp(0.32f, cl.x, suiteResolved);
+        warm = saturate(lerp(warm, cl.y, 0.65f * suiteResolved));
+        clusterBright = lerp(1.0f, cl.z, suiteResolved);
+    } else {
+        occupancy = lerp(0.32, occupancy, suiteResolved);
+        warm = saturate(warm + (wingId - 0.5) * 0.65 * suiteResolved);
+    }
+    float3 room = lerp(cool, float3(0.96, 0.58, 0.29), warm) * clusterBright;
     float ceiling = facadeStripe(v - 0.72, 0.16, dv);
     float night = 1.0 - smoothstep(0.08, 0.68, daylight);
     if (isDawnFinale()) night *= 0.22;
@@ -2209,8 +2374,21 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
         outHitNormal = hitN;
 
         float wetP = (hm == 1u) ? puddleMask(p.xz) : 0.0;
-        float hRough = clamp(hOrm.y, 0.03, 0.98);
-        if (hm == 1u) hRough = lerp(hRough, 0.08, wetP);
+        float hRoughDry = clamp(hOrm.y, 0.03, 0.98);
+        float hRough = hRoughDry;
+        if (hm == 1u) {
+            if (wetnessV2Enabled() && !inBath && !duskOpening()) {
+                float hPorosity = saturate((hRoughDry - 0.5f) / 0.4f);
+                float hWetBand = saturate(wetP * 1.15f);
+                float hDamp = smoothstep(0.08f, 0.50f, hWetBand);
+                float hPuddle = smoothstep(0.48f, 0.82f, hWetBand);
+                hBase *= lerp(1.0f, lerp(0.86f, 0.48f, hPorosity), max(hDamp * 0.72f, hPuddle));
+                hRough = lerp(hRough, 0.28f, hDamp);
+                hRough = lerp(hRough, 0.04f, hPuddle);
+            } else {
+                hRough = lerp(hRough, 0.08, wetP);
+            }
+        }
         float hMetal = saturate(hOrm.z);
         float hitWorldWidth = coneSpread * (coneTravel + hitT) / max(0.2f, abs(dot(hitNGeom, direction)));
         float2 hitUvWidths = hitWorldWidth.xx;
@@ -2907,6 +3085,12 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     uint partId = i.flags & 0xffffu;
     bool aircraft = (act == 1u && partId >= 100u && partId <= 125u);
     bool districtFacade = isDistrictGlazing(matId, partId);
+    // Quad-uniform derivative hoisting (strictly ahead of any alpha-cutout discard or branch)
+    float3 dNdx = ddx(i.normal);
+    float3 dNdy = ddy(i.normal);
+    float3 dPdx = ddx(i.world);
+    float3 dPdy = ddy(i.world);
+    float worldFootprintSq = max(dot(dPdx, dPdx), dot(dPdy, dPdy));
     float3 worldFootprint = fwidth(i.world);
     float2 roomWidth = fwidth(i.roomMeters);
     float2 roadFootprint = 2.8 * fwidth(i.uv.xy);
@@ -2980,6 +3164,18 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         aircraftPaint(partId, i.localY, fwidth(i.localY), base, rough, metallic);
     }
 
+    // Phase 3 protected surface mask: Dawn bathroom interior, Glass Orchid hero, Sanctuary pool (y = 2.665 &
+    // opening reflecting pool), mirrors/stela (mats 12/34), and indoor/shower glass stay byte-identical to Phase 2.
+    bool isOrchidHero = (act == 2u && partId >= 10u && partId <= 35u);
+    bool isSanctuaryPool = (act == 2u && matId == 7u);
+    bool isMirrorOrStela = (matId == 12u || matId == 34u);
+    bool isIndoorGlass = inBath || (act == 2u && partId == 238u);
+    bool phase3Protected = inBath || isOrchidHero || isSanctuaryPool || isMirrorOrStela || isIndoorGlass;
+
+    // Save dry roughness BEFORE any wet edits (Lagarde porosity + JCGT Eq. 13 specular AA).
+    float roughDry = rough;
+    float procSlopeVar = 0.0f;
+
     // Ground indoor PVD brushed champagne nickel (mat 23) & botanical Calathea/Fern chlorophyll (mat 29, 36) to Cycles
     if (inBath && matId == 23u) {
         base *= 0.88;
@@ -2990,9 +3186,38 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         rough = clamp(rough * 0.84, 0.22, 0.56);
     }
 
+    bool doWetnessV2 = wetnessV2Enabled() && !phase3Protected && !duskOpening();
     if (matId == 1u) {
-        rough = lerp(rough, 0.065, wetPuddle);
-        base *= lerp(1.0, 0.58, wetPuddle);
+        if (doWetnessV2) {
+            float porosity = saturate((roughDry - 0.5f) / 0.4f);
+            float wetBand = saturate(wetPuddle * 1.15f);
+            float damp = smoothstep(0.08f, 0.50f, wetBand);
+            float puddle = smoothstep(0.48f, 0.82f, wetBand);
+            base *= lerp(1.0f, lerp(0.86f, 0.48f, porosity), max(damp * 0.72f, puddle));
+            rough = lerp(rough, 0.28f, damp);
+            rough = lerp(rough, 0.04f, puddle);
+        } else {
+            rough = lerp(rough, 0.065, wetPuddle);
+            base *= lerp(1.0, 0.58, wetPuddle);
+        }
+    }
+    // Per-act capillary wicking and splash-back spray on exterior walls, piers, curbs, and terrace parapets.
+    bool isSkySubject = aircraft || (partId >= 86u && partId <= 88u) || (partId >= 160u && partId <= 196u);
+    if (doWetnessV2 && matId != 1u && matId != 7u && matId != 3u && matId != 4u &&
+        matId != 18u && matId != 35u && matId != 40u && !isSkySubject) {
+        float3 gSpec = wetnessV2LocalGround(act, partId, i.world);
+        if (gSpec.y > 0.0f) {
+            float hAbove = i.world.y - gSpec.x;
+            if (hAbove >= -0.02f && hAbove < gSpec.y * 1.15f) {
+                float porosity = saturate((roughDry - 0.5f) / 0.4f);
+                float hClamped = max(hAbove, 0.0f);
+                float verticality = saturate(1.0f - abs(nGeom.y) * 0.55f);
+                float wick = (1.0f - smoothstep(0.0f, gSpec.y, hClamped)) * verticality;
+                float spray = (1.0f - smoothstep(0.0f, gSpec.z, hClamped)) * smoothstep(0.0f, 0.45f, 1.0f - abs(nGeom.y));
+                base *= lerp(1.0f, lerp(0.92f, 0.58f, porosity), wick * 0.85f);
+                rough = lerp(rough, min(rough, 0.28f), max(wick * 0.75f, spray * 0.60f));
+            }
+        }
     }
     float3 streetLight = 0.0.xxx;
     if (isAvenue(matId, partId) && i.normal.y > 0.90) {
@@ -3015,6 +3240,9 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
                  + cos(i.world.z * 9.8 + i.world.x * 5.2 + time * 1.7) * 0.30
                  + sin(i.world.x * 13.7 + time * 2.7) * 0.15;
         n = norm(n + float3(wx * ripScale, 0.0, wz * ripScale));
+        if (wetnessV2Enabled() && !phase3Protected) {
+            procSlopeVar += (ripScale * ripScale) * saturate(worldFootprintSq * 46.9f);
+        }
         // Rain-impact rings on upward-facing wet exterior surfaces, faded out before they can alias.
         float ringAmt = ((matId == 7u) ? 0.010f : 0.016f * wetPuddle) * saturate(1.0 - dist / 55.0) * saturate(n.y * 4.0 - 2.8) * (1.0 + 0.55 * audioLow()) * calm;
         if (ringAmt > 0.0 && !inBath && !liteMode()) {
@@ -3024,6 +3252,9 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
             float pxWorld = dist * tan(fov * 0.5) * 3.4888 / ((float)max(height, 1u) * max(abs(nGeom.y) * saturate(dot(nGeom, v)), 0.06));
             float2 rg = rainRippleGrad(i.world.xz, time, pxWorld);
             n = norm(n - float3(rg.x, 0.0, rg.y) * ringAmt);
+            if (wetnessV2Enabled() && !phase3Protected) {
+                procSlopeVar += (ringAmt * ringAmt) * saturate(worldFootprintSq * 144.0f);
+            }
         }
     }
 
@@ -3055,10 +3286,39 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     }
 
     bool isGlass = (matId == 3u || matId == 4u || matId == 18u || matId == 35u || matId == 40u);
+    bool isCanopy = (aircraft || partId == 184u) && matId == 18u;
+
+    // Preserve unperturbed normal before exterior glass rivulets so transmission rays are NEVER bent.
+    float3 nPreRivulet = n;
+    bool isExteriorRivulettedGlass = doWetnessV2 &&
+        ((act == 2u && matId == 40u && partId == 0u) ||
+         (act == 2u && matId == 40u && partId == 237u && i.world.z > 6.80f) ||
+         (isCanopy && nGeom.y > -0.25f) ||
+         ((districtFacade || isCurtainWall(matId)) && abs(nGeom.y) < 0.45f && dist < 32.0f));
+    if (isExteriorRivulettedGlass) {
+        float rivSlopeVar = 0.0f;
+        float3 riv = evalExteriorGlassRivulets(i.world, T, worldFootprintSq, rivSlopeVar);
+        if (riv.z > 0.0f) {
+            n = norm(n + (T * riv.x + float3(0.0f, 1.0f, 0.0f) * riv.y));
+            rough = lerp(rough, 0.035f, riv.z);
+            procSlopeVar += rivSlopeVar;
+        }
+    }
+
+    // Conservative JCGT Equation 13 Specular AA (Tokuyoshi & Kaplanyan 2021) + analytic procedural slope bound.
+    // Applied once after the final roughness override; single filtered `rough` feeds BRDF, reflections, and o.normRough.
+    if (wetnessV2Enabled() && !phase3Protected) {
+        float geomVar = (dot(dNdx, dNdx) + dot(dNdy, dNdy)) * 0.15915494f; // 1 / (2 * pi)
+        float vSpec = geomVar + procSlopeVar;
+        float aSpec = rough * rough;
+        rough = clamp(pow(saturate(aSpec * aSpec + min(2.0f * vSpec, 0.18f)), 0.25f), 0.020f, 0.98f);
+    }
+
     float clearcoat = clearcoatForMaterial(matId, auxVal, wetPuddle);
     float translucency = translucencyForMaterial(matId, auxVal);
 
     float ndotv = saturate(dot(n, v));
+    float ndotvRefr = saturate(dot(nPreRivulet, v));
     float fres = 0.04 + 0.96 * pow(1.0 - ndotv, 5.0);
     float3 sunDir = sceneSunDir();
     float3 sunRad = sceneSunRadiance() * (liteMode() ? 1.0f : cloudKeyTransmission(i.world, sunDir));
@@ -3069,9 +3329,8 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     bool isDynamicMarble = (partId >= 900u && partId < 920u);
     bool isThinCrystalPetal = (inBath && matId == 3u && !isWaterDroplet && !isDynamicMarble);
     float ior = isWaterDroplet ? 1.333 : ((matId == 35u) ? 1.52f : 1.50f);
-    bool isCanopy = (aircraft || partId == 184u) && matId == 18u;
     float refrBend = isCanopy ? 0.06 : ((matId == 40u) ? 0.0 : (isThinCrystalPetal ? 0.18 : (isWaterDroplet ? 0.36f : 0.65f)));
-    float3 refrDir = norm(lerp(-v, refract(-v, n, 1.0 / ior), refrBend));
+    float3 refrDir = norm(lerp(-v, refract(-v, nPreRivulet, 1.0 / ior), refrBend));
 
     float3 sunTrans = 1.0.xxx;
     float ribbonSunVis = 0.0f;
@@ -3081,7 +3340,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
 #if defined(BOO_GLASS_REFRACTION)
     float3 ssrRed = 0.0f.xxx;
     float3 ssrBlue = 0.0f.xxx;
-    bool sceneHit = isGlass && glassSceneRefraction(i, dist, ndotv, matId, refrBend,
+    bool sceneHit = isGlass && glassSceneRefraction(i, dist, ndotvRefr, matId, refrBend,
         isCanopy, isThinCrystalPetal, refrDir, transmitted, ssrRed, ssrBlue);
     [branch] if (!sceneHit && (!liteMode() || isGlass)) {
         if (matId == 18u)
