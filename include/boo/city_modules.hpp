@@ -156,6 +156,22 @@ std::vector<HorizonSector> buildTaipeiHorizonSectors(
     const CityModuleLayout& existingLayout,
     const Bmesh& authoredTaipei);
 
+struct MediaFacadeMount {
+    Bmesh mesh;
+    std::array<float, 3> center{};
+    float radius = 0.0f;
+    uint32_t kit = 0u;
+    uint8_t aspectByte = 64u; // round(aspect * 64), clamped [32, 255]
+    uint8_t phaseSeed = 0u;   // Stable per-tower phase offset in [0..255]
+};
+
+// Deterministically snaps conformal architectural media-facade bands onto surviving
+// planar authored hero walls in Shanghai (kit 0, 2 mounts), Shenzhen (kit 1, 3 mounts),
+// and Taipei (kit 2, 2 mounts). Gated on exact asset payload CRC per city.
+std::vector<MediaFacadeMount> buildCityMediaFacades(
+    uint32_t kit,
+    const Bmesh& authored);
+
 std::array<float,3> sanctuaryCourierPosition(float filmTime,float motionScale=1.f,float* heading=nullptr) noexcept;
 uint32_t selectCityModuleLod(float distanceWorld, float worldUnitsPerMeter, uint32_t seed) noexcept;
 float cityDetailScale(float distanceWorld, float worldUnitsPerMeter, uint32_t seed, uint32_t detailTier) noexcept;

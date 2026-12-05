@@ -555,6 +555,8 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.graphicsSwitches.noResolveFireflyClamp = true;
         } else if (a == "--no-horizon-belt") {
             ioSettings.graphicsSwitches.noHorizonBelt = true;
+        } else if (a == "--no-media-facades") {
+            ioSettings.graphicsSwitches.noMediaFacades = true;
         } else if (a == "--lock-quality") {
             ioSettings.lockQuality = true;
         } else if (a == "--start-seconds") {
@@ -702,6 +704,8 @@ std::string buildCliHelpText() {
         "  --no-ms-ggx                 Disable conductor multi-scattering GGX LUT compensation\n"
         "  --no-local-probes           Disable Shanghai/Shenzhen box-projected local reflection probes\n"
         "  --no-resolve-firefly-clamp  Disable PSDeterministicResolve center-pixel firefly clamp\n"
+        "  --no-horizon-belt           Disable Taipei mid-distance basin horizon silhouette belt\n"
+        "  --no-media-facades          Disable story-synced procedural city media facade bands\n"
         "  --lock-quality              Discrete GPUs only: hold chosen quality preset (keeps VRAM/TDR guards)\n"
         "  --inject-shader-fail        Force fallback to embedded precompiled safe shader\n"
         "  --inject-audio-fail         Simulate missing audio endpoint\n"

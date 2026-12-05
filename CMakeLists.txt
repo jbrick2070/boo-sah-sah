@@ -304,6 +304,9 @@ add_custom_command(OUTPUT "${BOO_OUT_SHADER_DIR}/m2_depth_cutout_ps.cso"
 add_custom_command(OUTPUT "${BOO_OUT_SHADER_DIR}/m2_mesh_ps.cso"
  COMMAND "${BOO_DXC_EXECUTABLE}" -nologo -T ps_6_0 -E PSMain  -Ges -WX -O3 "${CMAKE_SOURCE_DIR}/assets/shaders/m2_mesh.hlsl" -Fo "${BOO_OUT_SHADER_DIR}/m2_mesh_ps.cso"
  DEPENDS ${M2_MESH_DEPS} VERBATIM)
+add_custom_command(OUTPUT "${BOO_OUT_SHADER_DIR}/m2_facade_ps.cso"
+ COMMAND "${BOO_DXC_EXECUTABLE}" -nologo -T ps_6_0 -E PSMediaFacade -Ges -WX -O3 "${CMAKE_SOURCE_DIR}/assets/shaders/m2_facade_ps.hlsl" -Fo "${BOO_OUT_SHADER_DIR}/m2_facade_ps.cso"
+ DEPENDS "${CMAKE_SOURCE_DIR}/assets/shaders/m2_facade_ps.hlsl" "${CMAKE_SOURCE_DIR}/assets/shaders/fog_common.hlsli" VERBATIM)
 add_custom_command(OUTPUT "${BOO_OUT_SHADER_DIR}/m2_mesh_glass_ps.cso"
  COMMAND "${BOO_DXC_EXECUTABLE}" -nologo -T ps_6_0 -E PSMain -DBOO_GLASS_REFRACTION=1 -Ges -WX -O3 "${CMAKE_SOURCE_DIR}/assets/shaders/m2_mesh.hlsl" -Fo "${BOO_OUT_SHADER_DIR}/m2_mesh_glass_ps.cso"
  DEPENDS ${M2_MESH_DEPS} VERBATIM)
@@ -492,6 +495,7 @@ add_custom_target(boo_shaders DEPENDS ${BOO_VARIANT_SHADER_OUTPUTS}
     "${BOO_OUT_SHADER_DIR}/m2_mesh_vs.cso"
     "${BOO_OUT_SHADER_DIR}/m2_depth_cutout_ps.cso"
     "${BOO_OUT_SHADER_DIR}/m2_mesh_ps.cso"
+    "${BOO_OUT_SHADER_DIR}/m2_facade_ps.cso"
     "${BOO_OUT_SHADER_DIR}/m2_mesh_glass_ps.cso"
     "${BOO_OUT_SHADER_DIR}/m2_mesh_cutout_ps.cso"
     "${BOO_OUT_SHADER_DIR}/m2_mesh_rt_ps.cso"

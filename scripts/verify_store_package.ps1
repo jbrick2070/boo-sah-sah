@@ -102,6 +102,7 @@ $RequiredBaseShaders = @(
     'assets/shaders/m2_mesh_vs.cso',
     'assets/shaders/m2_depth_cutout_ps.cso',
     'assets/shaders/m2_mesh_ps.cso',
+    'assets/shaders/m2_facade_ps.cso',
     'assets/shaders/m2_mesh_glass_ps.cso',
     'assets/shaders/m2_mesh_cutout_ps.cso',
     'assets/shaders/m2_sky_vs.cso',

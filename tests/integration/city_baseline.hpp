@@ -246,17 +246,31 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
     if (!gCityForceRaster && dxrActive && !shot.disableRt && !isOrbitalCutaway(resolveShowVisualMode(cue), context(0))) {
         BOO_CHECK(stats.rayInstances == stats.activeInstances - stats.rasterOnlyInstances);
     }
+    BOO_CHECK(stats.rasterOnlyInstances == stats.horizonInstances + stats.mediaFacadeInstances);
     const std::string_view shotName(shot.name);
     const bool isProtectedShot =
         shotName == "film_taipei_8s" || shotName == "film_pool_103s" || shotName == "film_ribbon_134s" ||
         shotName == "film_sanctuary_168s" || shotName == "film_sanctuary_176s" ||
         shotName == "film_orbit_298s" || shotName == "film_dawn_352s";
-    if (isProtectedShot || gGraphicsSwitches.noHorizonBelt) {
+    const bool isCrownShot =
+        shotName == "film_taipei_crown_318s" || shotName == "fog_taipei_crown_318s" ||
+        shotName == "balanced_fog_taipei_crown_318s";
+    const bool isMediaFacadeShot =
+        shotName == "film_shanghai_river_86s" || shotName == "fog_shanghai_86s" || shotName == "balanced_fog_shanghai_86s" ||
+        shotName == "film_shenzhen_258s" || shotName == "fog_shenzhen_258s" || shotName == "balanced_fog_shenzhen_258s" ||
+        isCrownShot;
+    if (isProtectedShot) {
         BOO_CHECK(stats.rasterOnlyInstances == 0u);
     }
-    if ((shotName == "film_taipei_crown_318s" || shotName == "fog_taipei_crown_318s" ||
-         shotName == "balanced_fog_taipei_crown_318s") && !gGraphicsSwitches.noHorizonBelt && !gRoomBaseline) {
-        BOO_CHECK(stats.rasterOnlyInstances > 0u);
+    if (!isCrownShot || gGraphicsSwitches.noHorizonBelt || gRoomBaseline) {
+        BOO_CHECK(stats.horizonInstances == 0u);
+    } else {
+        BOO_CHECK(stats.horizonInstances > 0u);
+    }
+    if (!isMediaFacadeShot || gGraphicsSwitches.noMediaFacades || gRoomBaseline || preset == QualityPresetId::Lite) {
+        BOO_CHECK(stats.mediaFacadeInstances == 0u);
+    } else {
+        BOO_CHECK(stats.mediaFacadeInstances > 0u);
     }
     if (gRoomBaseline) {
         BOO_CHECK(stats.lodPlacements[0] > 0 && stats.visibleCityInstances > 0);
@@ -272,6 +286,8 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
     city["color_draws"] = uint64_t(stats.rasterBatches);
     city["ray_instances"] = uint64_t(stats.rayInstances);
     city["raster_only_instances"] = uint64_t(stats.rasterOnlyInstances);
+    city["horizon_instances"] = uint64_t(stats.horizonInstances);
+    city["media_facade_instances"] = uint64_t(stats.mediaFacadeInstances);
     city["module_blases"] = uint64_t(stats.templateBlases);
     city["blas_bytes"] = stats.blasBytes;
     city["tlas_bytes"] = stats.tlasBytes;

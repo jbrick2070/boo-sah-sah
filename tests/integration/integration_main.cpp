@@ -3145,7 +3145,7 @@ int main(int argc, char** argv) {
                       << "  --no-froxel-fog | --no-practical-lights | --no-wetness-v2 | --force-froxel-fog\n"
                       << "  --no-ca-defocus-fix | --no-skyline-stage | --no-aniso-metals\n"
                       << "  --no-ms-ggx | --no-local-probes | --no-resolve-firefly-clamp\n"
-                      << "  --no-horizon-belt\n";
+                      << "  --no-horizon-belt | --no-media-facades\n";
             return 0;
         }
         else if (option == "--no-froxel-fog") gGraphicsSwitches.noFroxelFog = true;
@@ -3159,6 +3159,7 @@ int main(int argc, char** argv) {
         else if (option == "--no-local-probes") gGraphicsSwitches.noLocalProbes = true;
         else if (option == "--no-resolve-firefly-clamp") gGraphicsSwitches.noResolveFireflyClamp = true;
         else if (option == "--no-horizon-belt") gGraphicsSwitches.noHorizonBelt = true;
+        else if (option == "--no-media-facades") gGraphicsSwitches.noMediaFacades = true;
         else if (option == "--require-debug-layer") gRequireDebugLayer = true;
         else if (option == "--trilogy-captures") trilogyCaptures = true;
         else if (option == "--city-baseline") cityBaseline = true;

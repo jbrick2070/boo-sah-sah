@@ -36,6 +36,39 @@ inline bool isHorizonBeltActive(ShowVisualMode mode, uint32_t act, float filmTim
     return !switches.noHorizonBelt && !isBenchmark && !orbital && act == 2u &&
            isCrownOrbitWindow(mode, filmTime);
 }
+struct MediaFacadeState {
+    bool active = false;
+    uint8_t mode = 0u;   // 0 = Calm Contour (Shanghai), 1 = Signal Hijack (Shenzhen), 2 = Orchid Resonance (Taipei)
+    uint8_t fade01 = 0u; // [0..255] packed into InstanceData.buildingSeed bits [16..23]
+};
+inline MediaFacadeState evaluateMediaFacadeState(
+    ShowVisualMode visualMode, uint32_t act, float filmTime,
+    bool orbital, bool filmCameraLive, bool isBenchmark, bool lampsOff, uint32_t aovMode,
+    QualityPresetId qualityPreset, const GraphicsFeatureSwitches& switches) noexcept {
+    if (switches.noMediaFacades || isBenchmark || orbital || lampsOff || aovMode != 0u ||
+        qualityPreset == QualityPresetId::Lite || visualMode != ShowVisualMode::FullFilm360s) {
+        return {};
+    }
+    if (act == 0u && filmTime >= 82.0f && filmTime < 90.0f) {
+        return {true, 0u, 255u};
+    }
+    if (act == 1u && filmTime >= 245.0f && filmTime < 275.0f) {
+        return {true, 1u, 255u};
+    }
+    if (act == 2u) {
+        if (filmTime >= 275.0f && filmTime < 301.0f) {
+            return {true, 2u, 255u};
+        }
+        if (isCrownOrbitWindow(visualMode, filmTime)) {
+            if (!filmCameraLive) return {true, 2u, 255u};
+            const float u = (filmTime <= 308.0f) ? 0.0f : ((filmTime >= 312.0f) ? 1.0f : (filmTime - 308.0f) * 0.25f);
+            const float s = u * u * (3.0f - 2.0f * u);
+            const int f = static_cast<int>(48.0f + (255.0f - 48.0f) * s + 0.5f);
+            return {true, 2u, static_cast<uint8_t>(f < 0 ? 0 : (f > 255 ? 255 : f))};
+        }
+    }
+    return {};
+}
 // The full film borrows the river camera from the trilogy. A negative sample keeps its usual view.
 int64_t shanghaiRiverSample(ShowVisualMode mode, const FrameContext& frame) noexcept;
 void writeModelTransform(float rows[12], const float position[3], float yaw, float pitch, float roll, float scale = 1.0f) noexcept;

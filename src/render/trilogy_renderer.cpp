@@ -494,8 +494,17 @@ struct TrilogyMeshRenderer::Impl {
         uint32_t tier=0u;
         uint32_t seed=0u;
     };
+    struct MediaFacadeParts {
+        std::vector<Part> parts;
+        std::array<float,3> center{};
+        float radius=0.f;
+        uint32_t kit=0u;
+        uint8_t aspectByte=64u;
+        uint8_t phaseSeed=0u;
+    };
     std::vector<Part> parts;
     std::vector<HorizonSectorParts> horizonSectors;
+    std::vector<MediaFacadeParts> mediaFacades;
     std::array<std::vector<Part>,3> birdTemplates;
     struct Chunk {
         uint32_t kit = 0;
@@ -511,7 +520,7 @@ struct TrilogyMeshRenderer::Impl {
         std::vector<SelectedPlacement> visible;
         std::vector<SelectedPlacement> rayOnly;
     };
-    struct DrawBatch { uint32_t first, count, indexCount, meshId; bool cutout; bool twoSided=false; };
+    struct DrawBatch { uint32_t first, count, indexCount, meshId; bool cutout; bool twoSided=false; bool mediaFacade=false; };
     CityModuleLayout city;
     std::vector<Chunk> chunks;
     std::vector<std::vector<Part>> moduleParts;
@@ -538,8 +547,8 @@ struct TrilogyMeshRenderer::Impl {
     ComPtr<ID3D12Resource> nrdNormRough,nrdViewZ,nrdDiffIn,nrdSpecIn;
     ComPtr<ID3D12DescriptorHeap> rtv,dsv,srvHeap;
     ComPtr<ID3D12RootSignature> root,denoiseRoot,nrdPackRoot;
-    ComPtr<ID3D12PipelineState> depthOpaque,depthCutout,raster,rasterCutout,rt,rtCutout,sky,skyRt,orbitalSky;
-    ComPtr<ID3D12PipelineState> rrOpaque, rrCutout, rrSky;
+    ComPtr<ID3D12PipelineState> depthOpaque,depthCutout,raster,rasterCutout,facade,rt,rtCutout,sky,skyRt,orbitalSky;
+    ComPtr<ID3D12PipelineState> rrOpaque, rrCutout, rrSky, facadeRr;
     ComPtr<ID3D12Resource> rrHitDistance;
     bool rrReadable=false;
     float rrWorldToView[16]{}, rrViewToClip[16]{};
@@ -1525,6 +1534,17 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         }
         const CityPracticalLightTable cityLights = buildCityPracticalLights(
             s.city, &lightSourceMeshes[0], &lightSourceMeshes[1], &lightSourceMeshes[2]);
+        std::vector<MediaFacadeMount> pendingMediaFacades;
+        if (s.visualMode == ShowVisualMode::FullFilm360s && !fault && !s.graphicsSwitches.noMediaFacades) {
+            for (uint32_t k = 0; k < 3u; ++k) {
+                auto cityMounts = buildCityMediaFacades(k, lightSourceMeshes[k]);
+                for (auto& m : cityMounts) pendingMediaFacades.push_back(std::move(m));
+            }
+            BOO_LOG_INFO("M2Mesh", "City media facades built: mounts=" + std::to_string(pendingMediaFacades.size()));
+        } else if (s.graphicsSwitches.noMediaFacades) {
+            BOO_LOG_INFO("M2Mesh", "City media facades disabled by --no-media-facades");
+        }
+        startupStep("city media facades");
         lightSourceMeshes = {};
         s.cityLightSetCounts = cityLights.setCounts;
         BOO_LOG_INFO("M2Lights",
@@ -1597,6 +1617,8 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         const uint32_t rtVertexCount = static_cast<uint32_t>(vertices.size());
         size_t horizonInstanceCount = 0;
         for (const auto& sec : pendingHorizonSectors) horizonInstanceCount += sec.mesh.submeshes.size();
+        size_t mediaFacadeInstanceCount = 0;
+        for (const auto& m : pendingMediaFacades) mediaFacadeInstanceCount += m.mesh.submeshes.size();
         // A film shot selects exactly one city. Reserve its worst-case near detail
         // across every visible and ray-only placement, including headless/A-B slots.
         std::array<size_t,3> cityCapacity{};
@@ -1613,7 +1635,7 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             + kPlanterOrchids*orchidParts + kMaxDriftingPetals + taipeiPlaneParts
             + size_t(kCityBirdCount + 1u) * s.birdParts + s.physxCapacity
             + *std::max_element(cityCapacity.begin(),cityCapacity.end());
-        s.baseSceneInstances += horizonInstanceCount;
+        s.baseSceneInstances += horizonInstanceCount + mediaFacadeInstanceCount;
         // Keep the authored opening kettle on raster, and grow on demand for workouts.
         s.workoutBirdCapacity = s.context.rayTracingAllowed() ? kInitialWorkoutBirds : kInitialRasterBirds;
         s.maxSceneInstances = s.baseSceneInstances + size_t(s.workoutBirdCapacity) * s.birdParts;
@@ -1670,6 +1692,23 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             s.horizonSectors.push_back(std::move(dst));
         }
         pendingHorizonSectors.clear();
+        for (const auto& mount : pendingMediaFacades) {
+            Impl::MediaFacadeParts dst{};
+            dst.center = mount.center;
+            dst.radius = mount.radius;
+            dst.kit = mount.kit;
+            dst.aspectByte = mount.aspectByte;
+            dst.phaseSeed = mount.phaseSeed;
+            appendMesh(mount.mesh, mount.kit, dst.parts);
+            for (auto& part : dst.parts) {
+                part.rasterOnly = true;
+                part.compactBlas = 0;
+                part.meshId = static_cast<uint32_t>(firstIndices.size());
+                firstIndices.push_back(part.sub.firstIndex);
+            }
+            s.mediaFacades.push_back(std::move(dst));
+        }
+        pendingMediaFacades.clear();
         s.meshOffsets = buffer(d, firstIndices.size()*sizeof(uint32_t), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
         upload(s.meshOffsets.Get(),firstIndices.data(),firstIndices.size()*sizeof(uint32_t));
         s.configureDeformingSurfaces();
@@ -2018,11 +2057,19 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         pd.RTVFormats[5]=DXGI_FORMAT_R32G32B32A32_UINT;pd.RTVFormats[6]=DXGI_FORMAT_R16G16B16A16_FLOAT;pd.RTVFormats[7]=DXGI_FORMAT_R32_FLOAT;pd.DSVFormat=DXGI_FORMAT_D32_FLOAT;pd.SampleDesc.Count=1;
         check(gfxPso("m2_mesh_ps.cso",pd,s.raster));
         const auto psGlass=shader("m2_mesh_glass_ps.cso");
-        std::vector<uint8_t> rps,rpsCut,skyRtPs;
+        std::vector<uint8_t> psFacade,rps,rpsCut,skyRtPs;
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC facadeDesc{}, rrFacadeDesc{};
         D3D12_GRAPHICS_PIPELINE_STATE_DESC rtOpaqueDesc{}, rtCutoutDesc{}, rtSkyDesc{};
         D3D12_GRAPHICS_PIPELINE_STATE_DESC rrOpaqueDesc{}, rrCutoutDesc{}, rrSkyDesc{};
         bool rtDescsPrepared = false;
         std::atomic<bool> rrSkyOk{false},rrOpaqueOk{false},rrCutoutOk{false},glassPipelinesOk{false};
+        try { psFacade = shader("m2_facade_ps.cso"); }
+        catch (const std::exception& e) { BOO_LOG_WARN("M2Mesh", std::string("Media facade shader unavailable: ") + e.what()); }
+        if (!psFacade.empty()) {
+            facadeDesc = pd;
+            facadeDesc.PS = {psFacade.data(), psFacade.size()};
+            (void)gfxPso("m2_facade_ps.cso", facadeDesc, s.facade, false);
+        }
         PipelineCompiler rtCompiler;
         auto pane=pd;
         pane.PS={psGlass.data(),psGlass.size()};
@@ -2087,6 +2134,15 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
                 }
                 return rtOk;
             });
+            if (!psFacade.empty() && buildRr) {
+                rrFacadeDesc = rrFormats(facadeDesc);
+                rtCompiler.start("M2 media facade (RR)", vs.size() + psFacade.size(), [&s, d, rrFac = rrFacadeDesc, rootBlob = blob] {
+                    (void)createGraphicsPipelineStateWithSerializedRootSig(
+                        d, &rrFac, rootBlob->GetBufferPointer(), rootBlob->GetBufferSize(), IID_PPV_ARGS(&s.facadeRr));
+                    // Optional enhancement PSO: never fail the RT compiler wait or gate rrGuidesReady().
+                    return true;
+                });
+            }
         }
         pd.VS={skyvs.data(),skyvs.size()};pd.PS={skyps.data(),skyps.size()};pd.DepthStencilState.DepthWriteMask=D3D12_DEPTH_WRITE_MASK_ZERO;pd.DepthStencilState.DepthFunc=D3D12_COMPARISON_FUNC_LESS_EQUAL;check(gfxPso("m2_sky_ps.cso",pd,s.sky));
         auto orbital=pd;
@@ -2265,6 +2321,12 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
                         throw std::runtime_error("Raster-only horizon part failed startup invariant");
                 }
             }
+            for (const auto& mf : s.mediaFacades) {
+                for (const auto& part : mf.parts) {
+                    if (!part.rasterOnly || part.compactBlas != 0 || part.meshId < firstRasterMeshId)
+                        throw std::runtime_error("Raster-only media facade part failed startup invariant");
+                }
+            }
             startupCheckpoint(); // acceleration structures built and compacted
             startupStep("trilogy acceleration structures");
             const auto poolDesc=s.compactBlasPool->GetDesc();
@@ -2369,17 +2431,18 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
                 if (!s.rrOpaque) rrOpaqueOk = SUCCEEDED(retryLegacyGfx("m2_mesh_rt_ps.cso (RR)", rrOpaqueDesc, s.rrOpaque));
                 if (!s.rrCutout) rrCutoutOk = SUCCEEDED(retryLegacyGfx("m2_mesh_rt_cutout_ps.cso (RR)", rrCutoutDesc, s.rrCutout));
                 if (!s.rrSky) rrSkyOk = SUCCEEDED(retryLegacyGfx("m2_sky_rt_ps.cso (RR)", rrSkyDesc, s.rrSky));
+                if (!psFacade.empty() && !s.facadeRr) (void)retryLegacyGfx("m2_facade_ps.cso (RR)", rrFacadeDesc, s.facadeRr);
             }
         }
         if (!rtEffectiveOk) {
             // The raster city is already built: a pipeline this driver cannot make costs ray tracing, not the city.
             BOO_LOG_WARN("M2Mesh","M2 ray-traced pipelines could not be created; the city draws with raster lighting.");
             s.rtReady=false;
-            s.rt.Reset();s.rtCutout.Reset();s.skyRt.Reset();s.rrSky.Reset();s.rrOpaque.Reset();s.rrCutout.Reset();
+            s.rt.Reset();s.rtCutout.Reset();s.skyRt.Reset();s.rrSky.Reset();s.rrOpaque.Reset();s.rrCutout.Reset();s.facadeRr.Reset();
         }
         // As before: ray reconstruction needs all three of its pipelines, built in order sky, opaque, cutout.
         if (!s.rtReady || !rrSkyOk || !rrOpaqueOk || !rrCutoutOk || !s.rrSky || !s.rrOpaque || !s.rrCutout) {
-            s.rrSky.Reset(); s.rrOpaque.Reset(); s.rrCutout.Reset();
+            s.rrSky.Reset(); s.rrOpaque.Reset(); s.rrCutout.Reset(); s.facadeRr.Reset();
         }
         startupStep("trilogy ray-traced pipelines (3, with 3 ray reconstruction variants)");
         startupCheckpoint();
@@ -2698,7 +2761,11 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
             s.previousRows.push_back(!s.dlssReset && prior.frame+1u==s.dlssFrame ? prior.rows : current);
             prior={current,s.dlssFrame};
         }
-        if (part.rasterOnly) ++stats.rasterOnlyInstances;
+        if (part.rasterOnly) {
+            ++stats.rasterOnlyInstances;
+            if (draw.part == kHorizonSilhouette || draw.part == kHorizonApron) ++stats.horizonInstances;
+            else if (draw.part == kMediaFacadeBand) ++stats.mediaFacadeInstances;
+        }
         if (useRt && !part.rasterOnly) {
             const uint32_t m=draw.mat;
             const bool glass=(m==3 || m==4 || m==18 || m==21 || m==35 || m==40);
@@ -2727,14 +2794,15 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
             }
         }
         if (city) ++stats.visibleCityInstances;
+        const bool isMediaFacade = (draw.part == kMediaFacadeBand);
         if (!s.batches.empty()) {
             auto& last=s.batches.back();
-            if (last.meshId==part.meshId && last.first+last.count==id) {
+            if (last.meshId==part.meshId && last.mediaFacade==isMediaFacade && last.first+last.count==id) {
                 ++last.count;
                 return;
             }
         }
-        s.batches.push_back({id,1,part.sub.indexCount,part.meshId,isCutoutMaterial(draw.mat)});
+        s.batches.push_back({id,1,part.sub.indexCount,part.meshId,isCutoutMaterial(draw.mat),false,isMediaFacade});
         if (city) ++stats.cityDrawBatches;
     };
     std::array<float,4> courierLamp{};
@@ -3017,6 +3085,38 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
                 draw.mat = part.sub.material;
                 draw.part = part.sub.part;
                 append(part, draw, sec.seed, true, false, static_cast<uint32_t>(si));
+            }
+        }
+    }
+
+    // Append raster-only story-synced media facade bands under one unified predicate
+    // controlling both geometry submission and interFlags bit 31.
+    const uint32_t mfAov = std::min<uint32_t>(iv.aovMode, 7u);
+    const bool filmCameraLive = !iv.exploreActive && iv.blendWeight == 0.0f;
+    const MediaFacadeState mfState = evaluateMediaFacadeState(
+        s.visualMode, act, filmTime, orbital, filmCameraLive,
+        s.context.benchmark().has_value(), iv.lampsOff, mfAov,
+        f.qualityPreset, s.graphicsSwitches);
+    bool mediaFacadesActiveThisPass = false;
+    if (mfState.active && !s.mediaFacades.empty()) {
+        Impl::Part activeKitPart{};
+        activeKitPart.kit = act;
+        const DrawConstants kitTransform = (act == 2u) ? taipei : s.transform(activeKitPart, f, sceneTime);
+        for (size_t mi = 0; mi < s.mediaFacades.size(); ++mi) {
+            const auto& mount = s.mediaFacades[mi];
+            if (mount.kit != act) continue;
+            mediaFacadesActiveThisPass = true;
+            const uint32_t packedSeed =
+                (uint32_t(mfState.mode) << 24u) |
+                (uint32_t(mfState.fade01) << 16u) |
+                (uint32_t(mount.aspectByte) << 8u) |
+                uint32_t(mount.phaseSeed);
+            for (const auto& part : mount.parts) {
+                DrawConstants draw = kitTransform;
+                draw.first = part.sub.firstIndex;
+                draw.mat = part.sub.material;
+                draw.part = part.sub.part;
+                append(part, draw, packedSeed, true, false, static_cast<uint32_t>(mi));
             }
         }
     }
@@ -3395,6 +3495,9 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         !iv.lampsOff && curAov == 0u && !s.graphicsSwitches.noLocalProbes && !s.context.benchmark()) {
         c.interFlags |= 1u << 29u;
     }
+    if (mediaFacadesActiveThisPass) {
+        c.interFlags |= 1u << 31u;
+    }
     // A synchronized lighting comparison must use the same spatial resolve on both sides.
     const bool temporalAllowed = canonical && !compareDirectorLighting && !rr;
     if (temporalAllowed && curAov == 0u && iv.accumulate && !s.accum && s.accumBlend && s.w == width && s.h == height) {
@@ -3590,10 +3693,17 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     cmd->SetGraphicsRoot32BitConstants(1,4,districtKit,0);
     cmd->SetGraphicsRootShaderResourceView(7,instanceResource->GetGPUVirtualAddress()+instanceOffset);
     cmd->SetGraphicsRootShaderResourceView(8,s.meshOffsets->GetGPUVirtualAddress());
-    auto drawBatches = [&](ID3D12PipelineState* pipeline, bool cutout) {
+    enum class FacadeFilter : uint8_t { All, NonFacade, FacadeOnly };
+    bool hasFacadeBatches = false;
+    for (const auto& batch : s.batches) {
+        if (batch.mediaFacade) { hasFacadeBatches = true; break; }
+    }
+    auto drawBatches = [&](ID3D12PipelineState* pipeline, bool cutout, FacadeFilter filter = FacadeFilter::All) {
         cmd->SetPipelineState(pipeline);
         for (const auto& batch : s.batches) {
             if (batch.cutout != cutout) continue;
+            if (filter == FacadeFilter::NonFacade && batch.mediaFacade) continue;
+            if (filter == FacadeFilter::FacadeOnly && !batch.mediaFacade) continue;
             cmd->SetGraphicsRoot32BitConstant(1,batch.first,4);
             cmd->DrawInstanced(batch.indexCount,batch.count,0,0);
         }
@@ -3606,18 +3716,26 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         auto mvRtv=handle;mvRtv.ptr+=SIZE_T(8)*rtvInc;
         transition(cmd,s.dlssMotion.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
         cmd->OMSetRenderTargets(1,&mvRtv,FALSE,&depthHandle);
-        drawBatches(s.motionOpaque.Get(),false);
-        drawBatches(s.motionCutout.Get(),true);
+        drawBatches(s.motionOpaque.Get(),false,FacadeFilter::All);
+        drawBatches(s.motionCutout.Get(),true,FacadeFilter::All);
         cmd->SetPipelineState(s.motionSky.Get());cmd->DrawInstanced(3,1,0,0);
         transition(cmd,s.dlssMotion.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     } else {
         cmd->OMSetRenderTargets(0,nullptr,FALSE,&depthHandle);
-        drawBatches(s.depthOpaque.Get(),false);
-        drawBatches(s.depthCutout.Get(),true);
+        drawBatches(s.depthOpaque.Get(),false,FacadeFilter::All);
+        drawBatches(s.depthCutout.Get(),true,FacadeFilter::All);
     }
     bindTargets(useRt);
-    drawBatches(rr?s.rrOpaque.Get():(useRt?s.rt.Get():s.raster.Get()),false);
-    drawBatches(rr?s.rrCutout.Get():(useRt?s.rtCutout.Get():s.rasterCutout.Get()),true);
+    ID3D12PipelineState* const opaquePipe = rr ? s.rrOpaque.Get() : (useRt ? s.rt.Get() : s.raster.Get());
+    drawBatches(opaquePipe,false,FacadeFilter::NonFacade);
+    drawBatches(rr?s.rrCutout.Get():(useRt?s.rtCutout.Get():s.rasterCutout.Get()),true,FacadeFilter::All);
+    if (hasFacadeBatches) {
+        // Never skip a facade draw after Z-prepass wrote depth: fall back to the active opaque/RR pipeline if needed.
+        ID3D12PipelineState* const facadePipe = rr
+            ? (s.facadeRr ? s.facadeRr.Get() : opaquePipe)
+            : (s.facade ? s.facade.Get() : opaquePipe);
+        drawBatches(facadePipe,false,FacadeFilter::FacadeOnly);
+    }
     // Sky last, at the far plane: only pixels the Z-prepass left at the cleared depth run the sky
     // shader, so its ray-marched light shafts never trace under geometry.
     cmd->SetPipelineState(rr ? s.rrSky.Get() : (useRt ? s.skyRt.Get() : s.sky.Get()));cmd->DrawInstanced(3,1,0,0);

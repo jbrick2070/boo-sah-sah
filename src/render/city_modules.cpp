@@ -2500,4 +2500,240 @@ std::vector<HorizonSector> buildTaipeiHorizonSectors(
     }
     return out;
 }
+
+std::vector<MediaFacadeMount> buildCityMediaFacades(uint32_t kit, const Bmesh& authored) {
+    std::vector<MediaFacadeMount> out;
+    if (authored.proceduralFallback || authored.vertices.empty() || authored.submeshes.empty()) return out;
+
+    // Exact per-city asset CRC gates (rejects legacy kits, fallbacks, or swapped meshes).
+    constexpr uint32_t kShanghaiCrc = 0xdf19b672u;
+    constexpr uint32_t kShenzhenCrc = 0x300082cdu;
+    constexpr uint32_t kTaipeiCrc   = 0x252bd557u;
+    const uint32_t expectedCrc = (kit == 0u) ? kShanghaiCrc : (kit == 1u ? kShenzhenCrc : (kit == 2u ? kTaipeiCrc : 0u));
+    if (expectedCrc == 0u || authored.sourcePayloadCrc != expectedCrc) return out;
+
+    const float scale = (kit == 2u) ? 0.08f : 1.0f;
+    const float originX = (kit == 2u) ? 18.5f : 0.0f;
+    const float originZ = (kit == 2u) ? 60.0f : 0.0f;
+    const float invScale = 1.0f / scale;
+
+    struct AnchorSpec {
+        float x0, x1, z0, z1, yLo, yHi; // World units
+        int nzSign;                     // -1 (-Z facing) or +1 (+Z facing)
+        float offsetWorld;              // Proud display offset in world units
+        uint8_t phaseSeed;
+    };
+    std::vector<AnchorSpec> specs;
+    if (kit == 0u) {
+        // Shanghai Lujiazui flanks (clear of Oriental Pearl, SWFC, and police helicopter).
+        specs = {
+            {-33.0f, -21.0f, 69.0f, 76.0f, 10.5f, 14.8f, -1, 0.10f, 37u},
+            { 30.0f,  42.0f, 71.0f, 78.0f, 12.2f, 16.5f, -1, 0.10f, 149u},
+        };
+    } else if (kit == 1u) {
+        // Shenzhen Bay skyline flanking the hero eVTOL (strictly above viaduct & clear of refueling pass).
+        specs = {
+            {-24.0f, -13.0f, 56.0f, 63.0f, 15.0f, 19.8f, -1, 0.12f, 23u},
+            { 27.0f,  39.0f, 73.0f, 81.0f, 23.0f, 28.5f, -1, 0.12f, 113u},
+            { 40.0f,  53.0f, 61.0f, 67.0f, 13.5f, 18.2f, -1, 0.12f, 211u},
+        };
+    } else {
+        // Taipei Xinyi surviving planar hero towers:
+        // Terrace-return -Z west flank & Crown-orbit +Z east tower (Tier 1 bay strictly right of vertical spine).
+        specs = {
+            {-24.5f, -19.5f, 49.5f, 52.0f, 11.5f, 15.2f, -1, 0.12f, 61u},
+            { 33.92f, 36.45f, 45.4f, 46.6f,  6.65f,  9.75f, +1, 0.08f, 193u},
+        };
+    }
+
+    auto toWorld = [&](const BmeshVertex& v) noexcept -> Point {
+        return {originX + v.positionMaterial[0] * scale,
+                v.positionMaterial[1] * scale,
+                originZ + v.positionMaterial[2] * scale};
+    };
+    auto toLocal = [&](float wx, float wy, float wz) noexcept -> Point {
+        return {(wx - originX) * invScale, wy * invScale, (wz - originZ) * invScale};
+    };
+
+    auto pushDisplayQuad = [](ModuleBuilder& mb, uint32_t mat,
+                              Point a, Point b, Point c, Point d,
+                              float uA, float uB, float uC, float uD,
+                              float vA, float vB, float vC, float vD) {
+        auto& surface = mb.surfaces[{mb.part, mat, 0u, 0u}];
+        const uint32_t first = static_cast<uint32_t>(surface.vertices.size());
+        const Point tangent = unit(subtract(b, a));
+        const Point normal = unit(cross(subtract(b, a), subtract(c, a)));
+        const std::array<Point, 4> pos{a, b, c, d};
+        const std::array<float, 4> us{uA, uB, uC, uD};
+        const std::array<float, 4> vs{vA, vB, vC, vD};
+        for (size_t i = 0; i < 4; ++i) {
+            BmeshVertex v{};
+            std::copy_n(pos[i].begin(), 3, v.positionMaterial);
+            std::copy_n(normal.begin(), 3, v.normalPart);
+            std::copy_n(tangent.begin(), 3, v.tangentSign);
+            v.positionMaterial[3] = static_cast<float>(mat);
+            v.normalPart[3] = static_cast<float>(mb.part);
+            v.tangentSign[3] = 1.0f;
+            v.uvThicknessRoughness[0] = us[i];
+            v.uvThicknessRoughness[1] = vs[i];
+            v.uvThicknessRoughness[2] = 0.015f;
+            v.uvThicknessRoughness[3] = 0.14f;
+            surface.vertices.push_back(v);
+        }
+        for (uint32_t idx : {0u, 1u, 2u, 0u, 2u, 3u}) surface.indices.push_back(first + idx);
+    };
+
+    for (const auto& sp : specs) {
+        // Step 1: Walk authored.submeshes ONLY to find strictly planar curtain-wall faces (dot > 0.95).
+        struct TriInfo {
+            std::array<Point, 3> p;
+            float nx = 0.0f;
+            float nz = 0.0f;
+            float area = 0.0f;
+        };
+        std::map<int, std::vector<TriInfo>> buckets;
+        for (const auto& sub : authored.submeshes) {
+            if ((sub.part != 3u && sub.part != 4u) ||
+                (sub.material != 5u && sub.material != 13u && sub.material != 14u)) continue;
+            for (uint32_t j = 0; j < sub.indexCount; j += 3u) {
+                const auto& va = authored.vertices[authored.indices[sub.firstIndex + j + 0u]];
+                const auto& vb = authored.vertices[authored.indices[sub.firstIndex + j + 1u]];
+                const auto& vc = authored.vertices[authored.indices[sub.firstIndex + j + 2u]];
+                const Point pa = toWorld(va), pb = toWorld(vb), pc = toWorld(vc);
+                const Point e1 = subtract(pb, pa), e2 = subtract(pc, pa);
+                const Point fn = cross(e1, e2);
+                const float fl = std::sqrt(fn[0] * fn[0] + fn[1] * fn[1] + fn[2] * fn[2]);
+                if (fl < 1e-5f) continue;
+                const float snx = (va.normalPart[0] + vb.normalPart[0] + vc.normalPart[0]) * (1.0f / 3.0f);
+                const float snz = (va.normalPart[2] + vb.normalPart[2] + vc.normalPart[2]) * (1.0f / 3.0f);
+                if (snz * float(sp.nzSign) < 0.95f || std::abs(fn[2]) / fl < 0.95f) continue;
+                const float cx = (pa[0] + pb[0] + pc[0]) * (1.0f / 3.0f);
+                const float cz = (pa[2] + pb[2] + pc[2]) * (1.0f / 3.0f);
+                if (cx < sp.x0 || cx > sp.x1 || cz < sp.z0 || cz > sp.z1) continue;
+                const float ty0 = std::min({pa[1], pb[1], pc[1]});
+                const float ty1 = std::max({pa[1], pb[1], pc[1]});
+                if (ty1 < sp.yLo || ty0 > sp.yHi) continue;
+                const int key = int(std::lround(cz / 0.30f));
+                buckets[key].push_back(TriInfo{{pa, pb, pc}, snx, snz, 0.5f * fl});
+            }
+        }
+        if (buckets.empty()) continue;
+
+        // Step 2: Select dominant coplanar wall plane, fit its exact XZ normal (handles slightly rotated hero towers),
+        // and inset strictly inside both the wall bounds and the spec's unobstructed bay [sp.x0, sp.x1].
+        int bestKey = buckets.begin()->first;
+        float bestArea = -1.0f;
+        for (const auto& [k, list] : buckets) {
+            float sum = 0.0f;
+            for (const auto& ti : list) sum += ti.area;
+            if (sum > bestArea) { bestArea = sum; bestKey = k; }
+        }
+        const auto& wallTris = buckets[bestKey];
+        float bx0 = 1e20f, bx1 = -1e20f, by0 = 1e20f, by1 = -1e20f;
+        float sumNx = 0.0f, sumNz = 0.0f;
+        for (const auto& ti : wallTris) {
+            sumNx += ti.nx * ti.area;
+            sumNz += ti.nz * ti.area;
+            for (const auto& p : ti.p) {
+                bx0 = std::min(bx0, p[0]); bx1 = std::max(bx1, p[0]);
+                by0 = std::min(by0, p[1]); by1 = std::max(by1, p[1]);
+            }
+        }
+        const float nLen = std::hypot(sumNx, sumNz);
+        if (nLen < 1e-4f) continue;
+        const float wnx = sumNx / nLen;
+        const float wnz = sumNz / nLen;
+        float dPlane = -1e20f;
+        for (const auto& ti : wallTris) {
+            for (const auto& p : ti.p) {
+                dPlane = std::max(dPlane, p[0] * wnx + p[2] * wnz);
+            }
+        }
+        const float inset = std::max(0.35f, 0.12f * (bx1 - bx0));
+        const float fx0 = std::max(sp.x0, bx0 + inset);
+        const float fx1 = std::min(sp.x1, bx1 - inset);
+        const float fy0 = std::max(sp.yLo, by0 + 0.4f);
+        const float fy1 = std::min(sp.yHi, by1 - 0.6f);
+        if (fx1 - fx0 < 1.5f || fy1 - fy0 < 1.5f) continue;
+
+        // Step 3: Protruding mullion/fin sweep narrowed strictly to authored building parts (sub.part <= 8).
+        float dFront = dPlane;
+        for (const auto& sub : authored.submeshes) {
+            if (sub.part > 8u) continue;
+            for (uint32_t j = 0; j < sub.indexCount; j += 3u) {
+                const Point pa = toWorld(authored.vertices[authored.indices[sub.firstIndex + j + 0u]]);
+                const Point pb = toWorld(authored.vertices[authored.indices[sub.firstIndex + j + 1u]]);
+                const Point pc = toWorld(authored.vertices[authored.indices[sub.firstIndex + j + 2u]]);
+                const float tx0 = std::min({pa[0], pb[0], pc[0]}), tx1 = std::max({pa[0], pb[0], pc[0]});
+                const float ty0 = std::min({pa[1], pb[1], pc[1]}), ty1 = std::max({pa[1], pb[1], pc[1]});
+                if (tx1 < fx0 || tx0 > fx1 || ty1 < fy0 || ty0 > fy1) continue;
+                const float dMax = std::max({pa[0] * wnx + pa[2] * wnz,
+                                             pb[0] * wnx + pb[2] * wnz,
+                                             pc[0] * wnx + pc[2] * wnz});
+                if (dMax <= dPlane + 1.5f && dMax > dFront) dFront = dMax;
+            }
+        }
+
+        // Step 4: Build closed 6-face bezel hugging the exact fitted plane (rear slightly embedded at dPlane - 0.04)
+        // plus aspect-correct front display quad.
+        const float dDisp = dFront + sp.offsetWorld;
+        const float dBack = dPlane - 0.04f;
+        auto zAt = [&](float wx, float d) noexcept -> float { return (d - wx * wnx) / wnz; };
+        const float z0Disp = zAt(fx0, dDisp), z1Disp = zAt(fx1, dDisp);
+        const float z0Back = zAt(fx0, dBack), z1Back = zAt(fx1, dBack);
+        const float z0Lo = (sp.nzSign < 0) ? z0Disp : z0Back;
+        const float z0Hi = (sp.nzSign < 0) ? z0Back : z0Disp;
+        const float z1Lo = (sp.nzSign < 0) ? z1Disp : z1Back;
+        const float z1Hi = (sp.nzSign < 0) ? z1Back : z1Disp;
+        const float spanW = std::hypot(fx1 - fx0, z1Disp - z0Disp);
+        const float aspect = std::clamp(spanW / (fy1 - fy0), 0.5f, 3.98f);
+        const uint8_t aspectByte = static_cast<uint8_t>(std::clamp<int>(int(std::lround(aspect * 64.0f)), 32, 255));
+
+        ModuleBuilder mb{kMediaFacadeBand, {}};
+        const Point p000 = toLocal(fx0, fy0, z0Lo);
+        const Point p001 = toLocal(fx0, fy0, z0Hi);
+        const Point p101 = toLocal(fx1, fy0, z1Hi);
+        const Point p100 = toLocal(fx1, fy0, z1Lo);
+        const Point p010 = toLocal(fx0, fy1, z0Lo);
+        const Point p011 = toLocal(fx0, fy1, z0Hi);
+        const Point p111 = toLocal(fx1, fy1, z1Hi);
+        const Point p110 = toLocal(fx1, fy1, z1Lo);
+
+        // Bottom (-Y), Top (+Y), West (-X), East (+X) dark anodized bezel sides (mat 11).
+        mb.quad(11u, p100, p101, p001, p000);
+        mb.quad(11u, p010, p011, p111, p110);
+        mb.quad(11u, p000, p001, p011, p010);
+        mb.quad(11u, p101, p100, p110, p111);
+        if (sp.nzSign < 0) {
+            // Front display face at zLo (-Z outward): viewer-left = fx0 (u=0), viewer-right = fx1 (u=aspect).
+            pushDisplayQuad(mb, 2u, p100, p000, p010, p110, aspect, 0.0f, 0.0f, aspect, 0.0f, 0.0f, 1.0f, 1.0f);
+            // Rear backing face at zHi (+Z outward).
+            mb.quad(11u, p001, p101, p111, p011);
+        } else {
+            // Front display face at zHi (+Z outward): viewer-left = fx1 (u=0), viewer-right = fx0 (u=aspect).
+            pushDisplayQuad(mb, 2u, p001, p101, p111, p011, aspect, 0.0f, 0.0f, aspect, 0.0f, 0.0f, 1.0f, 1.0f);
+            // Rear backing face at zLo (-Z outward).
+            mb.quad(11u, p100, p000, p010, p110);
+        }
+
+        Bmesh mesh = mb.finish();
+        std::string err;
+        if (!validateBmesh(mesh, &err, BmeshValidationOptions{true})) continue;
+        MediaFacadeMount mount{};
+        mount.center = {
+            0.5f * (mesh.bounds[0] + mesh.bounds[3]),
+            0.5f * (mesh.bounds[1] + mesh.bounds[4]),
+            0.5f * (mesh.bounds[2] + mesh.bounds[5])};
+        mount.radius = 0.5f * std::hypot(
+            mesh.bounds[3] - mesh.bounds[0],
+            mesh.bounds[4] - mesh.bounds[1],
+            mesh.bounds[5] - mesh.bounds[2]);
+        mount.kit = kit;
+        mount.aspectByte = aspectByte;
+        mount.phaseSeed = sp.phaseSeed;
+        mount.mesh = std::move(mesh);
+        out.push_back(std::move(mount));
+    }
+    return out;
+}
 } // namespace boo

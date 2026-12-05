@@ -816,13 +816,15 @@ bool testSettingsAndPathRedaction() {
         BOO_CHECK(parseCommandLineArgs({"--no-froxel-fog", "--no-practical-lights", "--no-wetness-v2",
                                         "--force-froxel-fog", "--no-ca-defocus-fix", "--no-skyline-stage",
                                         "--no-aniso-metals", "--no-ms-ggx", "--no-local-probes",
-                                        "--no-resolve-firefly-clamp", "--no-horizon-belt", "--lock-quality"}, sw, &swErr));
+                                        "--no-resolve-firefly-clamp", "--no-horizon-belt", "--no-media-facades",
+                                        "--lock-quality"}, sw, &swErr));
         BOO_CHECK(sw.graphicsSwitches.noFroxelFog && sw.graphicsSwitches.noPracticalLights &&
                   sw.graphicsSwitches.noWetnessV2 && sw.graphicsSwitches.forceFroxelFog &&
                   sw.graphicsSwitches.noCaDefocusFix && sw.graphicsSwitches.noSkylineStage &&
                   sw.graphicsSwitches.noAnisoMetals && sw.graphicsSwitches.noMsGgx &&
                   sw.graphicsSwitches.noLocalProbes &&
-                  sw.graphicsSwitches.noResolveFireflyClamp && sw.graphicsSwitches.noHorizonBelt && sw.lockQuality);
+                  sw.graphicsSwitches.noResolveFireflyClamp && sw.graphicsSwitches.noHorizonBelt &&
+                  sw.graphicsSwitches.noMediaFacades && sw.lockQuality);
     }
     {
         // Phase 4 BTEX format & fallback validation (R16G16_UNORM MS-GGX LUT & R11G11B10_FLOAT local probes)
@@ -2386,7 +2388,7 @@ bool testShadersRunOnEveryGpu() {
         "m1_present_clean_frame_generation.cso", "m1_particles_sub_cs.cso",
         "m1_particles_vs.cso", "m1_particles_ps.cso", "m1_tensor_sub_cs.cso",
         "m1_nv12_pack_cs.cso", "m2_mesh_vs.cso", "m2_depth_cutout_ps.cso",
-        "m2_mesh_ps.cso", "m2_mesh_glass_ps.cso",
+        "m2_mesh_ps.cso", "m2_facade_ps.cso", "m2_mesh_glass_ps.cso",
         "m2_mesh_cutout_ps.cso", "m2_sky_vs.cso", "m2_sky_ps.cso",
         "m2_accum_vs.cso", "m2_accum_blend_ps.cso", "m2_accum_resolve_ps.cso",
         "m2_motion_vs.cso", "m2_motion_ps.cso", "m2_motion_cutout_ps.cso", "m2_sky_motion_ps.cso"
@@ -2439,6 +2441,49 @@ bool testShadersRunOnEveryGpu() {
         ++checked;
     }
     BOO_CHECK(checked > 30);
+
+    // Verify m2_facade_ps.cso ISG1 inputs match m2_mesh_vs.cso OSG1 outputs (semantic, index, register, mask).
+    struct SigElem { std::string name; uint32_t semIdx, sysVal, reg; uint8_t mask, rwMask; };
+    auto readSig = [&](const char* csoName, const char* fourcc) -> std::vector<SigElem> {
+        std::vector<SigElem> out;
+        std::ifstream f(folder / csoName, std::ios::binary);
+        const std::vector<char> b((std::istreambuf_iterator<char>(f)), {});
+        if (b.size() <= 32 || std::memcmp(b.data(), "DXBC", 4) != 0) return out;
+        auto r32 = [&](size_t at) { uint32_t v = 0; if (at + 4 <= b.size()) std::memcpy(&v, b.data() + at, 4); return v; };
+        for (uint32_t part = 0, parts = r32(28); part < parts && part < 64; ++part) {
+            const size_t at = r32(32 + 4 * static_cast<size_t>(part));
+            if (at + 16 > b.size() || std::memcmp(b.data() + at, fourcc, 4) != 0) continue;
+            const size_t base = at + 8;
+            const uint32_t count = r32(base);
+            for (uint32_t e = 0; e < count; ++e) {
+                const size_t eo = base + 8 + static_cast<size_t>(e) * 32; // ISG1/OSG1 32-byte records
+                if (eo + 32 > b.size()) break;
+                const uint32_t nameOff = r32(eo + 4);
+                std::string sem;
+                for (size_t k = base + nameOff; k < b.size() && b[k] != '\0'; ++k) sem.push_back(b[k]);
+                out.push_back({std::move(sem), r32(eo + 8), r32(eo + 12), r32(eo + 20),
+                               static_cast<uint8_t>(b[eo + 24]), static_cast<uint8_t>(b[eo + 25])});
+            }
+        }
+        return out;
+    };
+    const auto vsOut = readSig("m2_mesh_vs.cso", "OSG1");
+    const auto psIn  = readSig("m2_facade_ps.cso", "ISG1");
+    BOO_CHECK(!vsOut.empty() && !psIn.empty());
+    for (const auto& pe : psIn) {
+        if (pe.sysVal != 0u && pe.name != "SV_Position") continue; // rasterizer-generated SV_IsFrontFace
+        bool matched = false;
+        for (const auto& ve : vsOut) {
+            if (ve.name == pe.name && ve.semIdx == pe.semIdx && ve.reg == pe.reg && (ve.mask & pe.rwMask) == pe.rwMask) {
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            std::cout << "  m2_facade_ps.cso input mismatch vs m2_mesh_vs.cso: " << pe.name << pe.semIdx << "\n";
+            BOO_CHECK(false);
+        }
+    }
     return true;
 }
 
@@ -3411,11 +3456,101 @@ bool testTaipeiHorizonBeltAndPartRegistry() {
     return true;
 }
 
+bool testCityMediaFacadesAndGate() {
+    using namespace boo;
+    GraphicsFeatureSwitches sw{};
+    constexpr auto kFull = ShowVisualMode::FullFilm360s;
+    constexpr auto kShow = QualityPresetId::Showcase;
+    constexpr auto kLite = QualityPresetId::Lite;
+
+    // 1. Unified visibility & story-state truth table (including Explore/blend continuity at 300.9 / 301.1 s).
+    const auto sh86 = evaluateMediaFacadeState(kFull, 0u, 86.0f, false, true, false, false, 0u, kShow, sw);
+    BOO_CHECK(sh86.active && sh86.mode == 0u && sh86.fade01 == 255u);
+    BOO_CHECK(!evaluateMediaFacadeState(kFull, 2u, 86.0f, false, false, false, false, 0u, kShow, sw).active); // Explore act==2 at 86s
+    const auto sz258 = evaluateMediaFacadeState(kFull, 1u, 258.0f, false, true, false, false, 0u, kShow, sw);
+    BOO_CHECK(sz258.active && sz258.mode == 1u && sz258.fade01 == 255u);
+    const auto tp282 = evaluateMediaFacadeState(kFull, 2u, 282.0f, false, true, false, false, 0u, kShow, sw);
+    BOO_CHECK(tp282.active && tp282.mode == 2u && tp282.fade01 == 255u);
+    // Film orbital cut at 298s -> off; Film crown orbit 301..308s -> gentle 48, 318s -> full 255.
+    BOO_CHECK(!evaluateMediaFacadeState(kFull, 2u, 298.0f, true, true, false, false, 0u, kShow, sw).active);
+    const auto tp304Film = evaluateMediaFacadeState(kFull, 2u, 304.0f, false, true, false, false, 0u, kShow, sw);
+    BOO_CHECK(tp304Film.active && tp304Film.mode == 2u && tp304Film.fade01 == 48u);
+    const auto tp318Film = evaluateMediaFacadeState(kFull, 2u, 318.0f, false, true, false, false, 0u, kShow, sw);
+    BOO_CHECK(tp318Film.active && tp318Film.mode == 2u && tp318Film.fade01 == 255u);
+    // Explore & film-to-Explore blend continuity across 295s and 300.9s -> 301.1s (B1: zero 255->48 step!).
+    const auto tp298Explore = evaluateMediaFacadeState(kFull, 2u, 298.0f, false, false, false, false, 0u, kShow, sw);
+    const auto tp3009Explore = evaluateMediaFacadeState(kFull, 2u, 300.9f, false, false, false, false, 0u, kShow, sw);
+    const auto tp3011Explore = evaluateMediaFacadeState(kFull, 2u, 301.1f, false, false, false, false, 0u, kShow, sw);
+    BOO_CHECK(tp298Explore.active && tp298Explore.mode == 2u && tp298Explore.fade01 == 255u);
+    BOO_CHECK(tp3009Explore.active && tp3009Explore.mode == 2u && tp3009Explore.fade01 == 255u);
+    BOO_CHECK(tp3011Explore.active && tp3011Explore.mode == 2u && tp3011Explore.fade01 == 255u);
+    // All protected beats, Dawn, non-facade shots, Trilogy, Solo, Lite, LampsOff, AOV, Benchmark, and switch -> off.
+    for (float tOff : {8.0f, 44.9f, 63.0f, 95.0f, 103.0f, 134.0f, 145.0f, 168.0f, 176.0f, 225.0f, 235.0f, 331.0f, 352.0f}) {
+        BOO_CHECK(!evaluateMediaFacadeState(kFull, 2u, tOff, false, true, false, false, 0u, kShow, sw).active);
+    }
+    BOO_CHECK(!evaluateMediaFacadeState(kFull, 1u, 258.0f, false, true, true,  false, 0u, kShow, sw).active); // benchmark
+    BOO_CHECK(!evaluateMediaFacadeState(kFull, 1u, 258.0f, false, true, false, true,  0u, kShow, sw).active); // lampsOff
+    BOO_CHECK(!evaluateMediaFacadeState(kFull, 1u, 258.0f, false, true, false, false, 1u, kShow, sw).active); // AOV
+    BOO_CHECK(!evaluateMediaFacadeState(kFull, 1u, 258.0f, false, true, false, false, 0u, kLite, sw).active); // Lite
+    BOO_CHECK(!evaluateMediaFacadeState(ShowVisualMode::M2Trilogy180s, 1u, 258.0f, false, true, false, false, 0u, kShow, sw).active);
+    BOO_CHECK(!evaluateMediaFacadeState(ShowVisualMode::SoloRT, 2u, 318.0f, false, true, false, false, 0u, kShow, sw).active);
+    sw.noMediaFacades = true;
+    BOO_CHECK(!evaluateMediaFacadeState(kFull, 1u, 258.0f, false, true, false, false, 0u, kShow, sw).active);
+
+    // 2. Real-asset conformal mount validation (must produce exact 2/3/2 mounts on real CRCs, validated with checkWinding=true).
+    const char* files[3] = {"assets/meshes/shanghai_trestle.bmesh", "assets/meshes/shenzhen_evtol.bmesh", "assets/meshes/taipei_101_hero.bmesh"};
+    const uint32_t expectedCrcs[3] = {0xdf19b672u, 0x300082cdu, 0x252bd557u};
+    const size_t expectedCounts[3] = {2u, 3u, 2u};
+    uint32_t totalTris = 0u;
+    uint64_t posHash = 14695981039346656037ULL;
+    auto fnvU32 = [&](uint32_t v) noexcept {
+        for (int b = 0; b < 4; ++b) {
+            posHash ^= static_cast<uint64_t>((v >> (b * 8)) & 0xFFu);
+            posHash *= 1099511628211ULL;
+        }
+    };
+    for (uint32_t k = 0; k < 3u; ++k) {
+        Bmesh mesh{};
+        std::string err;
+        BOO_CHECK(loadBmesh(resolveResourcePath(files[k]), mesh, &err));
+        BOO_CHECK(mesh.sourcePayloadCrc == expectedCrcs[k]);
+        if (k == 1u || k == 2u) {
+            CityModuleLayout layout{};
+            appendCityModules(layout, k, mesh);
+        }
+        const auto mounts = buildCityMediaFacades(k, mesh);
+        BOO_CHECK(mounts.size() == expectedCounts[k]);
+        for (const auto& m : mounts) {
+            BOO_CHECK(m.kit == k && m.radius > 0.0f && m.aspectByte >= 32u);
+            BOO_CHECK(validateBmesh(m.mesh, &err, BmeshValidationOptions{true}));
+            BOO_CHECK(m.mesh.submeshes.size() == 2u); // mat 2 display face + mat 11 bezel
+            totalTris += static_cast<uint32_t>(m.mesh.indices.size() / 3u);
+            for (const auto& sub : m.mesh.submeshes) {
+                BOO_CHECK(sub.part == kMediaFacadeBand);
+                BOO_CHECK(sub.material == 2u || sub.material == 11u);
+            }
+            for (const auto& v : m.mesh.vertices) {
+                fnvU32(std::bit_cast<uint32_t>(v.positionMaterial[0]));
+                fnvU32(std::bit_cast<uint32_t>(v.positionMaterial[1]));
+                fnvU32(std::bit_cast<uint32_t>(v.positionMaterial[2]));
+            }
+        }
+        // Swapped/legacy CRC must cleanly return 0 mounts.
+        mesh.sourcePayloadCrc = 0x0019c664u;
+        BOO_CHECK(buildCityMediaFacades(k, mesh).empty());
+    }
+    // Pin exact closed-bezel triangle count (7 mounts * 12 tris) & raw IEEE-754 vertex checksum.
+    BOO_CHECK(totalTris == 84u);
+    BOO_CHECK(posHash == 0x50f734d8400493b1ULL);
+    return true;
+}
+
 int main() {
     boo::Logger::instance().setConsoleEnabled(false);
 
     runTest("CityPracticalLightTable", testCityPracticalLightTable);
     runTest("TaipeiHorizonBeltAndPartRegistry", testTaipeiHorizonBeltAndPartRegistry);
+    runTest("CityMediaFacadesAndGate", testCityMediaFacadesAndGate);
 
     runTest("GamepadSlotSelectionAndArbitration", testGamepadSlotSelectionAndArbitration);
     runTest("GamepadAnalogNormalization", testGamepadAnalogNormalization);
