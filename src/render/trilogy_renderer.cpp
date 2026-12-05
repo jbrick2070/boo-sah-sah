@@ -23,6 +23,7 @@
 #include "boo/d3d12_psdb_helpers.hpp"
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <execution>
@@ -30,6 +31,7 @@
 #include <limits>
 #include <map>
 #include <numeric>
+#include <optional>
 #include <unordered_map>
 #include <tuple>
 #include <stdexcept>
@@ -111,7 +113,7 @@ constexpr uint32_t kPlanterOrchids = 2;
 constexpr uint32_t kMaxDriftingPetals = 18;
 
 float cityFlightMotion(const FrameContext& f) {
-    return std::clamp(f.motionScale,0.f,f.reducedFlash?.45f:1.f);
+    return boo::cityFlightMotion(f.reducedFlash, f.motionScale);
 }
 
 void poseOrchid(DrawConstants& draw, uint32_t part, float reveal, float time,
@@ -505,6 +507,15 @@ struct TrilogyMeshRenderer::Impl {
     std::vector<Part> parts;
     std::vector<HorizonSectorParts> horizonSectors;
     std::vector<MediaFacadeParts> mediaFacades;
+    std::vector<Part> shanghaiVesselParts;
+    std::array<float, 6> shanghaiVesselLocalBounds{};
+    std::vector<Part> shenzhenPatrolParts;
+    std::vector<Part> shenzhenPortBuoyParts;
+    std::vector<Part> shenzhenStbdBuoyParts;
+    std::vector<Part> vesselWakeParts;
+    std::vector<Part> trafficCapsuleParts;
+    std::array<int32_t, kShenzhenTrafficCapsuleCount> lastTrafficWrap{};
+    bool trafficWrapValid = false;
     std::array<std::vector<Part>,3> birdTemplates;
     struct Chunk {
         uint32_t kit = 0;
@@ -532,6 +543,7 @@ struct TrilogyMeshRenderer::Impl {
     size_t maxSceneInstances = 0;
     uint64_t blasBytes = 0, tlasBytes = 0;
     uint32_t templateBlases = 0;
+    uint32_t riverCraftBlases = 0;
     CityDrawStats lastStats{};
     std::array<Part,6> marbleTemplates{};
     size_t maxTlasInstances=0;
@@ -1459,6 +1471,7 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
                 }
             }
         };
+        std::array<bool, 3> authoredKitLoaded{};
         for(uint32_t k=0;k<4;++k) {
             Bmesh mesh;std::string why;
             if(fault||!loadBmesh(resolveResourcePath(std::string("assets/meshes/")+names[k]+".bmesh"),mesh,&why)) {
@@ -1530,7 +1543,10 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
                 for (auto part : {kParcelCase,kParcelLine,kParcelDock}) appendKit(buildParcelHardware(part));
                 for (auto part : {kBannerMast,kBannerCloth}) appendKit(buildWindBanner(part)); // "Last Light"
             }
-            if (k < 3u) lightSourceMeshes[k] = std::move(mesh);
+            if (k < 3u) {
+                authoredKitLoaded[k] = !fault && !mesh.proceduralFallback;
+                lightSourceMeshes[k] = std::move(mesh);
+            }
         }
         const CityPracticalLightTable cityLights = buildCityPracticalLights(
             s.city, &lightSourceMeshes[0], &lightSourceMeshes[1], &lightSourceMeshes[2]);
@@ -1612,13 +1628,55 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             vertices.insert(vertices.end(), mesh.vertices.begin(), mesh.vertices.end());
         }
         s.city.modules.clear();
-        // Record RT vertex count before any raster-only geometry is tail-appended so every RT BLAS
-        // receives the exact same VertexCount and buffer layout regardless of raster-only additions.
+        // Record RT vertex count before any Phase 1/2/3 geometry is tail-appended so every pre-existing
+        // RT BLAS receives the exact same VertexCount and buffer layout regardless of new additions.
         const uint32_t rtVertexCount = static_cast<uint32_t>(vertices.size());
+        const bool buildRiverCraft = (visualMode == ShowVisualMode::FullFilm360s)
+            && !s.context.benchmark().has_value()
+            && !s.graphicsSwitches.noRiverCraft;
+        const bool buildShanghaiCraft = buildRiverCraft && authoredKitLoaded[0];
+        const bool buildShenzhenCraft = buildRiverCraft && authoredKitLoaded[1];
+        const bool buildFarTraffic = (visualMode == ShowVisualMode::FullFilm360s)
+            && !s.context.benchmark().has_value()
+            && !s.graphicsSwitches.noFarTraffic
+            && authoredKitLoaded[1];
+        if (buildShanghaiCraft) {
+            Bmesh vessel = buildHuangpuVessel();
+            s.shanghaiVesselLocalBounds = vessel.bounds;
+            appendMesh(vessel, 0u, s.shanghaiVesselParts);
+        }
+        if (buildShenzhenCraft) {
+            appendMesh(buildShenzhenPatrolCraft(), 1u, s.shenzhenPatrolParts);
+            appendMesh(buildShenzhenBuoy(false), 1u, s.shenzhenPortBuoyParts);
+            appendMesh(buildShenzhenBuoy(true), 1u, s.shenzhenStbdBuoyParts);
+        } else if (s.graphicsSwitches.noRiverCraft) {
+            BOO_LOG_INFO("M2Mesh", "River craft & buoys disabled by --no-river-craft");
+        }
+        const uint32_t rtTailVertexCount = static_cast<uint32_t>(vertices.size());
+        std::optional<Bmesh> pendingVesselWake;
+        if (buildShanghaiCraft || buildShenzhenCraft) {
+            pendingVesselWake = buildVesselWake();
+        }
+        std::optional<Bmesh> pendingTrafficCapsule;
+        if (buildFarTraffic) {
+            pendingTrafficCapsule = buildTrafficCapsule();
+        } else if (s.graphicsSwitches.noFarTraffic) {
+            BOO_LOG_INFO("M2Mesh", "Gap-only far road traffic disabled by --no-far-traffic");
+        }
         size_t horizonInstanceCount = 0;
         for (const auto& sec : pendingHorizonSectors) horizonInstanceCount += sec.mesh.submeshes.size();
         size_t mediaFacadeInstanceCount = 0;
         for (const auto& m : pendingMediaFacades) mediaFacadeInstanceCount += m.mesh.submeshes.size();
+        const size_t wakeSubmeshCount = pendingVesselWake ? pendingVesselWake->submeshes.size() : 0u;
+        const size_t shanghaiCraftReserve = s.shanghaiVesselParts.empty() ? 0u
+            : (s.shanghaiVesselParts.size() + wakeSubmeshCount);
+        const size_t shenzhenCraftReserve = s.shenzhenPatrolParts.empty() ? 0u
+            : (s.shenzhenPatrolParts.size() + wakeSubmeshCount
+               + 2u * s.shenzhenPortBuoyParts.size() + 2u * s.shenzhenStbdBuoyParts.size());
+        const size_t riverCraftReserve = std::max(shanghaiCraftReserve, shenzhenCraftReserve);
+        const size_t farTrafficReserve = pendingTrafficCapsule
+            ? (size_t(kShenzhenTrafficCapsuleCount) * pendingTrafficCapsule->submeshes.size())
+            : 0u;
         // A film shot selects exactly one city. Reserve its worst-case near detail
         // across every visible and ray-only placement, including headless/A-B slots.
         std::array<size_t,3> cityCapacity{};
@@ -1635,7 +1693,8 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             + kPlanterOrchids*orchidParts + kMaxDriftingPetals + taipeiPlaneParts
             + size_t(kCityBirdCount + 1u) * s.birdParts + s.physxCapacity
             + *std::max_element(cityCapacity.begin(),cityCapacity.end());
-        s.baseSceneInstances += horizonInstanceCount + mediaFacadeInstanceCount;
+        s.baseSceneInstances += horizonInstanceCount + mediaFacadeInstanceCount
+            + riverCraftReserve + farTrafficReserve;
         // Keep the authored opening kettle on raster, and grow on demand for workouts.
         s.workoutBirdCapacity = s.context.rayTracingAllowed() ? kInitialWorkoutBirds : kInitialRasterBirds;
         s.maxSceneInstances = s.baseSceneInstances + size_t(s.workoutBirdCapacity) * s.birdParts;
@@ -1657,6 +1716,11 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         const size_t firstCityModule = geometriesById.size();
         for (auto& module : s.moduleParts)
             for (auto& part : module) geometriesById.push_back(&part);
+        const size_t rtTailStart = geometriesById.size();
+        for (auto& part : s.shanghaiVesselParts) geometriesById.push_back(&part);
+        for (auto& part : s.shenzhenPatrolParts) geometriesById.push_back(&part);
+        for (auto& part : s.shenzhenPortBuoyParts) geometriesById.push_back(&part);
+        for (auto& part : s.shenzhenStbdBuoyParts) geometriesById.push_back(&part);
         std::vector<uint32_t> firstIndices;
         for (auto* part : geometriesById) {
             part->meshId = static_cast<uint32_t>(firstIndices.size());
@@ -1709,6 +1773,26 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             s.mediaFacades.push_back(std::move(dst));
         }
         pendingMediaFacades.clear();
+        if (pendingVesselWake) {
+            appendMesh(*pendingVesselWake, 0u, s.vesselWakeParts);
+            for (auto& part : s.vesselWakeParts) {
+                part.rasterOnly = true;
+                part.compactBlas = 0;
+                part.meshId = static_cast<uint32_t>(firstIndices.size());
+                firstIndices.push_back(part.sub.firstIndex);
+            }
+            pendingVesselWake.reset();
+        }
+        if (pendingTrafficCapsule) {
+            appendMesh(*pendingTrafficCapsule, 1u, s.trafficCapsuleParts);
+            for (auto& part : s.trafficCapsuleParts) {
+                part.rasterOnly = true;
+                part.compactBlas = 0;
+                part.meshId = static_cast<uint32_t>(firstIndices.size());
+                firstIndices.push_back(part.sub.firstIndex);
+            }
+            pendingTrafficCapsule.reset();
+        }
         s.meshOffsets = buffer(d, firstIndices.size()*sizeof(uint32_t), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
         upload(s.meshOffsets.Get(),firstIndices.data(),firstIndices.size()*sizeof(uint32_t));
         s.configureDeformingSurfaces();
@@ -2242,7 +2326,8 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         for(uint32_t i=0;i<4;++i) {s.counters[i]=buffer(d,256,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);s.readbacks[i]=buffer(d,256,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);}
         if(s.rtReady) {
             const size_t totalBlas=geometriesById.size();
-            s.templateBlases=static_cast<uint32_t>(totalBlas-firstCityModule);
+            s.templateBlases=static_cast<uint32_t>(rtTailStart-firstCityModule);
+            s.riverCraftBlases=static_cast<uint32_t>(totalBlas-rtTailStart);
             s.maxTlasInstances=s.maxSceneInstances;
             std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries(totalBlas);
             std::vector<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS> inputs(totalBlas);
@@ -2251,7 +2336,7 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
                 Impl::Part& pRef = *geometriesById[i];
                 auto& g=geometries[i];g.Type=D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
                 g.Flags=isCutoutMaterial(pRef.sub.material)?D3D12_RAYTRACING_GEOMETRY_FLAG_NONE:D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
-                g.Triangles.VertexBuffer={s.vb->GetGPUVirtualAddress(),sizeof(BmeshVertex)};g.Triangles.VertexCount=rtVertexCount;g.Triangles.VertexFormat=DXGI_FORMAT_R32G32B32_FLOAT;
+                g.Triangles.VertexBuffer={s.vb->GetGPUVirtualAddress(),sizeof(BmeshVertex)};g.Triangles.VertexCount=(i<rtTailStart)?rtVertexCount:rtTailVertexCount;g.Triangles.VertexFormat=DXGI_FORMAT_R32G32B32_FLOAT;
                 g.Triangles.IndexBuffer=s.ib->GetGPUVirtualAddress()+uint64_t(pRef.sub.firstIndex)*4;g.Triangles.IndexCount=pRef.sub.indexCount;g.Triangles.IndexFormat=DXGI_FORMAT_R32_UINT;
                 auto& in=inputs[i];in.Type=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;in.Flags=D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION;in.NumDescs=1;in.DescsLayout=D3D12_ELEMENTS_LAYOUT_ARRAY;in.pGeometryDescs=&g;
                 D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO pre{};d5->GetRaytracingAccelerationStructurePrebuildInfo(&in,&pre);scratchBytes=std::max(scratchBytes,pre.ScratchDataSizeInBytes);
@@ -2326,6 +2411,14 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
                     if (!part.rasterOnly || part.compactBlas != 0 || part.meshId < firstRasterMeshId)
                         throw std::runtime_error("Raster-only media facade part failed startup invariant");
                 }
+            }
+            for (const auto& part : s.vesselWakeParts) {
+                if (!part.rasterOnly || part.compactBlas != 0 || part.meshId < firstRasterMeshId)
+                    throw std::runtime_error("Raster-only vessel wake part failed startup invariant");
+            }
+            for (const auto& part : s.trafficCapsuleParts) {
+                if (!part.rasterOnly || part.compactBlas != 0 || part.meshId < firstRasterMeshId)
+                    throw std::runtime_error("Raster-only traffic capsule part failed startup invariant");
             }
             startupCheckpoint(); // acceleration structures built and compacted
             startupStep("trilogy acceleration structures");
@@ -2642,7 +2735,7 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     auto& inst = s.rayInstances;
     inst.clear();
     CityDrawStats stats{};
-    stats.templateBlases=s.templateBlases; stats.blasBytes=s.blasBytes; stats.tlasBytes=s.tlasBytes;
+    stats.templateBlases=s.templateBlases; stats.riverCraftBlases=s.riverCraftBlases; stats.blasBytes=s.blasBytes; stats.tlasBytes=s.tlasBytes;
     // The copy is needed only for glass that can reach the viewport. Transform
     // each local box by the actual instance pose and reject only when all eight
     // corners lie outside one clip plane. The margin covers temporal jitter.
@@ -2751,30 +2844,37 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
             return false;
         }
     };
-    auto append = [&](const Impl::Part& part, const DrawConstants& draw, uint32_t seed, bool visible, bool city, uint32_t actor=0u) {
+    auto append = [&](const Impl::Part& part, const DrawConstants& draw, uint32_t seed, bool visible, bool city, uint32_t actor=0u, bool resetMotion=false) {
         const uint32_t id=static_cast<uint32_t>(s.frameInstances.size());
         s.frameInstances.push_back(makeInstanceData(draw,part.meshId,seed));
         if (writeMotion) {
             // Mesh and actor are stable across city culling, LOD and draw reordering.
             auto& prior=s.motionHistory[(uint64_t(part.meshId)<<32u)|actor];
             MotionRows current{};std::copy_n(draw.rows,12,current.begin());
-            s.previousRows.push_back(!s.dlssReset && prior.frame+1u==s.dlssFrame ? prior.rows : current);
+            s.previousRows.push_back(!resetMotion && !s.dlssReset && prior.frame+1u==s.dlssFrame ? prior.rows : current);
             prior={current,s.dlssFrame};
         }
         if (part.rasterOnly) {
             ++stats.rasterOnlyInstances;
             if (draw.part == kHorizonSilhouette || draw.part == kHorizonApron) ++stats.horizonInstances;
             else if (draw.part == kMediaFacadeBand) ++stats.mediaFacadeInstances;
+            else if (draw.part == kHuangpuWake) ++stats.wakeInstances;
+            else if (draw.part == kTrafficCapsule) ++stats.farTrafficInstances;
         }
+        if (draw.part == kHuangpuVessel || draw.part == kShenzhenBuoy)
+            ++stats.riverCraftInstances;
         if (useRt && !part.rasterOnly) {
-            const uint32_t m=draw.mat;
-            const bool glass=(m==3 || m==4 || m==18 || m==21 || m==35 || m==40);
-            auto& ray=inst.emplace_back();
-            std::memcpy(ray.Transform,draw.rows,sizeof(ray.Transform));
-            ray.InstanceID=id;
-            ray.InstanceMask=glass?2u:1u;
-            ray.Flags=D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
-            ray.AccelerationStructure=part.compactBlas;
+            assert(part.compactBlas != 0);
+            if (part.compactBlas != 0) {
+                const uint32_t m=draw.mat;
+                const bool glass=(m==3 || m==4 || m==18 || m==21 || m==35 || m==40);
+                auto& ray=inst.emplace_back();
+                std::memcpy(ray.Transform,draw.rows,sizeof(ray.Transform));
+                ray.InstanceID=id;
+                ray.InstanceMask=glass?2u:1u;
+                ray.Flags=D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
+                ray.AccelerationStructure=part.compactBlas;
+            }
         }
         if (!visible) return;
         if (!useRt && iv.aovMode==0u && isGlassMaterial(draw.mat)) {
@@ -3119,6 +3219,151 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
                 append(part, draw, packedSeed, true, false, static_cast<uint32_t>(mi));
             }
         }
+    }
+
+    // Phase 3 (#3 Huangpu cruiser & wake, #8 Shenzhen Bay patrol craft & 4 IALA Region A buoys,
+    // #4 gap-only Shenzhen East Bridge & Seawall Boulevard traffic capsules).
+    const float phase3Motion = cityFlightMotion(f);
+    const bool riverCraftOn = isRiverCraftActive(
+        s.visualMode, act, filmTime, orbital, riverSample >= 0, iv.exploreActive,
+        s.context.benchmark().has_value(), s.graphicsSwitches);
+    const bool farTrafficOn = isFarTrafficActive(
+        s.visualMode, act, filmTime, orbital, iv.exploreActive,
+        s.context.benchmark().has_value(), s.graphicsSwitches);
+    if (riverCraftOn || farTrafficOn) {
+        Impl::Part activeKitPart{};
+        activeKitPart.kit = act;
+        const DrawConstants kitTransform = (act == 2u) ? taipei : s.transform(activeKitPart, f, sceneTime);
+        auto emitWake = [&](const VesselPose& vPose, float waterY, float sternZ, float wakeScaleX) {
+            if (s.vesselWakeParts.empty() || phase3Motion < 0.05f) return;
+            const float wakeOrigin[3]{vPose.center[0], waterY, vPose.center[2]};
+            float wakeBase[12]{};
+            writeModelTransform(wakeBase, wakeOrigin, vPose.yaw, 0.0f, 0.0f, 1.0f);
+            const float wakeScaleZ = std::lerp(0.35f, 1.0f, phase3Motion);
+            const float sternLocal[12]{
+                wakeScaleX, 0.0f, 0.0f, 0.0f,
+                0.0f,       1.0f, 0.0f, 0.0f,
+                0.0f,       0.0f, wakeScaleZ, sternZ};
+            float wakeKit[12]{};
+            composeAffine(wakeBase, sternLocal, wakeKit);
+            DrawConstants wDraw{};
+            composeAffine(kitTransform.rows, wakeKit, wDraw.rows);
+            for (const auto& part : s.vesselWakeParts) {
+                wDraw.first = part.sub.firstIndex;
+                wDraw.mat = part.sub.material;
+                wDraw.part = part.sub.part;
+                append(part, wDraw, 0u, true, false, 0u, false);
+            }
+        };
+
+        if (riverCraftOn && act == 0u && !s.shanghaiVesselParts.empty()) {
+            const VesselPose vPose = huangpuVesselPose(sceneTime, phase3Motion);
+            float localRows[12]{}, composedRows[12]{};
+            writeModelTransform(localRows, vPose.center.data(), vPose.yaw, vPose.pitch, vPose.roll, 1.0f);
+            composeAffine(kitTransform.rows, localRows, composedRows);
+            // Project composed world AABB corners against active camera; skip BOTH raster & TLAS
+            // when completely off-screen (guarantees 0 px RT/raster delta at 86 s and motion == 0).
+            float minW[3]{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
+            float maxW[3]{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest()};
+            for (unsigned corner = 0u; corner < 8u; ++corner) {
+                const float lp[3]{
+                    (corner & 1u) ? s.shanghaiVesselLocalBounds[3] : s.shanghaiVesselLocalBounds[0],
+                    (corner & 2u) ? s.shanghaiVesselLocalBounds[4] : s.shanghaiVesselLocalBounds[1],
+                    (corner & 4u) ? s.shanghaiVesselLocalBounds[5] : s.shanghaiVesselLocalBounds[2]};
+                for (int axis = 0; axis < 3; ++axis) {
+                    const float w = composedRows[axis * 4] * lp[0] + composedRows[axis * 4 + 1] * lp[1]
+                                  + composedRows[axis * 4 + 2] * lp[2] + composedRows[axis * 4 + 3];
+                    minW[axis] = std::min(minW[axis], w);
+                    maxW[axis] = std::max(maxW[axis], w);
+                }
+            }
+            const float aspect = float(width) / float(std::max(1u, height));
+            if (isWorldAabbInCameraFrustum(minW, maxW, camera, aspect)) {
+                DrawConstants draw{};
+                std::copy_n(composedRows, 12, draw.rows);
+                for (const auto& part : s.shanghaiVesselParts) {
+                    draw.first = part.sub.firstIndex;
+                    draw.mat = part.sub.material;
+                    draw.part = part.sub.part;
+                    append(part, draw, 0u, true, false, 0u, false);
+                }
+                emitWake(vPose, -1.40f, -3.20f, 1.0f);
+            }
+        }
+
+        if (riverCraftOn && act == 1u && !s.shenzhenPatrolParts.empty()) {
+            const VesselPose pPose = shenzhenPatrolPose(filmTime, phase3Motion, iv.exploreActive);
+            float localRows[12]{};
+            writeModelTransform(localRows, pPose.center.data(), pPose.yaw, pPose.pitch, pPose.roll, 1.0f);
+            DrawConstants draw{};
+            composeAffine(kitTransform.rows, localRows, draw.rows);
+            for (const auto& part : s.shenzhenPatrolParts) {
+                draw.first = part.sub.firstIndex;
+                draw.mat = part.sub.material;
+                draw.part = part.sub.part;
+                append(part, draw, 0u, true, false, 0u, false);
+            }
+            emitWake(pPose, -1.10f, -2.70f, 0.82f);
+
+            // 4 IALA Region A Channel Buoys (2 Port actor 0/1, 2 Starboard actor 0/1).
+            uint32_t portActor = 0u, stbdActor = 0u;
+            for (uint32_t b = 0u; b < kShenzhenBuoyCount; ++b) {
+                const BuoyPose bPose = shenzhenBuoyPose(b, sceneTime, phase3Motion);
+                const auto& tpl = bPose.starboard ? s.shenzhenStbdBuoyParts : s.shenzhenPortBuoyParts;
+                if (tpl.empty()) continue;
+                const uint32_t bActor = bPose.starboard ? stbdActor++ : portActor++;
+                float bLocal[12]{};
+                writeModelTransform(bLocal, bPose.center.data(), 0.0f, bPose.pitch, bPose.roll, 1.0f);
+                DrawConstants bDraw{};
+                composeAffine(kitTransform.rows, bLocal, bDraw.rows);
+                for (const auto& part : tpl) {
+                    bDraw.first = part.sub.firstIndex;
+                    bDraw.mat = part.sub.material;
+                    bDraw.part = part.sub.part;
+                    append(part, bDraw, 0u, true, false, bActor, false);
+                }
+            }
+        }
+
+        if (farTrafficOn && act == 1u && !s.trafficCapsuleParts.empty()) {
+            if (s.dlssReset) s.trafficWrapValid = false;
+            const uint32_t step = (f.qualityPreset == QualityPresetId::Lite) ? 2u : 1u;
+            struct ActiveCapsule {
+                uint32_t actor = 0u;
+                bool resetMotion = false;
+                float rows[12]{};
+            };
+            std::array<ActiveCapsule, kShenzhenTrafficCapsuleCount> activeCapsules{};
+            uint32_t activeCount = 0u;
+            for (uint32_t i = 0u; i < kShenzhenTrafficCapsuleCount; i += step) {
+                const TrafficPose tPose = shenzhenTrafficPose(i, sceneTime, phase3Motion);
+                const bool wrapped = !s.trafficWrapValid || (tPose.wrapIndex != s.lastTrafficWrap[i]);
+                s.lastTrafficWrap[i] = tPose.wrapIndex;
+                if (tPose.scale < 0.01f) continue;
+                float tLocal[12]{};
+                writeModelTransform(tLocal, tPose.center.data(), tPose.yaw, 0.0f, 0.0f, tPose.scale);
+                auto& dst = activeCapsules[activeCount++];
+                dst.actor = i;
+                dst.resetMotion = wrapped;
+                composeAffine(kitTransform.rows, tLocal, dst.rows);
+            }
+            s.trafficWrapValid = true;
+            // Group emission by submesh so contiguous visible capsules coalesce into minimal instanced draws.
+            for (const auto& part : s.trafficCapsuleParts) {
+                DrawConstants tDraw{};
+                tDraw.first = part.sub.firstIndex;
+                tDraw.mat = part.sub.material;
+                tDraw.part = part.sub.part;
+                for (uint32_t c = 0u; c < activeCount; ++c) {
+                    std::copy_n(activeCapsules[c].rows, 12, tDraw.rows);
+                    append(part, tDraw, 0u, true, false, activeCapsules[c].actor, activeCapsules[c].resetMotion);
+                }
+            }
+        } else {
+            s.trafficWrapValid = false;
+        }
+    } else {
+        s.trafficWrapValid = false;
     }
 
     const size_t frameSlot=slot&3u;
@@ -4199,6 +4444,7 @@ RendererFeatureState TrilogyMeshRenderer::pathTracingState() const noexcept {ret
 uint32_t TrilogyMeshRenderer::fallbackKits() const {return impl_->fallbacks;}
 void TrilogyMeshRenderer::resetTemporalHistory() noexcept {
     impl_->dlssHistoryValid = false;
+    impl_->trafficWrapValid = false;
     impl_->nrd.resetHistory();
     impl_->reblurFrameCounter = 0;
     impl_->reblurPrevValid = false;

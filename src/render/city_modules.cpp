@@ -2736,4 +2736,295 @@ std::vector<MediaFacadeMount> buildCityMediaFacades(uint32_t kit, const Bmesh& a
     }
     return out;
 }
+
+namespace {
+// Enforce strict UV-island safety for PBR texture slices used by Phase 3 builders:
+// - mat 9 (OrchidRubyLabellum): u in [0.02, 0.07], v in [0.80, 0.92] (throat_mask == 0 for any V-flip)
+// - mat 12 (PolishedSteel / ObsidianMirrorStele): u,v in [0.15, 0.85] (clear of vernier border ticks)
+void clampPhase3MaterialUvs(Bmesh& mesh) noexcept {
+    for (auto& v : mesh.vertices) {
+        const uint32_t mat = static_cast<uint32_t>(std::lround(v.positionMaterial[3]));
+        const float u01 = std::clamp(v.uvThicknessRoughness[0], 0.0f, 1.0f);
+        const float v01 = std::clamp(v.uvThicknessRoughness[1], 0.0f, 1.0f);
+        if (mat == 9u) {
+            v.uvThicknessRoughness[0] = 0.02f + u01 * 0.05f;
+            v.uvThicknessRoughness[1] = 0.80f + v01 * 0.12f;
+        } else if (mat == 12u) {
+            v.uvThicknessRoughness[0] = 0.15f + u01 * 0.70f;
+            v.uvThicknessRoughness[1] = 0.15f + v01 * 0.70f;
+        }
+    }
+}
+
+void addWakeRibbonSegment(
+    ModuleBuilder& b, uint32_t mat,
+    float x0, float z0, float w0,
+    float x1, float z1, float w1,
+    float yBot, float yTop) {
+    const float hw0 = w0 * 0.5f, hw1 = w1 * 0.5f;
+    // Four corners at z0 (near stern, larger z) and z1 (trailing, smaller z)
+    // Ring order matches ModuleBuilder::loft: (-x,-z), (-x,+z), (+x,+z), (+x,-z) for outward normals.
+    const std::array<Point, 4> bot{{
+        {x1 - hw1, yBot, z1},
+        {x0 - hw0, yBot, z0},
+        {x0 + hw0, yBot, z0},
+        {x1 + hw1, yBot, z1}}};
+    const std::array<Point, 4> top{{
+        {x1 - hw1, yTop, z1},
+        {x0 - hw0, yTop, z0},
+        {x0 + hw0, yTop, z0},
+        {x1 + hw1, yTop, z1}}};
+    b.quad(mat, bot[3], bot[2], bot[1], bot[0]);
+    b.quad(mat, top[0], top[1], top[2], top[3]);
+    for (size_t i = 0; i < 4; ++i) {
+        const size_t j = (i + 1) % 4;
+        b.quad(mat, bot[i], bot[j], top[j], top[i]);
+    }
+}
+
+float smoothstep01(float edge0, float edge1, float x) noexcept {
+    if (edge1 <= edge0) return x >= edge1 ? 1.0f : 0.0f;
+    const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+} // namespace
+
+Bmesh buildHuangpuVessel() {
+    // 2-deck Pudong-style illuminated night-cruise excursion vessel (+Z forward, waterline y=0).
+    // Dimensions: L=6.40 (z in [-3.20, +3.20]), B=2.00 (x in [-1.00, +1.00]), H=2.25 above waterline.
+    // 7 submeshes: mat 0 (steel hull), 6 (stbd green), 8 (gold trim), 11 (white decks),
+    //              12 (smoked glass), 15 (warm saloon windows), 16 (port/masthead beacon).
+    ModuleBuilder b{kHuangpuVessel, {}};
+    // Tapered dark steel hull (mat 0) + flared raked bow.
+    b.loft(0u, {0.0f, -0.15f, 1.56f, 5.10f, -0.15f}, {0.0f, -0.05f, 2.00f, 5.70f, 0.42f});
+    b.loft(0u, {0.0f, 2.55f, 1.38f, 0.80f, -0.15f}, {0.0f, 2.85f, 0.64f, 0.70f, 0.42f});
+    // Brushed gold sheer belt & upper pavilion cornice (mat 8).
+    b.box(8u, 0.0f, -0.05f, 2.00f, 5.66f, 0.42f, 0.54f);
+    b.box(8u, 0.0f, -0.15f, 1.54f, 3.68f, 1.74f, 1.82f);
+    // Pearl-white main excursion deckhouse, upper panoramic pavilion, and forward wheelhouse (mat 11).
+    b.loft(11u, {0.0f, -0.22f, 1.82f, 4.92f, 0.54f}, {0.0f, -0.22f, 1.74f, 4.78f, 1.26f});
+    b.loft(11u, {0.0f, -0.15f, 1.50f, 3.62f, 1.26f}, {0.0f, -0.15f, 1.44f, 3.52f, 1.74f});
+    b.loft(11u, {0.0f, 0.85f, 1.06f, 1.32f, 1.82f}, {0.0f, 0.80f, 0.94f, 1.14f, 2.18f});
+    // Warm incandescent saloon ribbon windows along port/starboard flanks & bow lounge (mat 15).
+    for (float side : {-1.0f, 1.0f}) {
+        b.box(15u, side * 0.90f, -0.22f, 0.08f, 4.30f, 0.70f, 1.10f);
+        b.box(15u, side * 0.74f, -0.15f, 0.08f, 3.08f, 1.38f, 1.66f);
+    }
+    b.box(15u, 0.0f, 2.22f, 1.34f, 0.08f, 0.72f, 1.08f);
+    // Smoked reflective wheelhouse glazing (mat 12, UVs clamped [0.15, 0.85]).
+    b.box(12u, 0.0f, 1.46f, 0.86f, 0.08f, 1.90f, 2.10f);
+    for (float side : {-1.0f, 1.0f}) {
+        b.box(12u, side * 0.51f, 0.84f, 0.06f, 0.92f, 1.90f, 2.10f);
+    }
+    // Port amber nav light + masthead beacon (mat 16) and starboard emerald nav light (mat 6).
+    b.box(16u, -0.92f, 1.18f, 0.14f, 0.22f, 1.74f, 1.88f);
+    b.box(16u, 0.0f, 0.82f, 0.16f, 0.16f, 2.18f, 2.25f);
+    b.box(6u, 0.92f, 1.18f, 0.14f, 0.22f, 1.74f, 1.88f);
+
+    Bmesh mesh = b.finish();
+    clampPhase3MaterialUvs(mesh);
+    return mesh;
+}
+
+Bmesh buildShenzhenPatrolCraft() {
+    // Sleek Shenzhen Bay maritime patrol cutter (+Z forward, waterline y=0, part = kHuangpuVessel).
+    // Dimensions: L=5.40 (z in [-2.70, +2.70]), B=1.50, H=1.48 above waterline.
+    // 7 submeshes: mat 0 (steel hull), 6 (cyan patrol stripe + stbd lamp), 11 (white cabin),
+    //              12 (smoked bridge glazing), 15 (warm cabin glow), 16 (port + masthead lamp), 23 (stainless radar arch).
+    ModuleBuilder b{kHuangpuVessel, {}};
+    // Tapered dark steel hull + pointed bow (mat 0).
+    b.loft(0u, {0.0f, -0.20f, 1.18f, 4.10f, -0.14f}, {0.0f, -0.10f, 1.50f, 4.60f, 0.44f});
+    b.loft(0u, {0.0f, 2.05f, 1.06f, 0.65f, -0.14f}, {0.0f, 2.35f, 0.44f, 0.70f, 0.44f});
+    // Crisp pearl-white patrol cabin & wheelhouse (mat 11).
+    b.loft(11u, {0.0f, -0.15f, 1.16f, 2.55f, 0.44f}, {0.0f, -0.25f, 1.00f, 2.15f, 1.12f});
+    b.box(11u, 0.0f, -0.25f, 0.96f, 1.90f, 1.12f, 1.20f);
+    // Smoked reflective wheelhouse glazing (mat 12, UVs clamped [0.15, 0.85]).
+    b.box(12u, 0.0f, 0.96f, 0.86f, 0.08f, 0.78f, 1.04f);
+    for (float side : {-1.0f, 1.0f}) {
+        b.box(12u, side * 0.54f, -0.15f, 0.06f, 1.65f, 0.78f, 1.02f);
+    }
+    // Warm cabin interior band & aft deck lamp (mat 15).
+    for (float side : {-1.0f, 1.0f}) {
+        b.box(15u, side * 0.56f, -0.15f, 0.06f, 1.45f, 0.54f, 0.72f);
+    }
+    b.box(15u, 0.0f, -1.42f, 0.52f, 0.08f, 0.64f, 0.84f);
+    // Stainless radar arch & mast (mat 23).
+    for (float side : {-1.0f, 1.0f}) {
+        b.box(23u, side * 0.40f, -0.45f, 0.08f, 0.10f, 1.12f, 1.40f);
+    }
+    b.box(23u, 0.0f, -0.45f, 0.88f, 0.12f, 1.34f, 1.42f);
+    b.box(23u, 0.0f, -0.45f, 0.42f, 0.14f, 1.42f, 1.48f);
+    // Cyan patrol hull accent stripe & starboard emerald nav lantern (mat 6).
+    for (float side : {-1.0f, 1.0f}) {
+        b.box(6u, side * 0.75f, 0.35f, 0.06f, 2.30f, 0.28f, 0.40f);
+    }
+    b.box(6u, 0.72f, 0.55f, 0.16f, 0.22f, 0.92f, 1.08f);
+    // Port amber nav lantern & masthead beacon (mat 16).
+    b.box(16u, -0.72f, 0.55f, 0.16f, 0.22f, 0.92f, 1.08f);
+    b.box(16u, 0.0f, -0.45f, 0.14f, 0.14f, 1.40f, 1.48f);
+
+    Bmesh mesh = b.finish();
+    clampPhase3MaterialUvs(mesh);
+    return mesh;
+}
+
+Bmesh buildVesselWake() {
+    // Low-contrast non-emissive matte Kelvin V-wake ribbon (mat 24, rasterOnly, 1 submesh).
+    // Local origin z=0 is at the vessel stern; ribbons trail strictly along -Z to z=-3.60.
+    // Sits +0.025..+0.055 above the water plane for zero Z-fighting.
+    ModuleBuilder b{kHuangpuWake, {}};
+    constexpr uint32_t kFoam = 24u;
+    constexpr float yBot = 0.025f, yTop = 0.055f;
+    for (float side : {-1.0f, 1.0f}) {
+        // Two diverging 17-degree Kelvin arm segments (width 0.30..0.34 -> >= 9 px on screen).
+        addWakeRibbonSegment(b, kFoam, side * 0.56f, 0.0f, 0.30f, side * 1.12f, -1.80f, 0.34f, yBot, yTop);
+        addWakeRibbonSegment(b, kFoam, side * 1.12f, -1.80f, 0.34f, side * 1.66f, -3.60f, 0.28f, yBot, yTop);
+    }
+    // Subtle stern propwash center ribbon.
+    addWakeRibbonSegment(b, kFoam, 0.0f, 0.0f, 0.42f, 0.0f, -2.40f, 0.30f, yBot, yTop);
+    return b.finish();
+}
+
+Bmesh buildShenzhenBuoy(bool starboard) {
+    // IALA Region A lateral channel buoy (China / Shenzhen Bay):
+    // - Port (starboard=false): mat 9 crimson body (strict UV island) + mat 16 warm amber lantern.
+    // - Starboard (starboard=true): mat 25 opaque jade-green body + mat 6 emerald lantern.
+    // 4 submeshes: [0, 9/25, 23, 16/6].
+    ModuleBuilder b{kShenzhenBuoy, {}};
+    const uint32_t bodyMat = starboard ? 25u : 9u;
+    const uint32_t lampMat = starboard ? 6u : 16u;
+    // Steel float collar embedded into water (mat 0).
+    b.loft(0u, {0.0f, 0.0f, 1.08f, 1.08f, -0.15f}, {0.0f, 0.0f, 0.96f, 0.96f, 0.26f});
+    // Painted lateral can/pillar body (mat 9 Port crimson / mat 25 Starboard jade-green).
+    b.loft(bodyMat, {0.0f, 0.0f, 0.72f, 0.72f, 0.26f}, {0.0f, 0.0f, 0.52f, 0.52f, 0.88f});
+    // Brushed stainless lattice tower (mat 23).
+    for (float sx : {-0.18f, 0.18f}) {
+        for (float sz : {-0.18f, 0.18f}) {
+            b.box(23u, sx, sz, 0.06f, 0.06f, 0.88f, 1.14f);
+        }
+    }
+    b.box(23u, 0.0f, 0.0f, 0.42f, 0.42f, 1.10f, 1.16f);
+    // Glowing top lantern crown (width 0.30 -> >= 9 px on screen).
+    b.box(lampMat, 0.0f, 0.0f, 0.30f, 0.30f, 1.16f, 1.42f);
+
+    Bmesh mesh = b.finish();
+    clampPhase3MaterialUvs(mesh);
+    return mesh;
+}
+
+Bmesh buildTrafficCapsule() {
+    // Compact low-poly night-traffic vehicle capsule (+Z forward, road surface y=0, rasterOnly).
+    // Strictly 3 submeshes: mat 0 (dark steel chassis/cabin), mat 15 (warm front headlights),
+    //                       mat 16 (warm rear taillights).
+    ModuleBuilder b{kTrafficCapsule, {}};
+    b.box(0u, 0.0f, 0.0f, 0.56f, 1.14f, 0.03f, 0.24f);
+    b.loft(0u, {0.0f, -0.04f, 0.48f, 0.72f, 0.24f}, {0.0f, -0.06f, 0.38f, 0.48f, 0.41f});
+    // Front twin headlight bar (+Z) and rear taillight bar (-Z), height 0.12 (>= 4.5 px at d=45 w).
+    b.box(15u, 0.0f, 0.57f, 0.46f, 0.08f, 0.10f, 0.22f);
+    b.box(16u, 0.0f, -0.57f, 0.48f, 0.08f, 0.11f, 0.23f);
+    return b.finish();
+}
+
+VesselPose huangpuVesselPose(float riverSeconds, float motion) noexcept {
+    const float m = std::clamp(motion, 0.0f, 1.0f);
+    const float dt = std::clamp(riverSeconds - 46.0f, 0.0f, 8.0f);
+    VesselPose pose{};
+    pose.center = {
+        -11.5f,
+        -1.40f + 0.022f * m * std::sin(riverSeconds * 1.4f),
+        56.8f + 0.50f * dt * m};
+    pose.yaw = 0.0f; // +Z heading parallel to existing Huangpu barges
+    pose.pitch = 0.012f * m * std::sin(riverSeconds * 1.2f);
+    pose.roll = 0.020f * m * std::cos(riverSeconds * 1.6f);
+    return pose;
+}
+
+VesselPose shenzhenPatrolPose(float filmSeconds, float motion, bool exploreActive) noexcept {
+    constexpr float kHalfPi = 1.57079632679f;
+    const float m = std::clamp(motion, 0.0f, 1.0f);
+    VesselPose pose{};
+    if (exploreActive) {
+        // Smooth elliptical bay patrol loop inside X in [-16.0, +11.0], Z in [22.2, 27.8] (zero 180-deg flip).
+        const float a = (filmSeconds - 258.0f) * 0.055f * m;
+        const float cs = std::cos(a), sn = std::sin(a);
+        pose.center = {
+            -2.5f + 13.5f * sn,
+            -1.10f + 0.020f * m * std::sin(filmSeconds * 1.5f),
+            25.0f + 2.8f * cs};
+        pose.yaw = std::atan2(13.5f * cs, -2.8f * sn);
+    } else {
+        const float dt = std::clamp(filmSeconds - 258.0f, -13.0f, 17.0f);
+        pose.center = {
+            -8.5f + 0.72f * dt * m,
+            -1.10f + 0.020f * m * std::sin(filmSeconds * 1.5f),
+            25.0f};
+        pose.yaw = kHalfPi; // +X eastward across Shenzhen Bay
+    }
+    pose.pitch = 0.014f * m * std::sin(filmSeconds * 1.3f);
+    pose.roll = 0.024f * m * std::cos(filmSeconds * 1.7f);
+    return pose;
+}
+
+BuoyPose shenzhenBuoyPose(uint32_t index, float sceneTime, float motion) noexcept {
+    struct Anchor { float x, z, phase; bool starboard; };
+    constexpr std::array<Anchor, kShenzhenBuoyCount> kAnchors{{
+        {-17.0f, 19.5f, 0.4f, false}, // Port 0
+        {-5.5f,  19.5f, 2.1f, false}, // Port 1
+        {-15.0f, 30.5f, 1.3f, true},  // Starboard 0
+        {-1.5f,  30.5f, 3.7f, true}   // Starboard 1
+    }};
+    const auto& a = kAnchors[index % kShenzhenBuoyCount];
+    const float m = std::clamp(motion, 0.0f, 1.0f);
+    const float t = sceneTime * m;
+    BuoyPose pose{};
+    pose.center = {a.x, -1.10f + 0.035f * m * std::sin(t * 1.35f + a.phase), a.z};
+    pose.pitch = 0.042f * m * std::sin(t * 1.15f + a.phase * 1.3f);
+    pose.roll = 0.045f * m * std::cos(t * 1.25f + a.phase * 0.9f);
+    pose.starboard = a.starboard;
+    return pose;
+}
+
+TrafficPose shenzhenTrafficPose(uint32_t index, float sceneTime, float motion) noexcept {
+    constexpr float kPi = 3.14159265359f;
+    constexpr float kHalfPi = 1.57079632679f;
+    const float m = std::clamp(motion, 0.0f, 1.0f);
+    const uint32_t idx = index % kShenzhenTrafficCapsuleCount;
+    // Deterministic per-capsule phase jitter so vehicle spacing reads organically.
+    const float jitter = float(mixBits(idx * 2654435761u + 0x517cc1b7u) & 0xFFFFu) / 65535.0f;
+    TrafficPose pose{};
+
+    if (idx < 10u) {
+        // East Cable-Stayed Waterfront Bridge (part 0 mat 1, isAvenue() == false):
+        // Lane 0 (idx 0..4): Northbound X=23.15, Z in [-4.5, +38.8]
+        // Lane 1 (idx 5..9): Southbound X=21.85, Z in [-4.5, +38.8]
+        const bool southbound = idx >= 5u;
+        const uint32_t slot = southbound ? (idx - 5u) : idx;
+        constexpr float zMin = -4.5f, zMax = 38.8f;
+        constexpr float span = zMax - zMin; // 43.3 w
+        const float base = (float(slot) + 0.25f + 0.45f * jitter) * (span / 5.0f);
+        const float speed = southbound ? -3.8f : 4.2f;
+        const float u = base + speed * (sceneTime - 245.0f) * m;
+        const float wrapF = std::floor(u / span);
+        const float s = u - wrapF * span;
+        pose.center = {southbound ? 21.85f : 23.15f, 1.87f, zMin + s};
+        pose.yaw = southbound ? kPi : 0.0f;
+        pose.scale = smoothstep01(0.0f, 0.8f, s) * smoothstep01(0.0f, 0.8f, span - s);
+        pose.wrapIndex = static_cast<int32_t>(wrapF);
+    } else {
+        // Houhai Seawall Waterfront Boulevard (part 0 mat 2, Z=37.75, Y=0.30, X in [-25.1, +62.0]):
+        // West endpoint X=-25.1 sits behind the concrete ramp column; East X=+62.0 is off-screen.
+        const uint32_t slot = idx - 10u; // 0..11 (12 vehicles)
+        constexpr float xMin = -25.1f, xMax = 62.0f;
+        constexpr float span = xMax - xMin; // 87.1 w
+        const float base = (float(slot) + 0.20f + 0.50f * jitter) * (span / 12.0f);
+        const float u = base + 3.6f * (sceneTime - 245.0f) * m;
+        const float wrapF = std::floor(u / span);
+        const float s = u - wrapF * span;
+        pose.center = {xMin + s, 0.30f, 37.75f};
+        pose.yaw = kHalfPi;
+        pose.scale = smoothstep01(0.0f, 0.8f, s) * smoothstep01(0.0f, 0.8f, span - s);
+        pose.wrapIndex = static_cast<int32_t>(wrapF);
+    }
+    return pose;
+}
 } // namespace boo

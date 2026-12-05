@@ -557,6 +557,10 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.graphicsSwitches.noHorizonBelt = true;
         } else if (a == "--no-media-facades") {
             ioSettings.graphicsSwitches.noMediaFacades = true;
+        } else if (a == "--no-river-craft") {
+            ioSettings.graphicsSwitches.noRiverCraft = true;
+        } else if (a == "--no-far-traffic") {
+            ioSettings.graphicsSwitches.noFarTraffic = true;
         } else if (a == "--lock-quality") {
             ioSettings.lockQuality = true;
         } else if (a == "--start-seconds") {

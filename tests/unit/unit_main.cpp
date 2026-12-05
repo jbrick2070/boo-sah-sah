@@ -817,6 +817,7 @@ bool testSettingsAndPathRedaction() {
                                         "--force-froxel-fog", "--no-ca-defocus-fix", "--no-skyline-stage",
                                         "--no-aniso-metals", "--no-ms-ggx", "--no-local-probes",
                                         "--no-resolve-firefly-clamp", "--no-horizon-belt", "--no-media-facades",
+                                        "--no-river-craft", "--no-far-traffic",
                                         "--lock-quality"}, sw, &swErr));
         BOO_CHECK(sw.graphicsSwitches.noFroxelFog && sw.graphicsSwitches.noPracticalLights &&
                   sw.graphicsSwitches.noWetnessV2 && sw.graphicsSwitches.forceFroxelFog &&
@@ -824,7 +825,8 @@ bool testSettingsAndPathRedaction() {
                   sw.graphicsSwitches.noAnisoMetals && sw.graphicsSwitches.noMsGgx &&
                   sw.graphicsSwitches.noLocalProbes &&
                   sw.graphicsSwitches.noResolveFireflyClamp && sw.graphicsSwitches.noHorizonBelt &&
-                  sw.graphicsSwitches.noMediaFacades && sw.lockQuality);
+                  sw.graphicsSwitches.noMediaFacades && sw.graphicsSwitches.noRiverCraft &&
+                  sw.graphicsSwitches.noFarTraffic && sw.lockQuality);
     }
     {
         // Phase 4 BTEX format & fallback validation (R16G16_UNORM MS-GGX LUT & R11G11B10_FLOAT local probes)
@@ -3545,12 +3547,178 @@ bool testCityMediaFacadesAndGate() {
     return true;
 }
 
+bool testPhase3RiverCraftAndTraffic() {
+    using namespace boo;
+    GraphicsFeatureSwitches sw{};
+    constexpr auto kFull = ShowVisualMode::FullFilm360s;
+    constexpr auto kTril = ShowVisualMode::M2Trilogy180s;
+
+    // 1. Gating matrix: protected beats, M2Trilogy (including Explore), benchmark, and CLI switches.
+    BOO_CHECK(isRiverCraftActive(kFull, 0u, 82.5f, false, true,  false, false, sw));
+    BOO_CHECK(!isRiverCraftActive(kFull, 0u, 82.5f, false, false, true,  false, sw)); // Explore cannot activate Shanghai river beat
+    BOO_CHECK(isRiverCraftActive(kFull, 1u, 258.0f, false, false, false, false, sw));
+    BOO_CHECK(isFarTrafficActive(kFull, 1u, 258.0f, false, false, false, sw));
+    BOO_CHECK(!isFarTrafficActive(kFull, 0u, 82.5f, false, false, false, sw));
+    BOO_CHECK(!isRiverCraftActive(kFull, 2u, 318.0f, false, false, false, false, sw));
+    BOO_CHECK(!isFarTrafficActive(kFull, 2u, 318.0f, false, false, false, sw));
+    // M2Trilogy180s (including Explore!) must never activate Phase 3 actors.
+    BOO_CHECK(!isRiverCraftActive(kTril, 0u, 15.0f, false, true,  false, false, sw));
+    BOO_CHECK(!isRiverCraftActive(kTril, 1u, 75.0f, false, false, true,  false, sw));
+    BOO_CHECK(!isFarTrafficActive(kTril, 1u, 75.0f, false, true,  false, sw));
+    // Protected beats, Orbital cutaway, and Benchmark mode -> strictly false.
+    for (float tOff : {8.0f, 44.9f, 103.0f, 134.0f, 168.0f, 176.0f, 298.0f, 331.0f, 352.0f}) {
+        BOO_CHECK(!isRiverCraftActive(kFull, 2u, tOff, tOff == 298.0f, false, false, false, sw));
+        BOO_CHECK(!isFarTrafficActive(kFull, 2u, tOff, tOff == 298.0f, false, false, sw));
+    }
+    BOO_CHECK(!isRiverCraftActive(kFull, 1u, 258.0f, true,  false, false, false, sw)); // orbital
+    BOO_CHECK(!isRiverCraftActive(kFull, 1u, 258.0f, false, false, false, true,  sw)); // benchmark
+    BOO_CHECK(!isFarTrafficActive(kFull, 1u, 258.0f, false, false, true,  sw));        // benchmark
+    sw.noRiverCraft = true;
+    BOO_CHECK(!isRiverCraftActive(kFull, 0u, 82.5f, false, true, false, false, sw));
+    BOO_CHECK(!isRiverCraftActive(kFull, 1u, 258.0f, false, false, false, false, sw));
+    sw.noFarTraffic = true;
+    BOO_CHECK(!isFarTrafficActive(kFull, 1u, 258.0f, false, false, false, sw));
+
+    // 2. Mesh integrity, outward winding, exact submesh/part counts, strict UV islands, and IEEE-754 hash.
+    struct Spec { Bmesh mesh; uint32_t part; size_t submeshes; };
+    std::vector<Spec> specs;
+    specs.push_back({buildHuangpuVessel(),       kHuangpuVessel,  7u});
+    specs.push_back({buildShenzhenPatrolCraft(), kHuangpuVessel,  7u});
+    specs.push_back({buildVesselWake(),          kHuangpuWake,    1u});
+    specs.push_back({buildShenzhenBuoy(false),   kShenzhenBuoy,   4u});
+    specs.push_back({buildShenzhenBuoy(true),    kShenzhenBuoy,   4u});
+    specs.push_back({buildTrafficCapsule(),      kTrafficCapsule, 3u});
+
+    uint64_t posHash = 14695981039346656037ULL;
+    auto fnvU32 = [&](uint32_t v) noexcept {
+        for (int b = 0; b < 4; ++b) {
+            posHash ^= static_cast<uint64_t>((v >> (b * 8)) & 0xFFu);
+            posHash *= 1099511628211ULL;
+        }
+    };
+    for (const auto& sp : specs) {
+        std::string err;
+        BOO_CHECK(validateBmesh(sp.mesh, &err, BmeshValidationOptions{true}));
+        BOO_CHECK(sp.mesh.submeshes.size() == sp.submeshes);
+        for (const auto& sub : sp.mesh.submeshes) {
+            BOO_CHECK(sub.part == sp.part);
+            BOO_CHECK(sub.material != 10u && sub.material != 33u && sub.material != 37u);
+        }
+        for (const auto& v : sp.mesh.vertices) {
+            const uint32_t mat = static_cast<uint32_t>(std::lround(v.positionMaterial[3]));
+            BOO_CHECK(mat != 10u && mat != 33u && mat != 37u);
+            const float u = v.uvThicknessRoughness[0], vt = v.uvThicknessRoughness[1];
+            if (mat == 9u) {
+                BOO_CHECK(u >= 0.02f - 1e-5f && u <= 0.07f + 1e-5f);
+                BOO_CHECK(vt >= 0.80f - 1e-5f && vt <= 0.92f + 1e-5f);
+            } else if (mat == 12u) {
+                BOO_CHECK(u >= 0.15f - 1e-5f && u <= 0.85f + 1e-5f);
+                BOO_CHECK(vt >= 0.15f - 1e-5f && vt <= 0.85f + 1e-5f);
+            }
+            fnvU32(std::bit_cast<uint32_t>(v.positionMaterial[0]));
+            fnvU32(std::bit_cast<uint32_t>(v.positionMaterial[1]));
+            fnvU32(std::bit_cast<uint32_t>(v.positionMaterial[2]));
+        }
+    }
+    BOO_CHECK(posHash == 0xbb84cf5e839c6c39ULL);
+
+    // 3. Real Shanghai river camera + cityFlightMotion + composed AABB frustum test at (false,1), (true,1), (false,0).
+    const Bmesh& cruiser = specs[0].mesh;
+    constexpr float kAspect = 2560.0f / 1440.0f;
+    auto cruiserInFrustum = [&](float filmSeconds, bool reducedFlash, float motionScale) -> bool {
+        const int64_t riverSample = static_cast<int64_t>(std::llround((filmSeconds - 36.0) * 48000.0));
+        const M1CameraState cam = evaluateShanghaiRiverCamera(riverSample, 48000, reducedFlash, motionScale);
+        const float motion = cityFlightMotion(reducedFlash, motionScale);
+        const VesselPose pose = huangpuVesselPose(filmSeconds - 36.0f, motion);
+        float rows[12]{};
+        writeModelTransform(rows, pose.center.data(), pose.yaw, pose.pitch, pose.roll, 1.0f);
+        float minW[3]{std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
+        float maxW[3]{std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest()};
+        for (unsigned c = 0u; c < 8u; ++c) {
+            const float lp[3]{
+                (c & 1u) ? cruiser.bounds[3] : cruiser.bounds[0],
+                (c & 2u) ? cruiser.bounds[4] : cruiser.bounds[1],
+                (c & 4u) ? cruiser.bounds[5] : cruiser.bounds[2]};
+            for (int a = 0; a < 3; ++a) {
+                const float w = rows[a * 4] * lp[0] + rows[a * 4 + 1] * lp[1] + rows[a * 4 + 2] * lp[2] + rows[a * 4 + 3];
+                minW[a] = std::min(minW[a], w);
+                maxW[a] = std::max(maxW[a], w);
+            }
+        }
+        return isWorldAabbInCameraFrustum(minW, maxW, cam, kAspect);
+    };
+    // Full motion (false, 1.0): cleanly inside at 82..84s, strictly culled by 86..89s (0 px at film_shanghai_river_86s).
+    BOO_CHECK(cruiserInFrustum(82.0f, false, 1.0f));
+    BOO_CHECK(cruiserInFrustum(83.0f, false, 1.0f));
+    BOO_CHECK(cruiserInFrustum(84.0f, false, 1.0f));
+    BOO_CHECK(!cruiserInFrustum(86.0f, false, 1.0f));
+    BOO_CHECK(!cruiserInFrustum(88.0f, false, 1.0f));
+    // Reduced flash (true, 1.0 -> motion 0.45): cleanly visible at 82..83s, strictly culled by 86..89s.
+    BOO_CHECK(cruiserInFrustum(82.0f, true, 1.0f));
+    BOO_CHECK(cruiserInFrustum(83.0f, true, 1.0f));
+    BOO_CHECK(!cruiserInFrustum(86.0f, true, 1.0f));
+    BOO_CHECK(!cruiserInFrustum(88.0f, true, 1.0f));
+    // Zero motion (false, 0.0): strictly culled across the entire [82, 90) s beat (zero edge sliver).
+    for (float ft : {82.0f, 83.5f, 85.0f, 86.0f, 88.0f, 89.5f}) {
+        BOO_CHECK(!cruiserInFrustum(ft, false, 0.0f));
+    }
+
+    // 4. Obstacle clearances across all Phase 3 corridors & smooth Explore patrol loop.
+    for (float rt = 46.0f; rt <= 54.0f; rt += 0.5f) {
+        const auto p = huangpuVesselPose(rt, 1.0f);
+        BOO_CHECK(p.center[0] >= -15.0f && p.center[0] <= -7.5f); // strictly inside West-North channel [-16.8, -6.2]
+        BOO_CHECK(p.center[2] - 3.20f - 3.60f >= 49.5f);          // wake tail strictly north of West barge (48.91)
+        BOO_CHECK(p.center[2] + 3.20f <= 64.5f);                  // bow strictly south of Bund seawall (65.40)
+    }
+    float prevExploreYaw = 0.0f;
+    for (int step = 0; step <= 60; ++step) {
+        const float ft = 245.0f + float(step) * 0.5f;
+        const auto pf = shenzhenPatrolPose(ft, 1.0f, false);
+        BOO_CHECK(pf.center[0] >= -19.0f && pf.center[0] <= 10.0f && pf.center[2] == 25.0f);
+        const auto pe = shenzhenPatrolPose(258.0f + float(step) * 1.5f, 1.0f, true);
+        BOO_CHECK(pe.center[0] >= -16.5f && pe.center[0] <= 11.5f);
+        BOO_CHECK(pe.center[2] >= 22.0f && pe.center[2] <= 28.0f);
+        if (step > 0) {
+            float dYaw = std::abs(pe.yaw - prevExploreYaw);
+            if (dYaw > 3.14159265f) dYaw = 6.2831853f - dYaw;
+            BOO_CHECK(dYaw < 0.8f); // smooth turning, never a 180-deg flip
+        }
+        prevExploreYaw = pe.yaw;
+    }
+    for (uint32_t b = 0u; b < kShenzhenBuoyCount; ++b) {
+        const auto bp = shenzhenBuoyPose(b, 258.0f, 1.0f);
+        BOO_CHECK(bp.center[0] >= -18.0f && bp.center[0] <= -1.0f); // strictly clear of helipad & bridges
+        BOO_CHECK(bp.center[2] >= 19.0f && bp.center[2] <= 31.0f);
+        BOO_CHECK(std::abs(bp.center[2] - 25.0f) >= 5.0f);          // flanks Z=25 patrol channel
+    }
+    for (uint32_t i = 0u; i < kShenzhenTrafficCapsuleCount; ++i) {
+        const auto t0 = shenzhenTrafficPose(i, 258.0f, 1.0f);
+        const auto tLater = shenzhenTrafficPose(i, 258.0f + 40.0f, 1.0f);
+        BOO_CHECK(t0.wrapIndex != tLater.wrapIndex); // wraps cleanly over 40s
+        if (i < 10u) {
+            BOO_CHECK(std::abs(t0.center[1] - 1.87f) < 1e-4f);
+            BOO_CHECK(t0.center[0] >= 21.5f && t0.center[0] <= 23.5f);
+            BOO_CHECK(t0.center[2] >= -4.51f && t0.center[2] <= 38.81f);
+        } else {
+            BOO_CHECK(std::abs(t0.center[1] - 0.30f) < 1e-4f);
+            BOO_CHECK(std::abs(t0.center[2] - 37.75f) < 1e-4f);
+            BOO_CHECK(t0.center[0] >= -25.11f && t0.center[0] <= 62.01f);
+        }
+        // Stationary at motion == 0.
+        const auto tm0a = shenzhenTrafficPose(i, 250.0f, 0.0f);
+        const auto tm0b = shenzhenTrafficPose(i, 270.0f, 0.0f);
+        BOO_CHECK(tm0a.center == tm0b.center && tm0a.wrapIndex == tm0b.wrapIndex);
+    }
+    return true;
+}
+
 int main() {
     boo::Logger::instance().setConsoleEnabled(false);
 
     runTest("CityPracticalLightTable", testCityPracticalLightTable);
     runTest("TaipeiHorizonBeltAndPartRegistry", testTaipeiHorizonBeltAndPartRegistry);
     runTest("CityMediaFacadesAndGate", testCityMediaFacadesAndGate);
+    runTest("Phase3RiverCraftAndTraffic", testPhase3RiverCraftAndTraffic);
 
     runTest("GamepadSlotSelectionAndArbitration", testGamepadSlotSelectionAndArbitration);
     runTest("GamepadAnalogNormalization", testGamepadAnalogNormalization);

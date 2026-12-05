@@ -37,6 +37,72 @@ int64_t shanghaiRiverSample(ShowVisualMode mode, const FrameContext& frame) noex
     return frame.samplePosition - 36LL * frame.sampleRate;
 }
 
+M1CameraState evaluateShanghaiRiverCamera(
+    int64_t riverSample, int32_t sampleRate,
+    bool reducedFlash, float motionScale) noexcept {
+    M1CameraState outCam = evaluateTrilogyCamera(riverSample, sampleRate, reducedFlash, motionScale);
+    // Follow the patrol from the bridge deck. Let it overtake the pan
+    // so its speed still reads against the Bund and the near rail.
+    const float motion = cityFlightMotion(reducedFlash, motionScale);
+    const float riverTime = static_cast<float>(static_cast<double>(riverSample) / std::max<int32_t>(1, sampleRate));
+    const auto patrol = shanghaiPolicePose(riverTime, motion);
+    const float travel = (riverTime - 50.f) / 4.f;
+    outCam.eye[0] += .72f * travel * motion;
+    // Midpoint of the bridge rail at riverTime 50. Keep the reduced-motion
+    // shot near this station while the full-motion camera advances.
+    outCam.eye[2] = std::lerp(20.75f, outCam.eye[2], motion);
+    const float depth = patrol.center[2] - outCam.eye[2];
+    outCam.target[0] = std::lerp(3.5f, patrol.center[0], .64f);
+    outCam.target[1] = patrol.center[1] - .14f * depth;
+    outCam.target[2] = patrol.center[2];
+    outCam.fovYRadians = .72f;
+    return outCam;
+}
+
+bool isWorldAabbInCameraFrustum(
+    const float minW[3], const float maxW[3],
+    const M1CameraState& camera, float aspect) noexcept {
+    float fwd[3]{
+        camera.target[0] - camera.eye[0],
+        camera.target[1] - camera.eye[1],
+        camera.target[2] - camera.eye[2]};
+    const float fl = std::sqrt(fwd[0] * fwd[0] + fwd[1] * fwd[1] + fwd[2] * fwd[2]);
+    if (fl <= 1e-6f) return false;
+    for (int a = 0; a < 3; ++a) fwd[a] /= fl;
+    float right[3]{
+        camera.up[1] * fwd[2] - camera.up[2] * fwd[1],
+        camera.up[2] * fwd[0] - camera.up[0] * fwd[2],
+        camera.up[0] * fwd[1] - camera.up[1] * fwd[0]};
+    const float rl = std::sqrt(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]);
+    if (rl <= 1e-6f) return false;
+    for (int a = 0; a < 3; ++a) right[a] /= rl;
+    const float up2[3]{
+        fwd[1] * right[2] - fwd[2] * right[1],
+        fwd[2] * right[0] - fwd[0] * right[2],
+        fwd[0] * right[1] - fwd[1] * right[0]};
+    const float tanY = std::tan(camera.fovYRadians * 0.5f);
+    const float tanX = tanY * std::max(0.01f, aspect);
+    bool outside[6]{true, true, true, true, true, true};
+    for (unsigned corner = 0u; corner < 8u; ++corner) {
+        const float px = ((corner & 1u) ? maxW[0] : minW[0]) - camera.eye[0];
+        const float py = ((corner & 2u) ? maxW[1] : minW[1]) - camera.eye[1];
+        const float pz = ((corner & 4u) ? maxW[2] : minW[2]) - camera.eye[2];
+        const float vx = px * right[0] + py * right[1] + pz * right[2];
+        const float vy = px * up2[0] + py * up2[1] + pz * up2[2];
+        const float vz = px * fwd[0] + py * fwd[1] + pz * fwd[2];
+        outside[0] &= (vz < 0.1f);
+        outside[1] &= (vz > 3200.f);
+        outside[2] &= (vx < -vz * tanX);
+        outside[3] &= (vx > vz * tanX);
+        outside[4] &= (vy < -vz * tanY);
+        outside[5] &= (vy > vz * tanY);
+    }
+    for (bool o : outside) {
+        if (o) return false;
+    }
+    return true;
+}
+
 EvtolPose evaluateEvtolPose(ShowVisualMode mode, float filmSeconds) noexcept {
     const float u = mode == ShowVisualMode::FullFilm360s
         ? std::clamp((filmSeconds - 245.0f) * 2.0f, 0.0f, 60.0f)

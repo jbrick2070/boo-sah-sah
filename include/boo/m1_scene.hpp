@@ -71,6 +71,34 @@ inline MediaFacadeState evaluateMediaFacadeState(
 }
 // The full film borrows the river camera from the trilogy. A negative sample keeps its usual view.
 int64_t shanghaiRiverSample(ShowVisualMode mode, const FrameContext& frame) noexcept;
+inline float cityFlightMotion(bool reducedFlash, float motionScale) noexcept {
+    const float hi = reducedFlash ? 0.45f : 1.0f;
+    return motionScale < 0.0f ? 0.0f : (motionScale > hi ? hi : motionScale);
+}
+inline bool isRiverCraftActive(
+    ShowVisualMode mode, uint32_t act, float filmTime,
+    bool orbital, bool riverBeatActive, bool exploreActive,
+    bool isBenchmark, const GraphicsFeatureSwitches& switches) noexcept {
+    if (switches.noRiverCraft || orbital || isBenchmark) return false;
+    if (mode != ShowVisualMode::FullFilm360s) return false;
+    if (act == 0u) return riverBeatActive;
+    if (act == 1u) return exploreActive || (filmTime >= 245.0f && filmTime < 275.0f);
+    return false;
+}
+inline bool isFarTrafficActive(
+    ShowVisualMode mode, uint32_t act, float filmTime,
+    bool orbital, bool exploreActive, bool isBenchmark,
+    const GraphicsFeatureSwitches& switches) noexcept {
+    if (switches.noFarTraffic || orbital || isBenchmark) return false;
+    if (mode != ShowVisualMode::FullFilm360s || act != 1u) return false;
+    return exploreActive || (filmTime >= 245.0f && filmTime < 275.0f);
+}
+M1CameraState evaluateShanghaiRiverCamera(
+    int64_t riverSample, int32_t sampleRate,
+    bool reducedFlash, float motionScale) noexcept;
+bool isWorldAabbInCameraFrustum(
+    const float minW[3], const float maxW[3],
+    const M1CameraState& camera, float aspect) noexcept;
 void writeModelTransform(float rows[12], const float position[3], float yaw, float pitch, float roll, float scale = 1.0f) noexcept;
 
 // Procedural smooth-curved stage & enamel microcosm geometry kit (kit 4) for M3-M6 Solos & 360s Full Film.

@@ -77,6 +77,8 @@ struct GraphicsFeatureSwitches {
     bool noResolveFireflyClamp = false;
     bool noHorizonBelt = false;
     bool noMediaFacades = false;
+    bool noRiverCraft = false;
+    bool noFarTraffic = false;
 };
 
 // Neural rendering suite (include/boo/neural_rendering.hpp). Solo shows one feature on its own.

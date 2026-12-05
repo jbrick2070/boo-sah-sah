@@ -172,6 +172,40 @@ std::vector<MediaFacadeMount> buildCityMediaFacades(
     uint32_t kit,
     const Bmesh& authored);
 
+struct VesselPose {
+    std::array<float, 3> center{};
+    float yaw = 0.0f, pitch = 0.0f, roll = 0.0f;
+};
+
+struct BuoyPose {
+    std::array<float, 3> center{};
+    float pitch = 0.0f, roll = 0.0f;
+    bool starboard = false;
+};
+
+struct TrafficPose {
+    std::array<float, 3> center{};
+    float yaw = 0.0f;
+    float scale = 1.0f;
+    int32_t wrapIndex = 0;
+};
+
+inline constexpr uint32_t kShenzhenBuoyCount = 4u;
+inline constexpr uint32_t kShenzhenTrafficCapsuleCount = 22u;
+
+// Phase 3 closed-manifold builders (all existing untouched m2_mesh.hlsl materials, strict UV islands).
+Bmesh buildHuangpuVessel();
+Bmesh buildShenzhenPatrolCraft();
+Bmesh buildVesselWake();
+Bmesh buildShenzhenBuoy(bool starboard);
+Bmesh buildTrafficCapsule();
+
+// Phase 3 closed-form deterministic poses (kit-local coordinates; motion = cityFlightMotion(reducedFlash, motionScale)).
+VesselPose huangpuVesselPose(float riverSeconds, float motion) noexcept;
+VesselPose shenzhenPatrolPose(float filmSeconds, float motion, bool exploreActive) noexcept;
+BuoyPose shenzhenBuoyPose(uint32_t index, float sceneTime, float motion) noexcept;
+TrafficPose shenzhenTrafficPose(uint32_t index, float sceneTime, float motion) noexcept;
+
 std::array<float,3> sanctuaryCourierPosition(float filmTime,float motionScale=1.f,float* heading=nullptr) noexcept;
 uint32_t selectCityModuleLod(float distanceWorld, float worldUnitsPerMeter, uint32_t seed) noexcept;
 float cityDetailScale(float distanceWorld, float worldUnitsPerMeter, uint32_t seed, uint32_t detailTier) noexcept;

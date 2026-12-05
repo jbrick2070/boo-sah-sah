@@ -246,7 +246,9 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
     if (!gCityForceRaster && dxrActive && !shot.disableRt && !isOrbitalCutaway(resolveShowVisualMode(cue), context(0))) {
         BOO_CHECK(stats.rayInstances == stats.activeInstances - stats.rasterOnlyInstances);
     }
-    BOO_CHECK(stats.rasterOnlyInstances == stats.horizonInstances + stats.mediaFacadeInstances);
+    BOO_CHECK(stats.rasterOnlyInstances ==
+              stats.horizonInstances + stats.mediaFacadeInstances +
+              stats.wakeInstances + stats.farTrafficInstances);
     const std::string_view shotName(shot.name);
     const bool isProtectedShot =
         shotName == "film_taipei_8s" || shotName == "film_pool_103s" || shotName == "film_ribbon_134s" ||
@@ -272,6 +274,21 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
     } else {
         BOO_CHECK(stats.mediaFacadeInstances > 0u);
     }
+    const bool isShenzhenPhase3Shot =
+        shotName == "film_shenzhen_258s" || shotName == "fog_shenzhen_258s" ||
+        shotName == "balanced_fog_shenzhen_258s";
+    if (!isShenzhenPhase3Shot || gGraphicsSwitches.noRiverCraft || gRoomBaseline) {
+        BOO_CHECK(stats.riverCraftInstances == 0u);
+        BOO_CHECK(stats.wakeInstances == 0u);
+    } else {
+        BOO_CHECK(stats.riverCraftInstances > 0u);
+        BOO_CHECK(stats.wakeInstances > 0u);
+    }
+    if (!isShenzhenPhase3Shot || gGraphicsSwitches.noFarTraffic || gRoomBaseline) {
+        BOO_CHECK(stats.farTrafficInstances == 0u);
+    } else {
+        BOO_CHECK(stats.farTrafficInstances > 0u);
+    }
     if (gRoomBaseline) {
         BOO_CHECK(stats.lodPlacements[0] > 0 && stats.visibleCityInstances > 0);
     } else if (std::string_view(shot.sceneId) == "signal_hijack" || std::string_view(shot.sceneId) == "taipei_sanctuary") {
@@ -288,7 +305,11 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
     city["raster_only_instances"] = uint64_t(stats.rasterOnlyInstances);
     city["horizon_instances"] = uint64_t(stats.horizonInstances);
     city["media_facade_instances"] = uint64_t(stats.mediaFacadeInstances);
+    city["river_craft_instances"] = uint64_t(stats.riverCraftInstances);
+    city["wake_instances"] = uint64_t(stats.wakeInstances);
+    city["far_traffic_instances"] = uint64_t(stats.farTrafficInstances);
     city["module_blases"] = uint64_t(stats.templateBlases);
+    city["river_craft_blases"] = uint64_t(stats.riverCraftBlases);
     city["blas_bytes"] = stats.blasBytes;
     city["tlas_bytes"] = stats.tlasBytes;
     city["lod_placements"] = JsonValue::Array{};

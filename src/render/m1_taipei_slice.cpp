@@ -3860,25 +3860,8 @@ GpuM1SceneConstants M1TaipeiSliceEffect::Impl::buildSceneConstants(
     M1CameraState& outCam) const noexcept {
     const int64_t riverSample = trilogyMesh ? shanghaiRiverSample(visualMode, ctx) : -1;
     outCam = riverSample >= 0
-        ? evaluateTrilogyCamera(riverSample, ctx.sampleRate, ctx.reducedFlash, ctx.motionScale)
+        ? evaluateShanghaiRiverCamera(riverSample, ctx.sampleRate, ctx.reducedFlash, ctx.motionScale)
         : evaluateShowCamera(visualMode, ctx.samplePosition, ctx.sampleRate, ctx.moodIrisAngle, ctx.reducedFlash, ctx.motionScale);
-    if (riverSample >= 0) {
-        // Follow the patrol from the bridge deck. Let it overtake the pan
-        // so its speed still reads against the Bund and the near rail.
-        const float motion = std::clamp(ctx.motionScale, 0.f, ctx.reducedFlash ? .45f : 1.f);
-        const float riverTime = static_cast<float>(static_cast<double>(riverSample) / ctx.sampleRate);
-        const auto patrol = shanghaiPolicePose(riverTime, motion);
-        const float travel = (riverTime - 50.f) / 4.f;
-        outCam.eye[0] += .72f * travel * motion;
-        // Midpoint of the bridge rail at riverTime 50. Keep the reduced-motion
-        // shot near this station while the full-motion camera advances.
-        outCam.eye[2] = std::lerp(20.75f, outCam.eye[2], motion);
-        const float depth = patrol.center[2] - outCam.eye[2];
-        outCam.target[0] = std::lerp(3.5f, patrol.center[0], .64f);
-        outCam.target[1] = patrol.center[1] - .14f * depth;
-        outCam.target[2] = patrol.center[2];
-        outCam.fovYRadians = .72f;
-    }
     const float wCam = std::clamp(ctx.interactive.blendWeight, 0.0f, 1.0f);
     outCam.focusWeight *= 1.0f - wCam;
     outCam.anamorphicWeight *= 1.0f - wCam;
