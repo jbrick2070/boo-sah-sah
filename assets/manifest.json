@@ -15,6 +15,28 @@
       "sha256": "29e0c85ae885bb982c65cc92b34dfb5b1c6b6f71d706b2de235091fe4fba447d"
     },
     {
+      "id": "shader_fog_common_header",
+      "path": "assets/shaders/fog_common.hlsli",
+      "kind": "shader",
+      "provenance": "Original shared HLSL header for stateless HG+Draine froxel fog slices, extinction, and behind-glass segment integration",
+      "source_url": "https://github.com/jbrick2070/boo-sah-sah/blob/main/assets/shaders/fog_common.hlsli",
+      "author": "Jeffrey A Brick",
+      "license": "MIT",
+      "attribution_required": true,
+      "sha256": "f9100d2df1ecdceb49912ddcf79944aac5047da8c87b5fe04563f0d5005c654f"
+    },
+    {
+      "id": "shader_froxel_fog",
+      "path": "assets/shaders/froxel_fog.hlsl",
+      "kind": "shader",
+      "provenance": "Original D3D12 compute shaders for stateless 96x54x48 HG+Draine froxel volumetric fog",
+      "source_url": "https://github.com/jbrick2070/boo-sah-sah/blob/main/assets/shaders/froxel_fog.hlsl",
+      "author": "Jeffrey A Brick",
+      "license": "MIT",
+      "attribution_required": true,
+      "sha256": "1a54d653273de0d1262cde253ca3275b302bc5cffb9c543e72864de9a3395b0a"
+    },
+    {
       "id": "shader_dlss_depth_resolve",
       "path": "assets/shaders/dlss_resolve.hlsl",
       "kind": "shader",
@@ -169,7 +191,7 @@
       "upstream_sources": [
         "https://github.com/NVIDIA-RTX/RTXDI"
       ],
-      "sha256": "c5ae2b81b43b536733ca0f1e15317482ef5f2e3d5d84cad75f7e4ac7e036ffe3"
+      "sha256": "74d394b9ffb36d3336afb586d247757196aa1fa94be5898285230c1aef0ac349"
     },
     {
       "id": "model_madame_n_director_xml",

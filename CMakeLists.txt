@@ -292,6 +292,7 @@ add_custom_command(
 set(M2_MESH_DEPS
     "${CMAKE_SOURCE_DIR}/assets/shaders/m2_mesh.hlsl"
     "${CMAKE_SOURCE_DIR}/assets/shaders/city_lights.hlsli"
+    "${CMAKE_SOURCE_DIR}/assets/shaders/fog_common.hlsli"
 )
 add_custom_command(OUTPUT "${BOO_OUT_SHADER_DIR}/m2_mesh_vs.cso"
  COMMAND "${BOO_DXC_EXECUTABLE}" -nologo -T vs_6_0 -E VSMain  -Ges -WX -O3 "${CMAKE_SOURCE_DIR}/assets/shaders/m2_mesh.hlsl" -Fo "${BOO_OUT_SHADER_DIR}/m2_mesh_vs.cso"
@@ -350,7 +351,13 @@ function(boo_variant_shader name source profile entry)
     if(source STREQUAL "m1_taipei_slice")
         list(APPEND extra_dependencies "${CMAKE_SOURCE_DIR}/assets/shaders/m1_hud_layout.h")
     elseif(source STREQUAL "m2_mesh")
-        list(APPEND extra_dependencies "${CMAKE_SOURCE_DIR}/assets/shaders/city_lights.hlsli")
+        list(APPEND extra_dependencies
+            "${CMAKE_SOURCE_DIR}/assets/shaders/city_lights.hlsli"
+            "${CMAKE_SOURCE_DIR}/assets/shaders/fog_common.hlsli")
+    elseif(source STREQUAL "froxel_fog")
+        list(APPEND extra_dependencies
+            "${CMAKE_SOURCE_DIR}/assets/shaders/city_lights.hlsli"
+            "${CMAKE_SOURCE_DIR}/assets/shaders/fog_common.hlsli")
     endif()
     add_custom_command(OUTPUT "${output}"
         COMMAND "${BOO_DXC_EXECUTABLE}" -nologo -T ${profile} -E ${entry} ${ARGN} -Ges -WX -O3
@@ -378,6 +385,11 @@ boo_variant_shader(neural_nrc_update_cs neural_rendering cs_6_0 CSNrcUpdate)
 boo_variant_shader(neural_nrc_infer_cs neural_rendering cs_6_0 CSNrcInfer)
 boo_variant_shader(neural_composite_cs neural_rendering cs_6_0 CSNeuralComposite)
 boo_variant_shader(neural_nrc_pack_cs neural_rendering cs_6_0 CSNrcPackF16)
+# Stateless 96x54x48 HG+Draine froxel volumetric fog (src/render/froxel_fog.cpp)
+boo_variant_shader(froxel_fog_inject_cs froxel_fog cs_6_5 CSInject -DBOO_FOG_INJECT=1)
+boo_variant_shader(froxel_fog_filter_cs froxel_fog cs_6_0 CSFilter -DBOO_FOG_FILTER=1)
+boo_variant_shader(froxel_fog_integrate_cs froxel_fog cs_6_0 CSIntegrate -DBOO_FOG_INTEGRATE=1)
+boo_variant_shader(froxel_fog_composite_cs froxel_fog cs_6_0 CSComposite -DBOO_FOG_COMPOSITE=1)
 
 # Retail redistributable DirectX 12 Agility SDK (1.621.0) for Advanced Shader Delivery
 # (device-wide default explicit PSDBs via ID3D12Device16/ID3D12Device17, no d3dconfig required).
@@ -561,6 +573,7 @@ add_library(boo_core STATIC
     src/render/dlss_bridge.cpp
     src/render/neural_rendering.cpp
     src/render/flow_smoke.cpp
+    src/render/froxel_fog.cpp
     src/physics/physx_suite.cpp
     src/physics/physx_rigid.cpp
     src/physics/physx_marbles.cpp

@@ -299,6 +299,7 @@ public:
     const std::string& adapterName() const noexcept { return adapterName_; }
     uint32_t adapterDeviceId() const noexcept { return deviceId_; }
     uint32_t adapterVendorId() const noexcept { return vendorId_; } // PCI vendor; 0x10DE is NVIDIA
+    uint64_t dedicatedVideoMemoryBytes() const noexcept { return dedicatedVideoMemoryBytes_; }
     int32_t adapterLuidLow() const noexcept { return luidLow_; }
     int32_t adapterLuidHigh() const noexcept { return luidHigh_; }
     bool isWarp() const noexcept { return isWarp_; }
@@ -316,6 +317,7 @@ private:
     int32_t luidHigh_ = 0;
     uint32_t vendorId_ = 0;
     uint32_t deviceId_ = 0;
+    uint64_t dedicatedVideoMemoryBytes_ = 0;
     bool isWarp_ = false;
     bool lowPowerAdapter_ = false;
     bool disablePsdb_ = false;
@@ -499,6 +501,9 @@ public:
     bool hasCleanCapturePipelineForTest() const noexcept;
     uint32_t canvasBloomCountForTest() const noexcept;
     uint64_t canvasBundleBytesForTest() const noexcept;
+    bool froxelFogVolumesAllocatedForTest() const noexcept;
+    uint64_t froxelFogDispatchCountForTest() const noexcept;
+    bool froxelFogLastActiveForTest() const noexcept;
 
 private:
     struct Impl;

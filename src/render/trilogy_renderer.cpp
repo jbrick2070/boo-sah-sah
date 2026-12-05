@@ -1,4 +1,5 @@
 #include "boo/trilogy_renderer.hpp"
+#include "froxel_fog.hpp"
 #include "boo/startup_progress.hpp"
 #include "boo/pipeline_compiler.hpp"
 #include "boo/audio_reactive.hpp"
@@ -2346,7 +2347,8 @@ void TrilogyMeshRenderer::retire(uint32_t slot) {
         s.readbacks[slot]->Unmap(0, &written);
     }
 }
-bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraState& camera,void* hdrRaw,void* distRaw,void* dofRaw,uint64_t tensor,uint32_t width,uint32_t height,uint32_t slot,bool raytracing,bool canonical,bool compareDirectorLighting,const float* dlssJitterPixels,bool rayReconstruction,bool temporalSuperResolution,bool integratedTensorSubstitute) {
+bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraState& camera,void* hdrRaw,void* distRaw,void* dofRaw,uint64_t tensor,uint32_t width,uint32_t height,uint32_t slot,bool raytracing,bool canonical,bool compareDirectorLighting,const float* dlssJitterPixels,bool rayReconstruction,bool temporalSuperResolution,bool integratedTensorSubstitute,bool allowFroxelFog,bool* outFroxelFogActive,FroxelFogFrameParams* outFogParams) {
+    if (outFroxelFogActive) *outFroxelFogActive = false;
     auto& s=*impl_;auto* cmd=static_cast<ID3D12GraphicsCommandList*>(raw);auto* hdr=static_cast<ID3D12Resource*>(hdrRaw);auto* dist=static_cast<ID3D12Resource*>(distRaw);auto* dof=static_cast<ID3D12Resource*>(dofRaw);auto* d=static_cast<ID3D12Device*>(s.context.deviceRaw());
     if(canonical)retire(slot);
     const bool useRt=raytracing&&s.rtReady&&(s.w==width&&s.h==height&&s.gbufNormRough!=nullptr);
@@ -3213,6 +3215,115 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&s.accum)));
     }
     const bool accumulate = temporalAllowed && (curAov == 0u) && iv.accumulate && s.accum && s.accumBlend && s.w == width && s.h == height;
+    // Per-draw stateless froxel fog admission (Phase 2B): decided ONLY once this draw has a usable TLAS,
+    // inside the 4 exterior windows (Taipei 0-45s, Shanghai 82-90s, Shenzhen 245-275s, Taipei crown 301-331s).
+    const bool fogWindow = (s.visualMode == ShowVisualMode::FullFilm360s) && !orbital && !isM2 &&
+        (filmTime < 45.0f || riverSample >= 0 ||
+         (filmTime >= 245.0f && filmTime < 275.0f) ||
+         (filmTime >= kCrownOrbitStartSeconds && filmTime < kCrownOrbitEndSeconds));
+    const bool fogPresetEligible =
+        (f.qualityPreset == QualityPresetId::Balanced ||
+         f.qualityPreset == QualityPresetId::Showcase ||
+         f.qualityPreset == QualityPresetId::Experimental4K);
+    const bool froxelFogActive = allowFroxelFog && fogWindow && fogPresetEligible &&
+        !s.context.isWarp() && s.tlasBuiltLastPass && s.tlas != nullptr &&
+        !isPtBenchmark && !s.graphicsSwitches.noFroxelFog &&
+        !iv.renderTileEnabled && !accumulate && curAov == 0u;
+    if (froxelFogActive) {
+        c.interFlags |= 1u << 25u;
+    }
+    if (outFroxelFogActive) *outFroxelFogActive = froxelFogActive;
+    if (froxelFogActive && outFogParams) {
+        auto smoothstepF = [](float e0, float e1, float x) {
+            const float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+            return t * t * (3.0f - 2.0f * t);
+        };
+        auto lerp3 = [](const float a[3], const float b[3], float t, float out[3]) {
+            for (int k = 0; k < 3; ++k) out[k] = a[k] + (b[k] - a[k]) * t;
+        };
+        auto norm3 = [](float v[3]) {
+            const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            if (l > 1e-6f) { v[0] /= l; v[1] /= l; v[2] /= l; }
+        };
+        FroxelFogFrameParams fp{};
+        std::copy_n(c.eye, 3, fp.eye);
+        fp.fovYRadians = c.fov;
+        std::copy_n(c.right, 3, fp.right);
+        fp.aspect = c.aspect;
+        std::copy_n(c.up, 3, fp.up);
+        std::copy_n(c.forward, 3, fp.forward);
+        fp.daylight = c.day;
+        fp.time = c.time;
+        fp.act = c.act;
+        fp.showFlags = c.showFlags;
+        fp.canvasW = width;
+        fp.canvasH = height;
+        std::copy_n(districtKit, 4, fp.taipeiKit);
+        fp.practicalLightsEnabled = (c.interFlags & (1u << 23u)) != 0u;
+        fp.harborBroadSkylight = (c.act == 0u);
+        fp.audioLow = static_cast<float>(packedAudio & 0xFFu) / 255.0f;
+
+        // Match m2_mesh.hlsl sceneSunDir() & sceneSunRadiance() exactly.
+        const bool duskOpen = ((c.showFlags & 65u) == 65u) && c.act == 2u && c.time < 45.0f && !iv.sunOverride;
+        if (iv.sunOverride) {
+            std::copy_n(iv.sunDir, 3, fp.sunDir);
+            norm3(fp.sunDir);
+            const float above = smoothstepF(-0.04f, 0.10f, fp.sunDir[1]);
+            const float lowSun[3]{4.35f, 3.12f, 1.98f};
+            const float highSun[3]{4.20f, 3.88f, 3.55f};
+            const float moon[3]{0.10f, 0.14f, 0.24f};
+            float sunCol[3]{};
+            lerp3(lowSun, highSun, smoothstepF(0.08f, 0.60f, std::clamp(fp.sunDir[1], 0.0f, 1.0f)), sunCol);
+            for (int k = 0; k < 3; ++k) fp.sunRadiance[k] = (sunCol[k] * above + moon[k] * (1.0f - above)) * iv.sunScale;
+        } else if (c.act == 1u) {
+            fp.sunDir[0] = -0.48f; fp.sunDir[1] = 0.22f + 0.28f * c.day; fp.sunDir[2] = 0.72f;
+            norm3(fp.sunDir);
+            const float nightKey[3]{0.30f, 0.44f, 0.66f};
+            const float dayKey[3]{1.85f, 1.32f, 0.88f};
+            lerp3(nightKey, dayKey, c.day, fp.sunRadiance);
+        } else if (duskOpen && c.time < 26.0f) {
+            const float eRad = (11.0f + (-5.0f - 11.0f) * smoothstepF(14.0f, 30.0f, c.time)) * 0.0174532925f;
+            fp.sunDir[0] = -0.92f * std::cos(eRad);
+            fp.sunDir[1] = std::sin(eRad);
+            fp.sunDir[2] = -0.38f * std::cos(eRad);
+            norm3(fp.sunDir);
+            const float elev = fp.sunDir[1];
+            const float lowCol[3]{3.30f, 1.70f, 0.72f};
+            const float hiCol[3]{3.60f, 2.45f, 1.30f};
+            float sunCol[3]{};
+            lerp3(lowCol, hiCol, smoothstepF(0.02f, 0.19f, elev), sunCol);
+            const float vis = smoothstepF(-0.03f, 0.06f, elev);
+            for (int k = 0; k < 3; ++k) fp.sunRadiance[k] = sunCol[k] * vis;
+        } else {
+            if (c.act == 2u) {
+                fp.sunDir[0] = 0.36f; fp.sunDir[1] = 0.52f; fp.sunDir[2] = -0.78f;
+            } else {
+                fp.sunDir[0] = -0.44f; fp.sunDir[1] = 0.74f; fp.sunDir[2] = -0.32f;
+            }
+            norm3(fp.sunDir);
+            const float nightKey[3]{0.52f, 0.78f, 1.08f};
+            const float dayKey[3]{1.85f, 1.32f, 0.88f};
+            if (duskOpen) {
+                const float ramp = smoothstepF(26.0f, 31.0f, c.time);
+                for (int k = 0; k < 3; ++k) fp.sunRadiance[k] = nightKey[k] * ramp;
+            } else {
+                lerp3(nightKey, dayKey, c.day, fp.sunRadiance);
+            }
+        }
+        // Ambient city haze fill matching m2_mesh.hlsl skyHaze() (blue-hour sky + low-air city lamps)
+        const float night = iv.sunOverride
+            ? (1.0f - smoothstepF(-0.10f, 0.30f, fp.sunDir[1]))
+            : smoothstepF(0.68f, 0.08f, c.day);
+        const float nightAir[3]{0.0291f, 0.0420f, 0.0873f};
+        const float duskAir[3]{0.26f, 0.22f, 0.21f};
+        const float lampsFam[3]{0.052f, 0.032f, 0.016f};
+        const float lampsMid[3]{0.050f, 0.023f, 0.043f};
+        const float* lampSrc = ((c.showFlags & 2u) != 0u) ? lampsMid : lampsFam;
+        for (int k = 0; k < 3; ++k) {
+            fp.ambientSky[k] = (duskAir[k] * (1.0f - night) + nightAir[k] * night) + lampSrc[k] * night;
+        }
+        *outFogParams = fp;
+    }
     const bool interactiveMotion = temporalAllowed && useRt && (curAov == 0u) && !accumulate &&
                                    (iv.exploreActive || iv.sunOverride || iv.lampsOff || dynMarbles > 0u) &&
                                    s.nrd.isAvailable();

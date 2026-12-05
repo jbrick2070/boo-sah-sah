@@ -68,7 +68,9 @@ function Assert-StorePackage([string]$path) {
       'assets/shaders/m2_sky_vs.cso', 'assets/shaders/m2_sky_ps.cso',
       'assets/shaders/m2_mesh_rt_ps.cso', 'assets/shaders/m2_mesh_rt_cutout_ps.cso', 'assets/shaders/m2_sky_rt_ps.cso',
       'assets/shaders/m2_accum_vs.cso', 'assets/shaders/m2_accum_blend_ps.cso', 'assets/shaders/m2_accum_resolve_ps.cso',
-      'assets/shaders/m2_denoise_resolve_ps.cso', 'assets/shaders/m2_nrd_unpack_ps.cso', 'assets/shaders/m2_nrd_pack_cs.cso'
+      'assets/shaders/m2_denoise_resolve_ps.cso', 'assets/shaders/m2_nrd_unpack_ps.cso', 'assets/shaders/m2_nrd_pack_cs.cso',
+      'assets/shaders/froxel_fog_inject_cs.cso', 'assets/shaders/froxel_fog_filter_cs.cso',
+      'assets/shaders/froxel_fog_integrate_cs.cso', 'assets/shaders/froxel_fog_composite_cs.cso'
     )
     if ($RequireHardwareSidecars) {
       $required += @('openvino/openvino.dll', 'openvino/openvino_c.dll', 'openvino/openvino_ir_frontend.dll',

@@ -608,6 +608,7 @@ bool D3D12Context::initialize(
     adapterName_ = w2u8(adapterDesc.Description);
     vendorId_    = adapterDesc.VendorId;
     deviceId_    = adapterDesc.DeviceId;
+    dedicatedVideoMemoryBytes_ = static_cast<uint64_t>(adapterDesc.DedicatedVideoMemory);
     luidLow_     = static_cast<int32_t>(adapterDesc.AdapterLuid.LowPart);
     luidHigh_    = adapterDesc.AdapterLuid.HighPart;
 

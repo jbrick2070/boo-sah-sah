@@ -64,6 +64,7 @@ Texture2D<float> gSceneDepthCopy : register(t14);
 #endif
 
 #include "city_lights.hlsli"
+#include "fog_common.hlsli"
 StructuredBuffer<CityPracticalLight> gCityLights : register(t15);
 StructuredBuffer<uint> gCityLightCells : register(t16);
 
@@ -78,6 +79,7 @@ static const float kSceneFar = 3200.0; // Includes Taipei's surveyed northern mo
 
 bool liteMode() { return (interFlags & (1u << 20u)) != 0u; }
 bool practicalLightsEnabled() { return (interFlags & (1u << 23u)) != 0u; }
+bool froxelFogEnabled() { return (interFlags & (1u << 25u)) != 0u; }
 
 float3 norm(float3 v) {
     return v * rsqrt(max(dot(v, v), 1e-10));
@@ -727,7 +729,7 @@ float3 sampleIblEnv(float3 d, float rough, bool insideBathroom) {
 }
 
 bool cityExterior() {
-    return (showFlags & 64u) != 0u || (showFlags == 0u && act != 0u);
+    return (showFlags & 64u) != 0u || (showFlags == 0u && (act != 0u || froxelFogEnabled()));
 }
 
 // Integrate the denser lower layer between the viewer and the surface. This keeps
@@ -2122,7 +2124,7 @@ void traceBathroomGiRay(float3 origin, float3 direction, out float3 giRad, out f
 
 bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, float coneSpread, float coneTravel, bool traceSunShadow, out float3 color, out float outHitT,
                   out uint outHitMat, out float3 outHitPos, out float3 outHitGeomNormal, out float3 outHitNormal,
-                  out float3 outMirrorIbl, out float3 outMirrorWeight) {
+                  out float3 outMirrorIbl, out float3 outMirrorWeight, bool skipHitHaze = false) {
     outHitT = distance;
     outHitMat = 0u;
     outHitPos = 0.0.xxx;
@@ -2385,16 +2387,18 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
             hitEmission = shopLightbox(hitUv, hitUvWidth * taipeiKit.w / 0.08, sceneInstances[q.CommittedInstanceID()].buildingSeed);
         float3 hitCol = direct2 + ibl2 + stageTrim * (hm == 20u ? (diffEnv2 + sunRad * sunVis2 * saturate(dot(hitN, sunDir))) : 1.0f.xxx) + streetLight + hitEmission;
         float fogTransmission = 1.0f;
-        if (cityExterior()) {
-            float haze = cityHazeWeight(hitT, origin.y, p.y);
-            fogTransmission = 1.0f - haze;
-            hitCol = lerp(hitCol, skyAerialFog(direction), haze);
-        } else if (!inBath) {
-            float hAlt = exp(-max(p.y - 2.0, 0.0) * 0.14);
-            float hFog = 1.0 - exp(-max(hitT - (isDawnFinale() ? 95.0f : 4.5f), 0.0) * (isDawnFinale() ? (0.0006 + 0.0020 * hAlt) : 0.0055));
-            float fog = hFog * (isDawnFinale() ? 0.36f : 0.72f);
-            fogTransmission = 1.0f - fog;
-            hitCol = lerp(hitCol, sky(direction), fog);
+        if (!skipHitHaze) {
+            if (cityExterior()) {
+                float haze = cityHazeWeight(hitT, origin.y, p.y);
+                fogTransmission = 1.0f - haze;
+                hitCol = lerp(hitCol, skyAerialFog(direction), haze);
+            } else if (!inBath) {
+                float hAlt = exp(-max(p.y - 2.0, 0.0) * 0.14);
+                float hFog = 1.0 - exp(-max(hitT - (isDawnFinale() ? 95.0f : 4.5f), 0.0) * (isDawnFinale() ? (0.0006 + 0.0020 * hAlt) : 0.0055));
+                float fog = hFog * (isDawnFinale() ? 0.36f : 0.72f);
+                fogTransmission = 1.0f - fog;
+                hitCol = lerp(hitCol, sky(direction), fog);
+            }
         }
         if (hm == 12u) {
             // Replace only the stela's IBL specular term when tracing a further bounce.
@@ -2410,11 +2414,11 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
     return false;
 }
 
-bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, float coneSpread, out float3 color, out float outHitT) {
+bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, float coneSpread, out float3 color, out float outHitT, bool skipHitHaze = false) {
     uint hitMat;
     float3 hitPos, hitGeomNormal, hitNormal, mirrorIbl, mirrorWeight;
     return traceSceneEx(origin, direction, distance, mask, coneSpread, 0.0f, false, color, outHitT,
-                        hitMat, hitPos, hitGeomNormal, hitNormal, mirrorIbl, mirrorWeight);
+                        hitMat, hitPos, hitGeomNormal, hitNormal, mirrorIbl, mirrorWeight, skipHitHaze);
 }
 
 bool traceScene(float3 origin, float3 direction, float distance, uint mask, float coneSpread, out float3 color) {
@@ -3141,7 +3145,20 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
 
         if (matId == 40u || isThinCrystalPetal || isCanopy) {
             float3 thinDir = (matId == 40u) ? -v : refrDir;
-            refrHit = traceSceneEx(i.world - nGeom * 0.018f, thinDir, 180.0f, 0x01u, 0.003f, transmitted, paneHitT);
+            float3 paneOrigin = i.world - nGeom * 0.018f;
+            bool replaceGlassHaze = froxelFogEnabled() && !inBath;
+            refrHit = traceSceneEx(paneOrigin, thinDir, 180.0f, 0x01u, 0.003f, transmitted, paneHitT, replaceGlassHaze);
+            if (replaceGlassHaze) {
+                float d2 = refrHit ? min(paneHitT, kFogZFar) : kFogZFar;
+                float4 behindFog = fogIntegrateAnalyticSegment(
+                    paneOrigin, thinDir, 0.0f, d2, act, showFlags, daylight,
+                    sceneSunDir(), sceneSunRadiance(), skyAerialFog(thinDir));
+                transmitted = transmitted * behindFog.a + behindFog.rgb;
+                if (refrHit && paneHitT > kFogZFar) {
+                    float farW = fogFarFieldHazeWeight(paneHitT, kFogZFar, paneOrigin, thinDir, act, showFlags, daylight);
+                    transmitted = lerp(transmitted, skyAerialFog(thinDir), farW);
+                }
+            }
             glassThickness3D = isThinCrystalPetal ? 0.012f : 0.008f;
             queries += 2u;
         } else {
@@ -3459,7 +3476,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         }
     }
 
-    if (!inBath) {
+    if (!inBath && !froxelFogEnabled()) {
         shaftInscatter = rtLightShafts(-v, dist, frac(ign + 0.3710), dot(sunTrans, 1.0.xxx / 3.0), queries);
     }
 
@@ -3900,17 +3917,25 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
 
     // Layered atmospheric depth for exterior vistas ONLY (never fog indoor architectural rooms, and keep upper Taipei 101 crisp at dawn!)
     if (!inBath) {
-        float heightAtten = isDawnFinale()
-            ? exp(-max(i.world.y - 2.0, 0.0) * 0.14)
-            : exp(-max(i.world.y, 0.0) * 0.055);
-        float fogDensity = isDawnFinale()
-            ? (0.00055 + 0.0021 * heightAtten)
-            : ((act == 1u) ? lerp(0.0048, 0.0024, daylight) : ((act == 2u) ? (0.0038 + 0.0045 * heightAtten) : 0.0055));
-        float fogStart = isDawnFinale() ? 95.0f : 4.5f;
-        float fog = 1.0 - exp(-max(dist - fogStart, 0.0) * fogDensity);
-        float fogW = cityExterior() ? cityHazeWeight(dist, eye.y, i.world.y)
-                                    : fog * (isDawnFinale() ? 0.36f : 0.74f);
-        float3 fogSky = skyAerialFog(norm(i.world - eye));
+        float3 viewRay = norm(i.world - eye);
+        float fogW;
+        if (froxelFogEnabled()) {
+            // Far-field handoff: froxel fog integrates [0, sFar]; evaluate only the remaining segment [sFar, dist].
+            float sFar = kFogZFar / max(dot(viewRay, forward), 0.1f);
+            fogW = fogFarFieldHazeWeight(dist, sFar, eye, viewRay, act, showFlags, daylight);
+        } else {
+            float heightAtten = isDawnFinale()
+                ? exp(-max(i.world.y - 2.0, 0.0) * 0.14)
+                : exp(-max(i.world.y, 0.0) * 0.055);
+            float fogDensity = isDawnFinale()
+                ? (0.00055 + 0.0021 * heightAtten)
+                : ((act == 1u) ? lerp(0.0048, 0.0024, daylight) : ((act == 2u) ? (0.0038 + 0.0045 * heightAtten) : 0.0055));
+            float fogStart = isDawnFinale() ? 95.0f : 4.5f;
+            float fog = 1.0 - exp(-max(dist - fogStart, 0.0) * fogDensity);
+            fogW = cityExterior() ? cityHazeWeight(dist, eye.y, i.world.y)
+                                  : fog * (isDawnFinale() ? 0.36f : 0.74f);
+        }
+        float3 fogSky = skyAerialFog(viewRay);
         color = lerp(color, fogSky, fogW);
         nonIndirectColor = lerp(nonIndirectColor, fogSky, fogW);
         transScale *= (1.0 - fogW);
@@ -4295,7 +4320,7 @@ Targets PSSky(SkyOut i) {
         else if (curAov != 6u) skyCol = 0.0.xxx;
     }
 #if defined(M2_RT)
-    if (curAov == 0u && !orbital) {
+    if (curAov == 0u && !orbital && !froxelFogEnabled()) {
         // Shafts continue seamlessly across silhouettes into open sky (same jitter scheme as PSMain).
         bool tempSampSky = temporalSampling();
         float ignSky = tempSampSky

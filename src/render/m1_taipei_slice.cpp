@@ -9,6 +9,7 @@
 #include "boo/m1_scene.hpp"
 #include "boo/neural_rendering.hpp"
 #include "boo/flow_smoke.hpp"
+#include "froxel_fog.hpp"
 #include "boo/wind_field.hpp"
 #include "bird_flight.hpp"
 #include "boo/trilogy_renderer.hpp"
@@ -1295,6 +1296,8 @@ struct M1TaipeiSliceEffect::Impl {
     QualityPresetSpec activeSpecForParticles{};
     bool hardwareUploadUnavailable = false;
     std::unique_ptr<TrilogyMeshRenderer> trilogyMesh;
+    std::unique_ptr<FroxelFogPass> froxelFog;
+    bool lastFroxelFogActive = false;
     std::unique_ptr<NeuralRenderingSuite> neural;
     std::unique_ptr<FlowSmoke> smoke; // PhysX suite: NVIDIA Flow smoke
     bool smokeAttempted = false;
@@ -3498,6 +3501,7 @@ void M1TaipeiSliceEffect::resetTo(double /*filmTime*/) {
     impl_->dxrQuarantined = false;
     impl_->slotPending = {};
     impl_->nv12SlotReady = {false, false, false};
+    impl_->lastFroxelFogActive = false;
     ++impl_->dxrGeneration;
 }
 
@@ -4205,7 +4209,10 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
     }
 
     const bool orbital = trilogyMesh && isOrbitalCutaway(visualMode, ctx);
-    if (isCanonicalPass) orbitalViewActive = orbital;
+    if (isCanonicalPass) {
+        orbitalViewActive = orbital;
+        lastFroxelFogActive = false;
+    }
     bool meshUsedRt = false;
     const bool dofActive = sceneDofDepth && ctx.interactive.aovMode == 0u &&
         ctx.qualityPreset != QualityPresetId::Lite && ctx.qualityPreset != QualityPresetId::Safe;
@@ -4247,12 +4254,41 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
                 d3d.frameGenerationInputsNeeded();
             const float zeroJitter[2]{};
             const float* jitter = sr ? dlss.jitter() : (frameGeneration ? zeroJitter : nullptr);
+            const auto& gsw = trilogyMesh->graphicsFeatureSwitches();
+            const bool isPtBenchmark = d3d.benchmark() && d3d.benchmark()->mode == BenchmarkMode::PathTracing;
+            const float filmTimeSec = static_cast<float>(double(ctx.samplePosition) / std::max(ctx.sampleRate, 1));
+            const bool inFogWindow = (visualMode == ShowVisualMode::FullFilm360s) && !orbital &&
+                (filmTimeSec < 45.0f || shanghaiRiverSample(visualMode, ctx) >= 0 ||
+                 (filmTimeSec >= 245.0f && filmTimeSec < 275.0f) ||
+                 (filmTimeSec >= kCrownOrbitStartSeconds && filmTimeSec < kCrownOrbitEndSeconds));
+            bool allowFroxelFog = false;
+            if (useDxr && inFogWindow && !gsw.noFroxelFog && !isPtBenchmark &&
+                ctx.interactive.aovMode == 0u && !ctx.interactive.renderTileEnabled && !ctx.interactive.accumulate &&
+                FroxelFogPass::adapterAdmitted(d3d, ctx.qualityPreset, gsw.forceFroxelFog)) {
+                if (!froxelFog) froxelFog = std::make_unique<FroxelFogPass>(d3d);
+                allowFroxelFog = froxelFog->prepare(
+                    activeSpecForParticles.softVramLimitBytes, sceneHdr.Get(), sceneDepth.Get(), canvasGeneration);
+            }
+            bool froxelFogActive = false;
+            FroxelFogFrameParams fogParams{};
             meshUsedRt = trilogyMesh->record(cmd,ctx,cam,sr ? dlss.color() : sceneHdr.Get(),sr ? dlss.distance() : sceneDepth.Get(),
                 dofActive ? (sr ? dlss.dofDistance() : sceneDofDepth.Get()) : nullptr, srvGpuAt(7u).ptr,width,height,slot,useDxr,isCanonicalPass,compareDirectorLighting || solo,jitter,sr && dlss.renderNoisyRays(),sr,
-                d3d.integratedAdapter() && tensorFieldIsSubstitute);
+                d3d.integratedAdapter() && tensorFieldIsSubstitute, allowFroxelFog, &froxelFogActive, &fogParams);
             // Both views use the same spatial resolve throughout a solo. Keep evaluating
             // DLSS on canonical frames so its feature and temporal history stay warm.
             if (sr) dlss.resolve(cmd,*trilogyMesh,static_cast<float>(ctx.dtSeconds), solo, isCanonicalPass);
+            if (froxelFogActive && froxelFog && trilogyMesh->tlasGpuVa() != 0ull) {
+                fogParams.canvasW = canvasW;
+                fogParams.canvasH = canvasH;
+                if (recordTimestamps) d3d.writePassTimestamp(5u);
+                const bool ran = froxelFog->record(
+                    cmd, fogParams, slot, !isCanonicalPass,
+                    trilogyMesh->tlasGpuVa(), trilogyMesh->cityLightsGpuVa(), trilogyMesh->cityLightCellsGpuVa());
+                if (recordTimestamps) d3d.writePassTimestamp(6u);
+                if (isCanonicalPass) lastFroxelFogActive = ran;
+            } else if (isCanonicalPass) {
+                lastFroxelFogActive = false;
+            }
             if (frameGeneration) d3d.setFrameGenerationScene(cam,trilogyMesh->dlssDepthResource(),trilogyMesh->dlssMotionResource(),
                 width,height,jitter,trilogyMesh->dlssHistoryReset());
         }
@@ -6281,6 +6317,18 @@ uint64_t M1TaipeiSliceEffect::canvasBundleBytesForTest() const noexcept {
     return impl_ ? impl_->currentCanvasBundleBytes : 0ULL;
 }
 
+bool M1TaipeiSliceEffect::froxelFogVolumesAllocatedForTest() const noexcept {
+    return impl_ && impl_->froxelFog && impl_->froxelFog->volumesAllocated();
+}
+
+uint64_t M1TaipeiSliceEffect::froxelFogDispatchCountForTest() const noexcept {
+    return (impl_ && impl_->froxelFog) ? impl_->froxelFog->dispatchCount() : 0ULL;
+}
+
+bool M1TaipeiSliceEffect::froxelFogLastActiveForTest() const noexcept {
+    return impl_ && impl_->lastFroxelFogActive;
+}
+
 bool M1TaipeiSliceEffect::captureClean(const FrameContext& ctx, const std::filesystem::path& directory, std::string* error) {
     try {
         FrameContext clean = ctx;
@@ -6342,6 +6390,7 @@ bool M1TaipeiSliceEffect::captureClean(const FrameContext& ctx, const std::files
                  << ", \"tensor\": " << impl_->livePillars[2].executionMs
                  << ", \"codec\": " << impl_->livePillars[3].executionMs << "},"
                  << "\n  \"gpuPassMs\": {\"scene\": " << timings.sceneMs
+                 << ", \"fog\": " << timings.fogMs
                  << ", \"bloom\": " << timings.bloomMs << ", \"composite\": " << timings.compositeMs
                  << ", \"present\": " << timings.presentPassMs << "},"
                  << "\n  \"timingSource\": \"lastCompletedPresentation\"\n}\n";

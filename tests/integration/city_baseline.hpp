@@ -31,6 +31,7 @@ const char* rendererFeatureLabel(boo::RendererFeatureState state) {
 
 bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& fx,
                              const boo::CueSheet& cue, const std::string& cuePath, const CityBaselineShot& shot,
+                             boo::QualityPresetId preset,
                              const std::filesystem::path& directory, std::ostream& summary,
                              std::ostream& samples, boo::JsonValue& entry) {
     using namespace boo;
@@ -52,7 +53,7 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
             ctx.frameGeneration = FrameGenerationMode::Off;
             ctx.reflex = ReflexMode::Off;
         }
-        if (gBaseline4K) ctx.qualityPreset = QualityPresetId::Experimental4K;
+        ctx.qualityPreset = preset;
         if (gRoomBaseline) {
             auto& view = ctx.interactive;
             // Pin the camera without submitting Explore motion to the temporal denoiser.
@@ -80,6 +81,7 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
         BOO_CHECK(d3d.beginFrame() && present(context(i)));
     }
 
+    const uint64_t fogDispatchesBefore = fx.froxelFogDispatchCountForTest();
     // beginFrame retires the previous submission for its current backbuffer slot.
     // Associate each timing with that submission even when DXGI reuses a slot.
     std::array<int, D3D12Context::kFrameCount> pending;
@@ -105,6 +107,31 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
         }
         pending[slot] = i < count ? i : -1;
         BOO_CHECK(present(context(i)));
+    }
+    const uint64_t fogDispatches = fx.froxelFogDispatchCountForTest() - fogDispatchesBefore;
+    const bool fogActive = fx.froxelFogLastActiveForTest();
+    const bool fogVolumesAllocated = fx.froxelFogVolumesAllocatedForTest();
+    entry["froxel_fog_active"] = fogActive;
+    entry["froxel_fog_dispatches"] = fogDispatches;
+    entry["froxel_fog_volumes_allocated"] = fogVolumesAllocated;
+    entry["quality_preset"] = int(preset);
+    const bool inFogWindow = resolveShowVisualMode(cue) == ShowVisualMode::FullFilm360s &&
+        ((shot.seconds >= 0 && shot.seconds < 45) ||
+         (shot.seconds >= 82 && shot.seconds < 90) ||
+         (shot.seconds >= 245 && shot.seconds < 275) ||
+         (shot.seconds >= 301 && shot.seconds < 331));
+    const bool presetEligible = preset == QualityPresetId::Balanced ||
+        preset == QualityPresetId::Showcase || preset == QualityPresetId::Experimental4K;
+    const bool adapterAdmitted = (d3d.adapterVendorId() == 0x10DEu && d3d.adapterDeviceId() == 0x2C59u) ||
+        gGraphicsSwitches.forceFroxelFog;
+    const bool expectFroxelFog = inFogWindow && presetEligible && adapterAdmitted &&
+        !gCityForceRaster && !shot.disableRt && !gGraphicsSwitches.noFroxelFog && !gRoomBaseline;
+    if (gCityForceRaster || gGraphicsSwitches.noFroxelFog) {
+        BOO_CHECK(!fogVolumesAllocated && fogDispatches == 0 && !fogActive);
+    } else if (expectFroxelFog) {
+        BOO_CHECK(fogVolumesAllocated && fogActive && fogDispatches >= uint64_t(count));
+    } else {
+        BOO_CHECK(!fogActive && fogDispatches == 0);
     }
 
     // Record backend status at the end of the timing window, before the reference
@@ -312,7 +339,8 @@ bool testCityBaseline() {
     samples << std::fixed << std::setprecision(6)
             << "shot,frame,sample,gpu_ms,scene_ms,fog_ms,bloom_ms,composite_ms,presentation_pass_ms,process_local_bytes\n";
 
-    struct Sequence { const char* file; std::vector<CityBaselineShot> shots; };
+    const auto defaultPreset = gBaseline4K ? QualityPresetId::Experimental4K : QualityPresetId::Showcase;
+    struct Sequence { const char* file; std::vector<CityBaselineShot> shots; QualityPresetId preset; };
     Sequence sequences[] = {
         {"film_360s", {{8, "taipei_intro", "film_taipei_8s"},
                        {168, "madame_n", "film_sanctuary_168s"},
@@ -325,10 +353,10 @@ bool testCityBaseline() {
                        {134, "neural_velvet", "film_ribbon_134s"},
                        {235, "particle_mutiny", "film_kites_235s"},
                        {318, "silicon_rebellion", "film_taipei_crown_318s"},
-                       {352, "silicon_rebellion", "film_dawn_352s"}}},
+                       {352, "silicon_rebellion", "film_dawn_352s"}}, defaultPreset},
         {"m2_trilogy_180s", {{15, "shanghai_trestle", "trilogy_shanghai_15s"},
                              {168, "taipei_sanctuary", "trilogy_taipei_168s"},
-                             {176, "taipei_sanctuary", "trilogy_taipei_176s"}}}
+                             {176, "taipei_sanctuary", "trilogy_taipei_176s"}}, defaultPreset}
     };
     if (gWholeShowBaseline) {
         auto& filmShots = sequences[0].shots;
@@ -352,7 +380,7 @@ bool testCityBaseline() {
         const auto ngxDir=std::filesystem::path(exe.data()).parent_path()/"dlss";
         ngxRuntimePresent=std::filesystem::is_regular_file(ngxDir/"nvngx_dlss.dll");
         report["ngx_runtime_present"]=ngxRuntimePresent;
-        sequences[1].shots.clear();
+        sequences[0].preset = QualityPresetId::Showcase;
         sequences[0].shots = {
             {95, "mirror_intelligence", "native", false, P::Off, D::Off, false},
             {95, "mirror_intelligence", "sr_quality", false, P::Off, D::Quality, false},
@@ -371,7 +399,24 @@ bool testCityBaseline() {
                 {95, "mirror_intelligence", "rr_without_sr", false, P::Off, D::Off, true},
                 {95, "mirror_intelligence", "sr_raster", false, P::Off, D::Quality, false, true},
                 {95, "mirror_intelligence", "rr_raster", false, P::Off, D::Quality, true, true},
+                {8, "taipei_intro", "fog_taipei_8s", false, P::Low, D::Quality, true},
+                {86, "mirror_intelligence", "fog_shanghai_86s", false, P::Low, D::Quality, true},
+                {258, "signal_hijack", "fog_shenzhen_258s", false, P::Low, D::Quality, true},
+                {318, "silicon_rebellion", "fog_taipei_crown_318s", false, P::Low, D::Quality, true},
             });
+            sequences[1].file = "film_360s";
+            sequences[1].preset = QualityPresetId::Balanced;
+            sequences[1].shots = {
+                {95, "mirror_intelligence", "balanced_native", false, P::Off, D::Off, false},
+                {95, "mirror_intelligence", "balanced_sr_quality", false, P::Off, D::Quality, false},
+                {95, "mirror_intelligence", "balanced_rr_quality", false, P::Off, D::Quality, true},
+                {8, "taipei_intro", "balanced_fog_taipei_8s", false, P::Low, D::Quality, true},
+                {86, "mirror_intelligence", "balanced_fog_shanghai_86s", false, P::Low, D::Quality, true},
+                {258, "signal_hijack", "balanced_fog_shenzhen_258s", false, P::Low, D::Quality, true},
+                {318, "silicon_rebellion", "balanced_fog_taipei_crown_318s", false, P::Low, D::Quality, true},
+            };
+        } else {
+            sequences[1].shots.clear();
         }
     }
     bool allSeeksMatched = true;
@@ -381,15 +426,16 @@ bool testCityBaseline() {
         ValidationReport validation;
         const auto cuePath = std::string("assets/cues/") + sequence.file + ".json";
         BOO_CHECK(loadCueSheetFromFile(resolveResourcePath(cuePath), cue, validation) && validation.valid);
-        M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, resolveShowVisualMode(cue));
+        const auto seqSpec = findQualityPresetSpec(presets, sequence.preset);
+        M1TaipeiSliceEffect fx(d3d, seqSpec, false, false, false, false, false, false, false, false, resolveShowVisualMode(cue));
         if (gCityForceRaster) fx.setDisableRt(true);
         BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
-        BOO_CHECK(fx.canvasWidth() == spec.renderWidth && fx.canvasHeight() == spec.renderHeight);
+        BOO_CHECK(fx.canvasWidth() == seqSpec.renderWidth && fx.canvasHeight() == seqSpec.renderHeight);
         BOO_CHECK(fx.hasAllAuthoredSceneAssets());
         for (const auto& shot : sequence.shots) {
             if (gGraphicsFeatures) fx.setDisableRt(gCityForceRaster || shot.disableRt);
             JsonValue entry(JsonValue::Object{});
-            BOO_CHECK(captureCityBaselineShot(d3d, fx, cue, cuePath, shot, directory, summary, samples, entry));
+            BOO_CHECK(captureCityBaselineShot(d3d, fx, cue, cuePath, shot, sequence.preset, directory, summary, samples, entry));
             allSeeksMatched = entry["seek_repeat_equal"].asBool(false) && allSeeksMatched;
             report["frames"].asArrayMut().push_back(std::move(entry));
             BOO_CHECK(writeFilmGateJson(manifest, report));
@@ -423,13 +469,14 @@ bool testCityBaseline() {
         }
         // Identical requests on unsupported hardware must actually reach the same native image.
         // Conversely, two active reconstruction algorithms must produce distinct settled pixels.
-        auto compare = [&](const std::string& a,const std::string& b,bool expectDifference) {
+        auto compare = [&](const std::string& a,const std::string& b,bool expectDifference,
+                           uint32_t cmpW, uint32_t cmpH) {
             std::ifstream first(directory/(a+"-settled.rgb10"),std::ios::binary);
             std::ifstream second(directory/(b+"-settled.rgb10"),std::ios::binary);
             BOO_CHECK(first && second);
             uint64_t changed=0,totalDelta=0;
             std::array<uint32_t,4096> left{},right{};
-            const size_t pixels=size_t(spec.renderWidth)*spec.renderHeight;
+            const size_t pixels=size_t(cmpW)*cmpH;
             for (size_t i=0;i<pixels;i+=left.size()) {
                 const auto n=std::min(left.size(),pixels-i);
                 BOO_CHECK(first.read(reinterpret_cast<char*>(left.data()),n*4) && second.read(reinterpret_cast<char*>(right.data()),n*4));
@@ -448,12 +495,15 @@ bool testCityBaseline() {
             else BOO_CHECK(changed==0);
             return true;
         };
-        BOO_CHECK(compare("native","sr_quality",srSupported));
-        BOO_CHECK(compare("sr_quality","rr_quality",srSupported && rrSupported && !gCityForceRaster));
+        BOO_CHECK(compare("native","sr_quality",srSupported,spec.renderWidth,spec.renderHeight));
+        BOO_CHECK(compare("sr_quality","rr_quality",srSupported && rrSupported && !gCityForceRaster,spec.renderWidth,spec.renderHeight));
         if (ngxRuntimePresent) {
-            BOO_CHECK(compare("native","rr_without_sr",false));
-            BOO_CHECK(compare("sr_raster","rr_raster",false));
-            BOO_CHECK(compare("combined","combined_rr",srSupported && rrSupported && !gCityForceRaster));
+            BOO_CHECK(compare("native","rr_without_sr",false,spec.renderWidth,spec.renderHeight));
+            BOO_CHECK(compare("sr_raster","rr_raster",false,spec.renderWidth,spec.renderHeight));
+            BOO_CHECK(compare("combined","combined_rr",srSupported && rrSupported && !gCityForceRaster,spec.renderWidth,spec.renderHeight));
+            const auto balSpec = findQualityPresetSpec(presets, QualityPresetId::Balanced);
+            BOO_CHECK(compare("balanced_native","balanced_sr_quality",srSupported,balSpec.renderWidth,balSpec.renderHeight));
+            BOO_CHECK(compare("balanced_sr_quality","balanced_rr_quality",srSupported && rrSupported && !gCityForceRaster,balSpec.renderWidth,balSpec.renderHeight));
         }
     }
     if (d3d.debugLayerActive()) {
