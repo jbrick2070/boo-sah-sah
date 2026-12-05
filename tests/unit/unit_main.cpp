@@ -818,6 +818,7 @@ bool testSettingsAndPathRedaction() {
                                         "--no-aniso-metals", "--no-ms-ggx", "--no-local-probes",
                                         "--no-resolve-firefly-clamp", "--no-horizon-belt", "--no-media-facades",
                                         "--no-river-craft", "--no-far-traffic",
+                                        "--no-airspace-corridors", "--no-rooftop-strobes",
                                         "--lock-quality"}, sw, &swErr));
         BOO_CHECK(sw.graphicsSwitches.noFroxelFog && sw.graphicsSwitches.noPracticalLights &&
                   sw.graphicsSwitches.noWetnessV2 && sw.graphicsSwitches.forceFroxelFog &&
@@ -826,7 +827,15 @@ bool testSettingsAndPathRedaction() {
                   sw.graphicsSwitches.noLocalProbes &&
                   sw.graphicsSwitches.noResolveFireflyClamp && sw.graphicsSwitches.noHorizonBelt &&
                   sw.graphicsSwitches.noMediaFacades && sw.graphicsSwitches.noRiverCraft &&
-                  sw.graphicsSwitches.noFarTraffic && sw.lockQuality);
+                  sw.graphicsSwitches.noFarTraffic && sw.graphicsSwitches.noAirspaceCorridors &&
+                  sw.graphicsSwitches.noRooftopStrobes && sw.lockQuality);
+        const std::string help = buildCliHelpText();
+        BOO_CHECK(help.find("--no-horizon-belt") != std::string::npos);
+        BOO_CHECK(help.find("--no-media-facades") != std::string::npos);
+        BOO_CHECK(help.find("--no-river-craft") != std::string::npos);
+        BOO_CHECK(help.find("--no-far-traffic") != std::string::npos);
+        BOO_CHECK(help.find("--no-airspace-corridors") != std::string::npos);
+        BOO_CHECK(help.find("--no-rooftop-strobes") != std::string::npos);
     }
     {
         // Phase 4 BTEX format & fallback validation (R16G16_UNORM MS-GGX LUT & R11G11B10_FLOAT local probes)
@@ -3330,11 +3339,11 @@ bool testCityPracticalLightTable() {
 
 constexpr bool checkProceduralPartIdRegistry() noexcept {
     using namespace boo;
-    constexpr std::array<uint32_t, 42> all{
+    constexpr std::array<uint32_t, 43> all{
         kSkyPlane, kSkyDrone,
         kShenzhenRelay, kShenzhenRelayReceiver, kShenzhenRelayHose,
         kHorizonSilhouette, kHorizonApron, kMediaFacadeBand,
-        kHuangpuVessel, kHuangpuWake, kShenzhenBuoy, kRooftopStrobe, kTrafficCapsule,
+        kHuangpuVessel, kHuangpuWake, kShenzhenBuoy, kRooftopStrobe, kTrafficCapsule, kAirspacePod,
         kKiteBody, kKiteBody + 1u, kKiteBody + 2u, kKiteBody + 3u, kKiteBody + 4u,
         kEgretBody, kEgretBody + 1u, kEgretBody + 2u, kEgretBody + 3u, kEgretBody + 4u,
         kSkyBlimp,
@@ -3712,6 +3721,324 @@ bool testPhase3RiverCraftAndTraffic() {
     return true;
 }
 
+bool testPhase4AirspaceAndRooftopStrobes() {
+    using namespace boo;
+    GraphicsFeatureSwitches sw{};
+
+    // 1. Gating truth tables: strictly OFF across all 4 protected intervals, 63s/95s/235s, Trilogy, Solo, benchmark, lampsOff, AOV!=0, and rollback switches.
+    for (float t : {8.0f, 44.9f, 63.0f, 95.0f, 103.0f, 134.0f, 168.0f, 176.0f, 195.0f, 235.0f, 298.0f, 300.9f, 331.0f, 352.0f}) {
+        const bool orb = (t >= 295.0f && t < 301.0f);
+        BOO_CHECK(!isAirspaceCorridorsActive(ShowVisualMode::FullFilm360s, 2u, t, orb, false, false, false, sw));
+        BOO_CHECK(!isRooftopStrobesActive(ShowVisualMode::FullFilm360s, 2u, t, orb, false, false, false, false, 0u, sw));
+    }
+    // Active beats in FullFilm360s: Shanghai river beat, Shenzhen [245,275), Taipei crown [301,331).
+    BOO_CHECK(isAirspaceCorridorsActive(ShowVisualMode::FullFilm360s, 0u, 86.0f, false, true, false, false, sw));
+    BOO_CHECK(!isAirspaceCorridorsActive(ShowVisualMode::FullFilm360s, 0u, 86.0f, false, false, false, false, sw));
+    BOO_CHECK(isAirspaceCorridorsActive(ShowVisualMode::FullFilm360s, 1u, 258.0f, false, false, false, false, sw));
+    BOO_CHECK(isAirspaceCorridorsActive(ShowVisualMode::FullFilm360s, 2u, 318.0f, false, false, false, false, sw));
+    BOO_CHECK(isRooftopStrobesActive(ShowVisualMode::FullFilm360s, 0u, 86.0f, false, true, false, false, false, 0u, sw));
+    BOO_CHECK(isRooftopStrobesActive(ShowVisualMode::FullFilm360s, 1u, 258.0f, false, false, false, false, false, 0u, sw));
+    BOO_CHECK(isRooftopStrobesActive(ShowVisualMode::FullFilm360s, 2u, 318.0f, false, false, false, false, false, 0u, sw));
+    // Non-FullFilm, benchmark, lampsOff, aovMode!=0, and rollback switches turn features strictly OFF.
+    BOO_CHECK(!isAirspaceCorridorsActive(ShowVisualMode::M2Trilogy180s, 1u, 258.0f, false, false, false, false, sw));
+    BOO_CHECK(!isAirspaceCorridorsActive(ShowVisualMode::SoloRT, 2u, 318.0f, false, false, false, false, sw));
+    BOO_CHECK(!isAirspaceCorridorsActive(ShowVisualMode::FullFilm360s, 2u, 318.0f, false, false, false, true, sw));
+    BOO_CHECK(!isRooftopStrobesActive(ShowVisualMode::M2Trilogy180s, 1u, 258.0f, false, false, false, false, false, 0u, sw));
+    BOO_CHECK(!isRooftopStrobesActive(ShowVisualMode::FullFilm360s, 2u, 318.0f, false, false, false, true, false, 0u, sw));
+    BOO_CHECK(!isRooftopStrobesActive(ShowVisualMode::FullFilm360s, 2u, 318.0f, false, false, false, false, true, 0u, sw));
+    BOO_CHECK(!isRooftopStrobesActive(ShowVisualMode::FullFilm360s, 2u, 318.0f, false, false, false, false, false, 1u, sw));
+    GraphicsFeatureSwitches swOff = sw;
+    swOff.noAirspaceCorridors = true;
+    swOff.noRooftopStrobes = true;
+    BOO_CHECK(!isAirspaceCorridorsActive(ShowVisualMode::FullFilm360s, 1u, 258.0f, false, false, false, false, swOff));
+    BOO_CHECK(!isRooftopStrobesActive(ShowVisualMode::FullFilm360s, 1u, 258.0f, false, false, false, false, false, 0u, swOff));
+
+    // 2. Closed-manifold builders, material sets, strict mat 9 UV-island clamping, and FNV-1a-64 determinism.
+    const Bmesh pod = buildAirspacePod();
+    const Bmesh strobe = buildRooftopStrobe();
+    std::string err;
+    BOO_CHECK(validateBmesh(pod, &err, BmeshValidationOptions{true}));
+    BOO_CHECK(validateBmesh(strobe, &err, BmeshValidationOptions{true}));
+    BOO_CHECK(pod.submeshes.size() == 4u);
+    BOO_CHECK(strobe.submeshes.size() == 2u);
+    for (const auto& sub : pod.submeshes) {
+        BOO_CHECK(sub.part == kAirspacePod);
+        BOO_CHECK(sub.material == 6u || sub.material == 11u || sub.material == 15u || sub.material == 16u);
+    }
+    for (const auto& sub : strobe.submeshes) {
+        BOO_CHECK(sub.part == kRooftopStrobe);
+        BOO_CHECK(sub.material == 9u || sub.material == 16u);
+    }
+    uint32_t mat9Verts = 0u;
+    for (const auto& v : strobe.vertices) {
+        const uint32_t m = static_cast<uint32_t>(std::lround(v.positionMaterial[3]));
+        if (m == 9u) {
+            ++mat9Verts;
+            BOO_CHECK(v.uvThicknessRoughness[0] >= 0.02f - 1e-6f && v.uvThicknessRoughness[0] <= 0.07f + 1e-6f);
+            BOO_CHECK(v.uvThicknessRoughness[1] >= 0.80f - 1e-6f && v.uvThicknessRoughness[1] <= 0.92f + 1e-6f);
+        }
+    }
+    BOO_CHECK(mat9Verts > 0u);
+    auto meshHash = [](const Bmesh& m) noexcept -> uint64_t {
+        uint64_t h = 14695981039346656037ULL;
+        auto mixU32 = [&](uint32_t v) noexcept { h ^= v; h *= 1099511628211ULL; };
+        for (const auto& v : m.vertices) {
+            for (float f : v.positionMaterial) mixU32(std::bit_cast<uint32_t>(f));
+            for (float f : v.uvThicknessRoughness) mixU32(std::bit_cast<uint32_t>(f));
+        }
+        for (uint32_t idx : m.indices) mixU32(idx);
+        return h;
+    };
+    const uint64_t podHash = meshHash(pod);
+    const uint64_t strobeHash = meshHash(strobe);
+    BOO_CHECK(podHash == 0x91d222c54d747e01ULL);
+    BOO_CHECK(strobeHash == 0xd15a99d587e60ee1ULL);
+    BOO_CHECK(podHash == meshHash(buildAirspacePod()));
+    BOO_CHECK(strobeHash == meshHash(buildRooftopStrobe()));
+
+    // 3. Synchronized warm-amber beacon pulse truth table (reducedFlash, motion==0, even peaks, odd troughs).
+    for (float t : {82.0f, 85.0f, 86.0f, 257.5f, 258.0f, 317.0f, 318.0f}) {
+        BOO_CHECK(std::abs(rooftopStrobeCrownScale(t, true, 1.0f) - 0.65f) < 1e-6f);
+        BOO_CHECK(std::abs(rooftopStrobeCrownScale(t, false, 0.0f) - 0.85f) < 1e-6f);
+    }
+    for (float tPeak : {86.0f, 258.0f, 318.0f}) {
+        BOO_CHECK(std::abs(rooftopStrobeCrownScale(tPeak, false, 1.0f) - 1.22f) < 1e-4f);
+    }
+    for (float tTrough : {85.0f, 87.0f, 257.0f, 259.0f, 317.0f, 319.0f}) {
+        const float s = rooftopStrobeCrownScale(tTrough, false, 1.0f);
+        BOO_CHECK(s >= 0.65f && s < 0.66f);
+    }
+
+    // 4. Real-camera framing & separation tests using evaluateShanghaiRiverCamera & evaluateShowCamera.
+    auto project2560 = [](const float p[3], const M1CameraState& cam, float outPx[2]) noexcept -> bool {
+        float fwd[3]{cam.target[0] - cam.eye[0], cam.target[1] - cam.eye[1], cam.target[2] - cam.eye[2]};
+        const float fl = std::sqrt(fwd[0]*fwd[0] + fwd[1]*fwd[1] + fwd[2]*fwd[2]);
+        if (fl < 1e-6f) return false;
+        for (float& c : fwd) c /= fl;
+        float right[3]{cam.up[1]*fwd[2] - cam.up[2]*fwd[1], cam.up[2]*fwd[0] - cam.up[0]*fwd[2], cam.up[0]*fwd[1] - cam.up[1]*fwd[0]};
+        const float rl = std::sqrt(right[0]*right[0] + right[1]*right[1] + right[2]*right[2]);
+        if (rl < 1e-6f) return false;
+        for (float& c : right) c /= rl;
+        const float up2[3]{fwd[1]*right[2] - fwd[2]*right[1], fwd[2]*right[0] - fwd[0]*right[2], fwd[0]*right[1] - fwd[1]*right[0]};
+        const float rel[3]{p[0] - cam.eye[0], p[1] - cam.eye[1], p[2] - cam.eye[2]};
+        const float z = rel[0]*fwd[0] + rel[1]*fwd[1] + rel[2]*fwd[2];
+        if (z <= 0.1f) return false;
+        const float x = rel[0]*right[0] + rel[1]*right[1] + rel[2]*right[2];
+        const float y = rel[0]*up2[0] + rel[1]*up2[1] + rel[2]*up2[2];
+        const float ty = std::tan(cam.fovYRadians * 0.5f), tx = ty * (2560.0f / 1440.0f);
+        outPx[0] = (x / (z * tx) * 0.5f + 0.5f) * 2560.0f;
+        outPx[1] = (0.5f - y / (z * ty) * 0.5f) * 1440.0f;
+        return outPx[0] >= 0.0f && outPx[0] <= 2560.0f && outPx[1] >= 0.0f && outPx[1] <= 1440.0f;
+    };
+    // 4a. Shanghai PVG/SHA high jet vs police helicopter across [82, 90) s for m in {1.0, 0.45, 0.0}.
+    for (std::pair<bool, float> cfg : std::array<std::pair<bool, float>, 3>{{{false, 1.0f}, {true, 1.0f}, {false, 0.0f}}}) {
+        const float m = cityFlightMotion(cfg.first, cfg.second);
+        float minSep = 1e9f;
+        bool vis86 = false;
+        for (int step = 0; step <= 16; ++step) {
+            const float ft = 82.0f + float(step) * 0.5f;
+            const float rt = ft - 36.0f;
+            const int64_t rSample = static_cast<int64_t>(std::llround(double(rt) * 48000.0));
+            const M1CameraState cam = evaluateShanghaiRiverCamera(rSample, 48000, cfg.first, cfg.second);
+            const auto jp = shanghaiCorridorJetPose(rt, m);
+            const auto hp = shanghaiPolicePose(rt, m);
+            float jpx[2]{}, hpx[2]{};
+            if (project2560(jp.center.data(), cam, jpx) && project2560(hp.center.data(), cam, hpx)) {
+                minSep = std::min(minSep, std::hypot(jpx[0] - hpx[0], jpx[1] - hpx[1]));
+                if (std::abs(ft - 86.0f) < 1e-4f) vis86 = true;
+            }
+        }
+        BOO_CHECK(vis86 && minSep >= 180.0f);
+    }
+    // 4b. Shenzhen commuter pods vs hero eVTOL & relayFlyby across [245, 275) s.
+    for (std::pair<bool, float> cfg : std::array<std::pair<bool, float>, 3>{{{false, 1.0f}, {true, 1.0f}, {false, 0.0f}}}) {
+        const float m = cityFlightMotion(cfg.first, cfg.second);
+        for (uint32_t pi = 0u; pi < kShenzhenAirspacePodCount; ++pi) {
+            float minEv = 1e9f, minRel = 1e9f;
+            bool vis258 = false;
+            for (int step = 0; step <= 60; ++step) {
+                const float ft = 245.0f + float(step) * 0.5f;
+                const int64_t sample = static_cast<int64_t>(std::llround(double(ft) * 48000.0));
+                const M1CameraState cam = evaluateShowCamera(ShowVisualMode::FullFilm360s, sample, 48000, 0.5f, cfg.first, cfg.second);
+                const auto podPose = shenzhenAirspacePodPose(pi, ft, m);
+                const auto evPose = evaluateEvtolPose(ShowVisualMode::FullFilm360s, ft);
+                const auto relPose = relayFlyby((ft - 245.0f) * 2.0f, m);
+                float ppx[2]{}, epx[2]{}, rpx[2]{};
+                if (project2560(podPose.center.data(), cam, ppx)) {
+                    if (std::abs(ft - 258.0f) < 1e-4f) vis258 = true;
+                    if (project2560(evPose.position, cam, epx))
+                        minEv = std::min(minEv, std::hypot(ppx[0] - epx[0], ppx[1] - epx[1]));
+                    if (project2560(relPose.center.data(), cam, rpx))
+                        minRel = std::min(minRel, std::hypot(ppx[0] - rpx[0], ppx[1] - rpx[1]));
+                }
+            }
+            BOO_CHECK(vis258 && minEv >= 450.0f && minRel >= 500.0f);
+        }
+    }
+    // 4c. Taipei Songshan jet: exact anchor at 318s for all m, visible & >= 170 px clear of 101 spire tip across [301, 331) at m=1.0.
+    for (float m : {1.0f, 0.45f, 0.0f}) {
+        const auto p318 = taipeiSongshanJetPose(318.0f, m);
+        BOO_CHECK(p318.center[0] == 108.0f && p318.center[1] == 68.0f && p318.center[2] == -125.0f);
+    }
+    {
+        constexpr float kSpireTip[3]{18.5f, 40.64f, 60.0f};
+        float minSpireSep = 1e9f;
+        bool vis318 = false;
+        for (int step = 0; step <= 60; ++step) {
+            const float ft = 301.0f + float(step) * 0.5f;
+            const int64_t sample = static_cast<int64_t>(std::llround(double(ft) * 48000.0));
+            const M1CameraState cam = evaluateShowCamera(ShowVisualMode::FullFilm360s, sample, 48000, 0.5f, false, 1.0f);
+            const auto jp = taipeiSongshanJetPose(ft, 1.0f);
+            float jpx[2]{}, spx[2]{};
+            if (project2560(jp.center.data(), cam, jpx) && project2560(kSpireTip, cam, spx)) {
+                minSpireSep = std::min(minSpireSep, std::hypot(jpx[0] - spx[0], jpx[1] - spx[1]));
+                if (std::abs(ft - 318.0f) < 1e-4f) vis318 = true;
+            }
+        }
+        BOO_CHECK(vis318 && minSpireSep >= 170.0f);
+    }
+
+    // 5. Real-asset rooftop warning beacon test across all 3 .bmesh kits (after appendCityModules):
+    //    Independently verifies 1..6 anchors/city, >= 12w spacing, 4-corner pedestal base support on
+    //    real upward-facing roof triangles (<= 0.02w), zero overhead obstructions, and fallback empty return.
+    {
+        Bmesh fallback{};
+        fallback.proceduralFallback = true;
+        CityModuleLayout emptyLayout{};
+        BOO_CHECK(buildCityRooftopStrobeAnchors(0u, fallback, emptyLayout).empty());
+
+        const char* kitFiles[3]{"assets/meshes/shanghai_trestle.bmesh", "assets/meshes/shenzhen_evtol.bmesh", "assets/meshes/taipei_101_hero.bmesh"};
+        CityModuleLayout layout{};
+        std::array<Bmesh, 3> kits{};
+        for (uint32_t k = 0u; k < 3u; ++k) {
+            std::string why;
+            BOO_CHECK(loadBmesh(resolveResourcePath(kitFiles[k]), kits[k], &why));
+            if (k == 1u || k == 2u) appendCityModules(layout, k, kits[k]);
+        }
+
+        auto triContainsXZ = [](float px, float pz, const std::array<float, 3>& a, const std::array<float, 3>& b, const std::array<float, 3>& c) noexcept -> bool {
+            const float v0x = c[0] - a[0], v0z = c[2] - a[2];
+            const float v1x = b[0] - a[0], v1z = b[2] - a[2];
+            const float v2x = px - a[0],   v2z = pz - a[2];
+            const float d00 = v0x*v0x + v0z*v0z, d01 = v0x*v1x + v0z*v1z, d02 = v0x*v2x + v0z*v2z;
+            const float d11 = v1x*v1x + v1z*v1z, d12 = v1x*v2x + v1z*v2z;
+            const float denom = d00*d11 - d01*d01;
+            if (std::abs(denom) < 1e-10f) return false;
+            const float u = (d11*d02 - d01*d12) / denom;
+            const float v = (d00*d12 - d01*d02) / denom;
+            return u >= -1e-4f && v >= -1e-4f && (u + v) <= 1.0f + 1e-4f;
+        };
+
+        size_t totalAnchors = 0u;
+        for (uint32_t k = 0u; k < 3u; ++k) {
+            const auto anchors = buildCityRooftopStrobeAnchors(k, kits[k], layout);
+            std::cout << "  Phase4Anchors[kit=" << k << "]: count=" << anchors.size() << "\n";
+            BOO_CHECK(!anchors.empty() && anchors.size() <= kMaxRooftopStrobesPerCity);
+            totalAnchors += anchors.size();
+
+            const float scale = (k == 2u) ? 0.08f : 1.0f;
+            const float ox = (k == 2u) ? 18.5f : 0.0f;
+            const float oz = (k == 2u) ? 60.0f : 0.0f;
+            auto toW = [&](const float* p) noexcept -> std::array<float, 3> {
+                return {ox + p[0]*scale, p[1]*scale, oz + p[2]*scale};
+            };
+
+            for (size_t i = 0u; i < anchors.size(); ++i) {
+                const auto wi = toW(anchors[i].kitPos.data());
+                BOO_CHECK(anchors[i].kit == k);
+                // Minimum 12 w horizontal separation across all anchors in the city.
+                for (size_t j = i + 1u; j < anchors.size(); ++j) {
+                    const auto wj = toW(anchors[j].kitPos.data());
+                    BOO_CHECK(std::hypot(wi[0] - wj[0], wi[2] - wj[2]) >= 12.0f - 1e-4f);
+                }
+                if (k == 2u) {
+                    BOO_CHECK(std::hypot(wi[0] - 18.5f, wi[2] - 60.0f) >= 14.0f - 1e-4f); // clear of Taipei 101
+                    BOO_CHECK(std::hypot(wi[0], wi[2]) >= 18.0f - 1e-4f);                 // clear of Sanctuary
+                }
+                // Verify center + all 4 pedestal base corners (+-0.22 w) sit on real upward-facing roof triangles (<= 0.02 w).
+                const float corners[5][2]{
+                    {wi[0], wi[2]},
+                    {wi[0] - 0.22f, wi[2] - 0.22f}, {wi[0] + 0.22f, wi[2] - 0.22f},
+                    {wi[0] + 0.22f, wi[2] + 0.22f}, {wi[0] - 0.22f, wi[2] + 0.22f}};
+                std::array<bool, 5> cornerSupported{};
+                for (const auto& sub : kits[k].submeshes) {
+                    if (sub.material == 6u || sub.material == 15u || sub.material == 16u) continue;
+                    for (uint32_t t = 0u; t + 2u < sub.indexCount; t += 3u) {
+                        const auto a = toW(kits[k].vertices[kits[k].indices[sub.firstIndex + t]].positionMaterial);
+                        const auto b = toW(kits[k].vertices[kits[k].indices[sub.firstIndex + t + 1u]].positionMaterial);
+                        const auto c = toW(kits[k].vertices[kits[k].indices[sub.firstIndex + t + 2u]].positionMaterial);
+                        if (std::abs(a[1] - wi[1]) > 0.03f || std::abs(b[1] - wi[1]) > 0.03f || std::abs(c[1] - wi[1]) > 0.03f) continue;
+                        const float nx = (b[1]-a[1])*(c[2]-a[2]) - (b[2]-a[2])*(c[1]-a[1]);
+                        const float ny = (b[2]-a[2])*(c[0]-a[0]) - (b[0]-a[0])*(c[2]-a[2]);
+                        const float nz = (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0]);
+                        const float ln = std::sqrt(nx*nx + ny*ny + nz*nz);
+                        if (ln <= 1e-6f || ny / ln < 0.95f) continue;
+                        for (size_t ci = 0u; ci < 5u; ++ci) {
+                            if (!cornerSupported[ci] && triContainsXZ(corners[ci][0], corners[ci][1], a, b, c))
+                                cornerSupported[ci] = true;
+                        }
+                    }
+                }
+                if (k == 1u || k == 2u) {
+                    for (const auto& p : layout.placements) {
+                        if (p.kit != k || p.part == 63u || p.part == 65u || p.modules[2] >= layout.modules.size()) continue;
+                        const Bmesh& lod2 = layout.modules[p.modules[2]];
+                        auto pToW = [&](const float* lp) noexcept -> std::array<float, 3> {
+                            const float kx = p.rows[0]*lp[0] + p.rows[1]*lp[1] + p.rows[2]*lp[2] + p.rows[3];
+                            const float ky = p.rows[4]*lp[0] + p.rows[5]*lp[1] + p.rows[6]*lp[2] + p.rows[7];
+                            const float kz = p.rows[8]*lp[0] + p.rows[9]*lp[1] + p.rows[10]*lp[2] + p.rows[11];
+                            return {ox + kx*scale, ky*scale, oz + kz*scale};
+                        };
+                        for (const auto& sub : lod2.submeshes) {
+                            if ((sub.part >> 16) != 0u || sub.material == 10u) continue;
+                            for (uint32_t t = 0u; t + 2u < sub.indexCount; t += 3u) {
+                                const auto a = pToW(lod2.vertices[lod2.indices[sub.firstIndex + t]].positionMaterial);
+                                const auto b = pToW(lod2.vertices[lod2.indices[sub.firstIndex + t + 1u]].positionMaterial);
+                                const auto c = pToW(lod2.vertices[lod2.indices[sub.firstIndex + t + 2u]].positionMaterial);
+                                if (std::abs(a[1] - wi[1]) > 0.03f || std::abs(b[1] - wi[1]) > 0.03f || std::abs(c[1] - wi[1]) > 0.03f) continue;
+                                const float nx = (b[1]-a[1])*(c[2]-a[2]) - (b[2]-a[2])*(c[1]-a[1]);
+                                const float ny = (b[2]-a[2])*(c[0]-a[0]) - (b[0]-a[0])*(c[2]-a[2]);
+                                const float nz = (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0]);
+                                const float ln = std::sqrt(nx*nx + ny*ny + nz*nz);
+                                if (ln <= 1e-6f || ny / ln < 0.95f) continue;
+                                for (size_t ci = 0u; ci < 5u; ++ci) {
+                                    if (!cornerSupported[ci] && triContainsXZ(corners[ci][0], corners[ci][1], a, b, c))
+                                        cornerSupported[ci] = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                for (size_t ci = 0u; ci < 5u; ++ci) BOO_CHECK(cornerSupported[ci]);
+
+                // Independently verify no placement AABB rises above wi[1] + 0.15 w directly over (wi[0], wi[2]).
+                if (k == 1u || k == 2u) {
+                    for (const auto& p : layout.placements) {
+                        if (p.kit != k || p.part == 63u || p.part == 65u || p.modules[0] >= layout.modules.size()) continue;
+                        const auto& b = layout.modules[p.modules[0]].bounds;
+                        float x0 = 1e20f, x1 = -1e20f, y1 = -1e20f, z0 = 1e20f, z1 = -1e20f;
+                        for (unsigned c = 0u; c < 8u; ++c) {
+                            const float lp[3]{(c & 1u) ? b[3] : b[0], (c & 2u) ? b[4] : b[1], (c & 4u) ? b[5] : b[2]};
+                            const float kx = p.rows[0]*lp[0] + p.rows[1]*lp[1] + p.rows[2]*lp[2] + p.rows[3];
+                            const float ky = p.rows[4]*lp[0] + p.rows[5]*lp[1] + p.rows[6]*lp[2] + p.rows[7];
+                            const float kz = p.rows[8]*lp[0] + p.rows[9]*lp[1] + p.rows[10]*lp[2] + p.rows[11];
+                            x0 = std::min(x0, ox + kx*scale); x1 = std::max(x1, ox + kx*scale);
+                            y1 = std::max(y1, ky*scale);
+                            z0 = std::min(z0, oz + kz*scale); z1 = std::max(z1, oz + kz*scale);
+                        }
+                        if (wi[0] >= x0 - 0.30f && wi[0] <= x1 + 0.30f && wi[2] >= z0 - 0.30f && wi[2] <= z1 + 0.30f) {
+                            // Allow only the host placement itself (its top equals wi[1] within 0.15 w).
+                            BOO_CHECK(y1 <= wi[1] + 0.16f);
+                        }
+                    }
+                }
+            }
+        }
+        BOO_CHECK(totalAnchors <= kMaxTotalRooftopStrobes);
+    }
+    return true;
+}
+
 int main() {
     boo::Logger::instance().setConsoleEnabled(false);
 
@@ -3719,6 +4046,7 @@ int main() {
     runTest("TaipeiHorizonBeltAndPartRegistry", testTaipeiHorizonBeltAndPartRegistry);
     runTest("CityMediaFacadesAndGate", testCityMediaFacadesAndGate);
     runTest("Phase3RiverCraftAndTraffic", testPhase3RiverCraftAndTraffic);
+    runTest("Phase4AirspaceAndRooftopStrobes", testPhase4AirspaceAndRooftopStrobes);
 
     runTest("GamepadSlotSelectionAndArbitration", testGamepadSlotSelectionAndArbitration);
     runTest("GamepadAnalogNormalization", testGamepadAnalogNormalization);

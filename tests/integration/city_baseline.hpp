@@ -248,7 +248,8 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
     }
     BOO_CHECK(stats.rasterOnlyInstances ==
               stats.horizonInstances + stats.mediaFacadeInstances +
-              stats.wakeInstances + stats.farTrafficInstances);
+              stats.wakeInstances + stats.farTrafficInstances +
+              stats.airspacePodInstances + stats.rooftopStrobeInstances);
     const std::string_view shotName(shot.name);
     const bool isProtectedShot =
         shotName == "film_taipei_8s" || shotName == "film_pool_103s" || shotName == "film_ribbon_134s" ||
@@ -257,12 +258,16 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
     const bool isCrownShot =
         shotName == "film_taipei_crown_318s" || shotName == "fog_taipei_crown_318s" ||
         shotName == "balanced_fog_taipei_crown_318s";
-    const bool isMediaFacadeShot =
-        shotName == "film_shanghai_river_86s" || shotName == "fog_shanghai_86s" || shotName == "balanced_fog_shanghai_86s" ||
-        shotName == "film_shenzhen_258s" || shotName == "fog_shenzhen_258s" || shotName == "balanced_fog_shenzhen_258s" ||
-        isCrownShot;
+    const bool isShanghaiHeroShot =
+        shotName == "film_shanghai_river_86s" || shotName == "fog_shanghai_86s" ||
+        shotName == "balanced_fog_shanghai_86s";
+    const bool isShenzhenPhase3Shot =
+        shotName == "film_shenzhen_258s" || shotName == "fog_shenzhen_258s" ||
+        shotName == "balanced_fog_shenzhen_258s";
+    const bool isMediaFacadeShot = isShanghaiHeroShot || isShenzhenPhase3Shot || isCrownShot;
     if (isProtectedShot) {
         BOO_CHECK(stats.rasterOnlyInstances == 0u);
+        BOO_CHECK(stats.airspaceJetInstances == 0u);
     }
     if (!isCrownShot || gGraphicsSwitches.noHorizonBelt || gRoomBaseline) {
         BOO_CHECK(stats.horizonInstances == 0u);
@@ -274,9 +279,6 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
     } else {
         BOO_CHECK(stats.mediaFacadeInstances > 0u);
     }
-    const bool isShenzhenPhase3Shot =
-        shotName == "film_shenzhen_258s" || shotName == "fog_shenzhen_258s" ||
-        shotName == "balanced_fog_shenzhen_258s";
     if (!isShenzhenPhase3Shot || gGraphicsSwitches.noRiverCraft || gRoomBaseline) {
         BOO_CHECK(stats.riverCraftInstances == 0u);
         BOO_CHECK(stats.wakeInstances == 0u);
@@ -288,6 +290,21 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
         BOO_CHECK(stats.farTrafficInstances == 0u);
     } else {
         BOO_CHECK(stats.farTrafficInstances > 0u);
+    }
+    if (!(isShanghaiHeroShot || isCrownShot) || gGraphicsSwitches.noAirspaceCorridors || gRoomBaseline) {
+        BOO_CHECK(stats.airspaceJetInstances == 0u);
+    } else {
+        BOO_CHECK(stats.airspaceJetInstances > 0u);
+    }
+    if (!isShenzhenPhase3Shot || gGraphicsSwitches.noAirspaceCorridors || gRoomBaseline) {
+        BOO_CHECK(stats.airspacePodInstances == 0u);
+    } else {
+        BOO_CHECK(stats.airspacePodInstances > 0u);
+    }
+    if (!(isShanghaiHeroShot || isShenzhenPhase3Shot || isCrownShot) || gGraphicsSwitches.noRooftopStrobes || gRoomBaseline) {
+        BOO_CHECK(stats.rooftopStrobeInstances == 0u);
+    } else {
+        BOO_CHECK(stats.rooftopStrobeInstances > 0u);
     }
     if (gRoomBaseline) {
         BOO_CHECK(stats.lodPlacements[0] > 0 && stats.visibleCityInstances > 0);
@@ -308,6 +325,9 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
     city["river_craft_instances"] = uint64_t(stats.riverCraftInstances);
     city["wake_instances"] = uint64_t(stats.wakeInstances);
     city["far_traffic_instances"] = uint64_t(stats.farTrafficInstances);
+    city["airspace_jet_instances"] = uint64_t(stats.airspaceJetInstances);
+    city["airspace_pod_instances"] = uint64_t(stats.airspacePodInstances);
+    city["rooftop_strobe_instances"] = uint64_t(stats.rooftopStrobeInstances);
     city["module_blases"] = uint64_t(stats.templateBlases);
     city["river_craft_blases"] = uint64_t(stats.riverCraftBlases);
     city["blas_bytes"] = stats.blasBytes;

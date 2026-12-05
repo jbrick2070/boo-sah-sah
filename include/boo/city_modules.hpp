@@ -68,7 +68,7 @@ Bmesh buildCityAircraft(uint32_t part);
 inline constexpr uint32_t kHorizonSilhouette = 140u, kHorizonApron = 141u;
 inline constexpr uint32_t kMediaFacadeBand = 142u;
 inline constexpr uint32_t kHuangpuVessel = 143u, kHuangpuWake = 144u;
-inline constexpr uint32_t kShenzhenBuoy = 145u, kRooftopStrobe = 146u, kTrafficCapsule = 147u;
+inline constexpr uint32_t kShenzhenBuoy = 145u, kRooftopStrobe = 146u, kTrafficCapsule = 147u, kAirspacePod = 148u;
 inline constexpr uint32_t kTaipeiDamperPart = 178u;
 inline constexpr uint32_t kShanghaiPoliceCabin=184, kShanghaiPoliceRotor=185, kShanghaiPoliceFan=186;
 inline constexpr std::array<float,3> kShanghaiMainHub{0.f,1.39f,-.28f};
@@ -121,11 +121,11 @@ struct BlimpSigns {
 };
 const BlimpSigns& cityBlimpSigns(std::string_view languageTag) noexcept;
 Bmesh buildCityBlimp(const BlimpSigns& signs = cityBlimpSigns("en-US"));
-inline constexpr std::array<uint32_t, 40> kAllProceduralPartIds{
+inline constexpr std::array<uint32_t, 41> kAllProceduralPartIds{
     kSkyPlane, kSkyDrone,
     kShenzhenRelay, kShenzhenRelayReceiver, kShenzhenRelayHose,
     kHorizonSilhouette, kHorizonApron, kMediaFacadeBand,
-    kHuangpuVessel, kHuangpuWake, kShenzhenBuoy, kRooftopStrobe, kTrafficCapsule,
+    kHuangpuVessel, kHuangpuWake, kShenzhenBuoy, kRooftopStrobe, kTrafficCapsule, kAirspacePod,
     kKiteBody, kKiteBody + 1u, kKiteBody + 2u, kKiteBody + 3u, kKiteBody + 4u,
     kEgretBody, kEgretBody + 1u, kEgretBody + 2u, kEgretBody + 3u, kEgretBody + 4u,
     kSkyBlimp,
@@ -135,7 +135,7 @@ inline constexpr std::array<uint32_t, 40> kAllProceduralPartIds{
     kShanghaiPoliceCabin, kShanghaiPoliceRotor, kShanghaiPoliceFan,
     kNightHeronBody, kNightHeronBody + 1u, kNightHeronBody + 2u, kNightHeronBody + 3u, kNightHeronBody + 4u
 };
-// unit_main.cpp verifies all 42 procedural part IDs including kBannerMast/kBannerCloth (190..191).
+// unit_main.cpp verifies all 43 procedural part IDs including kBannerMast/kBannerCloth (190..191).
 
 struct HorizonSector {
     Bmesh mesh;
@@ -205,6 +205,35 @@ VesselPose huangpuVesselPose(float riverSeconds, float motion) noexcept;
 VesselPose shenzhenPatrolPose(float filmSeconds, float motion, bool exploreActive) noexcept;
 BuoyPose shenzhenBuoyPose(uint32_t index, float sceneTime, float motion) noexcept;
 TrafficPose shenzhenTrafficPose(uint32_t index, float sceneTime, float motion) noexcept;
+
+struct AirspacePose {
+    std::array<float, 3> center{}; // World coordinates (matching existing kSkyPlane convention)
+    float yaw = 0.0f, pitch = 0.0f, roll = 0.0f, scale = 1.0f;
+};
+
+struct RooftopStrobeAnchor {
+    std::array<float, 3> kitPos{}; // Kit-local coordinates (world units for kits 0/1; metres for kit 2)
+    uint32_t kit = 0u;
+    uint32_t seed = 0u;
+};
+
+inline constexpr uint32_t kShenzhenAirspacePodCount = 2u;
+inline constexpr uint32_t kMaxRooftopStrobesPerCity = 6u;
+inline constexpr uint32_t kMaxTotalRooftopStrobes = 18u;
+
+// Phase 4 closed-manifold builders (existing untouched m2_mesh.hlsl materials, strict UV islands).
+Bmesh buildAirspacePod();
+Bmesh buildRooftopStrobe();
+
+// Phase 4 closed-form deterministic airspace poses & synchronized warm-amber beacon anchors/pulse.
+AirspacePose shanghaiCorridorJetPose(float riverSeconds, float motion) noexcept;
+AirspacePose taipeiSongshanJetPose(float filmSeconds, float motion) noexcept;
+AirspacePose shenzhenAirspacePodPose(uint32_t index, float filmSeconds, float motion) noexcept;
+std::vector<RooftopStrobeAnchor> buildCityRooftopStrobeAnchors(
+    uint32_t kit,
+    const Bmesh& postAppendAuthored,
+    const CityModuleLayout& layout);
+float rooftopStrobeCrownScale(float sceneTime, bool reducedFlash, float motion) noexcept;
 
 std::array<float,3> sanctuaryCourierPosition(float filmTime,float motionScale=1.f,float* heading=nullptr) noexcept;
 uint32_t selectCityModuleLod(float distanceWorld, float worldUnitsPerMeter, uint32_t seed) noexcept;

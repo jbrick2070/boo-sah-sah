@@ -2741,7 +2741,7 @@ namespace {
 // Enforce strict UV-island safety for PBR texture slices used by Phase 3 builders:
 // - mat 9 (OrchidRubyLabellum): u in [0.02, 0.07], v in [0.80, 0.92] (throat_mask == 0 for any V-flip)
 // - mat 12 (PolishedSteel / ObsidianMirrorStele): u,v in [0.15, 0.85] (clear of vernier border ticks)
-void clampPhase3MaterialUvs(Bmesh& mesh) noexcept {
+void clampProceduralMaterialUvs(Bmesh& mesh) noexcept {
     for (auto& v : mesh.vertices) {
         const uint32_t mat = static_cast<uint32_t>(std::lround(v.positionMaterial[3]));
         const float u01 = std::clamp(v.uvThicknessRoughness[0], 0.0f, 1.0f);
@@ -2822,7 +2822,7 @@ Bmesh buildHuangpuVessel() {
     b.box(6u, 0.92f, 1.18f, 0.14f, 0.22f, 1.74f, 1.88f);
 
     Bmesh mesh = b.finish();
-    clampPhase3MaterialUvs(mesh);
+    clampProceduralMaterialUvs(mesh);
     return mesh;
 }
 
@@ -2864,7 +2864,7 @@ Bmesh buildShenzhenPatrolCraft() {
     b.box(16u, 0.0f, -0.45f, 0.14f, 0.14f, 1.40f, 1.48f);
 
     Bmesh mesh = b.finish();
-    clampPhase3MaterialUvs(mesh);
+    clampProceduralMaterialUvs(mesh);
     return mesh;
 }
 
@@ -2908,7 +2908,7 @@ Bmesh buildShenzhenBuoy(bool starboard) {
     b.box(lampMat, 0.0f, 0.0f, 0.30f, 0.30f, 1.16f, 1.42f);
 
     Bmesh mesh = b.finish();
-    clampPhase3MaterialUvs(mesh);
+    clampProceduralMaterialUvs(mesh);
     return mesh;
 }
 
@@ -3026,5 +3026,535 @@ TrafficPose shenzhenTrafficPose(uint32_t index, float sceneTime, float motion) n
         pose.wrapIndex = static_cast<int32_t>(wrapF);
     }
     return pose;
+}
+
+Bmesh buildAirspacePod() {
+    // Distant autonomous quad-tiltrotor eVTOL commuter pod (+Z forward, rasterOnly = true).
+    // Dimensions: wingspan W=2.60w (x in [-1.30, +1.30]), L=1.80w (z in [-0.90, +0.90]), H=0.65w.
+    // Strictly 4 submeshes (untouched m2_mesh.hlsl materials):
+    //   mat 11 (pearl-white fuselage/wings/shrouds), mat 15 (warm opal cabin/headlight),
+    //   mat 16 (warm-amber port nav pod), mat 6 (emerald-cyan starboard nav pod).
+    ModuleBuilder b{kAirspacePod, {}};
+    // Tapered aerodynamic fuselage hull (mat 11).
+    b.loft(11u, {0.0f, 0.0f, 0.72f, 1.48f, -0.22f}, {0.0f, 0.04f, 0.88f, 1.72f, 0.08f});
+    b.loft(11u, {0.0f, 0.04f, 0.88f, 1.72f, 0.08f}, {0.0f, -0.06f, 0.56f, 1.18f, 0.34f});
+    // Swept tandem front/rear wings and twin vertical tail fins (mat 11).
+    b.box(11u, 0.0f,  0.34f, 2.34f, 0.28f, -0.02f, 0.08f);
+    b.box(11u, 0.0f, -0.44f, 2.18f, 0.26f,  0.02f, 0.12f);
+    for (float side : {-1.0f, 1.0f}) {
+        b.loft(11u, {side * 0.42f, -0.68f, 0.08f, 0.36f, 0.08f},
+                    {side * 0.52f, -0.78f, 0.06f, 0.22f, 0.43f});
+        // Fore and aft ducted lift-fan nacelles at wingtips (mat 11).
+        b.tank(11u, side * 1.14f,  0.34f, 0.32f, 0.38f, -0.08f, 0.14f);
+        b.tank(11u, side * 1.06f, -0.44f, 0.30f, 0.36f, -0.04f, 0.18f);
+    }
+    // Warm opal cabin glazing band & nose lamp (mat 15).
+    b.box(15u, 0.0f,  0.76f, 0.54f, 0.16f, 0.04f, 0.20f);
+    for (float side : {-1.0f, 1.0f}) {
+        b.box(15u, side * 0.42f, 0.12f, 0.08f, 0.86f, 0.08f, 0.22f);
+    }
+    // Port warm-amber (-X, mat 16) and starboard emerald-cyan (+X, mat 6) wingtip navigation pods.
+    b.box(16u, -1.24f,  0.34f, 0.12f, 0.26f, 0.00f, 0.14f);
+    b.box(16u, -1.16f, -0.44f, 0.10f, 0.22f, 0.04f, 0.16f);
+    b.box(6u,   1.24f,  0.34f, 0.12f, 0.26f, 0.00f, 0.14f);
+    b.box(6u,   1.16f, -0.44f, 0.10f, 0.22f, 0.04f, 0.16f);
+    return b.finish();
+}
+
+Bmesh buildRooftopStrobe() {
+    // Synchronized warm-amber rooftop aviation warning beacon (world units, pedestal base y=0, rasterOnly = true).
+    // Strictly 2 submeshes (untouched m2_mesh.hlsl materials):
+    //   Submesh 0 (mat 9, strict UV island [0.02,0.07]x[0.80,0.92]): crimson pedestal & guard collar (steady scale 1.0).
+    //   Submesh 1 (mat 16, warm amber emissive): faceted lantern crown (y in [0.38, 0.84], base 0.46x0.46 w),
+    //             scaled smoothly around yPivot=0.38 w by rooftopStrobeCrownScale() for zero-shader-edit 0.5 Hz pulse.
+    ModuleBuilder b{kRooftopStrobe, {}};
+    // Crimson steel housing pedestal embedded 0.04 w into roof parapet + upper collar (mat 9).
+    b.loft(9u, {0.0f, 0.0f, 0.42f, 0.42f, -0.04f}, {0.0f, 0.0f, 0.28f, 0.28f, 0.34f});
+    b.box(9u, 0.0f, 0.0f, 0.38f, 0.38f, 0.32f, 0.38f);
+    // Warm-amber octagonal beacon lantern crown (mat 16, width 0.46 w -> >= 4-6 px even at DLSS Quality trough).
+    b.tank(16u, 0.0f, 0.0f, 0.46f, 0.46f, 0.38f, 0.74f);
+    b.loft(16u, {0.0f, 0.0f, 0.40f, 0.40f, 0.74f}, {0.0f, 0.0f, 0.22f, 0.22f, 0.84f});
+
+    Bmesh mesh = b.finish();
+    clampProceduralMaterialUvs(mesh);
+    return mesh;
+}
+
+AirspacePose shanghaiCorridorJetPose(float riverSeconds, float motion) noexcept {
+    constexpr float kHalfPi = 1.57079632679f;
+    const float m = std::clamp(motion, 0.0f, 1.0f);
+    AirspacePose pose{};
+    pose.center = {56.0f + 4.2f * (riverSeconds - 50.0f) * m, 92.0f, 155.0f};
+    pose.yaw = kHalfPi; // Eastbound (+X) along high PVG/SHA departure corridor
+    pose.scale = 0.65f;
+    return pose;
+}
+
+AirspacePose taipeiSongshanJetPose(float filmSeconds, float motion) noexcept {
+    constexpr float kHalfPi = 1.57079632679f;
+    const float m = std::clamp(motion, 0.0f, 1.0f);
+    AirspacePose pose{};
+    pose.center = {108.0f - 3.6f * (filmSeconds - 318.0f) * m, 68.0f, -125.0f};
+    pose.yaw = -kHalfPi; // Westbound (-X) high Songshan approach across twilight sky
+    pose.scale = 0.72f;
+    return pose;
+}
+
+AirspacePose shenzhenAirspacePodPose(uint32_t index, float filmSeconds, float motion) noexcept {
+    constexpr float kHalfPi = 1.57079632679f;
+    const float m = std::clamp(motion, 0.0f, 1.0f);
+    const float dt = std::clamp(filmSeconds - 258.0f, -13.0f, 17.0f);
+    AirspacePose pose{};
+    if ((index % kShenzhenAirspacePodCount) == 0u) {
+        pose.center = {
+            -18.0f + 1.8f * dt * m,
+            28.0f + 0.12f * m * std::sin(filmSeconds * 0.9f),
+            105.0f};
+        pose.yaw = kHalfPi;
+    } else {
+        pose.center = {
+            32.0f - 1.7f * dt * m,
+            36.0f + 0.14f * m * std::cos(filmSeconds * 0.8f),
+            130.0f};
+        pose.yaw = -kHalfPi;
+    }
+    pose.scale = 1.0f;
+    return pose;
+}
+
+float rooftopStrobeCrownScale(float sceneTime, bool reducedFlash, float motion) noexcept {
+    if (reducedFlash) return 0.65f;
+    const float m = std::clamp(motion, 0.0f, 1.0f);
+    if (m < 0.01f) return 0.85f;
+    const float wrapped = std::fmod(std::fmod(sceneTime, 2.0f) + 2.0f, 2.0f);
+    const float dist = std::min(wrapped, 2.0f - wrapped); // Peaks at even seconds (86s, 258s, 318s)
+    constexpr float kSigma = 0.11f; // ~260 ms FWHM smooth Gaussian pulse (0.5 Hz = 30 fpm)
+    const float pulse = std::exp(-0.5f * (dist / kSigma) * (dist / kSigma));
+    return 0.65f + (1.22f - 0.65f) * pulse;
+}
+
+namespace {
+struct WorldTri {
+    Point a{}, b{}, c{};
+    float areaW = 0.0f;
+    float maxY = -1e20f;
+};
+
+bool pointInTriXZ(float px, float pz, const Point& a, const Point& b, const Point& c) noexcept {
+    const float v0x = c[0] - a[0], v0z = c[2] - a[2];
+    const float v1x = b[0] - a[0], v1z = b[2] - a[2];
+    const float v2x = px - a[0],   v2z = pz - a[2];
+    const float dot00 = v0x * v0x + v0z * v0z;
+    const float dot01 = v0x * v1x + v0z * v1z;
+    const float dot02 = v0x * v2x + v0z * v2z;
+    const float dot11 = v1x * v1x + v1z * v1z;
+    const float dot12 = v1x * v2x + v1z * v2z;
+    const float denom = dot00 * dot11 - dot01 * dot01;
+    if (std::abs(denom) < 1e-10f) return false;
+    const float inv = 1.0f / denom;
+    const float u = (dot11 * dot02 - dot01 * dot12) * inv;
+    const float v = (dot00 * dot12 - dot01 * dot02) * inv;
+    return u >= -1e-4f && v >= -1e-4f && (u + v) <= 1.0f + 1e-4f;
+}
+
+// Tests whether triangle (a, b, c) rises above (wy + 0.15) anywhere over the horizontal circle
+// centered at (wx, wz) with radius r (exact local height: vertices in circle, closest edge point
+// with vertical-edge NaN guard, and exact plane height at center + steepest-gradient rim point).
+bool triangleObstructsFootprint(const WorldTri& tri, float wx, float wy, float wz, float r) noexcept {
+    const float yThresh = wy + 0.15f;
+    if (tri.maxY <= yThresh) return false;
+    const float r2 = r * r;
+    const Point pts[3]{tri.a, tri.b, tri.c};
+
+    // 1. Any triangle vertex inside horizontal circle above yThresh.
+    for (const auto& p : pts) {
+        const float dx = p[0] - wx, dz = p[2] - wz;
+        if (dx * dx + dz * dz <= r2 && p[1] > yThresh) return true;
+    }
+
+    // 2. Closest point on each triangle edge in XZ (guards vertical edges against 0/0 NaN).
+    for (int e = 0; e < 3; ++e) {
+        const Point& p0 = pts[e];
+        const Point& p1 = pts[(e + 1) % 3];
+        const float ex = p1[0] - p0[0], ez = p1[2] - p0[2];
+        const float len2 = ex * ex + ez * ez;
+        if (len2 < 1e-8f) {
+            const float dx = p0[0] - wx, dz = p0[2] - wz;
+            if (dx * dx + dz * dz <= r2 && std::max(p0[1], p1[1]) > yThresh) return true;
+        } else {
+            const float t = std::clamp(((wx - p0[0]) * ex + (wz - p0[2]) * ez) / len2, 0.0f, 1.0f);
+            const float cx = p0[0] + t * ex, cz = p0[2] + t * ez;
+            const float dx = cx - wx, dz = cz - wz;
+            if (dx * dx + dz * dz <= r2) {
+                const float cy = p0[1] + t * (p1[1] - p0[1]);
+                if (cy > yThresh) return true;
+            }
+        }
+    }
+
+    // 3. Exact plane height at center and steepest-ascent rim point along plane gradient.
+    const Point n = cross(subtract(tri.b, tri.a), subtract(tri.c, tri.a));
+    if (std::abs(n[1]) > 1e-4f) {
+        const float gx = -n[0] / n[1];
+        const float gz = -n[2] / n[1];
+        auto planeY = [&](float x, float z) noexcept -> float {
+            return tri.a[1] + gx * (x - tri.a[0]) + gz * (z - tri.a[2]);
+        };
+        if (pointInTriXZ(wx, wz, tri.a, tri.b, tri.c) && planeY(wx, wz) > yThresh) return true;
+        const float gLen = std::hypot(gx, gz);
+        if (gLen > 1e-6f) {
+            const float rx = wx + r * (gx / gLen);
+            const float rz = wz + r * (gz / gLen);
+            if (pointInTriXZ(rx, rz, tri.a, tri.b, tri.c) && planeY(rx, rz) > yThresh) return true;
+        }
+        // Also test the 4 cardinal rim points in case the steepest gradient point lies outside the triangle.
+        const float offsets[4][2]{{r, 0.0f}, {-r, 0.0f}, {0.0f, r}, {0.0f, -r}};
+        for (const auto& off : offsets) {
+            const float sx = wx + off[0], sz = wz + off[1];
+            if (pointInTriXZ(sx, sz, tri.a, tri.b, tri.c) && planeY(sx, sz) > yThresh) return true;
+        }
+    }
+    return false;
+}
+
+bool plateauSupportsPedestal(const std::vector<WorldTri>& plateau, float wx, float wz) noexcept {
+    constexpr float kHalf = 0.22f; // Pedestal base half-width is 0.21 w (0.42 w full width)
+    const float samples[5][2]{
+        {wx, wz},
+        {wx - kHalf, wz - kHalf}, {wx + kHalf, wz - kHalf},
+        {wx + kHalf, wz + kHalf}, {wx - kHalf, wz + kHalf}
+    };
+    for (const auto& s : samples) {
+        bool covered = false;
+        for (const auto& tri : plateau) {
+            if (pointInTriXZ(s[0], s[1], tri.a, tri.b, tri.c)) {
+                covered = true;
+                break;
+            }
+        }
+        if (!covered) return false;
+    }
+    return true;
+}
+
+bool findSupportedPlateauAnchor(const std::vector<WorldTri>& plateau, float& outX, float& outY, float& outZ) noexcept {
+    if (plateau.empty()) return false;
+    double sumX = 0.0, sumY = 0.0, sumZ = 0.0, sumA = 0.0;
+    for (const auto& tri : plateau) {
+        const double cx = (double(tri.a[0]) + tri.b[0] + tri.c[0]) / 3.0;
+        const double cy = (double(tri.a[1]) + tri.b[1] + tri.c[1]) / 3.0;
+        const double cz = (double(tri.a[2]) + tri.b[2] + tri.c[2]) / 3.0;
+        sumX += cx * tri.areaW;
+        sumY += cy * tri.areaW;
+        sumZ += cz * tri.areaW;
+        sumA += tri.areaW;
+    }
+    if (sumA > 1e-6) {
+        const float cx = float(sumX / sumA), cy = float(sumY / sumA), cz = float(sumZ / sumA);
+        if (plateauSupportsPedestal(plateau, cx, cz)) {
+            outX = cx; outY = cy; outZ = cz;
+            return true;
+        }
+    }
+    std::vector<size_t> order(plateau.size());
+    std::iota(order.begin(), order.end(), 0u);
+    std::sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs) {
+        return plateau[lhs].areaW > plateau[rhs].areaW;
+    });
+    for (size_t idx : order) {
+        const auto& tri = plateau[idx];
+        const float cx = (tri.a[0] + tri.b[0] + tri.c[0]) / 3.0f;
+        const float cy = (tri.a[1] + tri.b[1] + tri.c[1]) / 3.0f;
+        const float cz = (tri.a[2] + tri.b[2] + tri.c[2]) / 3.0f;
+        if (plateauSupportsPedestal(plateau, cx, cz)) {
+            outX = cx; outY = cy; outZ = cz;
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
+std::vector<RooftopStrobeAnchor> buildCityRooftopStrobeAnchors(
+    uint32_t kit,
+    const Bmesh& postAppendAuthored,
+    const CityModuleLayout& layout)
+{
+    std::vector<RooftopStrobeAnchor> out;
+    if (kit > 2u || postAppendAuthored.proceduralFallback || postAppendAuthored.vertices.empty()) return out;
+
+    const float kitScale = (kit == 2u) ? 0.08f : 1.0f;
+    const float ox = (kit == 2u) ? 18.5f : 0.0f;
+    const float oz = (kit == 2u) ? 60.0f : 0.0f;
+    auto kitToWorld = [&](const float* p) noexcept -> Point {
+        return {ox + p[0] * kitScale, p[1] * kitScale, oz + p[2] * kitScale};
+    };
+    auto inCityEnvelope = [&](float wx, float wy, float wz) noexcept -> bool {
+        if (kit == 0u) return wz >= 68.0f && wz <= 108.0f && std::abs(wx) <= 45.0f && wy >= 24.0f && wy <= 42.0f;
+        if (kit == 1u) return wz >= 52.0f && wz <= 145.0f && std::abs(wx) <= 78.0f && wy >= 20.0f && wy <= 48.0f;
+        const float d101 = std::hypot(wx - 18.5f, wz - 60.0f);
+        const float dSanctuary = std::hypot(wx, wz);
+        return d101 >= 14.0f && d101 <= 85.0f && dSanctuary >= 18.0f && wy >= 10.0f && wy <= 36.0f;
+    };
+
+    // Spatial hash of ALL triangles in postAppendAuthored (4 w XZ cells) for exact local-height overhead checks.
+    constexpr float kCell = 4.0f;
+    struct GridKey {
+        int32_t gx = 0, gz = 0;
+        bool operator==(const GridKey&) const noexcept = default;
+    };
+    struct GridKeyHash {
+        size_t operator()(const GridKey& k) const noexcept {
+            return size_t(mixBits(uint32_t(k.gx) * 73856093u ^ uint32_t(k.gz) * 19349663u));
+        }
+    };
+    std::vector<WorldTri> authoredTris;
+    authoredTris.reserve(postAppendAuthored.indices.size() / 3u);
+    std::unordered_map<GridKey, std::vector<uint32_t>, GridKeyHash> authoredGrid;
+    for (const auto& sub : postAppendAuthored.submeshes) {
+        for (uint32_t t = 0u; t + 2u < sub.indexCount; t += 3u) {
+            const Point a = kitToWorld(postAppendAuthored.vertices[postAppendAuthored.indices[sub.firstIndex + t]].positionMaterial);
+            const Point b = kitToWorld(postAppendAuthored.vertices[postAppendAuthored.indices[sub.firstIndex + t + 1u]].positionMaterial);
+            const Point c = kitToWorld(postAppendAuthored.vertices[postAppendAuthored.indices[sub.firstIndex + t + 2u]].positionMaterial);
+            const float maxY = std::max({a[1], b[1], c[1]});
+            const float minX = std::min({a[0], b[0], c[0]}), maxX = std::max({a[0], b[0], c[0]});
+            const float minZ = std::min({a[2], b[2], c[2]}), maxZ = std::max({a[2], b[2], c[2]});
+            // Skip triangles completely outside the padded envelope region to keep startup fast.
+            if (kit == 0u && (maxZ < 60.0f || minZ > 116.0f || maxX < -53.0f || minX > 53.0f)) continue;
+            if (kit == 1u && (maxZ < 44.0f || minZ > 153.0f || maxX < -86.0f || minX > 86.0f)) continue;
+            if (kit == 2u && (maxZ < -35.0f || minZ > 155.0f || maxX < -75.0f || minX > 115.0f)) continue;
+            const uint32_t triIdx = static_cast<uint32_t>(authoredTris.size());
+            authoredTris.push_back({a, b, c, 0.0f, maxY});
+            const int32_t gx0 = int32_t(std::floor(minX / kCell)), gx1 = int32_t(std::floor(maxX / kCell));
+            const int32_t gz0 = int32_t(std::floor(minZ / kCell)), gz1 = int32_t(std::floor(maxZ / kCell));
+            for (int32_t gz = gz0; gz <= gz1; ++gz)
+                for (int32_t gx = gx0; gx <= gx1; ++gx)
+                    authoredGrid[{gx, gz}].push_back(triIdx);
+        }
+    }
+
+    auto hasAuthoredAbove = [&](float wx, float wy, float wz) noexcept -> bool {
+        constexpr float kRad = 0.35f;
+        const int32_t gx0 = int32_t(std::floor((wx - kRad) / kCell));
+        const int32_t gx1 = int32_t(std::floor((wx + kRad) / kCell));
+        const int32_t gz0 = int32_t(std::floor((wz - kRad) / kCell));
+        const int32_t gz1 = int32_t(std::floor((wz + kRad) / kCell));
+        for (int32_t gz = gz0; gz <= gz1; ++gz) {
+            for (int32_t gx = gx0; gx <= gx1; ++gx) {
+                const auto it = authoredGrid.find({gx, gz});
+                if (it == authoredGrid.end()) continue;
+                for (uint32_t ti : it->second) {
+                    if (triangleObstructsFootprint(authoredTris[ti], wx, wy, wz, kRad)) return true;
+                }
+            }
+        }
+        return false;
+    };
+
+    // World AABBs for ALL non-furniture/non-grove placements in this city (empty for Shanghai kit 0).
+    struct PlacementAabb {
+        size_t placementIdx = 0u;
+        float minX = 0.0f, maxX = 0.0f, minY = 0.0f, maxY = 0.0f, minZ = 0.0f, maxZ = 0.0f;
+    };
+    std::vector<PlacementAabb> placementAabbs;
+    auto transformPlacementPoint = [&](const CityModulePlacement& p, const float* local) noexcept -> Point {
+        const float kx = p.rows[0] * local[0] + p.rows[1] * local[1] + p.rows[2] * local[2] + p.rows[3];
+        const float ky = p.rows[4] * local[0] + p.rows[5] * local[1] + p.rows[6] * local[2] + p.rows[7];
+        const float kz = p.rows[8] * local[0] + p.rows[9] * local[1] + p.rows[10] * local[2] + p.rows[11];
+        return {ox + kx * kitScale, ky * kitScale, oz + kz * kitScale};
+    };
+    if (kit == 1u || kit == 2u) {
+        for (size_t pi = 0u; pi < layout.placements.size(); ++pi) {
+            const auto& p = layout.placements[pi];
+            if (p.kit != kit || p.part == kFurniturePart || p.part == kGrovePart) continue;
+            if (p.modules[0] >= layout.modules.size()) continue;
+            const auto& b = layout.modules[p.modules[0]].bounds;
+            PlacementAabb box{pi, 1e20f, -1e20f, 1e20f, -1e20f, 1e20f, -1e20f};
+            for (unsigned c = 0u; c < 8u; ++c) {
+                const float lp[3]{(c & 1u) ? b[3] : b[0], (c & 2u) ? b[4] : b[1], (c & 4u) ? b[5] : b[2]};
+                const Point wp = transformPlacementPoint(p, lp);
+                box.minX = std::min(box.minX, wp[0]); box.maxX = std::max(box.maxX, wp[0]);
+                box.minY = std::min(box.minY, wp[1]); box.maxY = std::max(box.maxY, wp[1]);
+                box.minZ = std::min(box.minZ, wp[2]); box.maxZ = std::max(box.maxZ, wp[2]);
+            }
+            placementAabbs.push_back(box);
+        }
+    }
+    auto hasPlacementAbove = [&](float wx, float wy, float wz, size_t skipPlacementIdx) noexcept -> bool {
+        constexpr float kRad = 0.35f;
+        for (const auto& box : placementAabbs) {
+            if (box.placementIdx == skipPlacementIdx) continue;
+            if (wx >= box.minX - kRad && wx <= box.maxX + kRad &&
+                wz >= box.minZ - kRad && wz <= box.maxZ + kRad &&
+                box.maxY > wy + 0.15f) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    struct Candidate {
+        float wx = 0.0f, wy = 0.0f, wz = 0.0f;
+    };
+    std::vector<Candidate> candidates;
+
+    // Source A (all kits 0, 1, 2): Unobstructed surviving authored connected shells.
+    const float minAuthoredArea = (kit == 2u) ? 2.0f : 4.0f;
+    for (const auto& sub : postAppendAuthored.submeshes) {
+        const bool eligiblePart = (kit == 0u)
+            ? (sub.part == 3u || sub.part == 4u)
+            : (sub.part == 2u || sub.part == 3u || sub.part == 4u);
+        if (!eligiblePart || sub.material == 6u || sub.material == 15u || sub.material == 16u) continue;
+        for (const auto& shell : connectedShells(postAppendAuthored, sub)) {
+            std::vector<WorldTri> upTris;
+            float maxUpY = -1e20f;
+            for (uint32_t f : shell.faces) {
+                const uint32_t base = sub.firstIndex + 3u * f;
+                const Point a = kitToWorld(postAppendAuthored.vertices[postAppendAuthored.indices[base]].positionMaterial);
+                const Point b = kitToWorld(postAppendAuthored.vertices[postAppendAuthored.indices[base + 1u]].positionMaterial);
+                const Point c = kitToWorld(postAppendAuthored.vertices[postAppendAuthored.indices[base + 2u]].positionMaterial);
+                const Point n = cross(subtract(b, a), subtract(c, a));
+                const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if (len > 1e-6f && (n[1] / len) >= 0.95f) {
+                    const float triMaxY = std::max({a[1], b[1], c[1]});
+                    maxUpY = std::max(maxUpY, triMaxY);
+                    upTris.push_back({a, b, c, 0.5f * len, triMaxY});
+                }
+            }
+            if (upTris.empty()) continue;
+            std::vector<WorldTri> plateau;
+            float plateauArea = 0.0f;
+            for (const auto& tri : upTris) {
+                if (std::min({tri.a[1], tri.b[1], tri.c[1]}) >= maxUpY - 0.02f) {
+                    plateau.push_back(tri);
+                    plateauArea += tri.areaW;
+                }
+            }
+            if (plateauArea < minAuthoredArea) continue;
+            float ax = 0.0f, ay = 0.0f, az = 0.0f;
+            if (!findSupportedPlateauAnchor(plateau, ax, ay, az)) continue;
+            if (!inCityEnvelope(ax, ay, az)) continue;
+            if (hasAuthoredAbove(ax, ay, az)) continue;
+            if (hasPlacementAbove(ax, ay, az, SIZE_MAX)) continue;
+            candidates.push_back({ax, ay, az});
+        }
+    }
+
+    // Source B (kits 1 & 2 ONLY): Permanent LOD-2 real flat top triangles of layout.placements
+    // (mounts beacons on the actual flat top of hero crowns / rooftop structures, verified clear of LOD-0 details).
+    if (kit == 1u || kit == 2u) {
+        for (const auto& box : placementAabbs) {
+            const auto& p = layout.placements[box.placementIdx];
+            if (p.modules[2] >= layout.modules.size() || p.modules[0] >= layout.modules.size()) continue;
+            // Quick envelope reject using placement world AABB.
+            if (kit == 1u && (box.maxZ < 52.0f || box.minZ > 145.0f || box.maxX < -78.0f || box.minX > 78.0f || box.maxY < 20.0f)) continue;
+            if (kit == 2u && (box.maxY < 10.0f || box.minY > 36.0f)) continue;
+
+            const Bmesh& lod2 = layout.modules[p.modules[2]];
+            std::vector<WorldTri> upTris;
+            float maxUpY = -1e20f;
+            for (const auto& sub : lod2.submeshes) {
+                if ((sub.part >> 16) != 0u || sub.material == 10u) continue;
+                for (uint32_t t = 0u; t + 2u < sub.indexCount; t += 3u) {
+                    const Point a = transformPlacementPoint(p, lod2.vertices[lod2.indices[sub.firstIndex + t]].positionMaterial);
+                    const Point b = transformPlacementPoint(p, lod2.vertices[lod2.indices[sub.firstIndex + t + 1u]].positionMaterial);
+                    const Point c = transformPlacementPoint(p, lod2.vertices[lod2.indices[sub.firstIndex + t + 2u]].positionMaterial);
+                    const Point n = cross(subtract(b, a), subtract(c, a));
+                    const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                    if (len > 1e-6f && (n[1] / len) >= 0.95f) {
+                        const float triMaxY = std::max({a[1], b[1], c[1]});
+                        maxUpY = std::max(maxUpY, triMaxY);
+                        upTris.push_back({a, b, c, 0.5f * len, triMaxY});
+                    }
+                }
+            }
+            if (upTris.empty()) continue;
+            std::vector<WorldTri> plateau;
+            float plateauArea = 0.0f;
+            for (const auto& tri : upTris) {
+                if (std::min({tri.a[1], tri.b[1], tri.c[1]}) >= maxUpY - 0.02f) {
+                    plateau.push_back(tri);
+                    plateauArea += tri.areaW;
+                }
+            }
+            if (plateauArea < 0.50f) continue;
+            float ax = 0.0f, ay = 0.0f, az = 0.0f;
+            if (!findSupportedPlateauAnchor(plateau, ax, ay, az)) continue;
+            if (!inCityEnvelope(ax, ay, az)) continue;
+            if (hasAuthoredAbove(ax, ay, az)) continue;
+            if (hasPlacementAbove(ax, ay, az, box.placementIdx)) continue;
+
+            // Verify no LOD-0 detail/mast inside this same placement rises above the beacon footprint.
+            const Bmesh& lod0 = layout.modules[p.modules[0]];
+            bool selfLod0Obstructed = false;
+            for (const auto& sub : lod0.submeshes) {
+                for (uint32_t t = 0u; t + 2u < sub.indexCount; t += 3u) {
+                    const Point a = transformPlacementPoint(p, lod0.vertices[lod0.indices[sub.firstIndex + t]].positionMaterial);
+                    const Point b = transformPlacementPoint(p, lod0.vertices[lod0.indices[sub.firstIndex + t + 1u]].positionMaterial);
+                    const Point c = transformPlacementPoint(p, lod0.vertices[lod0.indices[sub.firstIndex + t + 2u]].positionMaterial);
+                    const float triMaxY = std::max({a[1], b[1], c[1]});
+                    if (triMaxY <= ay + 0.15f) continue;
+                    const WorldTri wt{a, b, c, 0.0f, triMaxY};
+                    if (triangleObstructsFootprint(wt, ax, ay, az, 0.35f)) {
+                        selfLod0Obstructed = true;
+                        break;
+                    }
+                }
+                if (selfLod0Obstructed) break;
+            }
+            if (selfLod0Obstructed) continue;
+            candidates.push_back({ax, ay, az});
+        }
+    }
+
+    // Deterministic sort: tallest first, quantized XZ tie-break.
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& lhs, const Candidate& rhs) {
+        if (lhs.wy != rhs.wy) return lhs.wy > rhs.wy;
+        const long lx = std::lround(lhs.wx * 100.0f), rx = std::lround(rhs.wx * 100.0f);
+        if (lx != rx) return lx < rx;
+        return std::lround(lhs.wz * 100.0f) < std::lround(rhs.wz * 100.0f);
+    });
+
+    std::vector<Candidate> chosen;
+    auto canAccept = [&](const Candidate& c) noexcept -> bool {
+        for (const auto& o : chosen) {
+            if (std::hypot(c.wx - o.wx, c.wz - o.wz) < 12.0f) return false;
+        }
+        return true;
+    };
+    if (kit == 2u) {
+        // Balanced 360-deg Taipei crown orbit diversity: up to 3 south (wz < 60), up to 3 north (wz >= 60), then backfill.
+        uint32_t southCount = 0u, northCount = 0u;
+        for (const auto& c : candidates) {
+            if (c.wz < 60.0f && southCount < 3u && canAccept(c)) {
+                chosen.push_back(c);
+                ++southCount;
+            } else if (c.wz >= 60.0f && northCount < 3u && canAccept(c)) {
+                chosen.push_back(c);
+                ++northCount;
+            }
+            if (chosen.size() >= kMaxRooftopStrobesPerCity) break;
+        }
+        for (const auto& c : candidates) {
+            if (chosen.size() >= kMaxRooftopStrobesPerCity) break;
+            if (canAccept(c)) chosen.push_back(c);
+        }
+    } else {
+        for (const auto& c : candidates) {
+            if (chosen.size() >= kMaxRooftopStrobesPerCity) break;
+            if (canAccept(c)) chosen.push_back(c);
+        }
+    }
+
+    out.reserve(chosen.size());
+    for (const auto& c : chosen) {
+        RooftopStrobeAnchor anchor{};
+        anchor.kitPos = {(c.wx - ox) / kitScale, c.wy / kitScale, (c.wz - oz) / kitScale};
+        anchor.kit = kit;
+        anchor.seed = mixBits(kit * 7919u ^ mixBits(uint32_t(std::lround(c.wx * 16.0f))) ^
+                              mixBits(uint32_t(std::lround(c.wz * 16.0f)) + 313u));
+        out.push_back(anchor);
+    }
+    return out;
 }
 } // namespace boo

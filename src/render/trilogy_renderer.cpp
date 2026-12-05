@@ -514,6 +514,9 @@ struct TrilogyMeshRenderer::Impl {
     std::vector<Part> shenzhenStbdBuoyParts;
     std::vector<Part> vesselWakeParts;
     std::vector<Part> trafficCapsuleParts;
+    std::vector<Part> airspacePodParts;
+    std::vector<Part> rooftopStrobeParts;
+    std::array<std::vector<RooftopStrobeAnchor>, 3> rooftopStrobeAnchors{};
     std::array<int32_t, kShenzhenTrafficCapsuleCount> lastTrafficWrap{};
     bool trafficWrapValid = false;
     std::array<std::vector<Part>,3> birdTemplates;
@@ -1465,7 +1468,7 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         std::vector<HorizonSector> pendingHorizonSectors;
         auto assertNoReservedPartOverlap = [](const Bmesh& m, const char* label) {
             for (const auto& sub : m.submeshes) {
-                if (sub.part >= kHorizonSilhouette && sub.part <= kTrafficCapsule) {
+                if (sub.part >= kHorizonSilhouette && sub.part <= kAirspacePod) {
                     throw std::runtime_error(std::string("Loaded mesh ") + label +
                         " collides with reserved v2.4.2 part ID " + std::to_string(sub.part));
                 }
@@ -1561,6 +1564,21 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             BOO_LOG_INFO("M2Mesh", "City media facades disabled by --no-media-facades");
         }
         startupStep("city media facades");
+        if (s.visualMode == ShowVisualMode::FullFilm360s && !s.context.benchmark().has_value() &&
+            !fault && !s.graphicsSwitches.noRooftopStrobes) {
+            size_t totalAnchors = 0u;
+            for (uint32_t k = 0u; k < 3u; ++k) {
+                if (!authoredKitLoaded[k]) continue;
+                s.rooftopStrobeAnchors[k] = buildCityRooftopStrobeAnchors(k, lightSourceMeshes[k], s.city);
+                totalAnchors += s.rooftopStrobeAnchors[k].size();
+            }
+            BOO_LOG_INFO("M2Mesh", "Rooftop warning beacons anchored: total=" + std::to_string(totalAnchors) +
+                " (Shanghai=" + std::to_string(s.rooftopStrobeAnchors[0].size()) +
+                ", Shenzhen=" + std::to_string(s.rooftopStrobeAnchors[1].size()) +
+                ", Taipei=" + std::to_string(s.rooftopStrobeAnchors[2].size()) + ")");
+        } else if (s.graphicsSwitches.noRooftopStrobes) {
+            BOO_LOG_INFO("M2Mesh", "Rooftop warning beacons disabled by --no-rooftop-strobes");
+        }
         lightSourceMeshes = {};
         s.cityLightSetCounts = cityLights.setCounts;
         BOO_LOG_INFO("M2Lights",
@@ -1663,6 +1681,25 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         } else if (s.graphicsSwitches.noFarTraffic) {
             BOO_LOG_INFO("M2Mesh", "Gap-only far road traffic disabled by --no-far-traffic");
         }
+        const bool buildAirspaceCorridors = (s.visualMode == ShowVisualMode::FullFilm360s)
+            && !s.context.benchmark().has_value()
+            && !s.graphicsSwitches.noAirspaceCorridors;
+        const bool buildAirspaceJets = buildAirspaceCorridors && (authoredKitLoaded[0] || authoredKitLoaded[2]);
+        const bool buildAirspacePods = buildAirspaceCorridors && authoredKitLoaded[1];
+        std::optional<Bmesh> pendingAirspacePod;
+        if (buildAirspacePods) {
+            pendingAirspacePod = buildAirspacePod();
+        } else if (s.graphicsSwitches.noAirspaceCorridors) {
+            BOO_LOG_INFO("M2Mesh", "Layered airspace corridors disabled by --no-airspace-corridors");
+        }
+        const size_t maxStrobeAnchorsInAnyCity = std::max({
+            s.rooftopStrobeAnchors[0].size(),
+            s.rooftopStrobeAnchors[1].size(),
+            s.rooftopStrobeAnchors[2].size()});
+        std::optional<Bmesh> pendingRooftopStrobe;
+        if (maxStrobeAnchorsInAnyCity > 0u) {
+            pendingRooftopStrobe = buildRooftopStrobe();
+        }
         size_t horizonInstanceCount = 0;
         for (const auto& sec : pendingHorizonSectors) horizonInstanceCount += sec.mesh.submeshes.size();
         size_t mediaFacadeInstanceCount = 0;
@@ -1686,7 +1723,15 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             cityCapacity.at(p.kit) += largest;
         }
         const size_t orchidParts = std::count_if(s.parts.begin(),s.parts.end(),[](const auto& p){ return p.kit==3; });
+        const size_t shanghaiPlaneParts = std::count_if(s.parts.begin(),s.parts.end(),[](const auto& p){return p.kit==0 && p.sub.part==kSkyPlane;});
         const size_t taipeiPlaneParts = std::count_if(s.parts.begin(),s.parts.end(),[](const auto& p){return p.kit==2 && p.sub.part==kSkyPlane;});
+        const size_t airspaceJetReserve = buildAirspaceJets ? std::max(shanghaiPlaneParts, taipeiPlaneParts) : 0u;
+        const size_t airspacePodReserve = pendingAirspacePod
+            ? (size_t(kShenzhenAirspacePodCount) * pendingAirspacePod->submeshes.size())
+            : 0u;
+        const size_t rooftopStrobeReserve = pendingRooftopStrobe
+            ? (maxStrobeAnchorsInAnyCity * pendingRooftopStrobe->submeshes.size())
+            : 0u;
         s.birdParts = static_cast<uint32_t>(std::max({s.birdTemplates[0].size(),s.birdTemplates[1].size(),s.birdTemplates[2].size()}));
         s.physxCapacity = s.context.rayTracingAllowed() ? kMaxPhysxBodies : 0u;
         s.baseSceneInstances = s.parts.size() + InteractiveView::kMaxMarbles
@@ -1694,7 +1739,8 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             + size_t(kCityBirdCount + 1u) * s.birdParts + s.physxCapacity
             + *std::max_element(cityCapacity.begin(),cityCapacity.end());
         s.baseSceneInstances += horizonInstanceCount + mediaFacadeInstanceCount
-            + riverCraftReserve + farTrafficReserve;
+            + riverCraftReserve + farTrafficReserve
+            + airspaceJetReserve + airspacePodReserve + rooftopStrobeReserve;
         // Keep the authored opening kettle on raster, and grow on demand for workouts.
         s.workoutBirdCapacity = s.context.rayTracingAllowed() ? kInitialWorkoutBirds : kInitialRasterBirds;
         s.maxSceneInstances = s.baseSceneInstances + size_t(s.workoutBirdCapacity) * s.birdParts;
@@ -1792,6 +1838,26 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
                 firstIndices.push_back(part.sub.firstIndex);
             }
             pendingTrafficCapsule.reset();
+        }
+        if (pendingAirspacePod) {
+            appendMesh(*pendingAirspacePod, 1u, s.airspacePodParts);
+            for (auto& part : s.airspacePodParts) {
+                part.rasterOnly = true;
+                part.compactBlas = 0;
+                part.meshId = static_cast<uint32_t>(firstIndices.size());
+                firstIndices.push_back(part.sub.firstIndex);
+            }
+            pendingAirspacePod.reset();
+        }
+        if (pendingRooftopStrobe) {
+            appendMesh(*pendingRooftopStrobe, 0u, s.rooftopStrobeParts);
+            for (auto& part : s.rooftopStrobeParts) {
+                part.rasterOnly = true;
+                part.compactBlas = 0;
+                part.meshId = static_cast<uint32_t>(firstIndices.size());
+                firstIndices.push_back(part.sub.firstIndex);
+            }
+            pendingRooftopStrobe.reset();
         }
         s.meshOffsets = buffer(d, firstIndices.size()*sizeof(uint32_t), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
         upload(s.meshOffsets.Get(),firstIndices.data(),firstIndices.size()*sizeof(uint32_t));
@@ -2420,6 +2486,14 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
                 if (!part.rasterOnly || part.compactBlas != 0 || part.meshId < firstRasterMeshId)
                     throw std::runtime_error("Raster-only traffic capsule part failed startup invariant");
             }
+            for (const auto& part : s.airspacePodParts) {
+                if (!part.rasterOnly || part.compactBlas != 0 || part.meshId < firstRasterMeshId)
+                    throw std::runtime_error("Raster-only airspace pod part failed startup invariant");
+            }
+            for (const auto& part : s.rooftopStrobeParts) {
+                if (!part.rasterOnly || part.compactBlas != 0 || part.meshId < firstRasterMeshId)
+                    throw std::runtime_error("Raster-only rooftop strobe part failed startup invariant");
+            }
             startupCheckpoint(); // acceleration structures built and compacted
             startupStep("trilogy acceleration structures");
             const auto poolDesc=s.compactBlasPool->GetDesc();
@@ -2860,6 +2934,8 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
             else if (draw.part == kMediaFacadeBand) ++stats.mediaFacadeInstances;
             else if (draw.part == kHuangpuWake) ++stats.wakeInstances;
             else if (draw.part == kTrafficCapsule) ++stats.farTrafficInstances;
+            else if (draw.part == kAirspacePod) ++stats.airspacePodInstances;
+            else if (draw.part == kRooftopStrobe) ++stats.rooftopStrobeInstances;
         }
         if (draw.part == kHuangpuVessel || draw.part == kShenzhenBuoy)
             ++stats.riverCraftInstances;
@@ -3326,7 +3402,7 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         }
 
         if (farTrafficOn && act == 1u && !s.trafficCapsuleParts.empty()) {
-            if (s.dlssReset) s.trafficWrapValid = false;
+            if (canonical && s.dlssReset) s.trafficWrapValid = false;
             const uint32_t step = (f.qualityPreset == QualityPresetId::Lite) ? 2u : 1u;
             struct ActiveCapsule {
                 uint32_t actor = 0u;
@@ -3338,7 +3414,7 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
             for (uint32_t i = 0u; i < kShenzhenTrafficCapsuleCount; i += step) {
                 const TrafficPose tPose = shenzhenTrafficPose(i, sceneTime, phase3Motion);
                 const bool wrapped = !s.trafficWrapValid || (tPose.wrapIndex != s.lastTrafficWrap[i]);
-                s.lastTrafficWrap[i] = tPose.wrapIndex;
+                if (canonical) s.lastTrafficWrap[i] = tPose.wrapIndex;
                 if (tPose.scale < 0.01f) continue;
                 float tLocal[12]{};
                 writeModelTransform(tLocal, tPose.center.data(), tPose.yaw, 0.0f, 0.0f, tPose.scale);
@@ -3347,7 +3423,7 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
                 dst.resetMotion = wrapped;
                 composeAffine(kitTransform.rows, tLocal, dst.rows);
             }
-            s.trafficWrapValid = true;
+            if (canonical) s.trafficWrapValid = true;
             // Group emission by submesh so contiguous visible capsules coalesce into minimal instanced draws.
             for (const auto& part : s.trafficCapsuleParts) {
                 DrawConstants tDraw{};
@@ -3359,11 +3435,97 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
                     append(part, tDraw, 0u, true, false, activeCapsules[c].actor, activeCapsules[c].resetMotion);
                 }
             }
-        } else {
+        } else if (canonical) {
             s.trafficWrapValid = false;
         }
-    } else {
+    } else if (canonical) {
         s.trafficWrapValid = false;
+    }
+
+    // Phase 4 (#5 layered airspace corridors & #7 synchronized warm-amber rooftop aviation warning beacons).
+    const bool airspaceOn = isAirspaceCorridorsActive(
+        s.visualMode, act, filmTime, orbital, riverSample >= 0, iv.exploreActive,
+        s.context.benchmark().has_value(), s.graphicsSwitches);
+    const bool strobesOn = isRooftopStrobesActive(
+        s.visualMode, act, filmTime, orbital, riverSample >= 0, iv.exploreActive,
+        s.context.benchmark().has_value(), iv.lampsOff, mfAov, s.graphicsSwitches);
+    if (airspaceOn) {
+        if (act == 0u || act == 2u) {
+            const AirspacePose jPose = (act == 0u)
+                ? shanghaiCorridorJetPose(sceneTime, phase3Motion)
+                : taipeiSongshanJetPose(filmTime, phase3Motion);
+            DrawConstants jDraw{};
+            writeModelTransform(jDraw.rows, jPose.center.data(), jPose.yaw, jPose.pitch, jPose.roll, jPose.scale);
+            for (const auto& part : s.parts) {
+                if (part.kit == act && part.sub.part == kSkyPlane) {
+                    jDraw.first = part.sub.firstIndex;
+                    jDraw.mat = part.sub.material;
+                    jDraw.part = part.sub.part;
+                    append(part, jDraw, 0u, true, false, 10u, false);
+                    ++stats.airspaceJetInstances;
+                }
+            }
+        } else if (act == 1u && !s.airspacePodParts.empty()) {
+            Impl::Part szKitPart{};
+            szKitPart.kit = 1u;
+            const DrawConstants szKit = s.transform(szKitPart, f, sceneTime);
+            const uint32_t podCount = (f.qualityPreset == QualityPresetId::Lite) ? 1u : kShenzhenAirspacePodCount;
+            std::array<std::array<float, 12>, kShenzhenAirspacePodCount> podRows{};
+            for (uint32_t i = 0u; i < podCount; ++i) {
+                const AirspacePose pPose = shenzhenAirspacePodPose(i, filmTime, phase3Motion);
+                float pLocal[12]{};
+                writeModelTransform(pLocal, pPose.center.data(), pPose.yaw, pPose.pitch, pPose.roll, pPose.scale);
+                composeAffine(szKit.rows, pLocal, podRows[i].data());
+            }
+            // Group emission by submesh so all active pods coalesce into strictly 4 instanced draw calls.
+            for (const auto& part : s.airspacePodParts) {
+                DrawConstants pDraw{};
+                pDraw.first = part.sub.firstIndex;
+                pDraw.mat = part.sub.material;
+                pDraw.part = part.sub.part;
+                for (uint32_t i = 0u; i < podCount; ++i) {
+                    std::copy_n(podRows[i].data(), 12, pDraw.rows);
+                    append(part, pDraw, 0u, true, false, i, false);
+                }
+            }
+        }
+    }
+    if (strobesOn && act < 3u && !s.rooftopStrobeParts.empty() && !s.rooftopStrobeAnchors[act].empty()) {
+        Impl::Part activeKitPart{};
+        activeKitPart.kit = act;
+        const DrawConstants kitTransform = (act == 2u) ? taipei : s.transform(activeKitPart, f, sceneTime);
+        const float invKitScale = (act == 2u) ? 12.5f : 1.0f;
+        const float crownScale = rooftopStrobeCrownScale(sceneTime, f.reducedFlash, phase3Motion);
+        const auto& anchors = s.rooftopStrobeAnchors[act];
+        std::array<std::array<float, 12>, kMaxRooftopStrobesPerCity> pedRows{}, crownRows{};
+        const size_t anchorCount = std::min<size_t>(anchors.size(), kMaxRooftopStrobesPerCity);
+        for (size_t ai = 0u; ai < anchorCount; ++ai) {
+            const auto& a = anchors[ai];
+            float pLocal[12]{}, cLocal[12]{};
+            writeModelTransform(pLocal, a.kitPos.data(), 0.0f, 0.0f, 0.0f, invKitScale);
+            composeAffine(kitTransform.rows, pLocal, pedRows[ai].data());
+            // Scale lantern crown smoothly around pedestal collar pivot y=0.38 w with zero base gap.
+            const float crownPos[3]{
+                a.kitPos[0],
+                a.kitPos[1] + invKitScale * 0.38f * (1.0f - crownScale),
+                a.kitPos[2]};
+            writeModelTransform(cLocal, crownPos, 0.0f, 0.0f, 0.0f, invKitScale * crownScale);
+            composeAffine(kitTransform.rows, cLocal, crownRows[ai].data());
+        }
+        // Emit grouped by submesh (1 draw for pedestals, 1 draw for crowns) with city-unique actor IDs.
+        for (const auto& part : s.rooftopStrobeParts) {
+            const bool isCrown = (part.sub.material == 16u);
+            const auto& rowsArr = isCrown ? crownRows : pedRows;
+            DrawConstants sDraw{};
+            sDraw.first = part.sub.firstIndex;
+            sDraw.mat = part.sub.material;
+            sDraw.part = part.sub.part;
+            for (size_t ai = 0u; ai < anchorCount; ++ai) {
+                std::copy_n(rowsArr[ai].data(), 12, sDraw.rows);
+                append(part, sDraw, anchors[ai].seed, true, false,
+                       act * kMaxRooftopStrobesPerCity + static_cast<uint32_t>(ai), false);
+            }
+        }
     }
 
     const size_t frameSlot=slot&3u;

@@ -93,6 +93,29 @@ inline bool isFarTrafficActive(
     if (mode != ShowVisualMode::FullFilm360s || act != 1u) return false;
     return exploreActive || (filmTime >= 245.0f && filmTime < 275.0f);
 }
+inline bool isAirspaceCorridorsActive(
+    ShowVisualMode mode, uint32_t act, float filmTime,
+    bool orbital, bool riverBeatActive, bool exploreActive,
+    bool isBenchmark, const GraphicsFeatureSwitches& switches) noexcept {
+    if (switches.noAirspaceCorridors || orbital || isBenchmark) return false;
+    if (mode != ShowVisualMode::FullFilm360s) return false;
+    if (act == 0u) return riverBeatActive;
+    if (act == 1u) return exploreActive || (filmTime >= 245.0f && filmTime < 275.0f);
+    if (act == 2u) return isCrownOrbitWindow(mode, filmTime);
+    return false;
+}
+inline bool isRooftopStrobesActive(
+    ShowVisualMode mode, uint32_t act, float filmTime,
+    bool orbital, bool riverBeatActive, bool exploreActive,
+    bool isBenchmark, bool lampsOff, uint32_t aovMode,
+    const GraphicsFeatureSwitches& switches) noexcept {
+    if (switches.noRooftopStrobes || orbital || isBenchmark || lampsOff || aovMode != 0u) return false;
+    if (mode != ShowVisualMode::FullFilm360s) return false;
+    if (act == 0u) return riverBeatActive;
+    if (act == 1u) return exploreActive || (filmTime >= 245.0f && filmTime < 275.0f);
+    if (act == 2u) return isCrownOrbitWindow(mode, filmTime);
+    return false;
+}
 M1CameraState evaluateShanghaiRiverCamera(
     int64_t riverSample, int32_t sampleRate,
     bool reducedFlash, float motionScale) noexcept;

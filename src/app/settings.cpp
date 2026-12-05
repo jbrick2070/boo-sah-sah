@@ -561,6 +561,10 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.graphicsSwitches.noRiverCraft = true;
         } else if (a == "--no-far-traffic") {
             ioSettings.graphicsSwitches.noFarTraffic = true;
+        } else if (a == "--no-airspace-corridors") {
+            ioSettings.graphicsSwitches.noAirspaceCorridors = true;
+        } else if (a == "--no-rooftop-strobes") {
+            ioSettings.graphicsSwitches.noRooftopStrobes = true;
         } else if (a == "--lock-quality") {
             ioSettings.lockQuality = true;
         } else if (a == "--start-seconds") {
@@ -710,6 +714,10 @@ std::string buildCliHelpText() {
         "  --no-resolve-firefly-clamp  Disable PSDeterministicResolve center-pixel firefly clamp\n"
         "  --no-horizon-belt           Disable Taipei mid-distance basin horizon silhouette belt\n"
         "  --no-media-facades          Disable story-synced procedural city media facade bands\n"
+        "  --no-river-craft            Disable Shanghai/Shenzhen river vessels, wakes, and channel buoys\n"
+        "  --no-far-traffic            Disable gap-only Shenzhen waterfront traffic capsules\n"
+        "  --no-airspace-corridors     Disable distant Shanghai/Taipei jets and Shenzhen commuter pods\n"
+        "  --no-rooftop-strobes        Disable synchronized rooftop aviation warning beacons\n"
         "  --lock-quality              Discrete GPUs only: hold chosen quality preset (keeps VRAM/TDR guards)\n"
         "  --inject-shader-fail        Force fallback to embedded precompiled safe shader\n"
         "  --inject-audio-fail         Simulate missing audio endpoint\n"

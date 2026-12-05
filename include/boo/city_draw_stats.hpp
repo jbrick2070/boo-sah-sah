@@ -18,6 +18,9 @@ struct CityDrawStats {
     uint32_t riverCraftInstances = 0;
     uint32_t wakeInstances = 0;
     uint32_t farTrafficInstances = 0;
+    uint32_t airspaceJetInstances = 0;
+    uint32_t airspacePodInstances = 0;
+    uint32_t rooftopStrobeInstances = 0;
     uint32_t templateBlases = 0;
     uint32_t riverCraftBlases = 0;
     uint64_t blasBytes = 0;
