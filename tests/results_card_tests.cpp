@@ -394,8 +394,8 @@ int main() {
     CHECK(field(render(), T::ColdStart) == resultText(T::NotMeasuredYet));
     {
         // Protocol 2 references (build 2.4.0.0) must match protocol-2 runs across all
-        // five benchmark modes without cross-matching protocol-1 references, while
-        // unknown protocols (0 and 3) must return nullptr and render no comparison.
+        // five benchmark modes without cross-matching protocol-1 or protocol-3 references,
+        // while unknown protocols (0 and 4) must return nullptr and render no comparison.
         for (const auto& cfg : {std::tuple{BenchmarkMode::Raster, 1280u, 720u, L"RC2", 0.8135, 1.5665},
                                 std::tuple{BenchmarkMode::PathTracing, 1280u, 720u, L"PT2", 6.9582, 9.5294},
                                 std::tuple{BenchmarkMode::DlssQuality, 853u, 480u, L"DLSS-Q2", 1.1690, 2.1181}}) {
@@ -425,7 +425,7 @@ int main() {
             CHECK(field(p2Card, T::Driver, 1) == L"32.0.16.2147");
             CHECK(field(p2Card, T::Typical, 1) != L"\u2014");
             CHECK(p2Card.note.find(resultText(T::NoReference)) == std::wstring::npos);
-            for (const uint32_t badProto : {0u, 3u}) {
+            for (const uint32_t badProto : {0u, 4u}) {
                 auto bad = p2;
                 bad.protocol = badProto;
                 CHECK(resultsReferenceFor(bad) == nullptr);
@@ -456,7 +456,7 @@ int main() {
             const auto tourP2Card = makeResultsCard(viewer, tourP2);
             CHECK(field(tourP2Card, T::TourScore, 1) == L"0.8");
             CHECK(field(tourP2Card, T::Build, 1) == L"2.4.0.0");
-            for (const uint32_t badProto : {0u, 3u}) {
+            for (const uint32_t badProto : {0u, 4u}) {
                 auto bad = tourP2;
                 bad.protocol = badProto;
                 CHECK(resultsReferenceFor(bad) == nullptr);
@@ -488,13 +488,92 @@ int main() {
             CHECK(field(shotP2Card, T::RenderTime, 1) == L"31.4");
             CHECK(field(shotP2Card, T::RenderRate, 1) == L"1.6");
             CHECK(field(shotP2Card, T::Build, 1) == L"2.4.0.0");
-            for (const uint32_t badProto : {0u, 3u}) {
+            for (const uint32_t badProto : {0u, 4u}) {
                 auto bad = shotP2;
                 bad.protocol = badProto;
                 CHECK(resultsReferenceFor(bad) == nullptr);
                 CHECK(resultsComparisonForRun(bad).empty());
                 CHECK(field(makeResultsCard(viewer, bad), T::RenderTime, 1) == L"\u2014");
             }
+        }
+        // Protocol 3 references (build 2.4.1.0) must match protocol-3 runs across all
+        // five benchmark modes without cross-matching protocol-1 or protocol-2 references.
+        for (const auto& cfg : {std::tuple{BenchmarkMode::Raster, 1280u, 720u, L"RC3", 0.7304, 1.3397},
+                                std::tuple{BenchmarkMode::PathTracing, 1280u, 720u, L"PT3", 5.4236, 9.6172},
+                                std::tuple{BenchmarkMode::DlssQuality, 853u, 480u, L"DLSS-Q3", 1.0740, 2.0114}}) {
+            const auto [mode, iw, ih, expectedTag, expectedMedian, expectedWorst] = cfg;
+            auto p3 = matchingSnapshot;
+            p3.protocol = 3u;
+            p3.mode = mode;
+            p3.inputWidth = iw;
+            p3.inputHeight = ih;
+            p3.evidence[static_cast<size_t>(BenchmarkFeature::Lighting)] =
+                mode == BenchmarkMode::PathTracing ? BenchmarkEvidence::PathTracingGpu : BenchmarkEvidence::RasterGpu;
+            p3.evidence[static_cast<size_t>(BenchmarkFeature::Upscaling)] =
+                mode == BenchmarkMode::DlssQuality ? BenchmarkEvidence::DlssGpu : BenchmarkEvidence::Off;
+            const auto* p3Ref = resultsReferenceFor(p3);
+            CHECK(p3Ref != nullptr);
+            if (p3Ref) {
+                CHECK(std::string_view(p3Ref->build) == "2.4.1.0");
+                CHECK(p3Ref->snapshot.protocol == 3u);
+                CHECK(p3Ref->snapshot.mode == mode);
+                CHECK(p3Ref->snapshot.medianMs == expectedMedian);
+                CHECK(p3Ref->snapshot.worstMs == expectedWorst);
+            }
+            CHECK(resultsComparisonForRun(p3) == resultsComparisonLine(p3.medianMs, expectedMedian));
+            const auto p3Card = makeResultsCard(viewer, p3);
+            CHECK(field(p3Card, T::Workload).find(expectedTag) != std::wstring::npos);
+            CHECK(field(p3Card, T::Build, 1) == L"2.4.1.0");
+            CHECK(field(p3Card, T::Driver, 1) == L"32.0.16.2147");
+            CHECK(field(p3Card, T::Typical, 1) != L"\u2014");
+            CHECK(p3Card.note.find(resultText(T::NoReference)) == std::wstring::npos);
+        }
+        {
+            auto tourP3 = matchingSnapshot;
+            tourP3.protocol = 3u;
+            tourP3.mode = BenchmarkMode::FilmTour;
+            tourP3.tourFramesDone = kFilmTourSceneCount * (kFilmTourWarmupCount + kFilmTourMeasuredCount);
+            tourP3.medianMs = 2.0;
+            for (size_t i = 0; i < kFilmTourSceneCount; ++i) {
+                tourP3.tourMediansMs[i] = double(i + 1);
+                tourP3.tourWorstMs[i] = double(i + 2);
+            }
+            const auto* tourRef = resultsReferenceFor(tourP3);
+            CHECK(tourRef != nullptr);
+            if (tourRef) {
+                CHECK(std::string_view(tourRef->build) == "2.4.1.0");
+                CHECK(tourRef->snapshot.protocol == 3u);
+                CHECK(tourRef->snapshot.medianMs == 0.7424);
+            }
+            CHECK(resultsComparisonForRun(tourP3) == resultsComparisonLine(2.0, 0.7424));
+            const auto tourP3Card = makeResultsCard(viewer, tourP3);
+            CHECK(field(tourP3Card, T::TourScore, 1) == L"0.7");
+            CHECK(field(tourP3Card, T::Build, 1) == L"2.4.1.0");
+        }
+        {
+            auto shotP3 = matchingSnapshot;
+            shotP3.protocol = 3u;
+            shotP3.mode = BenchmarkMode::RenderTest;
+            shotP3.width = shotP3.inputWidth = 1920;
+            shotP3.height = shotP3.inputHeight = 1080;
+            shotP3.tilesTotal = shotP3.tilesDone = 510;
+            shotP3.samplesPerPixel = 24;
+            shotP3.renderSeconds = 19.0;
+            shotP3.megaSamplesPerSecond = 6.63552;
+            shotP3.renderPathTraced = true;
+            const auto* shotRef = resultsReferenceFor(shotP3);
+            CHECK(shotRef != nullptr);
+            if (shotRef) {
+                CHECK(std::string_view(shotRef->build) == "2.4.1.0");
+                CHECK(shotRef->snapshot.protocol == 3u);
+                CHECK(shotRef->snapshot.renderSeconds == 31.2178);
+                CHECK(shotRef->snapshot.megaSamplesPerSecond == 1.5942);
+            }
+            CHECK(resultsComparisonForRun(shotP3) == resultsComparisonLine(19.0, 31.2178));
+            const auto shotP3Card = makeResultsCard(viewer, shotP3);
+            CHECK(field(shotP3Card, T::RenderTime, 1) == L"31.2");
+            CHECK(field(shotP3Card, T::RenderRate, 1) == L"1.6");
+            CHECK(field(shotP3Card, T::Build, 1) == L"2.4.1.0");
         }
         // Exact-value path-tracing benchmark guard must pass on opening flags (with or without bit 21)
         // and throw BenchmarkWorkloadChanged if any of interFlags bits 23..26 is set.

@@ -12,8 +12,8 @@ param(
     [Parameter(Mandatory)][string]$Path,
     [switch]$Strict,
     [string]$ExpectedVersion = "",
-    # 2.3.1.0 baseline was 496,967,589 B; 2.4.0.0 adds 4 froxel fog PSOs + Phases 1-3 shaders across 40 PSDBs (~503.33 MB).
-    [int64]$MaxMsixBytes = 506000000
+    # 2.4.0.0 baseline was 503,331,554 B; 2.4.1.0 is 506,375,758 B (506.38 MB, +3.04 MB: +2.83 MB across 40 PSDBs from Phases 1-4 HLSL codegen, +118 KB compressed for ms_ggx_lut.btex + local_probes.btex [64^2 R11G11B10_FLOAT], +67 KB DXIL, +26 KB exe/manifest; 0 unexplained growth). Approved +0.59 MB Phase 5 budget amendment over the 2.45 MB sprint plan estimate because Phases 1-4 HLSL codegen expanded all 40 vendor PSDBs by +70.8 KB/family on average.
+    [int64]$MaxMsixBytes = 508000000
 )
 
 $ErrorActionPreference = 'Stop'
