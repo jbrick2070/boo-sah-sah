@@ -439,6 +439,22 @@ bool testCityBaseline() {
         M1TaipeiSliceEffect fx(d3d, seqSpec, false, false, false, false, false, false, false, false, resolveShowVisualMode(cue));
         if (gCityForceRaster) fx.setDisableRt(true);
         BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+        {
+            const bool seqPresetEligible = sequence.preset == QualityPresetId::Balanced ||
+                sequence.preset == QualityPresetId::Showcase || sequence.preset == QualityPresetId::Experimental4K;
+            const bool seqAdapterDxrCapable = !d3d.isWarp() && d3d.rayTracingAllowed();
+            const bool seqMeasuredAdapter = (d3d.adapterVendorId() == 0x10DEu && d3d.adapterDeviceId() == 0x2C59u);
+            constexpr uint64_t kSeqForceFogMinDedicatedVramBytes = 7500ULL * 1024ULL * 1024ULL;
+            const bool seqForceEligible = gGraphicsSwitches.forceFroxelFog && seqAdapterDxrCapable &&
+                !d3d.integratedAdapter() && d3d.dedicatedVideoMemoryBytes() >= kSeqForceFogMinDedicatedVramBytes;
+            const bool seqAdapterAdmitted = (seqMeasuredAdapter && seqAdapterDxrCapable) || seqForceEligible;
+            const bool seqIsPtBenchmark = d3d.benchmark() && d3d.benchmark()->mode == BenchmarkMode::PathTracing;
+            const bool expectFogPrewarm = (resolveShowVisualMode(cue) == ShowVisualMode::FullFilm360s) &&
+                seqPresetEligible && seqAdapterAdmitted && !gCityForceRaster && !gGraphicsSwitches.noFroxelFog &&
+                !seqIsPtBenchmark;
+            BOO_CHECK(fx.froxelFogPipelinesReadyForTest() == expectFogPrewarm);
+            BOO_CHECK(!fx.froxelFogVolumesAllocatedForTest());
+        }
         BOO_CHECK(fx.canvasWidth() == seqSpec.renderWidth && fx.canvasHeight() == seqSpec.renderHeight);
         BOO_CHECK(fx.hasAllAuthoredSceneAssets());
         for (const auto& shot : sequence.shots) {

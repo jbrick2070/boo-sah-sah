@@ -7,6 +7,7 @@
 
 #include "city_lights.hlsli"
 #include "fog_common.hlsli"
+#include "cloud_common.hlsli"
 
 cbuffer FroxelFogCB : register(b0) {
     float3 gEye;            float  gTanHalfFovY;
@@ -23,7 +24,7 @@ cbuffer FroxelFogCB : register(b0) {
     uint   gShowFlags;
     uint   gCanvasW;
     uint   gCanvasH;
-    uint   gFogFlags;       // bit 0: practical lights active, bit 1: harbor/Shanghai broad skylight
+    uint   gFogFlags;       // bit 0: practicals, bit 1: harbor broad skylight, bit 2: reduced motion, bit 3: weather lighting
     float  gAudioLow;
     uint   gPad0;
     uint   gPad1;
@@ -91,10 +92,14 @@ void CSInject(uint3 id : SV_DispatchThreadID) {
         sunVis = (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.0f : 1.0f;
     }
 
+    bool reducedMotion = (gFogFlags & 4u) != 0u;
+    bool weatherLighting = (gFogFlags & 8u) != 0u;
+    float cloudTrans = cloudKeyTransmissionFor(pMid, gSunDir, gTime, gDaylight, weatherLighting, reducedMotion);
+
     float phase = fogPhaseHgDraine(dot(rayDir, gSunDir), gPhaseParams);
     float sunGain = lerp(0.45f, 0.92f, saturate(gDaylight)) * (0.92f + 0.16f * gAudioLow);
     if (harbor) sunGain *= 0.62f;
-    float3 sunScatter = gSunRadiance * (sunVis * phase * sunGain);
+    float3 sunScatter = gSunRadiance * (sunVis * cloudTrans * phase * sunGain);
     if ((gShowFlags & 2u) != 0u) {
         sunScatter = lerp(sunScatter, float3(0.62f, 0.32f, 0.84f) * dot(sunScatter, float3(0.2126f, 0.7152f, 0.0722f)), 0.30f);
     }
@@ -109,15 +114,17 @@ void CSInject(uint3 id : SV_DispatchThreadID) {
     [unroll] for (uint sub = 0u; sub < 2u; ++sub) {
         float jitter = frac(ign + (float)sub * 0.5f);
         float u = ((float)sub + 0.25f + 0.50f * jitter) * 0.5f;
-        float sWorld = lerp(z0, z1, u) / cosView;
+        float viewZSub = lerp(z0, z1, u);
+        float sWorld = viewZSub / cosView;
         float3 p = gEye + rayDir * sWorld;
         float sigmaT = fogMediumExtinction(p, gAct, gShowFlags, gDaylight, gDensityScale);
 
         float3 localScatter = gAmbientSky + sunScatter;
-        if (doPracticals && nightWeight > 0.001f && sigmaT > 1e-6f) {
+        float pracFade = 1.0f - smoothstep(70.0f, 88.0f, viewZSub);
+        if (doPracticals && nightWeight > 0.001f && sigmaT > 1e-6f && pracFade > 0.001f) {
             float3 lightSpacePos = worldToCityLightSpace(p, lightSet, gTaipeiKit);
             float3 prac = cityPracticalFogScatter(gCityLights, gCityLightCells, lightSet, lightSpacePos, rayDir);
-            localScatter += prac * (nightWeight * 1.45f);
+            localScatter += prac * (nightWeight * 1.45f * pracFade);
         }
 
         sumScatter += (localScatter * gFogTint) * (sigmaT * 0.5f);

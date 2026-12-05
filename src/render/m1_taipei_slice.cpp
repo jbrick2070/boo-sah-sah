@@ -3224,6 +3224,8 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
     // The present pipelines compile on threads of their own through the rest of start-up, and are waited for
     // at the end of it. (Until 1.1.12.0 they took 44 s each on a cold shader cache; text runs made that ~2 s.)
     PipelineCompiler presentCompiler;
+    // Dedicated compiler for optional froxel fog PSOs, declared after presentCompiler so it unwinds first.
+    PipelineCompiler fogCompiler;
     auto runGfxGroup = [&] {
         bool ok = true;
         if (!impl_->psoRasterScene)
@@ -3276,7 +3278,18 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
         res.humanReadableReason = "Failed to create M1 graphics or compute pipeline states.";
         return res;
     }
-    startupStep("M1 graphics and compute pipelines (7; the 4 present pipelines carry on compiling)");
+    const bool isPtBenchmark = d3d_.benchmark() && d3d_.benchmark()->mode == BenchmarkMode::PathTracing;
+    const bool prewarmFroxelFog = !disableRT_ && !d3d_.isWarp() && !isPtBenchmark &&
+        !graphicsSwitches_.noFroxelFog && impl_->trilogy &&
+        impl_->visualMode == ShowVisualMode::FullFilm360s &&
+        FroxelFogPass::adapterAdmitted(d3d_, activeSpec_.id, graphicsSwitches_.forceFroxelFog);
+    if (prewarmFroxelFog) {
+        if (!impl_->froxelFog) impl_->froxelFog = std::make_unique<FroxelFogPass>(d3d_);
+        impl_->froxelFog->beginPipelinePrewarm(&fogCompiler);
+    }
+    startupStep(prewarmFroxelFog
+        ? "M1 graphics and compute pipelines (7; present and 4 froxel fog pipelines carry on compiling)"
+        : "M1 graphics and compute pipelines (7; the 4 present pipelines carry on compiling)");
     startupStage(StartupWork::Scene);
 
     D3D12_DESCRIPTOR_HEAP_DESC rtvHd{};
@@ -3448,6 +3461,14 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
     }
     StartupProgress::instance().stageDone();
     const bool presentStreamOk = presentCompiler.waitAll();
+    fogCompiler.waitAll();
+    if (impl_->froxelFog) {
+        if (!impl_->trilogy) {
+            impl_->froxelFog.reset();
+        } else {
+            impl_->froxelFog->finishPipelinePrewarm(&fogCompiler);
+        }
+    }
     if (!impl_->presentRootSig && !impl_->presentRootSigBytes.empty() &&
         FAILED(createRootSignatureForPsdb(dev, 0, impl_->presentRootSigBytes.data(), impl_->presentRootSigBytes.size(),
                                           IID_PPV_ARGS(&impl_->presentRootSig)))) {
@@ -6330,6 +6351,10 @@ uint32_t M1TaipeiSliceEffect::canvasBloomCountForTest() const noexcept {
 
 uint64_t M1TaipeiSliceEffect::canvasBundleBytesForTest() const noexcept {
     return impl_ ? impl_->currentCanvasBundleBytes : 0ULL;
+}
+
+bool M1TaipeiSliceEffect::froxelFogPipelinesReadyForTest() const noexcept {
+    return impl_ && impl_->froxelFog && impl_->froxelFog->pipelinesReady();
 }
 
 bool M1TaipeiSliceEffect::froxelFogVolumesAllocatedForTest() const noexcept {

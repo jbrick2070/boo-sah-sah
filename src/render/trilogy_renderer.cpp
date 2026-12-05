@@ -3269,6 +3269,10 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         std::copy_n(districtKit, 4, fp.taipeiKit);
         fp.practicalLightsEnabled = (c.interFlags & (1u << 23u)) != 0u;
         fp.harborBroadSkylight = (c.act == 0u);
+        fp.reducedMotion = (c.interFlags & (1u << 14u)) != 0u;
+        const bool cityWeather = (c.showFlags == 0u) || ((c.showFlags & 64u) != 0u);
+        // Mirrors m2_mesh.hlsl:3351 (liteMode() bypasses cloudKeyTransmission); froxel fog is also never admitted on Lite.
+        fp.weatherLightingEnabled = (f.qualityPreset != QualityPresetId::Lite) && cityWeather;
         fp.audioLow = static_cast<float>(packedAudio & 0xFFu) / 255.0f;
 
         // Match m2_mesh.hlsl sceneSunDir() & sceneSunRadiance() exactly.

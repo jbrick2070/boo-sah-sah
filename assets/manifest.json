@@ -26,6 +26,17 @@
       "sha256": "f9100d2df1ecdceb49912ddcf79944aac5047da8c87b5fe04563f0d5005c654f"
     },
     {
+      "id": "shader_cloud_common_header",
+      "path": "assets/shaders/cloud_common.hlsli",
+      "kind": "shader",
+      "provenance": "Original shared HLSL header for procedural cloud-deck domain and key-light transmission",
+      "source_url": "https://github.com/jbrick2070/boo-sah-sah/blob/main/assets/shaders/cloud_common.hlsli",
+      "author": "Jeffrey A Brick",
+      "license": "MIT",
+      "attribution_required": true,
+      "sha256": "d7f202d16a475162ca45bfbf3b364ac940280212cb6295be22bd3f14f64c1893"
+    },
+    {
       "id": "shader_froxel_fog",
       "path": "assets/shaders/froxel_fog.hlsl",
       "kind": "shader",
@@ -34,7 +45,7 @@
       "author": "Jeffrey A Brick",
       "license": "MIT",
       "attribution_required": true,
-      "sha256": "1a54d653273de0d1262cde253ca3275b302bc5cffb9c543e72864de9a3395b0a"
+      "sha256": "c8ba94e4b7dfad05c9de79f157d7e395e25f78c222340cc5c54776e5a3ec7e59"
     },
     {
       "id": "shader_dlss_depth_resolve",
@@ -100,7 +111,7 @@
       "author": "Jeffrey A Brick",
       "license": "MIT",
       "attribution_required": true,
-      "sha256": "10217873971f9e0a541e7188d7d16e4325ff4a4928cf13ce26da0ddb91edfe48"
+      "sha256": "8809f50fd55a7e207e44e69a3dd6b29e16d1fd0ed0cbf18fff370d77ae968211"
     },
     {
       "id": "cue_m1_taipei_60s",
@@ -191,7 +202,7 @@
       "upstream_sources": [
         "https://github.com/NVIDIA-RTX/RTXDI"
       ],
-      "sha256": "9e071a6b95e7e6ae75f19064bdf7a14f188b4a7e9dad2c3bcb8bf34675f4102e"
+      "sha256": "0a7fcecf08cc3d15bf679b504affeee81ad53b1cea4cd700f24f5dc5c396b1af"
     },
     {
       "id": "model_madame_n_director_xml",

@@ -9,6 +9,7 @@
 namespace boo {
 
 class D3D12Context;
+class PipelineCompiler;
 
 struct FroxelFogFrameParams {
     float eye[3]{};
@@ -30,6 +31,8 @@ struct FroxelFogFrameParams {
     uint32_t canvasH = 0u;
     bool practicalLightsEnabled = false;
     bool harborBroadSkylight = false;
+    bool reducedMotion = false;
+    bool weatherLightingEnabled = false;
     float audioLow = 0.0f;
 };
 
@@ -50,6 +53,14 @@ public:
     // unmeasured DXR 1.1 + >= 8 GiB VRAM adapters default to analytic fog unless forceFroxelFog is set.
     static bool adapterAdmitted(const D3D12Context& d3d, QualityPresetId preset, bool forceFroxelFog) noexcept;
 
+    // Starts compiling the 4 compute PSOs (asynchronously when compiler != nullptr) without allocating
+    // 3D volumes. Must be paired with finishPipelinePrewarm() on the main thread after compiler->waitAll().
+    bool beginPipelinePrewarm(PipelineCompiler* compiler);
+
+    // Finalizes deferred root signature + parallel PSDB-miss fallback retries, frees temporary bytecode,
+    // and allocates the descriptor heap + 2 KiB constant buffer (still zero 3D volume VRAM).
+    bool finishPipelinePrewarm(PipelineCompiler* retryCompiler = nullptr);
+
     // Ensures compute pipelines, lazy 3D volumes (soft-cap admitted, non-sticky), and canvas views
     // (rebound on canvasGeneration change). Returns true iff this draw may run froxel fog.
     bool prepare(uint64_t softVramLimitBytes, void* sceneHdr, void* sceneDepth, uint64_t canvasGeneration);
@@ -65,6 +76,7 @@ public:
                 uint64_t cityLightsGpuVa,
                 uint64_t cityLightCellsGpuVa);
 
+    bool pipelinesReady() const noexcept;
     bool volumesAllocated() const noexcept;
     uint64_t dispatchCount() const noexcept;
     uint64_t allocatedVolumeBytes() const noexcept;

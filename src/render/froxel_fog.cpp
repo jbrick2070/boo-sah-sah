@@ -100,6 +100,8 @@ struct FroxelFogPass::Impl {
     bool capabilityChecked = false;
     bool capabilitySupported = false;
     bool pipelineAttempted = false;
+    bool prewarmPending = false;
+    bool prewarmDeferRs = false;
     bool pipelinesReady = false;
     bool volumesReady = false;
     uint64_t volumeBytes = 0;
@@ -110,6 +112,9 @@ struct FroxelFogPass::Impl {
     ComPtr<ID3D12PipelineState> psoFilter;
     ComPtr<ID3D12PipelineState> psoIntegrate;
     ComPtr<ID3D12PipelineState> psoComposite;
+
+    ComPtr<ID3DBlob> prewarmRootBlob;
+    std::array<std::vector<char>, 4u> prewarmCodes;
 
     ComPtr<ID3D12DescriptorHeap> heap;
     ComPtr<ID3D12Resource> volA;
@@ -152,11 +157,36 @@ struct FroxelFogPass::Impl {
         return true;
     }
 
-    bool ensurePipelines(ID3D12Device* dev) {
+    static constexpr std::array<const char*, 4u> kShaderPaths = {
+        "assets/shaders/froxel_fog_inject_cs.cso",
+        "assets/shaders/froxel_fog_filter_cs.cso",
+        "assets/shaders/froxel_fog_integrate_cs.cso",
+        "assets/shaders/froxel_fog_composite_cs.cso",
+    };
+
+    void clearPrewarmTemps() noexcept {
+        prewarmRootBlob.Reset();
+        for (auto& code : prewarmCodes) {
+            code.clear();
+            code.shrink_to_fit();
+        }
+    }
+
+    ComPtr<ID3D12PipelineState>* psoSlot(size_t index) noexcept {
+        switch (index) {
+            case 0u: return &psoInject;
+            case 1u: return &psoFilter;
+            case 2u: return &psoIntegrate;
+            case 3u: return &psoComposite;
+            default: return nullptr;
+        }
+    }
+
+    bool beginPipelinePrewarm(ID3D12Device* dev, PipelineCompiler* compiler) {
         if (pipelinesReady) return true;
         if (pipelineAttempted) return false;
         pipelineAttempted = true;
-        if (!checkCapabilities(dev)) return false;
+        if (!dev || !checkCapabilities(dev)) return false;
 
         // 13-DWORD compute root signature:
         // [0] Root CBV b0 (2)
@@ -209,50 +239,125 @@ struct FroxelFogPass::Impl {
         rsDesc.pStaticSamplers = &sampler;
         rsDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
 
-        ComPtr<ID3DBlob> blob, errBlob;
-        const bool deferRs = hasActiveExplicitPsdb(dev);
-        if (FAILED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errBlob))) {
+        ComPtr<ID3DBlob> errBlob;
+        prewarmDeferRs = hasActiveExplicitPsdb(dev);
+        if (FAILED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &prewarmRootBlob, &errBlob))) {
             BOO_LOG_WARN("FroxelFog", "Failed to serialize froxel fog compute root signature.");
+            clearPrewarmTemps();
             return false;
         }
-        if (!deferRs && FAILED(createRootSignatureForPsdb(dev, 0u, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&rootSig)))) {
+        if (!prewarmDeferRs &&
+            FAILED(createRootSignatureForPsdb(dev, 0u, prewarmRootBlob->GetBufferPointer(),
+                                              prewarmRootBlob->GetBufferSize(), IID_PPV_ARGS(&rootSig)))) {
+            clearPrewarmTemps();
             return false;
         }
 
-        auto buildPso = [&](const char* relPath, ComPtr<ID3D12PipelineState>& outPso) -> bool {
-            const auto code = loadShaderBytes(relPath);
-            if (code.empty()) {
-                BOO_LOG_WARN("FroxelFog", std::string("Missing shader bytecode: ") + relPath);
+        // Load all 4 .cso bytecodes on the main thread so startupAssetLoaded() stays main-thread-only
+        // and buffers remain immutable until finishPipelinePrewarm() runs after waitAll().
+        for (size_t i = 0u; i < kShaderPaths.size(); ++i) {
+            prewarmCodes[i] = loadShaderBytes(kShaderPaths[i]);
+            if (prewarmCodes[i].empty()) {
+                BOO_LOG_WARN("FroxelFog", std::string("Missing shader bytecode: ") + kShaderPaths[i]);
+                clearPrewarmTemps();
                 return false;
             }
-            D3D12_COMPUTE_PIPELINE_STATE_DESC cpd{};
-            cpd.pRootSignature = rootSig.Get();
-            cpd.CS = {code.data(), code.size()};
-            HRESULT hr = compileWhilePainting(relPath, code.size(), [&] {
-                return createComputePipelineStateWithSerializedRootSig(
-                    dev, &cpd, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&outPso));
-            });
-            if (FAILED(hr) && deferRs) {
-                if (!rootSig && FAILED(createRootSignatureForPsdb(dev, 0u, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&rootSig)))) {
-                    return false;
-                }
-                cpd.pRootSignature = rootSig.Get();
-                hr = compileWhilePainting(relPath, code.size(), [&] {
-                    return dev->CreateComputePipelineState(&cpd, IID_PPV_ARGS(&outPso));
-                });
-            }
-            return SUCCEEDED(hr) && outPso != nullptr;
-        };
+        }
 
-        const bool okInject    = buildPso("assets/shaders/froxel_fog_inject_cs.cso",    psoInject);
-        const bool okFilter    = buildPso("assets/shaders/froxel_fog_filter_cs.cso",    psoFilter);
-        const bool okIntegrate = buildPso("assets/shaders/froxel_fog_integrate_cs.cso", psoIntegrate);
-        const bool okComposite = buildPso("assets/shaders/froxel_fog_composite_cs.cso", psoComposite);
-        if (!rootSig && FAILED(createRootSignatureForPsdb(dev, 0u, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&rootSig)))) {
+        ID3D12RootSignature* const rsPtr = rootSig.Get(); // nullptr when prewarmDeferRs is true
+        const void* const blobPtr = prewarmRootBlob->GetBufferPointer();
+        const size_t blobSize = prewarmRootBlob->GetBufferSize();
+
+        for (size_t i = 0u; i < kShaderPaths.size(); ++i) {
+            const char* const relPath = kShaderPaths[i];
+            const char* const codePtr = prewarmCodes[i].data();
+            const size_t codeSize = prewarmCodes[i].size();
+            ComPtr<ID3D12PipelineState>* const outPtr = psoSlot(i);
+            auto compileOne = [dev, rsPtr, blobPtr, blobSize, codePtr, codeSize, outPtr]() -> HRESULT {
+                D3D12_COMPUTE_PIPELINE_STATE_DESC cpd{};
+                cpd.pRootSignature = rsPtr;
+                cpd.CS = {codePtr, codeSize};
+                return createComputePipelineStateWithSerializedRootSig(
+                    dev, &cpd, blobPtr, blobSize, IID_PPV_ARGS(outPtr->ReleaseAndGetAddressOf()));
+            };
+            if (compiler) {
+                compiler->start(relPath, codeSize, [compileOne]() -> bool {
+                    (void)compileOne();
+                    return true; // Optional fog pass never faults startup.
+                });
+            } else {
+                (void)compileWhilePainting(relPath, codeSize, [&]() { return static_cast<long>(compileOne()); });
+            }
+        }
+
+        prewarmPending = true;
+        return true;
+    }
+
+    bool finishPipelinePrewarm(ID3D12Device* dev, PipelineCompiler* retryCompiler) {
+        if (!prewarmPending) return pipelinesReady;
+        prewarmPending = false;
+        struct TempCleanup {
+            Impl& self;
+            ~TempCleanup() { self.clearPrewarmTemps(); }
+        } cleanup{*this};
+
+        if (!dev || !prewarmRootBlob) return false;
+
+        if (!rootSig &&
+            FAILED(createRootSignatureForPsdb(dev, 0u, prewarmRootBlob->GetBufferPointer(),
+                                              prewarmRootBlob->GetBufferSize(), IID_PPV_ARGS(&rootSig)))) {
+            psoInject.Reset();
+            psoFilter.Reset();
+            psoIntegrate.Reset();
+            psoComposite.Reset();
             return false;
         }
-        if (!okInject || !okFilter || !okIntegrate || !okComposite) {
+
+        if (prewarmDeferRs) {
+            bool anyMissing = false;
+            for (size_t i = 0u; i < kShaderPaths.size(); ++i) {
+                if (!*psoSlot(i)) {
+                    anyMissing = true;
+                    break;
+                }
+            }
+            if (anyMissing) {
+                ID3D12RootSignature* const rsPtr = rootSig.Get();
+                for (size_t i = 0u; i < kShaderPaths.size(); ++i) {
+                    ComPtr<ID3D12PipelineState>* const outPtr = psoSlot(i);
+                    if (*outPtr) continue;
+                    const char* const relPath = kShaderPaths[i];
+                    const char* const codePtr = prewarmCodes[i].data();
+                    const size_t codeSize = prewarmCodes[i].size();
+                    auto retryOne = [dev, rsPtr, codePtr, codeSize, outPtr]() -> HRESULT {
+                        D3D12_COMPUTE_PIPELINE_STATE_DESC cpd{};
+                        cpd.pRootSignature = rsPtr;
+                        cpd.CS = {codePtr, codeSize};
+                        return dev->CreateComputePipelineState(&cpd, IID_PPV_ARGS(outPtr->ReleaseAndGetAddressOf()));
+                    };
+                    if (retryCompiler) {
+                        // Pass 0 shaderBytes so StartupProgress never double-counts the loading bar.
+                        retryCompiler->start(std::string(relPath) + " (legacy fallback)", 0u, [retryOne]() -> bool {
+                            (void)retryOne();
+                            return true;
+                        });
+                    } else {
+                        (void)retryOne();
+                    }
+                }
+                if (retryCompiler) {
+                    retryCompiler->waitAll();
+                }
+            }
+        }
+
+        if (!psoInject || !psoFilter || !psoIntegrate || !psoComposite) {
             BOO_LOG_WARN("FroxelFog", "One or more froxel fog compute PSOs failed to compile; falling back to analytic fog.");
+            psoInject.Reset();
+            psoFilter.Reset();
+            psoIntegrate.Reset();
+            psoComposite.Reset();
             return false;
         }
 
@@ -397,10 +502,13 @@ bool FroxelFogPass::adapterAdmitted(const D3D12Context& d3d, QualityPresetId pre
         preset != QualityPresetId::Experimental4K) {
         return false;
     }
-    // Astra tie-break #1:
-    // - Default-on ONLY for measured & passing adapters/presets.
-    // - RTX 5080 Laptop GPU (PCI 10DE:2C59) is qualified on Balanced, Showcase, and Experimental4K.
-    // - Unmeasured DXR 1.1 adapters with >= 8 GiB dedicated VRAM (7500 MiB threshold for VBIOS reserve)
+    // Adapter policy (v2.4.1.0 Phase 2 #1 measured gate):
+    // - Default-on ONLY for measured & passing PCI Device IDs.
+    // - RTX 5080 Laptop GPU (PCI 10DE:2C59) passes repeat-seek determinism and perf on Balanced, Showcase, and 4K.
+    // - RTX 4060 Laptop GPU (PCI 10DE:28A0) was isolated on physical hardware (driver 32.0.16.2147) and remains
+    //   excluded from default admission: it failed both Balanced Shenzhen p95 <= analytic p95 and Act-2 repeat-seek
+    //   equality even with CSInject RayQuery disabled (opt-in via --force-froxel-fog remains available).
+    // - Unmeasured discrete DXR 1.1 adapters with >= 8 GiB dedicated VRAM (7500 MiB threshold for VBIOS reserve)
     //   default to analytic fog and require --force-froxel-fog for qualification testing.
     const bool isMeasuredPassing5080 = (d3d.adapterVendorId() == 0x10DEu && d3d.adapterDeviceId() == 0x2C59u);
     if (isMeasuredPassing5080) return true;
@@ -409,12 +517,27 @@ bool FroxelFogPass::adapterAdmitted(const D3D12Context& d3d, QualityPresetId pre
     return !d3d.integratedAdapter() && d3d.dedicatedVideoMemoryBytes() >= kMinDedicatedVramBytes;
 }
 
+bool FroxelFogPass::beginPipelinePrewarm(PipelineCompiler* compiler) {
+    auto* dev = static_cast<ID3D12Device*>(impl_->d3d.deviceRaw());
+    return impl_->beginPipelinePrewarm(dev, compiler);
+}
+
+bool FroxelFogPass::finishPipelinePrewarm(PipelineCompiler* retryCompiler) {
+    auto* dev = static_cast<ID3D12Device*>(impl_->d3d.deviceRaw());
+    return impl_->finishPipelinePrewarm(dev, retryCompiler);
+}
+
 bool FroxelFogPass::prepare(uint64_t softVramLimitBytes, void* sceneHdrRaw, void* sceneDepthRaw, uint64_t canvasGeneration) {
     auto* dev = static_cast<ID3D12Device*>(impl_->d3d.deviceRaw());
     auto* hdr = static_cast<ID3D12Resource*>(sceneHdrRaw);
     auto* depth = static_cast<ID3D12Resource*>(sceneDepthRaw);
     if (!dev || !hdr || !depth) return false;
-    if (!impl_->ensurePipelines(dev)) return false;
+    if (!impl_->pipelinesReady) {
+        if (!impl_->prewarmPending && !impl_->pipelineAttempted) {
+            impl_->beginPipelinePrewarm(dev, nullptr);
+        }
+        if (!impl_->finishPipelinePrewarm(dev, nullptr)) return false;
+    }
     if (!impl_->ensureVolumes(dev, softVramLimitBytes)) return false;
     return impl_->bindCanvasTargets(dev, hdr, depth, canvasGeneration);
 }
@@ -471,7 +594,10 @@ bool FroxelFogPass::record(void* commandListRaw,
     cb.showFlags = params.showFlags;
     cb.canvasW = params.canvasW;
     cb.canvasH = params.canvasH;
-    cb.fogFlags = (params.practicalLightsEnabled ? 1u : 0u) | (params.harborBroadSkylight ? 2u : 0u);
+    cb.fogFlags = (params.practicalLightsEnabled ? 1u : 0u) |
+                  (params.harborBroadSkylight ? 2u : 0u) |
+                  (params.reducedMotion ? 4u : 0u) |
+                  (params.weatherLightingEnabled ? 8u : 0u);
     cb.audioLow = params.audioLow;
 
     const size_t cbOffset = static_cast<size_t>(cbSlice) * sizeof(GpuFroxelFogCB);
@@ -549,6 +675,10 @@ bool FroxelFogPass::record(void* commandListRaw,
 
     ++impl_->dispatches;
     return true;
+}
+
+bool FroxelFogPass::pipelinesReady() const noexcept {
+    return impl_ && impl_->pipelinesReady;
 }
 
 bool FroxelFogPass::volumesAllocated() const noexcept {

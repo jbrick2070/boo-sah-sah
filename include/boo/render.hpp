@@ -501,6 +501,7 @@ public:
     bool hasCleanCapturePipelineForTest() const noexcept;
     uint32_t canvasBloomCountForTest() const noexcept;
     uint64_t canvasBundleBytesForTest() const noexcept;
+    bool froxelFogPipelinesReadyForTest() const noexcept;
     bool froxelFogVolumesAllocatedForTest() const noexcept;
     uint64_t froxelFogDispatchCountForTest() const noexcept;
     bool froxelFogLastActiveForTest() const noexcept;
