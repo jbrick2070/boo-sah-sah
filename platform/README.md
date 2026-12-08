@@ -76,6 +76,8 @@ handoff's shared support changes are reconciled in the common source tree.
   does not yet expose all inputs needed to use this component.
 - `bash platform/mac-film-ibl-material/verify.sh` checks isolated diffuse IBL
   material terms against CPU calculations using the original HDR texture.
+- `bash platform/mac-film-material-finish/verify.sh` checks selected original
+  procedural material finishes; they are not yet wired into the film graph.
 - `bash platform/mac-particle-probe/run.sh` compares Metal implementations of
   the authored particle simulation equations with a scalar CPU transcription;
   Windows CUDA output comparison remains outstanding.

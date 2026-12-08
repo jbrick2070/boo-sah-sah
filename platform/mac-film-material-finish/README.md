@@ -1,0 +1,30 @@
+# Isolated film material finishes
+
+This standalone Metal experiment ports **selected** ordered portions of
+`assets/shaders/m2_mesh.hlsl` before the diffuse-lighting calculation:
+
+- Cathedral stela brass (material 12, parts 200–207), including etched UV detail.
+- Cathedral enamel (material 20, parts 210–215), including the
+  irradiance-dependent sheen value needed by the diffuse-IBL replacement.
+- Bathroom nickel and botanical base/roughness adjustments.
+- The original procedural puddle mask and both the legacy and wetness-v2
+  material-1 pavement base/roughness adjustments, including the protected and
+  dusk gate.
+
+Inputs are already sampled and include any earlier `streetFurniture` and
+`citySkyFinish` changes, source UV derivatives, surface vectors and the actual
+scene flags. The caller must also calculate the original protected-surface and
+inside-bathroom predicates. This component is not connected to the graph or
+player, and its outputs are not a finished source material. It omits, among
+others, the actual texture filtering, remaining city/aircraft/furniture
+finishes, local ground wick and spray, facade treatment, wet normals and rain
+rings, derivative-based specular antialiasing, glass, lighting and post effects.
+The path shader still needs matching full material and geometry behavior; do
+not apply this pass to arbitrary film HDR or claim scene image parity.
+
+`bash platform/mac-film-material-finish/verify.sh` builds temporary files and
+compares 14,336 Metal cases against an independent scalar implementation of the
+source equations. Cases cover material and part boundaries, UV detail, bath,
+legacy/v2 wetness, protected surfaces and dusk. An M6 run measured maximum
+absolute component error 0.00000036 and RMS 0.00000001. This is a formula and
+fixture comparison, not an actual frame or Windows/Direct3D comparison.
