@@ -58,13 +58,15 @@ final class TaipeiPipeline {
     private let bloomUp: MTLRenderPipelineState
     private let composite: MTLRenderPipelineState
     private let mesh: FilmMeshRenderer
+    private let partialRayShadow: FilmRayShadowRenderer?
+    let rayShadowUnavailableReason: String?
     private let tensorField: MTLTexture
     private let linearClamp: MTLSamplerState
     private var targets: TaipeiTargets?
 
     var usesNeuralCaustics: Bool { sirenWeights != nil }
 
-    init(libraryURL: URL, useNeuralCaustics: Bool, assetRoot: URL) throws {
+    init(libraryURL: URL, useNeuralCaustics: Bool, assetRoot: URL, useRayShadow: Bool = false) throws {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
             throw PreviewError("A Metal device is required.")
         }
@@ -75,6 +77,18 @@ final class TaipeiPipeline {
         self.library = library
         mesh = try FilmMeshRenderer(device: device, library: library, assetRoot: assetRoot,
                                     colorFormat: .rgba16Float, sceneOcclusion: true)
+        if useRayShadow {
+            do {
+                partialRayShadow = try FilmRayShadowRenderer(device: device, queue: queue, library: library, assetRoot: assetRoot)
+                rayShadowUnavailableReason = nil
+            } catch {
+                partialRayShadow = nil
+                rayShadowUnavailableReason = String(describing: error)
+            }
+        } else {
+            partialRayShadow = nil
+            rayShadowUnavailableReason = nil
+        }
 
         func function(_ name: String) throws -> MTLFunction {
             guard let function = library.makeFunction(name: name) else {
@@ -218,8 +232,13 @@ final class TaipeiPipeline {
             finalDistance = targets.meshDistance
         }
 
+        var sceneHDR = targets.hdr
+        if showMesh, route != .orbital, let partialRayShadow, partialRayShadow.supportsSeconds(seconds) {
+            sceneHDR = try partialRayShadow.encode(command, sceneHDR: targets.hdr,
+                                                    sceneDistance: finalDistance, seconds: seconds)
+        }
         var postWords = [UInt32](repeating: 0, count: Int(TaipeiPostWordCount))
-        var source = targets.hdr
+        var source = sceneHDR
         for (level, target) in targets.bloom.enumerated() {
             taipeiBloomDown(UInt32(source.width), UInt32(source.height), UInt32(level), &postWords)
             try encodeBloom(command, source: source, target: target, words: postWords, upsample: false)
@@ -239,13 +258,17 @@ final class TaipeiPipeline {
             canvas.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0)
         }
         canvas.setVertexTexture(finalDistance, index: 0)
-        canvas.setFragmentTexture(targets.hdr, index: 0)
+        canvas.setFragmentTexture(sceneHDR, index: 0)
         canvas.setFragmentTexture(targets.bloom[0], index: 1)
         canvas.setFragmentTexture(finalDistance, index: 2)
         canvas.setFragmentTexture(targets.bloom[2], index: 3)
         canvas.setFragmentTexture(targets.bloom[3], index: 4)
         canvas.setFragmentSamplerState(linearClamp, index: 0)
         drawFullscreen(canvas)
+    }
+
+    func rayShadowSelected(at seconds: Float) -> Bool {
+        partialRayShadow?.supportsSeconds(seconds) ?? false
     }
 
     func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true) throws -> Double {

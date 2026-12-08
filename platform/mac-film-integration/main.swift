@@ -6,6 +6,19 @@ struct PreviewError: Error, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }
 }
+if CommandLine.arguments.count == 5 && CommandLine.arguments[4] == "--verify-shadow-fallback" {
+    let fallback = try TaipeiPipeline(libraryURL: URL(fileURLWithPath: CommandLine.arguments[1]), useNeuralCaustics: true,
+                                      assetRoot: URL(fileURLWithPath: CommandLine.arguments[2]), useRayShadow: true)
+    guard fallback.rayShadowUnavailableReason != nil && !fallback.rayShadowSelected(at: 48) else {
+        throw PreviewError("Missing ray-shadow kernel did not report an inactive fallback")
+    }
+    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 320, height: 180, mipmapped: false)
+    d.storageMode = .private; d.usage = .renderTarget
+    guard let texture = fallback.device.makeTexture(descriptor: d) else { throw PreviewError("Fallback target allocation failed") }
+    _ = try fallback.renderAndWait(to: texture, seconds: 48)
+    print("Partial ray shadows: missing kernel reports fallback and baseline graph renders")
+    exit(0)
+}
 guard CommandLine.arguments.count == 4 else { fatalError("Usage: film-integration <metallib> <assets> <capture.png>") }
 let pipeline = try TaipeiPipeline(libraryURL: URL(fileURLWithPath: CommandLine.arguments[1]), useNeuralCaustics: true,
                                   assetRoot: URL(fileURLWithPath: CommandLine.arguments[2]))
@@ -80,12 +93,12 @@ func verifyMeshOcclusion() throws {
     }
 }
 try verifyMeshOcclusion()
-func frame(_ seconds: Float, _ mesh: Bool) throws -> ([UInt8], Double) {
+func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline) throws -> ([UInt8], Double) {
     let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
     d.storageMode = .shared
     d.usage = .renderTarget
-    guard let texture=pipeline.device.makeTexture(descriptor:d) else { throw PreviewError("No output texture") }
-    let ms=try pipeline.renderAndWait(to:texture, seconds:seconds, showMesh:mesh)
+    guard let texture=renderer.device.makeTexture(descriptor:d) else { throw PreviewError("No output texture") }
+    let ms=try renderer.renderAndWait(to:texture, seconds:seconds, showMesh:mesh)
     var bytes=[UInt8](repeating:0,count:width*height*4)
     bytes.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow:width*4, from:MTLRegionMake2D(0,0,width,height), mipmapLevel:0) }
     return (bytes,ms)
@@ -105,9 +118,19 @@ let (orbit,_)=try frame(298,true)
 let (orbitWithoutMesh,_)=try frame(298,false)
 let (orbitEarly,_)=try frame(295.1,true)
 let (orbitLate,_)=try frame(300.9,true)
+let shadowPipeline = try TaipeiPipeline(libraryURL: URL(fileURLWithPath: CommandLine.arguments[1]), useNeuralCaustics: true,
+                                        assetRoot: URL(fileURLWithPath: CommandLine.arguments[2]), useRayShadow: true)
+guard !shadowPipeline.rayShadowSelected(at: 44.999), shadowPipeline.rayShadowSelected(at: 45),
+      shadowPipeline.rayShadowSelected(at: 81.999), !shadowPipeline.rayShadowSelected(at: 82) else {
+    throw PreviewError("Partial shadow interval boundaries are wrong")
+}
+let (withRayShadow,_) = try frame(48,true,shadowPipeline)
+let (outsideRayShadow,_) = try frame(82,true,shadowPipeline)
+let (outsideBaseline,_) = try frame(82,true)
+guard outsideRayShadow == outsideBaseline else { throw PreviewError("Opt-in shadows changed a frame outside their supported interval") }
 guard withMesh == repeatFrame else { throw PreviewError("Repeat comparison failed") }
 guard orbit == orbitWithoutMesh else { throw PreviewError("Ordinary meshes were drawn during the orbital cutaway") }
-var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0, orbitChanged=0
+var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0, orbitChanged=0, rayShadowChanged=0
 for i in stride(from:0,to:withMesh.count,by:4) {
     if withMesh[i] != withoutMesh[i] || withMesh[i+1] != withoutMesh[i+1] || withMesh[i+2] != withoutMesh[i+2] { changed += 1 }
     if shanghai[i] != shanghaiReference[i] || shanghai[i+1] != shanghaiReference[i+1] || shanghai[i+2] != shanghaiReference[i+2] { shanghaiChanged += 1 }
@@ -115,6 +138,7 @@ for i in stride(from:0,to:withMesh.count,by:4) {
     if microbial[i] != microbialReference[i] || microbial[i+1] != microbialReference[i+1] || microbial[i+2] != microbialReference[i+2] { microbialChanged += 1 }
     if dawn[i] != dawnReference[i] || dawn[i+1] != dawnReference[i+1] || dawn[i+2] != dawnReference[i+2] { dawnChanged += 1 }
     if orbitEarly[i] != orbitLate[i] || orbitEarly[i+1] != orbitLate[i+1] || orbitEarly[i+2] != orbitLate[i+2] { orbitChanged += 1 }
+    if withMesh[i] != withRayShadow[i] || withMesh[i+1] != withRayShadow[i+1] || withMesh[i+2] != withRayShadow[i+2] { rayShadowChanged += 1 }
 }
 guard changed > 100 else { throw PreviewError("Integrated mesh changed only \(changed) pixels") }
 guard shanghaiChanged > 100 else { throw PreviewError("Integrated Shanghai mesh changed only \(shanghaiChanged) pixels") }
@@ -122,6 +146,7 @@ guard shenzhenChanged > 100 else { throw PreviewError("Integrated Shenzhen mesh 
 guard microbialChanged > 100 else { throw PreviewError("Integrated microbial scene changed only \(microbialChanged) pixels") }
 guard dawnChanged > 100 else { throw PreviewError("Integrated dawn scene changed only \(dawnChanged) pixels") }
 guard orbitChanged > 1000 else { throw PreviewError("Orbital scene changed only \(orbitChanged) pixels across the cutaway") }
+guard rayShadowChanged > 100 else { throw PreviewError("Partial ray shadows changed only \(rayShadowChanged) final pixels") }
 func save(_ bgra: [UInt8], to path: String) throws {
     var rgba=bgra
     for i in stride(from:0,to:rgba.count,by:4) { rgba.swapAt(i,i+2) }
@@ -139,7 +164,19 @@ try save(dawn,to:path+".dawn.png")
 try save(orbit,to:path+".orbital.png")
 try save(microbialReference,to:path+".microbial-background.png")
 try save(dawnReference,to:path+".dawn-background.png")
+try save(withRayShadow,to:path+".ray-shadow.png")
 print("\(pipeline.device.name) | integrated mesh changed \(changed) pixels at 48s, \(shanghaiChanged) at 86s, \(microbialChanged) at 175s, \(shenzhenChanged) at 250s and \(dawnChanged) at 350s; repeat identical")
 print("Orbital scene: \(orbitChanged) pixels change during cutaway; city and hero meshes suppressed")
+print("Partial ray shadows: \(rayShadowChanged) final pixels change at 48s; 82s output remains identical")
 print(String(format:"640x360 full graph GPU %.2f ms",ms))
 print("250s capture: \(path); 175s and 350s captures use .microbial.png and .dawn.png suffixes")
+if ProcessInfo.processInfo.environment["BOO_PROFILE_SHADOW"] == "1" {
+    for (name, renderer) in [("baseline",pipeline),("partial ray shadows",shadowPipeline)] {
+        let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:2560,height:1440,mipmapped:false)
+        d.storageMode = .private; d.usage = .renderTarget
+        guard let output=renderer.device.makeTexture(descriptor:d) else { throw PreviewError("Could not allocate 1440p profile output") }
+        for _ in 0..<3 { _ = try renderer.renderAndWait(to:output,seconds:48) }
+        let timings=try (0..<30).map { _ in try renderer.renderAndWait(to:output,seconds:48) }.sorted()
+        print(String(format:"1440p %@ full-graph 30 serial GPU frames: median %.2f ms, p95 %.2f ms, max %.2f ms",name,timings[15],timings[28],timings[29]))
+    }
+}

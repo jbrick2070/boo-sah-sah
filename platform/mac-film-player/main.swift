@@ -35,20 +35,27 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     var renderedFrames = 0
     var completedFrames = 0
     var presentedFrames = 0
+    var shadowCompletedFrames = 0
+    var shadowPresentedFrames = 0
+    var lastShadowCompletedFrame: UInt64 = 0
+    var shadowGpuTimes: [Double] = []
     var clockSamples = 0
     var firstDrawError: String?
     var reportTimer: Timer?
     let verify: Bool
+    let rayShadowEnabled: Bool
 
-    init(muted: Bool, verify: Bool) throws {
+    init(muted: Bool, verify: Bool, rayShadowEnabled: Bool) throws {
         guard let resources = Bundle.main.resourceURL else { throw PreviewError("Resources unavailable") }
         let assetRootPath = try String(contentsOf: resources.appendingPathComponent("asset-root.txt"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !assetRootPath.isEmpty else { throw PreviewError("The experimental asset path is empty; rebuild the player.") }
         pipeline = try TaipeiPipeline(libraryURL: resources.appendingPathComponent("film.metallib"),
-                                      useNeuralCaustics: true, assetRoot: URL(fileURLWithPath: assetRootPath, isDirectory: true))
+                                      useNeuralCaustics: true, assetRoot: URL(fileURLWithPath: assetRootPath, isDirectory: true),
+                                      useRayShadow: rayShadowEnabled)
         audio = try FilmAudio(offline: false)
         audio.outputVolume = muted ? 0 : 1
         self.verify = verify
+        self.rayShadowEnabled = rayShadowEnabled
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 620),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         view = PlayerView(frame: .zero, device: pipeline.device)
@@ -110,17 +117,28 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         do {
             lastSubmittedFrame = clockFrame
             let submittedFrame = clockFrame
+            let selectedRayShadow = pipeline.rayShadowSelected(at: Float(submittedFrame) / 48000)
             try pipeline.encode(command, to: pass, seconds: Float(clockFrame) / 48000)
             command.addCompletedHandler { [weak self] result in
+                let elapsed = (result.gpuEndTime - result.gpuStartTime) * 1000
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    if result.status == .completed { self.completedFrames += 1; self.lastCompletedFrame = submittedFrame }
+                    if result.status == .completed {
+                        self.completedFrames += 1; self.lastCompletedFrame = submittedFrame
+                        if selectedRayShadow {
+                            self.shadowCompletedFrames += 1; self.lastShadowCompletedFrame = submittedFrame
+                            if self.verify && elapsed.isFinite && elapsed > 0 { self.shadowGpuTimes.append(elapsed) }
+                        }
+                    }
                     else if self.firstDrawError == nil { self.firstDrawError = result.error?.localizedDescription ?? "GPU command failed" }
                 }
             }
             drawable.addPresentedHandler { [weak self] presented in
                 guard presented.presentedTime > 0 else { return }
-                DispatchQueue.main.async { self?.presentedFrames += 1 }
+                DispatchQueue.main.async {
+                    self?.presentedFrames += 1
+                    if selectedRayShadow { self?.shadowPresentedFrames += 1 }
+                }
             }
             command.present(drawable); command.commit(); renderedFrames += 1
         } catch {
@@ -161,10 +179,22 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
                                : "GPU neural caustics — Inactive: no field is dispatched in this scene.")
             : (prototypeScene ? "Caustics — Fallback: scalar field selected in the Taipei prototype scene."
                                : "Caustics — Inactive: no field is dispatched in this scene.")
+        let rayShadowStatus: String
+        if !rayShadowEnabled {
+            rayShadowStatus = "Partial ray shadows — Off: optional orchid/cathedral shadows cover only 45–82 seconds."
+        } else if let reason = pipeline.rayShadowUnavailableReason {
+            rayShadowStatus = "Partial ray shadows — Fallback: \(reason)"
+        } else if shadowCompletedFrames > 0 && pipeline.rayShadowSelected(at: Float(lastCompletedFrame) / 48000) {
+            rayShadowStatus = shadowPresentedFrames > 0
+                ? "Partial ray shadows — Presented: \(shadowPresentedFrames) callbacks observed for orchid/cathedral direct light; other geometry is excluded."
+                : "Partial ray shadows — GPU-completed: orchid/cathedral direct light only; other geometry is excluded and onscreen verification remains pending."
+        } else {
+            rayShadowStatus = "Partial ray shadows — Configured: selected only from 45–82 seconds; other geometry is excluded."
+        }
         alert.informativeText = [
             completedFrames > 0 ? "Metal graph — Probe passed: GPU command completion observed in this session." : "Metal graph — Configured: no GPU completion observed yet.",
             background,
-            "Scene ray tracing — Awaiting integration: a separate original-mesh intersection probe passed.",
+            rayShadowStatus,
             "Path tracing — Awaiting port: not active in this player.",
             caustics,
             "Particles — Awaiting integration: a separate Metal simulation probe passed.",
@@ -219,8 +249,24 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
                                       self.firstDrawError == nil else {
                                     fputs("PLAYER VERIFY FAIL: no GPU-completed orbital frame after seek\n", stderr); exit(1)
                                 }
-                                print("PLAYER VERIFY PASS: \(self.renderedFrames) submitted, \(self.completedFrames) GPU-completed, \(self.presentedFrames) presented frames; \(self.clockSamples) audio estimates; paused at \(held), seek/resume and orbital GPU frame at \(completedTime)s")
-                                fflush(stdout); self.audio.stop(); NSApp.terminate(nil)
+                                if self.rayShadowEnabled {
+                                    self.seek(seconds: 48)
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                        let shadowTime = Float(self.lastShadowCompletedFrame) / 48000
+                                        let timings = self.shadowGpuTimes.sorted()
+                                        guard self.shadowCompletedFrames > 0, shadowTime >= 48, shadowTime < 82,
+                                              !timings.isEmpty, self.firstDrawError == nil else {
+                                            fputs("PLAYER VERIFY FAIL: no GPU-completed partial shadow frame\n", stderr); exit(1)
+                                        }
+                                        let p95 = timings[(timings.count * 95 + 99) / 100 - 1]
+                                        print(String(format:"PLAYER SHADOW VERIFY: %d GPU-completed, %d presented at %.2fs; %d GPU samples p95 %.2f ms",self.shadowCompletedFrames,self.shadowPresentedFrames,shadowTime,timings.count,p95))
+                                        print("PLAYER VERIFY PASS: orbital and partial ray-shadow GPU frames, seek/resume, pause and audio estimates verified; presented frames \(self.presentedFrames)")
+                                        fflush(stdout); self.audio.stop(); NSApp.terminate(nil)
+                                    }
+                                } else {
+                                    print("PLAYER VERIFY PASS: \(self.renderedFrames) submitted, \(self.completedFrames) GPU-completed, \(self.presentedFrames) presented frames; \(self.clockSamples) audio estimates; paused at \(held), seek/resume and orbital GPU frame at \(completedTime)s")
+                                    fflush(stdout); self.audio.stop(); NSApp.terminate(nil)
+                                }
                             }
                         }
                     }
@@ -236,8 +282,8 @@ do {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
     let flags = Set(CommandLine.arguments.dropFirst())
-    guard flags.isSubset(of: ["--muted", "--verify"]) else { throw PreviewError("Usage: FilmPlayer [--muted] [--verify]") }
-    let player = try FilmPlayer(muted: flags.contains("--muted"), verify: flags.contains("--verify"))
+    guard flags.isSubset(of: ["--muted", "--verify", "--ray-shadow"]) else { throw PreviewError("Usage: FilmPlayer [--muted] [--verify] [--ray-shadow]") }
+    let player = try FilmPlayer(muted: flags.contains("--muted"), verify: flags.contains("--verify"), rayShadowEnabled: flags.contains("--ray-shadow"))
     app.delegate = player
     try player.start()
     withExtendedLifetime(player) { app.run() }

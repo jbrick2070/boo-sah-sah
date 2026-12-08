@@ -56,6 +56,9 @@ handoff's shared support changes are reconciled in the common source tree.
 - `bash platform/mac-shadow-material-probe/verify.sh /tmp/boo-shadow-material.png`
   checks a split direct-light prototype against the mesh renderer and CPU
   shadow references; it is not yet part of the player.
+- `bash platform/mac-film-ray-shadow/verify.sh /tmp/boo-shadow.png` checks an
+  opt-in partial shadow path in the experimental graph. It covers selected
+  static geometry from 45–82 seconds and is disabled by default.
 - `bash platform/mac-particle-probe/run.sh` compares Metal implementations of
   the authored particle simulation equations with a scalar CPU transcription;
   particle drawing and integration remain outstanding.

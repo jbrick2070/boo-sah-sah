@@ -34,6 +34,12 @@ without meshes, and repeats the 48-second capture. The requested image is from
 350-second graph, and matching `-background.png` sidecars contain mesh-disabled
 reference captures. These are render-graph checks, not a Windows image comparison.
 
+An optional partial ray-shadow path for the static orchid and cathedral at
+45–82 seconds is described in `platform/mac-film-ray-shadow/README.md`. The
+verifier checks its final-image change, interval boundary and fallback. Set
+`BOO_PROFILE_SHADOW=1` when running the verifier for a 1440p offscreen GPU
+comparison; this measures a single scene time, not presented playback.
+
 Outside those placeholder and orbital windows, the background remains the old 60-second
 procedural Taipei slice, evaluated with a different camera; it is not the
 original seven-act scene. It also has
@@ -43,10 +49,10 @@ Taipei blocks from the 175-second sanctuary and a foreground obstruction from th
 350-second dawn mirror, but it also leaves the background visually incomplete.
 The meshes use albedo, normal and ORMT inputs, the
 original isotropic direct-GGX body and a diagnostic light, not the complete
-original lighting model, transparent glass, animations or scene ray tracing. Missing
+original lighting model, transparent glass, or complete animations and scene ray tracing. Missing
 environment geometry can no longer incorrectly hide these meshes, but it also
 cannot occlude meshes that should be hidden. The hard fallback boundaries are
 not validated against the original transition design. The
 full film, actual playback, complete soundtrack behavior, HDR output and image
-quality parity remain unverified. Timing from this small offscreen graph is not
-a 1440p or full-film performance result.
+quality parity remain unverified. A single-time 1440p offscreen measurement does
+not establish presented or full-film performance.
