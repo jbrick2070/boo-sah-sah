@@ -1,0 +1,29 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+output=${1:-"${TMPDIR:-/tmp}/boo-film-integration.png"}
+build=$(mktemp -d "${TMPDIR:-/tmp}/boo-film-integration.XXXXXX")
+trap 'rm -rf "$build"' EXIT
+stages=(fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment)
+objects=()
+for stage in "${stages[@]}"; do
+    xcrun metal -c "platform/mac-taipei/generated/$stage.metal" -o "$build/$stage.air"
+    objects+=("$build/$stage.air")
+done
+xcrun metal -std=metal4.0 -c platform/mac-taipei/SirenCaustics.metal -o "$build/siren.air"
+xcrun metal -std=metal4.0 -c platform/mac-taipei/RayProbe.metal -o "$build/ray.air"
+xcrun metal -c platform/mac-film-mesh/FilmMesh.metal -o "$build/mesh.air"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" -o "$build/film.metallib"
+for source in platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \
+    platform/mac-taipei/caustics.cpp platform/mac-taipei/post.cpp src/render/m1_scene.cpp src/render/city_modules.cpp \
+    src/render/bmesh.cpp src/render/btex.cpp; do
+    object="$build/$(basename "${source%.cpp}").o"
+    xcrun clang++ -std=c++20 -O2 -ffunction-sections -fdata-sections -Iinclude -Isrc/core -Isrc/render -Iplatform/mac-taipei -c "$source" -o "$object"
+done
+xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-mesh/FilmMeshRenderer.mm -o "$build/FilmMeshRenderer.o"
+xcrun swiftc -O -import-objc-header platform/mac-film-integration/Bridging.h \
+    platform/mac-film-integration/main.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-taipei/RayProbe.swift \
+    "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
+    "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/FilmMeshRenderer.o" \
+    -lc++ -Xlinker -dead_strip -o "$build/verify"
+"$build/verify" "$build/film.metallib" assets "$output"

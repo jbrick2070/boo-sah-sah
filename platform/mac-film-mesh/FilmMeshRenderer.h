@@ -10,8 +10,16 @@ NS_ASSUME_NONNULL_BEGIN
                               assetRoot:(NSURL*)assetRoot
                             colorFormat:(MTLPixelFormat)colorFormat
                                   error:(NSError* _Nullable * _Nullable)error;
+- (nullable instancetype)initWithDevice:(id<MTLDevice>)device
+                                library:(id<MTLLibrary>)library
+                              assetRoot:(NSURL*)assetRoot
+                            colorFormat:(MTLPixelFormat)colorFormat
+                         sceneOcclusion:(BOOL)sceneOcclusion
+                                  error:(NSError* _Nullable * _Nullable)error;
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder
        seconds:(float)seconds aspect:(float)aspect textured:(BOOL)textured;
+- (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect
+      textured:(BOOL)textured sceneDistance:(id<MTLTexture> _Nullable)sceneDistance;
 @property(nonatomic, readonly) NSUInteger triangleCount;
 @end
 NS_ASSUME_NONNULL_END

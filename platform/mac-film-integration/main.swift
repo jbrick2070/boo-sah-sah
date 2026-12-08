@@ -1,0 +1,84 @@
+import Foundation
+import AppKit
+import Metal
+
+struct PreviewError: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
+}
+guard CommandLine.arguments.count == 4 else { fatalError("Usage: film-integration <metallib> <assets> <capture.png>") }
+let pipeline = try TaipeiPipeline(libraryURL: URL(fileURLWithPath: CommandLine.arguments[1]), useNeuralCaustics: true,
+                                  assetRoot: URL(fileURLWithPath: CommandLine.arguments[2]))
+let width=640, height=360
+// Exercise the exact mesh MRT shader with controlled distances. The main scene
+// comparison alone cannot establish that hidden fragments were rejected.
+func verifyMeshOcclusion() throws {
+    let device=pipeline.device
+    let library=try device.makeLibrary(URL:URL(fileURLWithPath:CommandLine.arguments[1]))
+    let mesh=try FilmMeshRenderer(device:device,library:library,assetRoot:URL(fileURLWithPath:CommandLine.arguments[2]),
+                                   colorFormat:.rgba16Float,sceneOcclusion:true)
+    func run(_ sceneDepth: Float) throws -> Int {
+        func texture(_ format:MTLPixelFormat,_ usage:MTLTextureUsage) throws -> MTLTexture {
+            let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:width,height:height,mipmapped:false)
+            d.storageMode = .shared; d.usage=usage
+            guard let t=device.makeTexture(descriptor:d) else { throw PreviewError("Occlusion test texture allocation failed") }
+            return t
+        }
+        let source=try texture(.r32Float,.shaderRead), color=try texture(.rgba16Float,.renderTarget)
+        let distance=try texture(.r32Float,.renderTarget), depth=try texture(.depth32Float,.renderTarget)
+        let values=[Float](repeating:sceneDepth,count:width*height)
+        values.withUnsafeBytes { source.replace(region:MTLRegionMake2D(0,0,width,height),mipmapLevel:0,withBytes:$0.baseAddress!,bytesPerRow:width*4) }
+        let pass=MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture=color; pass.colorAttachments[0].loadAction = .clear; pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0)
+        pass.colorAttachments[1].texture=distance; pass.colorAttachments[1].loadAction = .clear; pass.colorAttachments[1].storeAction = .store
+        pass.colorAttachments[1].clearColor=MTLClearColorMake(0,0,0,0)
+        pass.depthAttachment.texture=depth; pass.depthAttachment.loadAction = .clear; pass.depthAttachment.clearDepth=1
+        guard let command=pipeline.queue.makeCommandBuffer(), let encoder=command.makeRenderCommandEncoder(descriptor:pass) else {
+            throw PreviewError("Occlusion test encoder failed")
+        }
+        mesh.encode(encoder,seconds:48,aspect:Float(width)/Float(height),textured:true,sceneDistance:source)
+        encoder.endEncoding(); command.commit(); command.waitUntilCompleted()
+        guard command.status == .completed else { throw PreviewError("Occlusion test GPU failed") }
+        var distances=[Float](repeating:0,count:width*height)
+        distances.withUnsafeMutableBytes { distance.getBytes($0.baseAddress!,bytesPerRow:width*4,from:MTLRegionMake2D(0,0,width,height),mipmapLevel:0) }
+        guard distances.allSatisfy({ $0.isFinite && $0 >= 0 && $0 < 1000 }) else { throw PreviewError("Invalid mesh distance output") }
+        return distances.filter { $0 > 0 }.count
+    }
+    let hidden=try run(0.01), visible=try run(1000)
+    guard hidden == 0 && visible > 500 else { throw PreviewError("Depth occlusion failed: hidden \(hidden), visible \(visible)") }
+    print("Mesh depth verification: \(hidden) fragments behind near surface; \(visible) visible against far surface")
+}
+try verifyMeshOcclusion()
+func frame(_ seconds: Float, _ mesh: Bool) throws -> ([UInt8], Double) {
+    let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+    d.storageMode = .shared
+    d.usage = .renderTarget
+    guard let texture=pipeline.device.makeTexture(descriptor:d) else { throw PreviewError("No output texture") }
+    let ms=try pipeline.renderAndWait(to:texture, seconds:seconds, showMesh:mesh)
+    var bytes=[UInt8](repeating:0,count:width*height*4)
+    bytes.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow:width*4, from:MTLRegionMake2D(0,0,width,height), mipmapLevel:0) }
+    return (bytes,ms)
+}
+let (withMesh, ms)=try frame(48,true)
+let (repeatFrame,_)=try frame(48,true)
+let (withoutMesh,_)=try frame(48,false)
+let (hidden,_)=try frame(250,true)
+let (hiddenReference,_)=try frame(250,false)
+guard withMesh == repeatFrame, hidden == hiddenReference else { throw PreviewError("Repeat or act-visibility comparison failed") }
+var changed=0
+for i in stride(from:0,to:withMesh.count,by:4) {
+    if withMesh[i] != withoutMesh[i] || withMesh[i+1] != withoutMesh[i+1] || withMesh[i+2] != withoutMesh[i+2] { changed += 1 }
+}
+guard changed > 100 else { throw PreviewError("Integrated mesh changed only \(changed) pixels") }
+var rgba=withMesh
+for i in stride(from:0,to:rgba.count,by:4) { rgba.swapAt(i,i+2) }
+guard let image=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:width,pixelsHigh:height,bitsPerSample:8,samplesPerPixel:4,
+                                 hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:width*4,bitsPerPixel:32),
+      let dest=image.bitmapData else { throw PreviewError("Could not allocate image") }
+rgba.withUnsafeBytes { dest.update(from:$0.baseAddress!.assumingMemoryBound(to:UInt8.self),count:rgba.count) }
+guard let png=image.representation(using:.png,properties:[:]) else { throw PreviewError("Could not encode PNG") }
+try png.write(to:URL(fileURLWithPath:CommandLine.arguments[3]))
+print("\(pipeline.device.name) | 48s integrated mesh changed \(changed) final pixels; repeat identical; 250s omission identical")
+print(String(format:"640x360 full graph GPU %.2f ms",ms))
+print("Capture: \(CommandLine.arguments[3])")

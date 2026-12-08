@@ -8,6 +8,11 @@ existing render encoder, so a later film renderer can compose it with other
 geometry. The host must supply a `.depth32Float` depth attachment and a Metal
 library containing `FilmMesh.metal`.
 
+An optional scene-occlusion mode also reads an existing linear ray-distance
+texture and writes surviving mesh distances to a second color attachment. The
+isolated `platform/mac-film-integration` graph exercises that mode before bloom
+and compositing; see its README for the important limitations.
+
 Run `bash platform/mac-film-mesh/verify.sh /tmp/boo-film-mesh.png`. This loads
 the original assets through their CRC-validating loaders, compares texture-on
 and texture-off Metal renders, checks camera movement and deterministic repeat,

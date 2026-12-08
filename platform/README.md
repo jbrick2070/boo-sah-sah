@@ -21,6 +21,9 @@ handoff's shared support changes are reconciled in the common source tree.
 - `bash platform/mac-film-mesh/verify.sh /tmp/boo-film-mesh.png` tests a
   reusable Metal encoder for the original orchid mesh and BC7 albedo. Its
   handoff describes the remaining scene and material integration.
+- `bash platform/mac-film-integration/verify.sh /tmp/boo-film-integration.png`
+  tests mesh depth, HDR, bloom and compositing in an experimental offscreen
+  graph. Its placeholder background is not the finished film scene.
 - `bash platform/mac-codec-probe/run.sh` performs a short hardware H.264
   encode/decode round trip on synthetic frames and checks reconstruction error.
 - `bash platform/mac-texture-probe/run.sh` checks a synchronized, private

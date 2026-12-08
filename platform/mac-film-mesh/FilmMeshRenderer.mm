@@ -19,9 +19,14 @@ void normalize(float* v) { const float n=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]
     id<MTLBuffer> _vertices, _indices;
     id<MTLTexture> _albedo;
     NSUInteger _indexCount;
+    BOOL _sceneOcclusion;
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device library:(id<MTLLibrary>)library assetRoot:(NSURL*)root colorFormat:(MTLPixelFormat)format error:(NSError**)error {
+    return [self initWithDevice:device library:library assetRoot:root colorFormat:format sceneOcclusion:NO error:error];
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device library:(id<MTLLibrary>)library assetRoot:(NSURL*)root colorFormat:(MTLPixelFormat)format sceneOcclusion:(BOOL)sceneOcclusion error:(NSError**)error {
     if (!(self = [super init])) return nil;
+    _sceneOcclusion=sceneOcclusion;
     std::filesystem::path base(root.fileSystemRepresentation);
     boo::Bmesh mesh;
     boo::Btex texture;
@@ -49,8 +54,9 @@ void normalize(float* v) { const float n=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]
     }
     MTLRenderPipelineDescriptor* pd=[MTLRenderPipelineDescriptor new];
     pd.vertexFunction=[library newFunctionWithName:@"filmMeshVertex"];
-    pd.fragmentFunction=[library newFunctionWithName:@"filmMeshFragment"];
+    pd.fragmentFunction=[library newFunctionWithName:sceneOcclusion ? @"filmMeshOccludedFragment" : @"filmMeshFragment"];
     pd.colorAttachments[0].pixelFormat=format; pd.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
+    if (sceneOcclusion) pd.colorAttachments[1].pixelFormat=MTLPixelFormatR32Float;
     if (!pd.vertexFunction || !pd.fragmentFunction) { if (error) *error=failure(@"Film mesh shader functions missing"); return nil; }
     _pipeline=[device newRenderPipelineStateWithDescriptor:pd error:error];
     MTLDepthStencilDescriptor* dd=[MTLDepthStencilDescriptor new]; dd.depthCompareFunction=MTLCompareFunctionLess; dd.depthWriteEnabled=YES;
@@ -63,6 +69,10 @@ void normalize(float* v) { const float n=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]
 }
 - (NSUInteger)triangleCount { return _indexCount/3; }
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect textured:(BOOL)textured {
+    [self encode:encoder seconds:seconds aspect:aspect textured:textured sceneDistance:nil];
+}
+- (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect textured:(BOOL)textured sceneDistance:(id<MTLTexture>)sceneDistance {
+    NSCAssert(!_sceneOcclusion || sceneDistance, @"Occlusion-enabled film mesh requires scene distance");
     // The Windows film swaps to the Shenzhen kit during this act.
     if (seconds >= 245 && seconds < 275) return;
     const auto camera=boo::evaluateShowCamera(boo::ShowVisualMode::FullFilm360s, static_cast<int64_t>(seconds*48000),48000);
@@ -79,6 +89,7 @@ void normalize(float* v) { const float n=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]
     [encoder setVertexBuffer:_vertices offset:0 atIndex:0];
     [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
     [encoder setFragmentTexture:_albedo atIndex:0]; [encoder setFragmentSamplerState:_sampler atIndex:0];
+    if (_sceneOcclusion) [encoder setFragmentTexture:sceneDistance atIndex:1];
     [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_indices indexBufferOffset:0];
 }
 @end
