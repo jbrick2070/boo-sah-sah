@@ -38,7 +38,7 @@ Tables tables(const char* path) {
 Output reference(Input s,const Tables& t) {
     constexpr float pi=3.14159265358979323846f; bool override=s.interFlags&1u;
     bool dusk=(s.showFlags&65u)==65u && s.act==2u && s.time<45.f && !override; V sun;
-    if(override) sun=simd_normalize(V{s.overrideDir.x,s.overrideDir.y,s.overrideDir.z});
+    if(override) { V v={s.overrideDir.x,s.overrideDir.y,s.overrideDir.z}; sun=v/std::sqrt(std::max(simd_dot(v,v),1e-10f)); }
     else {
         float e=-6.5f;
         if(dusk) e=11.f+(-5.f-11.f)*sm(14,30,s.time)-1.5f*sm(30,44,s.time);
@@ -60,7 +60,8 @@ int run(const char* original,const char* path) {
     std::vector<Input> cases;
     for(int i=0;i<7200;++i) { Input s{}; s.time=float(i%500)*.1f; s.daylight=float(i%133)/100.f-.1f; s.act=(i%3==0)?1u:2u;
         s.showFlags=(i%5==0)?65u:0u; s.interFlags=(i%3==1)?1u:0u; float angle=(-80.f+float(i%1601)*.1f)*3.14159265358979323846f/180.f;
-        s.overrideDir={.6f*std::cos(angle),std::sin(angle),.8f*std::cos(angle),0}; cases.push_back(s); }
+        s.overrideDir={.6f*std::cos(angle),std::sin(angle),.8f*std::cos(angle),0};
+        if(i%101==1) s.overrideDir={0,0,0,0}; cases.push_back(s); }
     auto input=[device newBufferWithBytes:cases.data() length:cases.size()*sizeof(Input) options:MTLResourceStorageModeShared];
     auto output=[device newBufferWithLength:cases.size()*sizeof(Output) options:MTLResourceStorageModeShared]; require(input && output,"Sky buffers failed");
     auto cmd=[queue commandBuffer]; auto enc=[cmd computeCommandEncoder]; [enc setComputePipelineState:pipeline]; [enc setBuffer:input offset:0 atIndex:0]; [enc setBuffer:output offset:0 atIndex:1];

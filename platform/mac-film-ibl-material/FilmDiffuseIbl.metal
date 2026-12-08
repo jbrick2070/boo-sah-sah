@@ -1,5 +1,7 @@
 #include <metal_stdlib>
 using namespace metal;
+#include "FilmSky.metal"
+#include "FilmMaterialInputs.metal"
 
 // Inputs represent already-evaluated source material and sky-knot values.
 // No assumption is made that the unfinished film renderer computes them yet.
@@ -11,11 +13,32 @@ struct FilmIblMaterialInput {
     uint material, insideBath, dawnFinale, sunOverride, tracedBath, alternatePalette, padding0, padding1;
 };
 struct FilmIblMaterialOutput { float4 irradiance, response, diffuse, f0; };
+// Prepare the actual source sky fields for the subsequent diffuse kernel;
+// all other source material and scene fields still come from the caller.
+kernel void filmAttachSourceSky(device FilmIblMaterialInput* material [[buffer(0)]],
+                                device const FilmSkyInput* skyInputs [[buffer(1)]],
+                                uint id [[thread_position_in_grid]]) {
+    FilmSkyInput source=skyInputs[id]; FilmSkyOutput sky=filmEvaluateSourceSky(source);
+    material[id].skyUp=sky.up; material[id].skyAway=sky.away;
+    material[id].skySunward=sky.sunward; material[id].skyGrade=sky.grade;
+    material[id].sunDirection=sky.sunDirection; material[id].controls.w=sky.night;
+    material[id].sunOverride=(source.interFlags&1u)!=0u;
+    material[id].ramps.x=material[id].sunOverride ? filmSmooth(-.10f,.30f,sky.sunDirection.y) : filmSmooth(336.f,345.f,source.time);
+    material[id].ramps.y=material[id].sunOverride ? material[id].ramps.x : filmSmooth(336.5f,346.f,source.time);
+}
+// Only valid when the caller has applied all source material modifications
+// needed for the chosen surface; later normal edits are not represented.
+kernel void filmAttachSourceSurface(device FilmIblMaterialInput* material [[buffer(0)]],
+                                    device const SurfaceInput* surfaces [[buffer(1)]], uint id [[thread_position_in_grid]]) {
+    SurfaceOutput surface=filmEvaluateSourceSurface(surfaces[id]);
+    material[id].normal=surface.normal; material[id].base=surface.base;
+    material[id].controls.x=surface.orm.z; material[id].controls.y=surface.orm.x;
+}
 kernel void filmDiffuseIblTerms(device const FilmIblMaterialInput* inputs [[buffer(0)]],
                                device FilmIblMaterialOutput* outputs [[buffer(1)]],
                                texture2d_array<float> env [[texture(0)]], sampler envSampler [[sampler(0)]],
                                uint id [[thread_position_in_grid]]) {
-    FilmIblMaterialInput s=inputs[id]; float3 n=normalize(s.normal.xyz);
+    FilmIblMaterialInput s=inputs[id]; float3 n=filmSourceNorm(s.normal.xyz);
     float2 uv=float2(atan2(n.x,n.z)/(2.f*M_PI_F)+.5f,acos(clamp(n.y,-1.f,1.f))/M_PI_F);
     // This pass is limited to diffuse roughness .94, so the source's sharp
     // skyClear branch (roughness < .70) is deliberately not needed here.

@@ -44,25 +44,29 @@ constant float3 kSkyAmbAway[10] = {
 struct FilmSkyInput { float4 sunOverrideDir; float time,daylight; uint act,showFlags,interFlags,padding[3]; };
 struct FilmSkyOutput { float4 sunDirection,up,away,sunward,grade; float night,knotFraction,elevation; uint knot; };
 float filmSmooth(float a,float b,float x) { float t=clamp((x-a)/(b-a),0.f,1.f); return t*t*(3.f-2.f*t); }
-kernel void filmSourceSkyInputs(device const FilmSkyInput* inputs [[buffer(0)]],
-                                device FilmSkyOutput* outputs [[buffer(1)]],uint id [[thread_position_in_grid]]) {
-    FilmSkyInput s=inputs[id]; bool overridden=(s.interFlags&1u)!=0u;
+float3 filmSourceNorm(float3 v) { return v*rsqrt(max(dot(v,v),1e-10f)); }
+FilmSkyOutput filmEvaluateSourceSky(FilmSkyInput s) {
+    bool overridden=(s.interFlags&1u)!=0u;
     bool dusk=(s.showFlags&65u)==65u && s.act==2u && s.time<45.f && !overridden;
     float3 sun;
-    if(overridden) sun=normalize(s.sunOverrideDir.xyz);
+    if(overridden) sun=filmSourceNorm(s.sunOverrideDir.xyz);
     else {
         float e=-6.5f;
         if(dusk) e=mix(11.f,-5.f,filmSmooth(14.f,30.f,s.time))-1.5f*filmSmooth(30.f,44.f,s.time);
         else if(s.daylight>0.f) e=mix(-6.5f,30.f,pow(saturate(s.daylight),1.6f));
         float r=e*(M_PI_F/180.f);
-        sun=s.act==1u ? normalize(float3(-.48f*cos(r),.865f*sin(r),.72f*cos(r))) : normalize(float3(-.92f*cos(r),sin(r),-.38f*cos(r)));
+        sun=s.act==1u ? filmSourceNorm(float3(-.48f*cos(r),.865f*sin(r),.72f*cos(r))) : filmSourceNorm(float3(-.92f*cos(r),sin(r),-.38f*cos(r)));
     }
     float elevation=asin(clamp(sun.y,-1.f,1.f))*(180.f/M_PI_F); uint lo=0; float f=0.f;
     for(uint i=0;i+1u<10u;++i) if(elevation>=kSkySunElev[i]) {lo=i; f=saturate((elevation-kSkySunElev[i])/(kSkySunElev[i+1u]-kSkySunElev[i]));}
     float golden=filmSmooth(-4.f,1.f,elevation)*(1.f-filmSmooth(10.f,35.f,elevation));
     float3 grade=mix(float3(1.f),float3(1.13f,.98f,.80f),golden);
     float night=overridden ? 1.f-filmSmooth(-.10f,.30f,sun.y) : filmSmooth(.68f,.08f,s.daylight);
-    outputs[id]={float4(sun,0),float4(mix(kSkyAmbUp[lo],kSkyAmbUp[lo+1],f),0),
+    return {float4(sun,0),float4(mix(kSkyAmbUp[lo],kSkyAmbUp[lo+1],f),0),
         float4(mix(kSkyAmbAway[lo],kSkyAmbAway[lo+1],f),0),float4(mix(kSkyAmbSunward[lo],kSkyAmbSunward[lo+1],f),0),
         float4(grade,0),night,f,elevation,lo};
+}
+kernel void filmSourceSkyInputs(device const FilmSkyInput* inputs [[buffer(0)]],
+                                device FilmSkyOutput* outputs [[buffer(1)]],uint id [[thread_position_in_grid]]) {
+    outputs[id]=filmEvaluateSourceSky(inputs[id]);
 }
