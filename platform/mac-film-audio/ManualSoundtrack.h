@@ -18,6 +18,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) BOOL presentationTimingInvalid;
 @property(nonatomic, readonly) NSTimeInterval reportedOutputPresentationLatency;
 @property(nonatomic, getter=isPaused) BOOL paused;
+@property(nonatomic, getter=isMuted) BOOL muted;
 @property(nonatomic) float outputVolume;
 - (nullable instancetype)initWithAssetRoot:(NSURL*)root offline:(BOOL)offline error:(NSError**)error;
 - (BOOL)start:(NSError**)error;

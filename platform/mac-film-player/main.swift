@@ -21,13 +21,15 @@ final class PlayerView: MTKView {
 
 final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     let pipeline: TaipeiPipeline
-    let audio: FilmAudio
+    let audio: FilmAudioCoordinator
     let window: NSWindow
     let view: PlayerView
     let status = NSTextField(labelWithString: "Waiting for audio timing…")
     let play = NSButton(title: "Pause", target: nil, action: nil)
     let slider = NSSlider(value: 0, minValue: 0, maxValue: 360, target: nil, action: nil)
     let time = NSTextField(labelWithString: "0:00 / 6:00")
+    let soundtrack = NSPopUpButton()
+    let soundtrackNames = ["Procedural RTX Synth Score", "1. Neon Orchid", "2. Acid Lotus", "3. Velvet Cipher", "4. Glass Dragon"]
     var clockFrame: UInt64 = 0
     var clockAvailable = false
     var lastSubmittedFrame: UInt64 = 0
@@ -43,18 +45,20 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     var firstDrawError: String?
     var reportTimer: Timer?
     let verify: Bool
+    let verifyAudio: Bool
     let rayShadowEnabled: Bool
 
-    init(muted: Bool, verify: Bool, rayShadowEnabled: Bool) throws {
+    init(muted: Bool, verify: Bool, verifyAudio: Bool, rayShadowEnabled: Bool) throws {
         guard let resources = Bundle.main.resourceURL else { throw PreviewError("Resources unavailable") }
         let assetRootPath = try String(contentsOf: resources.appendingPathComponent("asset-root.txt"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !assetRootPath.isEmpty else { throw PreviewError("The experimental asset path is empty; rebuild the player.") }
         pipeline = try TaipeiPipeline(libraryURL: resources.appendingPathComponent("film.metallib"),
                                       useNeuralCaustics: true, assetRoot: URL(fileURLWithPath: assetRootPath, isDirectory: true),
                                       useRayShadow: rayShadowEnabled)
-        audio = try FilmAudio(offline: false)
+        audio = try FilmAudioCoordinator(assetRoot: URL(fileURLWithPath: assetRootPath, isDirectory: true), offline: false)
         audio.outputVolume = muted ? 0 : 1
         self.verify = verify
+        self.verifyAudio = verifyAudio
         self.rayShadowEnabled = rayShadowEnabled
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 620),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -68,7 +72,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         view.colorPixelFormat = .bgra8Unorm
         view.preferredFramesPerSecond = 60
         view.delegate = self
-        let note = NSTextField(wrappingLabelWithString: "Experimental: incomplete film visuals; procedural score only. Original soundtrack and A/V sync are not yet verified.")
+        let note = NSTextField(wrappingLabelWithString: "Experimental: incomplete film visuals. Soundtrack playback and film timing are under test; A/V sync is not verified.")
         note.font = .systemFont(ofSize: 11)
         note.textColor = .secondaryLabelColor
         status.font = .systemFont(ofSize: 11)
@@ -76,8 +80,11 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         play.target = self; play.action = #selector(togglePause(_:))
         slider.target = self; slider.action = #selector(seekSlider(_:))
         slider.isContinuous = false
+        soundtrack.addItems(withTitles: soundtrackNames)
+        soundtrack.selectItem(at: 1)
+        soundtrack.target = self; soundtrack.action = #selector(selectSoundtrack(_:))
         time.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        let controls = NSStackView(views: [play, slider, time])
+        let controls = NSStackView(views: [play, slider, time, soundtrack])
         controls.orientation = .horizontal; controls.spacing = 10
         slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let box = NSView()
@@ -104,12 +111,13 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         reportTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.refreshControls() }
         if verify { runVerification() }
+        if verifyAudio { runAudioVerification() }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
     func draw(in view: MTKView) {
         var estimate: UInt64 = 0
-        if audio.estimatePresentedFrame(&estimate) {
+        if audio.estimatePresentedFilmFrame(&estimate) {
             clockFrame = estimate; clockAvailable = true; clockSamples += 1
         } else { clockAvailable = false }
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
@@ -149,8 +157,14 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     }
     @objc func togglePause(_ sender: Any?) { audio.isPaused.toggle(); refreshControls() }
     @objc func toggleMute(_ sender: Any?) { audio.isMuted.toggle(); refreshControls() }
+    @objc func selectSoundtrack(_ sender: NSPopUpButton) {
+        guard sender.indexOfSelectedItem >= 0, audio.selectSlot(UInt(sender.indexOfSelectedItem)) else { refreshControls(); return }
+        audio.isMuted = false; refreshControls()
+    }
+    @objc func nextSoundtrack(_ sender: Any?) { _ = audio.cycleForward(); audio.isMuted = false; refreshControls() }
+    @objc func previousSoundtrack(_ sender: Any?) { _ = audio.cycleBackward(); audio.isMuted = false; refreshControls() }
     @objc func seekSlider(_ sender: NSSlider) { seek(seconds: sender.doubleValue) }
-    func seek(seconds: Double) { audio.seek(toFrame: UInt64(max(0, min(359.999, seconds)) * 48000)) }
+    func seek(seconds: Double) { audio.seekFilm(toFrame: UInt64(max(0, min(359.999, seconds)) * 48000)) }
     @objc func stepBack(_ sender: Any?) { seek(seconds: Double(clockFrame) / 48000 - 5) }
     @objc func stepForward(_ sender: Any?) { seek(seconds: Double(clockFrame) / 48000 + 5) }
     func refreshControls() {
@@ -158,9 +172,14 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         time.stringValue = String(format: "%d:%02d / 6:00", seconds / 60, seconds % 60)
         slider.doubleValue = Double(clockFrame) / 48000
         play.title = audio.isPaused ? "Play" : "Pause"
+        let selected = Int(audio.selectedSlot), active = Int(audio.activeSlot)
+        if selected < soundtrack.numberOfItems { soundtrack.selectItem(at: selected) }
         if firstDrawError == nil {
-            status.stringValue = audio.presentationTimingInvalid ? "Audio timing unavailable; restart the player after an output change." :
-                (clockAvailable ? (audio.isPaused ? "Paused" : "Playing · presentation time estimated") : "Waiting for audio timing…")
+            let timing = audio.presentationTimingInvalid ? "Audio timing unavailable; restart after an output change" :
+                (clockAvailable ? (audio.isPaused ? "Paused" : "Playing · presentation time estimated") : "Waiting for audio timing")
+            let track = selected == active ? soundtrackNames[active] : "Preparing \(soundtrackNames[selected])"
+            let failures = audio.decoderFailures > 0 || audio.underrunFrames > 0 ? " · audio errors \(audio.decoderFailures), underrun frames \(audio.underrunFrames)" : ""
+            status.stringValue = "\(timing) · \(track)\(audio.isMuted ? " · muted" : "")\(failures)"
         }
     }
     @objc func showTechnologies(_ sender: Any?) {
@@ -175,7 +194,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         case .dawnClearSky:
             let environment = pipeline.environmentUsesFallback ? "neutral HDRI fallback" : "original HDRI blend"
             let window = pipeline.dawnWindowActive ? "window transmission active" : "opaque window fallback"
-            background = "Dawn — Partial: clear sky, \(environment), and \(window); clouds and full glass lighting await port."
+            background = "Dawn — Partial: clear sky, procedural clouds, \(environment), and \(window); cloud tint fallback, scene fog and full glass lighting await port."
         case .orbital: background = "Orbital scene — Selected: original screen-space station, Earth and stars; Windows image comparison pending."
         }
         let caustics = pipeline.usesNeuralCaustics
@@ -208,9 +227,9 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             "MetalFX upscaling — Awaiting integration: not active in this graph.",
             "Mesh materials — Selected: experimental assets; lighting and geometry remain incomplete.",
             "HDR bloom — Selected: experimental graph.",
-            audio.presentationTimingInvalid ? "Procedural score — Timing unavailable: output configuration changed or could not be monitored." :
-                (audio.isPaused ? "Procedural score — Paused: 360-second synthesizer." : "Procedural score — Active: 360-second synthesizer; presentation time is estimated."),
-            "Original soundtrack tracks — Awaiting port: procedural score only."
+            audio.presentationTimingInvalid ? "Soundtrack — Timing unavailable: output configuration changed or could not be monitored." :
+                (audio.isPaused ? "Soundtrack — Paused: \(soundtrackNames[Int(audio.activeSlot)])." : "Soundtrack — Selected: \(soundtrackNames[Int(audio.activeSlot)]); presentation time is estimated."),
+            "Soundtrack switching — Active: bundled FLACs and procedural score; Windows reverb parity and audible playback remain unverified."
         ].joined(separator: "\n\n")
         alert.addButton(withTitle: "Close")
         alert.beginSheetModal(for: window)
@@ -222,33 +241,38 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         let playbackItem = NSMenuItem(); main.addItem(playbackItem); let playback = NSMenu(title: "Playback"); playbackItem.submenu = playback
         let pauseItem = NSMenuItem(title: "Play / Pause", action: #selector(togglePause(_:)), keyEquivalent: " "); pauseItem.target = self; playback.addItem(pauseItem)
         let muteItem = NSMenuItem(title: "Mute / Unmute", action: #selector(toggleMute(_:)), keyEquivalent: "m"); muteItem.keyEquivalentModifierMask = [.command, .shift]; muteItem.target = self; playback.addItem(muteItem)
+        let next = NSMenuItem(title: "Next Soundtrack", action: #selector(nextSoundtrack(_:)), keyEquivalent: "z"); next.keyEquivalentModifierMask = []; next.target = self; playback.addItem(next)
+        let previous = NSMenuItem(title: "Previous Soundtrack", action: #selector(previousSoundtrack(_:)), keyEquivalent: "Z"); previous.keyEquivalentModifierMask = [.shift]; previous.target = self; playback.addItem(previous)
         let back = NSMenuItem(title: "Back 5 seconds", action: #selector(stepBack(_:)), keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!)); back.keyEquivalentModifierMask = []; back.target = self; playback.addItem(back)
         let forward = NSMenuItem(title: "Forward 5 seconds", action: #selector(stepForward(_:)), keyEquivalent: String(UnicodeScalar(NSRightArrowFunctionKey)!)); forward.keyEquivalentModifierMask = []; forward.target = self; playback.addItem(forward)
         let technology = NSMenuItem(title: "Technologies", action: #selector(showTechnologies(_:)), keyEquivalent: "t"); technology.target = self; playback.addItem(technology)
     }
     func runVerification() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            guard self.clockSamples > 0, self.completedFrames > 0, self.clockFrame > 0, self.firstDrawError == nil else {
+            guard self.clockSamples > 0, self.completedFrames > 0, self.clockFrame > 0, self.firstDrawError == nil,
+                  self.audio.activeSlot == 1, self.audio.selectedSlot == 1, self.audio.trackFrame > 0 else {
                 fputs("PLAYER VERIFY FAIL: clock samples \(self.clockSamples), GPU completions \(self.completedFrames), clock frame \(self.clockFrame), error \(self.firstDrawError ?? "none")\n", stderr); exit(1)
             }
             self.audio.isPaused = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                let held = self.audio.renderedFrame
+                let held = self.audio.filmFrame
+                let songHeld = self.audio.trackFrame
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    guard self.audio.renderedFrame == held, self.audio.isPaused else { fputs("PLAYER VERIFY FAIL: pause did not hold\n", stderr); exit(1) }
+                    guard self.audio.filmFrame == held, self.audio.isPaused else { fputs("PLAYER VERIFY FAIL: pause did not hold\n", stderr); exit(1) }
                     self.seek(seconds: 150)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        guard self.audio.renderedFrame == 150 * 48000 else { fputs("PLAYER VERIFY FAIL: paused seek\n", stderr); exit(1) }
+                        guard self.audio.filmFrame == 150 * 48000, self.audio.trackFrame == songHeld else { fputs("PLAYER VERIFY FAIL: paused seek or song continuity\n", stderr); exit(1) }
                         self.audio.isPaused = false
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                            guard self.audio.renderedFrame > 150 * 48000, self.clockFrame >= 150 * 48000,
+                            guard self.audio.filmFrame > 150 * 48000, self.audio.trackFrame > songHeld, self.audio.trackFrame < songHeld + 48000,
+                                  self.clockFrame >= 150 * 48000,
                                   self.lastSubmittedFrame >= 150 * 48000, self.firstDrawError == nil else {
                                 fputs("PLAYER VERIFY FAIL: seek/resume timing\n", stderr); exit(1)
                             }
                             self.seek(seconds: 298)
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                                 let completedTime = Float(self.lastCompletedFrame) / 48000
-                                guard self.audio.renderedFrame >= 298 * 48000,
+                                guard self.audio.filmFrame >= 298 * 48000,
                                       filmBackgroundRoute(at: completedTime) == .orbital,
                                       self.firstDrawError == nil else {
                                     fputs("PLAYER VERIFY FAIL: no GPU-completed orbital frame after seek\n", stderr); exit(1)
@@ -264,11 +288,68 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
                                         }
                                         let p95 = timings[(timings.count * 95 + 99) / 100 - 1]
                                         print(String(format:"PLAYER SHADOW VERIFY: %d GPU-completed, %d presented at %.2fs; %d GPU samples p95 %.2f ms",self.shadowCompletedFrames,self.shadowPresentedFrames,shadowTime,timings.count,p95))
-                                        print("PLAYER VERIFY PASS: orbital and partial ray-shadow GPU frames, seek/resume, pause and audio estimates verified; presented frames \(self.presentedFrames)")
-                                        fflush(stdout); self.audio.stop(); NSApp.terminate(nil)
+                                        self.verifySoundtrackActions()
                                     }
                                 } else {
-                                    print("PLAYER VERIFY PASS: \(self.renderedFrames) submitted, \(self.completedFrames) GPU-completed, \(self.presentedFrames) presented frames; \(self.clockSamples) audio estimates; paused at \(held), seek/resume and orbital GPU frame at \(completedTime)s")
+                                    self.verifySoundtrackActions()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    func verifySoundtrackActions() {
+        soundtrack.selectItem(at: 2); selectSoundtrack(soundtrack)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            guard self.audio.selectedSlot == 2, self.audio.activeSlot == 2 else { fputs("PLAYER VERIFY FAIL: select soundtrack\n", stderr); exit(1) }
+            self.nextSoundtrack(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                guard self.audio.selectedSlot == 3, self.audio.activeSlot == 3 else { fputs("PLAYER VERIFY FAIL: next soundtrack\n", stderr); exit(1) }
+                self.previousSoundtrack(nil)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    guard self.audio.selectedSlot == 2, self.audio.activeSlot == 2 else { fputs("PLAYER VERIFY FAIL: previous soundtrack\n", stderr); exit(1) }
+                    self.soundtrack.selectItem(at: 0); self.selectSoundtrack(self.soundtrack)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        guard self.audio.selectedSlot == 0, self.audio.activeSlot == 0,
+                              self.audio.underrunFrames == 0, self.audio.decoderFailures == 0 else {
+                            fputs("PLAYER VERIFY FAIL: procedural selection or audio error\n", stderr); exit(1)
+                        }
+                        print("PLAYER VERIFY PASS: \(self.renderedFrames) submitted, \(self.completedFrames) GPU-completed, \(self.presentedFrames) presented; \(self.clockSamples) audio estimates; pause, song-continuous seek, orbital frame and soundtrack actions passed")
+                        fflush(stdout); self.audio.stop(); NSApp.terminate(nil)
+                    }
+                }
+            }
+        }
+    }
+    func runAudioVerification() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            var estimate: UInt64 = 0
+            guard self.audio.estimatePresentedFilmFrame(&estimate), estimate > 0,
+                  self.audio.activeSlot == 1, self.audio.trackFrame > 0 else { fputs("PLAYER AUDIO VERIFY FAIL: initial timing or soundtrack\n", stderr); exit(1) }
+            self.audio.isPaused = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                let songHeld = self.audio.trackFrame
+                self.seek(seconds: 150)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                    guard self.audio.filmFrame == 150 * 48000, self.audio.trackFrame == songHeld else { fputs("PLAYER AUDIO VERIFY FAIL: paused scene seek or track continuity\n", stderr); exit(1) }
+                    self.audio.isPaused = false
+                    self.soundtrack.selectItem(at: 2); self.selectSoundtrack(self.soundtrack)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        guard self.audio.selectedSlot == 2, self.audio.activeSlot == 2 else { fputs("PLAYER AUDIO VERIFY FAIL: track selection\n", stderr); exit(1) }
+                        self.nextSoundtrack(nil)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                            guard self.audio.selectedSlot == 3, self.audio.activeSlot == 3 else { fputs("PLAYER AUDIO VERIFY FAIL: next track\n", stderr); exit(1) }
+                            self.previousSoundtrack(nil)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                                guard self.audio.selectedSlot == 2, self.audio.activeSlot == 2 else { fputs("PLAYER AUDIO VERIFY FAIL: previous track\n", stderr); exit(1) }
+                                self.soundtrack.selectItem(at: 0); self.selectSoundtrack(self.soundtrack)
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                                    guard self.audio.selectedSlot == 0, self.audio.activeSlot == 0,
+                                          self.audio.filmFrame > 150 * 48000,
+                                          self.audio.underrunFrames == 0, self.audio.decoderFailures == 0 else { fputs("PLAYER AUDIO VERIFY FAIL: synth selection or audio error\n", stderr); exit(1) }
+                                    print("PLAYER AUDIO VERIFY PASS: muted audio clock, pause, song-continuous seek, track actions and synth selection; drawables and audible output not tested")
                                     fflush(stdout); self.audio.stop(); NSApp.terminate(nil)
                                 }
                             }
@@ -286,12 +367,19 @@ do {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
     let flags = Set(CommandLine.arguments.dropFirst())
-    guard flags.isSubset(of: ["--muted", "--verify", "--ray-shadow"]) else { throw PreviewError("Usage: FilmPlayer [--muted] [--verify] [--ray-shadow]") }
-    let player = try FilmPlayer(muted: flags.contains("--muted"), verify: flags.contains("--verify"), rayShadowEnabled: flags.contains("--ray-shadow"))
+    guard flags.isSubset(of: ["--muted", "--verify", "--verify-audio", "--ray-shadow"]),
+          !(flags.contains("--verify") && flags.contains("--verify-audio")),
+          !flags.contains("--verify-audio") || flags.contains("--muted") else { throw PreviewError("Usage: FilmPlayer [--muted] [--verify | --verify-audio] [--ray-shadow]; --verify-audio requires --muted") }
+    let player = try FilmPlayer(muted: flags.contains("--muted"), verify: flags.contains("--verify"), verifyAudio: flags.contains("--verify-audio"), rayShadowEnabled: flags.contains("--ray-shadow"))
     app.delegate = player
     try player.start()
     withExtendedLifetime(player) { app.run() }
 } catch {
     fputs("Film player failed: \(error)\n", stderr)
+    if !CommandLine.arguments.contains("--verify") && !CommandLine.arguments.contains("--verify-audio") {
+        let alert = NSAlert(); alert.messageText = "The experimental player could not start"
+        alert.informativeText = "\(error)\n\nCheck that the original soundtrack assets are available, then rebuild the player if the checkout moved."
+        alert.runModal()
+    }
     exit(1)
 }

@@ -30,7 +30,7 @@ struct Mixer {
     std::array<boo::AudioSynthesizer48k,2> synths;
     std::array<std::array<float,kChunk*2>,2> temp{};
     std::atomic<bool> stopping{false};
-    std::atomic<bool> paused{false};
+    std::atomic<bool> paused{false}, muted{false};
     PresentationClock clock;
     std::atomic<uint64_t> filmSeek{UINT64_MAX}, filmHead{0};
     std::thread worker;
@@ -167,7 +167,7 @@ struct Mixer {
         filmHead.store(film,std::memory_order_release);
         uint32_t offset=0;
         const bool isPaused=held;
-        const float desired=isPaused?0.f:1.f;
+        const float desired=(isPaused || muted.load(std::memory_order_relaxed))?0.f:1.f;
         if(desired!=rampTarget) { rampStart=gain; rampTarget=desired; rampFrame=0; }
         while(offset<count) {
             uint64_t cmd=command.load(std::memory_order_acquire);
@@ -251,7 +251,11 @@ struct Mixer {
     for(NSUInteger i=0;i<4;++i) {
         NSURL* url=[[root URLByAppendingPathComponent:@"audio" isDirectory:YES] URLByAppendingPathComponent:names[i]];
         AVAudioFile* file=[[AVAudioFile alloc] initForReading:url error:error];
-        if(!file || file.processingFormat.sampleRate!=48000 || file.processingFormat.channelCount!=2 || file.processingFormat.commonFormat!=AVAudioPCMFormatFloat32 || file.processingFormat.isInterleaved || file.length<6000) return nil;
+        if(!file) return nil;
+        if(file.processingFormat.sampleRate!=48000 || file.processingFormat.channelCount!=2 || file.processingFormat.commonFormat!=AVAudioPCMFormatFloat32 || file.processingFormat.isInterleaved || file.length<6000) {
+            if(error) *error=[NSError errorWithDomain:@"BooFilmAudio" code:1 userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"Unsupported soundtrack format: %@",url.lastPathComponent]}];
+            return nil;
+        }
         [paths addObject:url]; lengths[i+1]=static_cast<uint64_t>(file.length);
     }
     _offline=offline; _mixer=new Mixer([paths copy],lengths); _engine=[AVAudioEngine new];
@@ -313,6 +317,8 @@ struct Mixer {
 }
 - (BOOL)isPaused { return _mixer->paused.load(std::memory_order_relaxed); }
 - (void)setPaused:(BOOL)value { _mixer->paused.store(value,std::memory_order_relaxed); }
+- (BOOL)isMuted { return _mixer->muted.load(std::memory_order_relaxed); }
+- (void)setMuted:(BOOL)value { _mixer->muted.store(value,std::memory_order_relaxed); }
 - (NSUInteger)activeSlot { return _mixer->activeSlot.load(); }
 - (uint64_t)activeFrame { return _mixer->publishedFrame.load(std::memory_order_acquire); }
 - (uint64_t)switchCount { return _mixer->switchCount.load(); }

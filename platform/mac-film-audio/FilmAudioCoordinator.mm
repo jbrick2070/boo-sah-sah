@@ -30,6 +30,8 @@ namespace { constexpr uint64_t kFilmFrames=360ull*48000; }
 - (NSTimeInterval)reportedOutputPresentationLatency { return _audio.reportedOutputPresentationLatency; }
 - (BOOL)isPaused { return _audio.isPaused; }
 - (void)setPaused:(BOOL)value { _audio.paused=value; }
+- (BOOL)isMuted { return _audio.isMuted; }
+- (void)setMuted:(BOOL)value { _audio.muted=value; }
 - (float)outputVolume { return _audio.outputVolume; }
 - (void)setOutputVolume:(float)value { _audio.outputVolume=value; }
 - (BOOL)selectSlot:(NSUInteger)slot {

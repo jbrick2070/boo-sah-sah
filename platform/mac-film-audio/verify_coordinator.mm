@@ -9,6 +9,9 @@
 static void require(bool ok,const char* message) { if(!ok) { std::fprintf(stderr,"FAIL: %s\n",message); std::exit(1); } }
 static void offline(NSURL* root) {
     NSError* error=nil;
+    NSURL* missing=[root URLByAppendingPathComponent:@"__missing_soundtrack_test__" isDirectory:YES];
+    require(![[FilmAudioCoordinator alloc] initWithAssetRoot:missing offline:YES error:&error] && error!=nil,"missing assets must fail with error");
+    error=nil;
     FilmAudioCoordinator* a=[[FilmAudioCoordinator alloc] initWithAssetRoot:root offline:YES error:&error];
     require(a && [a start:&error],"coordinator offline start");
     AVAudioFormat* format=[[AVAudioFormat alloc] initStandardFormatWithSampleRate:48000 channels:2];
@@ -26,6 +29,11 @@ static void offline(NSURL* root) {
     require(a.filmFrame==200ull*48000 && a.trackFrame==songHeld,"paused scene seek moved song");
     a.paused=NO; for(int i=0;i<4;++i) render();
     require(a.filmFrame==200ull*48000+2048 && a.trackFrame==songHeld+2048,"resume clock/song");
+    a.muted=YES; for(int i=0;i<4;++i) render(); uint64_t mutedAt=a.filmFrame;
+    for(int i=0;i<4;++i) render();
+    require(a.filmFrame==mutedAt+2048,"mute stopped transport");
+    for(uint32_t i=0;i<buf.frameLength;++i) require(buf.floatChannelData[0][i]==0 && buf.floatChannelData[1][i]==0,"muted audio nonzero");
+    a.muted=NO; for(int i=0;i<4;++i) render();
     require([a selectSlot:0],"select synth");
     for(int i=0;i<100 && a.activeSlot!=0;++i) render();
     require(a.activeSlot==0 && a.selectedSlot==0,"synth selection");
