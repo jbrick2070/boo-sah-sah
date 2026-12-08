@@ -1,5 +1,25 @@
 #include "../mac-film-path/FilmDiffusePath.metal"
 
+// Mirrors the M2_RT opaque path gate in m2_mesh.hlsl. The caller must use
+// evaluated material/part IDs, metalness and camera distance from the same
+// surface as the lighting pass; an intersection alone is not sufficient.
+struct FilmPathGateInput {
+    float distance, metallic;
+    uint material, part, act, pathLevel, aovMode, temporalSampling, forceTemporal, alphaCutout;
+};
+float filmPathWeight(FilmPathGateInput s) {
+    bool glass=s.material==3u || s.material==4u || s.material==18u || s.material==35u || s.material==40u;
+    bool marble=s.part>=900u && s.part<920u;
+    if(s.alphaCutout || s.pathLevel==0u || s.aovMode!=0u || glass || marble ||
+       s.material==7u || s.material==12u || s.material==17u || s.material==21u || s.material==34u ||
+       (s.material==9u && s.act==2u) || !(s.metallic<.98f)) return 0.f;
+    return (1.f-smoothstep(150.f,230.f,s.distance))*((s.temporalSampling || s.forceTemporal) ? 1.f : .55f);
+}
+kernel void filmPathEligibility(device const FilmPathGateInput* input [[buffer(0)]],
+                                device float* output [[buffer(1)]], uint id [[thread_position_in_grid]]) {
+    output[id]=filmPathWeight(input[id]);
+}
+
 kernel void filmPathIrradiance(primitive_acceleration_structure scene [[buffer(0)]],
                         device const float4* vertices [[buffer(1)]], device const uint* indices [[buffer(2)]],
                         constant PathParams& params [[buffer(5)]],

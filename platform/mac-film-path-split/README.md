@@ -24,8 +24,11 @@ light contributions are supplied separately. Thus the tested opaque,
 pre-post-lighting response replaces the IBL contribution rather than adding to
 it. Inputs such as `baseIrr`, `f0`, base, metalness, occlusion, stageTrim and
 `pathWeight` must come from the original material evaluation; this standalone
-test supplies controlled fixtures. The caller must supply the source's path
-eligibility and its distance/temporal weight. This is an equation-level
+test supplies controlled fixtures. The included `filmPathWeight` helper ports
+the source's material, part, act, alpha-cutout, metallic, path-level and AOV
+gates, plus its distance fade and temporal multiplier. A caller must evaluate it
+using the same surface and material values as the source lighting pass. The
+helper is not yet connected to that pass or to ray dispatch. This is an equation-level
 prototype, not full source or image parity: the current graph does not expose
 those terms, and the path irradiance omits the procedural sky, emission,
 clouds, alpha cutouts, many meshes and animation. Glass and later nonlinear
@@ -45,6 +48,13 @@ material-20 sheen cases and 14,400 zero-weight cases. Maximum difference was
 have a zero mask. Synthetic high irradiance values exercise the `12` cap.
 The path irradiance is independently exercised in the source probe, but its
 full source radiance is not yet independently verified against Windows.
+
+The eligibility helper also runs 75,264 GPU cases against a separate scalar
+reference, covering all 42 material IDs, the act-2 material-9 exclusion,
+dynamic-marble boundaries, cutouts, AOV and path-level gates, the 0.98
+metalness threshold, both temporal controls, and the 150–230 distance fade.
+An M6 run matched the reference exactly. This verifies the rules, not whether
+the unfinished film graph supplies the necessary source material values.
 
 The split-only buffer compute measured 0.0606 ms p95 at 320×180 in one run;
 this is neither a 1440p measurement nor a full-frame cost. The existing partial

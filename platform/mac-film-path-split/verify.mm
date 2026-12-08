@@ -17,11 +17,50 @@ void require(bool v,const char* why) { if(!v) throw std::runtime_error(why); }
 struct Input { vector_float4 direct,emission,other,baseIrradiance,base,f0,stageTrim,pathIrradiance; float metallic,occlusion,weight; uint32_t valid,material,padding[3]; };
 struct Output { vector_float4 direct,emission,diffuse,combined; };
 static_assert(sizeof(Input)==160 && sizeof(Output)==64);
+struct Gate { float distance,metallic; uint32_t material,part,act,pathLevel,aovMode,temporalSampling,forceTemporal,alphaCutout; };
+static_assert(sizeof(Gate)==40);
+float referenceWeight(const Gate& s) {
+    if(s.alphaCutout || !s.pathLevel || s.aovMode || (s.part>=900 && s.part<920) || !(s.metallic<.98f)) return 0;
+    switch(s.material) { case 3: case 4: case 7: case 12: case 17: case 18: case 21: case 34: case 35: case 40: return 0; }
+    if(s.material==9 && s.act==2) return 0;
+    float t=std::clamp((s.distance-150.f)/80.f,0.f,1.f);
+    return (1.f-t*t*(3.f-2.f*t))*((s.temporalSampling || s.forceTemporal) ? 1.f : .55f);
+}
+void verifyEligibility(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLLibrary> library) {
+    std::vector<Gate> cases;
+    for(uint32_t material=0;material<42;++material) for(uint32_t act:{1u,2u})
+    for(uint32_t part:{899u,900u,919u,920u}) for(float distance:{0.f,149.f,150.f,151.f,190.f,229.f,230.f,231.f})
+    for(float metallic:{0.f,.9799f,.98f,1.f}) for(uint32_t mode=0;mode<7;++mode) {
+        Gate s{distance,metallic,material,part,act,1,0,0,0,0};
+        if(mode==1) s.pathLevel=0; if(mode==2) s.aovMode=1; if(mode==3) s.alphaCutout=1;
+        if(mode==4) s.temporalSampling=1; if(mode==5) s.forceTemporal=1; if(mode==6) s.pathLevel=3;
+        cases.push_back(s);
+    }
+    NSError* error=nil; auto function=[library newFunctionWithName:@"filmPathEligibility"];
+    auto pipeline=function?[device newComputePipelineStateWithFunction:function error:&error]:nil;
+    auto input=[device newBufferWithBytes:cases.data() length:cases.size()*sizeof(Gate) options:MTLResourceStorageModeShared];
+    auto output=[device newBufferWithLength:cases.size()*sizeof(float) options:MTLResourceStorageModeShared];
+    require(pipeline && input && output,"Path eligibility setup failed");
+    auto command=[queue commandBuffer]; auto encoder=[command computeCommandEncoder]; [encoder setComputePipelineState:pipeline];
+    [encoder setBuffer:input offset:0 atIndex:0]; [encoder setBuffer:output offset:0 atIndex:1];
+    [encoder dispatchThreads:MTLSizeMake(cases.size(),1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)];
+    [encoder endEncoding]; [command commit]; [command waitUntilCompleted];
+    require(command.status==MTLCommandBufferStatusCompleted,"Path eligibility GPU failed");
+    auto actual=(const float*)output.contents; float maxError=0; size_t enabled=0,disabled=0;
+    for(size_t i=0;i<cases.size();++i) {
+        float expected=referenceWeight(cases[i]); maxError=std::max(maxError,std::abs(expected-actual[i]));
+        require(std::isfinite(actual[i]) && std::abs(expected-actual[i])<.00001f,"Path eligibility differs from source gate");
+        if(expected>0) ++enabled; else ++disabled;
+    }
+    require(enabled>100 && disabled>100,"Path eligibility coverage insufficient");
+    std::printf("PASS %zu source path eligibility and distance-weight cases: %zu enabled, %zu disabled, max error %.8f\n",cases.size(),enabled,disabled,maxError);
+}
 int run(const char* assets,const char* libPath,const char* noPathLib) {
     auto device=MTLCreateSystemDefaultDevice(); auto queue=[device newCommandQueue]; NSError* error=nil;
     auto library=[device newLibraryWithURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:libPath]] error:&error];
     auto missing=[device newLibraryWithURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:noPathLib]] error:&error];
     require(device && queue && library && missing,"Metal setup failed");
+    verifyEligibility(device,queue,library);
     auto fallback=[[FilmPathIrradiance alloc] initWithDevice:device queue:queue library:missing assetRoot:[NSURL fileURLWithPath:[NSString stringWithUTF8String:assets]] error:&error];
     require(!fallback && error,"Missing-shader fallback failed"); error=nil;
     auto path=[[FilmPathIrradiance alloc] initWithDevice:device queue:queue library:library assetRoot:[NSURL fileURLWithPath:[NSString stringWithUTF8String:assets]] error:&error];
