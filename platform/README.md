@@ -74,6 +74,8 @@ handoff's shared support changes are reconciled in the common source tree.
 - `bash platform/mac-film-path-split/verify.sh` checks source-equation diffuse
   IBL replacement without changing direct light or emission. The film graph
   does not yet expose all inputs needed to use this component.
+- `bash platform/mac-film-ibl-material/verify.sh` checks isolated diffuse IBL
+  material terms against CPU calculations using the original HDR texture.
 - `bash platform/mac-particle-probe/run.sh` compares Metal implementations of
   the authored particle simulation equations with a scalar CPU transcription;
   Windows CUDA output comparison remains outstanding.
