@@ -2,6 +2,7 @@
 #import <Metal/Metal.h>
 #import "FilmMeshRenderer.h"
 #include "CathedralScene.hpp"
+#include "TaipeiScene.hpp"
 #include "boo/btex.hpp"
 #include <algorithm>
 #include <array>
@@ -70,7 +71,7 @@ static bool checkBC5(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLLibrar
     std::printf("BC5 original normal texture: %zu GPU samples vs CPU decode, max error %.6f\n",points.size(),maxError);
     return maxError<=1.f/255.f+1e-5f;
 }
-static Capture capture(id<MTLDevice> device, id<MTLCommandQueue> queue, FilmMeshRenderer* renderer, float seconds, uint32_t materialOptions, uint32_t sceneOptions=3) {
+static Capture capture(id<MTLDevice> device, id<MTLCommandQueue> queue, FilmMeshRenderer* renderer, float seconds, uint32_t materialOptions, uint32_t sceneOptions=7) {
     constexpr NSUInteger w=640,h=360;
     MTLTextureDescriptor* cd=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB width:w height:h mipmapped:NO];
     cd.storageMode=MTLStorageModeShared; cd.usage=MTLTextureUsageRenderTarget;
@@ -100,6 +101,9 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     FilmMeshRenderer* renderer=[[FilmMeshRenderer alloc] initWithDevice:device library:lib assetRoot:[NSURL fileURLWithPath:@(argv[1])]
         colorFormat:MTLPixelFormatRGBA8Unorm_sRGB error:&error];
     if (!renderer || !queue) { std::fprintf(stderr,"renderer initialization failed: %s\n",error.localizedDescription.UTF8String); return 1; }
+    if (renderer.replacedGroundSubmeshCount!=2 || renderer.surveyedBasinTriangleCount!=43200) {
+        std::fprintf(stderr,"Expected two legacy ground submeshes replaced by 43,200 surveyed basin triangles\n"); return 1;
+    }
     struct SceneCase { uint32_t part; float t; bool active; float y; };
     // Explicit expected values from the Windows full-film selection and transform.
     const SceneCase cases[]{
@@ -118,6 +122,20 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     }
     // Independently evaluated from the authored formula at 120 seconds.
     if (std::abs(macfilm::cathedralPartY(218,120.f)-(-.082190675f))>1e-5f) { std::fprintf(stderr,"ribbon translation mismatch\n"); return 1; }
+    struct TaipeiCase { uint32_t part; float t; bool active; };
+    const TaipeiCase taipeiCases[]{ {0,0,true},{8,244.99f,true},{0,245,false},{3,274.99f,false},
+        {6,275,true},{1,338.49f,true},{1,338.5f,false},{3,338.5f,true},{6,360,true},{8,360,false} };
+    for (const auto& c : taipeiCases) if (macfilm::taipeiPartActive(c.part,c.t)!=c.active) {
+        std::fprintf(stderr,"Taipei activation mismatch at %.2f part %u\n",c.t,c.part); return 1;
+    }
+    for (const auto& c : {std::array<float,5>{0,18.5f,0,60,.08f},
+                           std::array<float,5>{338.5f,25.75f,-4.8f,63,.072f},
+                           std::array<float,5>{341.5f,33,-9.6f,66,.064f}}) {
+        const auto p=macfilm::taipeiPlacement(c[0]);
+        if (std::abs(p.x-c[1])>1e-4f || std::abs(p.y-c[2])>1e-4f || std::abs(p.z-c[3])>1e-4f || std::abs(p.scale-c[4])>1e-5f) {
+            std::fprintf(stderr,"Taipei placement mismatch at %.2f\n",c[0]); return 1;
+        }
+    }
     if (!checkBC5(device,queue,lib,argv[1])) { std::fprintf(stderr,"BC5 CPU/GPU comparison failed\n"); return 1; }
     id<MTLFunction> reference=[lib newFunctionWithName:@"filmMaterialReference"];
     id<MTLComputePipelineState> compute=[device newComputePipelineStateWithFunction:reference error:&error];
@@ -136,8 +154,9 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     const auto plain=capture(device,queue,renderer,48,0), noNormal=capture(device,queue,renderer,48,5);
     const auto noOrmt=capture(device,queue,renderer,48,3), later=capture(device,queue,renderer,72,7), hidden=capture(device,queue,renderer,250,7);
     const auto orchidOnly=capture(device,queue,renderer,48,7,1), cathedralOnly=capture(device,queue,renderer,48,7,2);
+    const auto withoutTaipei=capture(device,queue,renderer,48,7,3), taipeiOnly=capture(device,queue,renderer,10,7,4);
     if (textured.pixels!=repeat.pixels) { std::fprintf(stderr,"repeated capture differs\n"); return 1; }
-    size_t drawn=0, different=0, moved=0, hiddenDrawn=0, normalChanged=0, ormtChanged=0, cathedralChanged=0, cathedralDrawn=0;
+    size_t drawn=0, different=0, moved=0, hiddenDrawn=0, normalChanged=0, ormtChanged=0, cathedralChanged=0, cathedralDrawn=0, taipeiChanged=0, taipeiDrawn=0;
     for (size_t i=0;i<textured.pixels.size();i+=4) {
         if (std::memcmp(&textured.pixels[i],textured.pixels.data(),3)) ++drawn;
         if (std::memcmp(&textured.pixels[i],&plain.pixels[i],3)) ++different;
@@ -145,11 +164,13 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
         if (std::memcmp(&textured.pixels[i],&noNormal.pixels[i],3)) ++normalChanged;
         if (std::memcmp(&textured.pixels[i],&noOrmt.pixels[i],3)) ++ormtChanged;
         if (std::memcmp(&hidden.pixels[i],hidden.pixels.data(),3)) ++hiddenDrawn;
-        if (std::memcmp(&textured.pixels[i],&orchidOnly.pixels[i],3)) ++cathedralChanged;
+        if (std::memcmp(&withoutTaipei.pixels[i],&orchidOnly.pixels[i],3)) ++cathedralChanged;
         if (std::memcmp(&cathedralOnly.pixels[i],cathedralOnly.pixels.data(),3)) ++cathedralDrawn;
+        if (std::memcmp(&textured.pixels[i],&withoutTaipei.pixels[i],3)) ++taipeiChanged;
+        if (std::memcmp(&taipeiOnly.pixels[i],taipeiOnly.pixels.data(),3)) ++taipeiDrawn;
     }
-    if (drawn<500 || different<500 || moved<500 || normalChanged<100 || ormtChanged<100 || cathedralChanged<100 || cathedralDrawn<100 || hiddenDrawn!=0) {
-        std::fprintf(stderr,"unexpected output: drawn=%zu textured=%zu moved=%zu normal=%zu ormt=%zu cathedral=%zu/%zu hidden=%zu\n",drawn,different,moved,normalChanged,ormtChanged,cathedralDrawn,cathedralChanged,hiddenDrawn); return 1;
+    if (drawn<500 || different<500 || moved<500 || normalChanged<100 || ormtChanged<100 || cathedralChanged<100 || cathedralDrawn<100 || taipeiDrawn<100 || hiddenDrawn!=0) {
+        std::fprintf(stderr,"unexpected output: drawn=%zu textured=%zu moved=%zu normal=%zu ormt=%zu cathedral=%zu/%zu taipei=%zu/%zu hidden=%zu\n",drawn,different,moved,normalChanged,ormtChanged,cathedralDrawn,cathedralChanged,taipeiDrawn,taipeiChanged,hiddenDrawn); return 1;
     }
     NSBitmapImageRep* image=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nil pixelsWide:640 pixelsHigh:360 bitsPerSample:8 samplesPerPixel:4
         hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:640*4 bitsPerPixel:32];
@@ -160,6 +181,7 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
         device.name.UTF8String,(unsigned long)renderer.triangleCount,drawn,different,moved);
     std::printf("Normal map changed %zu pixels; ORMT changed %zu; normal and GGX GPU calculations matched CPU reference (1e-5)\n",normalChanged,ormtChanged);
     std::printf("Cathedral: %lu original triangles, %zu standalone pixels, %zu changed in combined scene; act and transform boundary checks passed\n",(unsigned long)renderer.cathedralTriangleCount,cathedralDrawn,cathedralChanged);
+    std::printf("Taipei and basin: %lu source triangles, %lu surveyed basin triangles replace %lu ground submeshes; %zu standalone pixels at 10s, %zu changed at 48s; act and placement checks passed\n",(unsigned long)renderer.taipeiTriangleCount,(unsigned long)renderer.surveyedBasinTriangleCount,(unsigned long)renderer.replacedGroundSubmeshCount,taipeiDrawn,taipeiChanged);
     std::printf("Repeat capture identical; 250s meshes correctly omitted; diagnostic draw %.2f ms GPU\nCapture: %s\n",textured.gpuMs,argv[3]);
     return 0;
 } }

@@ -6,7 +6,7 @@ change or replace the working Taipei preview. Temporary build files are removed
 on exit; the requested PNG remains for inspection.
 
 This graph uses the full-film camera for both the existing procedural Taipei
-scene and original textured orchid and enamel cathedral meshes. After rendering the procedural
+scene and original textured orchid, enamel cathedral, Taipei and basin meshes. After rendering the procedural
 scene to HDR color and linear ray distance, it copies the distance target. The
 mesh pass loads the HDR target, depth-tests mesh triangles, rejects fragments
 behind the procedural scene's ray distance, and writes surviving mesh distance

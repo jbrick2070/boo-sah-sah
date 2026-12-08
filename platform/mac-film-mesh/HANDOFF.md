@@ -1,7 +1,8 @@
 # Film scene integration handoff
 
-The `FilmMeshRenderer` component draws the original textured orchid and selected
-enamel cathedral parts into an existing Metal render encoder. It is an integration building block, not a
+The `FilmMeshRenderer` component draws the original textured orchid, selected
+enamel cathedral parts, Taipei kit and surveyed basin into an existing Metal
+render encoder. It is an integration building block, not a
 playable film. The 48-second capture in `verify.sh` is deliberately isolated
 on a plain background; its lighting and apparent material finish are not the
 Windows reference. The actual material test confirms only that the uploaded
@@ -15,10 +16,13 @@ Windows image within a measured tolerance.
   `isPartActiveInShow` selects kits and hero parts at film times. Its `transform`
   function applies per-kit and per-part choreography, baked physics, and
   animation; an entire kit cannot generally share one transform. The current
-  component implements the orchid's whole-kit placement and cathedral part
-  activation and translation, but not all deformation, material or physics.
+  component implements the orchid's whole-kit placement, cathedral part
+  activation and translation, and Taipei's base kit and dawn-finale transform,
+  but not all deformation, material or physics.
 - The Taipei kit uses a 0.080 scale and a translation near `(18.5, 0, 60)`;
-  its late bathroom placement changes. City buildings are additional instances
+  its late bathroom placement changes. The component uses the matching relief
+  asset for the known kit CRC, but still renders the kit's original static city
+  blocks. Windows replaces some of those blocks with additional instances
   generated from `src/render/city_modules.cpp`, selected by LOD and culled in
   `trilogy_renderer.cpp`. Loading the tower mesh alone will not reproduce the
   city or skyline.

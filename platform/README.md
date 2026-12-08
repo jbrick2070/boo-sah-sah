@@ -23,8 +23,8 @@ handoff's shared support changes are reconciled in the common source tree.
   orchid mesh with a diagnostic material and the authored film camera. This is
   not the finished scene renderer.
 - `bash platform/mac-film-mesh/verify.sh /tmp/boo-film-mesh.png` tests a
-  reusable Metal encoder for the original orchid and cathedral meshes and
-  material maps. Its handoff describes the remaining scene and material work.
+  reusable Metal encoder for original orchid, cathedral, Taipei and basin
+  meshes and material maps. Its handoff describes the remaining scene work.
 - `bash platform/mac-film-integration/verify.sh /tmp/boo-film-integration.png`
   tests mesh depth, HDR, bloom and compositing in an experimental offscreen
   graph. Its placeholder background is not the finished film scene.

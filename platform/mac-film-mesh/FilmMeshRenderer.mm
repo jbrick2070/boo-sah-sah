@@ -1,5 +1,6 @@
 #import "FilmMeshRenderer.h"
 #include "CathedralScene.hpp"
+#include "TaipeiScene.hpp"
 #include "boo/bmesh.hpp"
 #include "boo/btex.hpp"
 #include "boo/m1_scene.hpp"
@@ -39,10 +40,10 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     id<MTLRenderPipelineState> _pipeline;
     id<MTLDepthStencilState> _depth;
     id<MTLSamplerState> _sampler;
-    id<MTLBuffer> _vertices, _indices, _cathedralVertices, _cathedralIndices;
+    id<MTLBuffer> _vertices, _indices, _cathedralVertices, _cathedralIndices, _taipeiVertices, _taipeiIndices, _basinVertices, _basinIndices;
     id<MTLTexture> _albedo, _normal, _ormt;
-    NSUInteger _indexCount, _cathedralIndexCount;
-    std::vector<boo::BmeshSubmesh> _cathedralSubmeshes;
+    NSUInteger _indexCount, _cathedralIndexCount, _taipeiIndexCount, _basinIndexCount, _replacedGroundSubmeshCount;
+    std::vector<boo::BmeshSubmesh> _cathedralSubmeshes, _taipeiSubmeshes;
     BOOL _sceneOcclusion;
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device library:(id<MTLLibrary>)library assetRoot:(NSURL*)root colorFormat:(MTLPixelFormat)format error:(NSError**)error {
@@ -71,12 +72,34 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     _cathedralIndices=[device newBufferWithBytes:cathedral.indices.data() length:cathedral.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     _cathedralIndexCount=cathedral.indices.size();
     _cathedralSubmeshes=std::move(cathedral.submeshes);
+    boo::Bmesh taipei;
+    if (!boo::loadBmesh(base / "meshes/taipei_101_hero.bmesh",taipei,&why)) {
+        if (error) *error=failure([NSString stringWithUTF8String:why.c_str()]); return nil;
+    }
+    // Match the Windows replacement of the legacy rectangular ground with
+    // surveyed relief for this specific version of the original Taipei kit.
+    if (taipei.sourcePayloadCrc==0x252bd557u) {
+        boo::Bmesh basin;
+        if (!boo::loadBmesh(base / "meshes/taipei_basin_relief.bmesh",basin,&why) || basin.submeshes.size()!=1 ||
+            basin.submeshes[0].part!=6 || basin.submeshes[0].material!=19) {
+            if (error) *error=failure(@"Could not validate the surveyed Taipei basin mesh"); return nil;
+        }
+        _basinVertices=[device newBufferWithBytes:basin.vertices.data() length:basin.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
+        _basinIndices=[device newBufferWithBytes:basin.indices.data() length:basin.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        _basinIndexCount=basin.indices.size();
+        if (!_basinVertices || !_basinIndices) { if (error) *error=failure(@"Could not allocate Taipei basin geometry"); return nil; }
+        _replacedGroundSubmeshCount=std::erase_if(taipei.submeshes,[](const auto& part){ return part.part==6 && (part.material==2 || part.material==19); });
+    }
+    _taipeiVertices=[device newBufferWithBytes:taipei.vertices.data() length:taipei.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
+    _taipeiIndices=[device newBufferWithBytes:taipei.indices.data() length:taipei.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
+    _taipeiIndexCount=taipei.indices.size();
+    _taipeiSubmeshes=std::move(taipei.submeshes);
     _albedo=loadMaterialTexture(device,base/"textures/pbr_albedo_alpha.btex",99,MTLPixelFormatBC7_RGBAUnorm_sRGB,error);
     if (!_albedo) return nil;
     _normal=loadMaterialTexture(device,base/"textures/pbr_normal.btex",83,MTLPixelFormatBC5_RGUnorm,error);
     if (!_normal) return nil;
     _ormt=loadMaterialTexture(device,base/"textures/pbr_ormt.btex",98,MTLPixelFormatBC7_RGBAUnorm,error);
-    if (!_vertices || !_indices || !_cathedralVertices || !_cathedralIndices || !_ormt) { if (error && !*error) *error=failure(@"Could not allocate mesh or material resources"); return nil; }
+    if (!_vertices || !_indices || !_cathedralVertices || !_cathedralIndices || !_taipeiVertices || !_taipeiIndices || !_ormt) { if (error && !*error) *error=failure(@"Could not allocate mesh or material resources"); return nil; }
     MTLRenderPipelineDescriptor* pd=[MTLRenderPipelineDescriptor new];
     pd.vertexFunction=[library newFunctionWithName:@"filmMeshVertex"];
     pd.fragmentFunction=[library newFunctionWithName:sceneOcclusion ? @"filmMeshOccludedFragment" : @"filmMeshFragment"];
@@ -94,6 +117,9 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 }
 - (NSUInteger)triangleCount { return _indexCount/3; }
 - (NSUInteger)cathedralTriangleCount { return _cathedralIndexCount/3; }
+- (NSUInteger)taipeiTriangleCount { return (_taipeiIndexCount+_basinIndexCount)/3; }
+- (NSUInteger)surveyedBasinTriangleCount { return _basinIndexCount/3; }
+- (NSUInteger)replacedGroundSubmeshCount { return _replacedGroundSubmeshCount; }
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect textured:(BOOL)textured {
     [self encode:encoder seconds:seconds aspect:aspect textured:textured sceneDistance:nil];
 }
@@ -101,7 +127,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     [self encode:encoder seconds:seconds aspect:aspect materialOptions:textured ? 7u : 0u sceneDistance:sceneDistance];
 }
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect materialOptions:(uint32_t)options sceneDistance:(id<MTLTexture>)sceneDistance {
-    [self encode:encoder seconds:seconds aspect:aspect materialOptions:options sceneOptions:3u sceneDistance:sceneDistance];
+    [self encode:encoder seconds:seconds aspect:aspect materialOptions:options sceneOptions:7u sceneDistance:sceneDistance];
 }
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect materialOptions:(uint32_t)options sceneOptions:(uint32_t)sceneOptions sceneDistance:(id<MTLTexture>)sceneDistance {
     NSCAssert(!_sceneOcclusion || sceneDistance, @"Occlusion-enabled film mesh requires scene distance");
@@ -135,6 +161,23 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
             [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
             [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32
                                indexBuffer:_cathedralIndices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];
+        }
+    }
+    if (sceneOptions&4u) {
+        const auto kit=macfilm::taipeiPlacement(seconds);
+        const float kitPosition[3]{kit.x,kit.y,kit.z};
+        boo::writeModelTransform(uniform.rows,kitPosition,0,0,0,kit.scale);
+        [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
+        [encoder setVertexBuffer:_taipeiVertices offset:0 atIndex:0];
+        for (const auto& part : _taipeiSubmeshes) {
+            if (!macfilm::taipeiPartActive(part.part,seconds)) continue;
+            [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32
+                               indexBuffer:_taipeiIndices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];
+        }
+        if (_basinIndices && macfilm::taipeiPartActive(6,seconds)) {
+            [encoder setVertexBuffer:_basinVertices offset:0 atIndex:0];
+            [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_basinIndexCount indexType:MTLIndexTypeUInt32
+                               indexBuffer:_basinIndices indexBufferOffset:0];
         }
     }
 }
