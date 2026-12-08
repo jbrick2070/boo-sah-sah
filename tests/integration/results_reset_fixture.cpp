@@ -1,3 +1,4 @@
+#include "boo/api.hpp"
 #include "boo/gamepad.hpp"
 #include "boo/results_dialog.hpp"
 #include "boo/results_worker.hpp"
@@ -74,7 +75,7 @@ int main(int argc, char** argv) {
     const bool gamepadSmoke = (modeArg == "--gamepad-smoke" || modeArg == "--gamepad-smoke-rtl");
     const bool confirmScrollSmoke = (modeArg == "--confirm-scroll-smoke" || modeArg == "--confirm-scroll-smoke-rtl");
     const std::string lang = (modeArg == "--gamepad-smoke-rtl" || modeArg == "--confirm-scroll-smoke-rtl") ? "ar-SA" : "en-US";
-    if (!boo::UiStrings::instance().load(L"assets/strings", lang)) return 4;
+    if (!boo::UiStrings::instance().load(boo::resolveResourcePath(L"assets/strings"), lang)) return 4;
 
     if (confirmScrollSmoke) {
         auto reader = std::make_unique<FixtureGamepadReader>();

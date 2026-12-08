@@ -52,10 +52,14 @@ software regression cases passed, including an interactive-console WARP
 playback rerun. A separate console run passed `BooHardwareIntegrationTests`,
 `BooTrilogyCaptures`, `BooFilmCaptures`, `BooInteractiveCaptures`, and
 `BooFilmStress`; it used the staged build directory as its working directory so
-captures stayed outside the Windows source checkout. `BooResultsDialog` failed
-because its fixture could not load strings beside the multi-config executable;
-its rerun and fix remain to be verified. Logs are in the PC's
-`D:/boo-sah-sah/mac-port-regression-20261208/console-hardware-suite`. The codec
+captures stayed outside the Windows source checkout. `BooResultsDialog` first
+failed because its fixture could not locate strings in the multi-config build.
+With the test-only resource-path fix in this branch, the original dialog test
+passed against an independently compiled patched fixture. A prior staged-assets
+rerun also encountered a bounded-exit failure that did not reproduce in two
+subsequent runs; its cause remains unverified. Logs are in the PC's
+`D:/boo-sah-sah/mac-port-regression-20261208/console-hardware-suite` and
+`fixture-fix`. The codec
 probe passed on M6 with both hardware status properties true; this does not
 establish film integration or sustained codec performance.
 
