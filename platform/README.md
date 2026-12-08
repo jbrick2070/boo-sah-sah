@@ -42,6 +42,8 @@ handoff's shared support changes are reconciled in the common source tree.
   locked.
 - `bash platform/mac-codec-probe/run.sh` performs a short hardware H.264
   encode/decode round trip on synthetic frames and checks reconstruction error.
+- `bash platform/mac-film-codec/verify.sh` tests a worker-thread Metal-texture
+  hardware codec round trip and shader fallback; neither is integrated yet.
 - `bash platform/mac-texture-probe/run.sh` checks a synchronized, private
   two-process GPU texture handoff using an IOSurface and a Mach right. It is a
   synthetic test, not the film's clean-output feature.
@@ -74,7 +76,10 @@ handoff's shared support changes are reconciled in the common source tree.
   does not yet expose all inputs needed to use this component.
 - `bash platform/mac-particle-probe/run.sh` compares Metal implementations of
   the authored particle simulation equations with a scalar CPU transcription;
-  particle drawing and integration remain outstanding.
+  Windows CUDA output comparison remains outstanding.
+- `bash platform/mac-film-particles/verify.sh /tmp/boo-particles.png` checks an
+  isolated HDR/depth particle draw. Player integration and Shenzhen rotor wash
+  remain outstanding.
 
 On the M6, the Taipei preview's neural path and ray hit/miss probe passed.
 In a one-minute 2560×1440 presentation test, it averaged 59.95 fps with
