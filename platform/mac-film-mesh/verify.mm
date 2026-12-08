@@ -1,9 +1,12 @@
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #import "FilmMeshRenderer.h"
+#include "boo/btex.hpp"
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 #include <filesystem>
 #include <vector>
 
@@ -13,7 +16,60 @@ void startupReading(const std::filesystem::path&) {}
 void startupAssetLoaded(const std::filesystem::path&) {}
 }
 struct Capture { std::vector<unsigned char> pixels; double gpuMs; };
-static Capture capture(id<MTLDevice> device, id<MTLCommandQueue> queue, FilmMeshRenderer* renderer, float seconds, bool textured) {
+struct MaterialSamplePoint { uint32_t x,y,slice,mip; };
+// CPU reference for one unsigned BC4 channel in a BC5 block. GPU decoders may
+// round interpolated values to 8-bit precision, so the check permits one code.
+static float bc4(const uint8_t* block, unsigned index) {
+    const float a=block[0],b=block[1];
+    uint64_t bits=0; for (int i=0;i<6;++i) bits|=uint64_t(block[2+i])<<(8*i);
+    const unsigned code=(bits>>(3*index))&7u;
+    if (code==0) return a/255.f;
+    if (code==1) return b/255.f;
+    if (a>b) return ((8-code)*a+(code-1)*b)/(7*255.f);
+    if (code<6) return ((6-code)*a+(code-1)*b)/(5*255.f);
+    return code==6 ? 0.f : 1.f;
+}
+static bool checkBC5(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLLibrary> library,const char* root) {
+    boo::Btex source; std::string error;
+    if (!boo::loadBtex(std::filesystem::path(root)/"textures/pbr_normal.btex",source,&error) || source.dxgiFormat!=83) {
+        std::fprintf(stderr,"BC5 source failed: %s\n",error.c_str()); return false;
+    }
+    MTLTextureDescriptor* td=[MTLTextureDescriptor new]; td.textureType=MTLTextureType2DArray;
+    td.pixelFormat=MTLPixelFormatBC5_RGUnorm; td.width=source.width; td.height=source.height;
+    td.arrayLength=source.arraySize; td.mipmapLevelCount=source.mipCount; td.storageMode=MTLStorageModeShared; td.usage=MTLTextureUsageShaderRead;
+    id<MTLTexture> tex=[device newTextureWithDescriptor:td];
+    if (!tex) return false;
+    std::vector<MaterialSamplePoint> points; std::vector<std::array<float,2>> expected;
+    for (uint32_t slice=0;slice<source.arraySize;++slice) for (uint32_t mip=0;mip<source.mipCount;++mip) {
+        const auto& sub=source.subresources[slice*source.mipCount+mip];
+        const auto* src=source.payload.data()+sub.byteOffset;
+        [tex replaceRegion:MTLRegionMake2D(0,0,sub.width,sub.height) mipmapLevel:mip slice:slice
+                 withBytes:src bytesPerRow:sub.rowBytes bytesPerImage:sub.byteSize];
+        for (const auto& xy : {std::array<uint32_t,2>{0,0},std::array<uint32_t,2>{sub.width/2,sub.height/2}}) {
+            const auto x=xy[0],y=xy[1]; const auto* block=src+(y/4)*sub.rowBytes+(x/4)*16;
+            const unsigned index=(y%4)*4+x%4;
+            points.push_back({x,y,slice,mip}); expected.push_back({bc4(block,index),bc4(block+8,index)});
+        }
+    }
+    NSError* err=nil; id<MTLFunction> function=[library newFunctionWithName:@"filmSampleNormal"];
+    id<MTLComputePipelineState> state=[device newComputePipelineStateWithFunction:function error:&err];
+    id<MTLBuffer> in=[device newBufferWithBytes:points.data() length:points.size()*sizeof(MaterialSamplePoint) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> out=[device newBufferWithLength:points.size()*4*sizeof(float) options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> command=[queue commandBuffer]; id<MTLComputeCommandEncoder> enc=[command computeCommandEncoder];
+    if (!state || !in || !out || !enc) return false;
+    [enc setComputePipelineState:state]; [enc setTexture:tex atIndex:0]; [enc setBuffer:in offset:0 atIndex:0]; [enc setBuffer:out offset:0 atIndex:1];
+    [enc dispatchThreads:MTLSizeMake(points.size(),1,1) threadsPerThreadgroup:MTLSizeMake(std::min<size_t>(32,points.size()),1,1)];
+    [enc endEncoding]; [command commit]; [command waitUntilCompleted];
+    if (command.status!=MTLCommandBufferStatusCompleted) return false;
+    const float* actual=static_cast<const float*>(out.contents); float maxError=0;
+    for (size_t i=0;i<points.size();++i) for (int c=0;c<2;++c) {
+        if (!std::isfinite(actual[i*4+c])) return false;
+        maxError=std::max(maxError,std::abs(actual[i*4+c]-expected[i][c]));
+    }
+    std::printf("BC5 original normal texture: %zu GPU samples vs CPU decode, max error %.6f\n",points.size(),maxError);
+    return maxError<=1.f/255.f+1e-5f;
+}
+static Capture capture(id<MTLDevice> device, id<MTLCommandQueue> queue, FilmMeshRenderer* renderer, float seconds, uint32_t materialOptions) {
     constexpr NSUInteger w=640,h=360;
     MTLTextureDescriptor* cd=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB width:w height:h mipmapped:NO];
     cd.storageMode=MTLStorageModeShared; cd.usage=MTLTextureUsageRenderTarget;
@@ -28,7 +84,7 @@ static Capture capture(id<MTLDevice> device, id<MTLCommandQueue> queue, FilmMesh
     pass.depthAttachment.storeAction=MTLStoreActionDontCare; pass.depthAttachment.clearDepth=1;
     id<MTLRenderCommandEncoder> encoder=[cmd renderCommandEncoderWithDescriptor:pass];
     if (!color || !depth || !cmd || !encoder) { std::fprintf(stderr,"render setup failed\n"); std::exit(1); }
-    [renderer encode:encoder seconds:seconds aspect:float(w)/float(h) textured:textured];
+    [renderer encode:encoder seconds:seconds aspect:float(w)/float(h) materialOptions:materialOptions sceneDistance:nil];
     [encoder endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
     if (cmd.status!=MTLCommandBufferStatusCompleted) { std::fprintf(stderr,"Metal failed: %s\n",cmd.error.localizedDescription.UTF8String); std::exit(1); }
     Capture result; result.pixels.resize(w*h*4); result.gpuMs=(cmd.GPUEndTime-cmd.GPUStartTime)*1000;
@@ -43,26 +99,44 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     FilmMeshRenderer* renderer=[[FilmMeshRenderer alloc] initWithDevice:device library:lib assetRoot:[NSURL fileURLWithPath:@(argv[1])]
         colorFormat:MTLPixelFormatRGBA8Unorm_sRGB error:&error];
     if (!renderer || !queue) { std::fprintf(stderr,"renderer initialization failed: %s\n",error.localizedDescription.UTF8String); return 1; }
-    const auto textured=capture(device,queue,renderer,48,true), repeat=capture(device,queue,renderer,48,true);
-    const auto plain=capture(device,queue,renderer,48,false), later=capture(device,queue,renderer,72,true), hidden=capture(device,queue,renderer,250,true);
+    if (!checkBC5(device,queue,lib,argv[1])) { std::fprintf(stderr,"BC5 CPU/GPU comparison failed\n"); return 1; }
+    id<MTLFunction> reference=[lib newFunctionWithName:@"filmMaterialReference"];
+    id<MTLComputePipelineState> compute=[device newComputePipelineStateWithFunction:reference error:&error];
+    id<MTLBuffer> result=[device newBufferWithLength:8*sizeof(float) options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> referenceCmd=[queue commandBuffer]; id<MTLComputeCommandEncoder> referenceEncoder=[referenceCmd computeCommandEncoder];
+    if (!compute || !result || !referenceEncoder) { std::fprintf(stderr,"material reference setup failed\n"); return 1; }
+    [referenceEncoder setComputePipelineState:compute]; [referenceEncoder setBuffer:result offset:0 atIndex:0];
+    [referenceEncoder dispatchThreads:MTLSizeMake(2,1,1) threadsPerThreadgroup:MTLSizeMake(2,1,1)];
+    [referenceEncoder endEncoding]; [referenceCmd commit]; [referenceCmd waitUntilCompleted];
+    const float expected[8]{.431034483f,-.431034483f,.792728547f,1,.172912126f,.096915127f,.040912242f,1};
+    const float* actual=static_cast<const float*>(result.contents);
+    for (int i=0;i<8;++i) if (referenceCmd.status!=MTLCommandBufferStatusCompleted || !std::isfinite(actual[i]) || std::abs(actual[i]-expected[i])>1e-5f) {
+        std::fprintf(stderr,"material reference mismatch at %d: %.8f vs %.8f\n",i,actual[i],expected[i]); return 1;
+    }
+    const auto textured=capture(device,queue,renderer,48,7), repeat=capture(device,queue,renderer,48,7);
+    const auto plain=capture(device,queue,renderer,48,0), noNormal=capture(device,queue,renderer,48,5);
+    const auto noOrmt=capture(device,queue,renderer,48,3), later=capture(device,queue,renderer,72,7), hidden=capture(device,queue,renderer,250,7);
     if (textured.pixels!=repeat.pixels) { std::fprintf(stderr,"repeated capture differs\n"); return 1; }
-    size_t drawn=0, different=0, moved=0, hiddenDrawn=0;
+    size_t drawn=0, different=0, moved=0, hiddenDrawn=0, normalChanged=0, ormtChanged=0;
     for (size_t i=0;i<textured.pixels.size();i+=4) {
         if (std::memcmp(&textured.pixels[i],textured.pixels.data(),3)) ++drawn;
         if (std::memcmp(&textured.pixels[i],&plain.pixels[i],3)) ++different;
         if (std::memcmp(&textured.pixels[i],&later.pixels[i],3)) ++moved;
+        if (std::memcmp(&textured.pixels[i],&noNormal.pixels[i],3)) ++normalChanged;
+        if (std::memcmp(&textured.pixels[i],&noOrmt.pixels[i],3)) ++ormtChanged;
         if (std::memcmp(&hidden.pixels[i],hidden.pixels.data(),3)) ++hiddenDrawn;
     }
-    if (drawn<500 || different<500 || moved<500 || hiddenDrawn!=0) {
-        std::fprintf(stderr,"unexpected output: drawn=%zu textured=%zu moved=%zu hidden=%zu\n",drawn,different,moved,hiddenDrawn); return 1;
+    if (drawn<500 || different<500 || moved<500 || normalChanged<100 || ormtChanged<100 || hiddenDrawn!=0) {
+        std::fprintf(stderr,"unexpected output: drawn=%zu textured=%zu moved=%zu normal=%zu ormt=%zu hidden=%zu\n",drawn,different,moved,normalChanged,ormtChanged,hiddenDrawn); return 1;
     }
     NSBitmapImageRep* image=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nil pixelsWide:640 pixelsHigh:360 bitsPerSample:8 samplesPerPixel:4
         hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:640*4 bitsPerPixel:32];
     std::memcpy(image.bitmapData,textured.pixels.data(),textured.pixels.size());
     NSData* png=[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
     if (![png writeToFile:@(argv[3]) atomically:YES]) { std::fprintf(stderr,"PNG write failed\n"); return 1; }
-    std::printf("%s | %lu original triangles | 48s: %zu visible pixels, %zu changed by original albedo, 72s: %zu changed by camera\n",
+    std::printf("%s | %lu original triangles | 48s: %zu visible pixels, %zu changed by material maps, 72s: %zu changed by camera\n",
         device.name.UTF8String,(unsigned long)renderer.triangleCount,drawn,different,moved);
+    std::printf("Normal map changed %zu pixels; ORMT changed %zu; normal and GGX GPU calculations matched CPU reference (1e-5)\n",normalChanged,ormtChanged);
     std::printf("Repeat capture identical; 250s orchid correctly omitted; diagnostic draw %.2f ms GPU\nCapture: %s\n",textured.gpuMs,argv[3]);
     return 0;
 } }

@@ -21,8 +21,9 @@ Shenzhen act. These are render-graph checks, not a Windows image comparison.
 The background remains the old 60-second procedural Taipei slice, evaluated
 with a different camera; it is not the original seven-act scene. It also has
 its own procedural orchid, so the output can contain overlapping flowers and
-other mismatched geometry. The mesh uses albedo and a simple diagnostic light,
-not the original PBR, transparent glass, animations or scene ray tracing. The
+other mismatched geometry. The mesh uses albedo, normal and ORMT inputs, the
+original isotropic direct-GGX body and a diagnostic light, not the complete
+original lighting model, transparent glass, animations or scene ray tracing. The
 full film, actual playback, complete soundtrack behavior, HDR output and image
 quality parity remain unverified. Timing from this small offscreen graph is not
 a 1440p or full-film performance result.

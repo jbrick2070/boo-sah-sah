@@ -8,16 +8,37 @@
 #include <string>
 
 namespace {
-struct Uniforms { float rows[28]; uint32_t textured, padding[3]; };
+struct Uniforms { float rows[28]; uint32_t materialOptions, padding[3]; };
 NSError* failure(NSString* message) { return [NSError errorWithDomain:@"FilmMeshRenderer" code:1 userInfo:@{NSLocalizedDescriptionKey:message}]; }
 void normalize(float* v) { const float n=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]); for (int i=0;i<3;++i) v[i]/=n; }
+id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::path& path,
+                                   uint32_t expectedDxgi, MTLPixelFormat format, NSError** error) {
+    boo::Btex texture;
+    std::string why;
+    if (!boo::loadBtex(path,texture,&why)) { if (error) *error=failure([NSString stringWithUTF8String:why.c_str()]); return nil; }
+    if (texture.dxgiFormat!=expectedDxgi || texture.arraySize<42) {
+        if (error) *error=failure(@"Original material array has changed format or slice count"); return nil;
+    }
+    MTLTextureDescriptor* td=[MTLTextureDescriptor new];
+    td.textureType=MTLTextureType2DArray; td.pixelFormat=format;
+    td.width=texture.width; td.height=texture.height; td.arrayLength=texture.arraySize; td.mipmapLevelCount=texture.mipCount;
+    td.storageMode=MTLStorageModeShared; td.usage=MTLTextureUsageShaderRead;
+    id<MTLTexture> result=[device newTextureWithDescriptor:td];
+    if (!result) { if (error) *error=failure(@"Could not allocate material texture"); return nil; }
+    for (uint32_t slice=0;slice<texture.arraySize;++slice) for (uint32_t mip=0;mip<texture.mipCount;++mip) {
+        const auto& s=texture.subresources[slice*texture.mipCount+mip];
+        [result replaceRegion:MTLRegionMake2D(0,0,s.width,s.height) mipmapLevel:mip slice:slice
+                    withBytes:texture.payload.data()+s.byteOffset bytesPerRow:s.rowBytes bytesPerImage:s.byteSize];
+    }
+    return result;
+}
 }
 @implementation FilmMeshRenderer {
     id<MTLRenderPipelineState> _pipeline;
     id<MTLDepthStencilState> _depth;
     id<MTLSamplerState> _sampler;
     id<MTLBuffer> _vertices, _indices;
-    id<MTLTexture> _albedo;
+    id<MTLTexture> _albedo, _normal, _ormt;
     NSUInteger _indexCount;
     BOOL _sceneOcclusion;
 }
@@ -29,29 +50,22 @@ void normalize(float* v) { const float n=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]
     _sceneOcclusion=sceneOcclusion;
     std::filesystem::path base(root.fileSystemRepresentation);
     boo::Bmesh mesh;
-    boo::Btex texture;
     std::string why;
-    if (!boo::loadBmesh(base / "meshes/glass_orchid_hero.bmesh", mesh, &why) ||
-        !boo::loadBtex(base / "textures/pbr_albedo_alpha.btex", texture, &why)) {
+    if (!boo::loadBmesh(base / "meshes/glass_orchid_hero.bmesh", mesh, &why)) {
         if (error) *error=failure([NSString stringWithUTF8String:why.c_str()]); return nil;
     }
-    if (!device.supportsBCTextureCompression || texture.dxgiFormat != 99 || texture.arraySize < 42) {
-        if (error) *error=failure(@"Original BC7 sRGB albedo array is not supported or has changed format"); return nil;
+    if (!device.supportsBCTextureCompression) {
+        if (error) *error=failure(@"Original BC material arrays are not supported on this Metal device"); return nil;
     }
     _vertices=[device newBufferWithBytes:mesh.vertices.data() length:mesh.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
     _indices=[device newBufferWithBytes:mesh.indices.data() length:mesh.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     _indexCount=mesh.indices.size();
-    MTLTextureDescriptor* td=[MTLTextureDescriptor new];
-    td.textureType=MTLTextureType2DArray; td.pixelFormat=MTLPixelFormatBC7_RGBAUnorm_sRGB;
-    td.width=texture.width; td.height=texture.height; td.arrayLength=texture.arraySize; td.mipmapLevelCount=texture.mipCount;
-    td.storageMode=MTLStorageModeShared; td.usage=MTLTextureUsageShaderRead;
-    _albedo=[device newTextureWithDescriptor:td];
-    if (!_vertices || !_indices || !_albedo) { if (error) *error=failure(@"Could not allocate mesh or albedo resources"); return nil; }
-    for (uint32_t slice=0;slice<texture.arraySize;++slice) for (uint32_t mip=0;mip<texture.mipCount;++mip) {
-        const auto& s=texture.subresources[slice*texture.mipCount+mip];
-        [_albedo replaceRegion:MTLRegionMake2D(0,0,s.width,s.height) mipmapLevel:mip slice:slice
-                    withBytes:texture.payload.data()+s.byteOffset bytesPerRow:s.rowBytes bytesPerImage:s.byteSize];
-    }
+    _albedo=loadMaterialTexture(device,base/"textures/pbr_albedo_alpha.btex",99,MTLPixelFormatBC7_RGBAUnorm_sRGB,error);
+    if (!_albedo) return nil;
+    _normal=loadMaterialTexture(device,base/"textures/pbr_normal.btex",83,MTLPixelFormatBC5_RGUnorm,error);
+    if (!_normal) return nil;
+    _ormt=loadMaterialTexture(device,base/"textures/pbr_ormt.btex",98,MTLPixelFormatBC7_RGBAUnorm,error);
+    if (!_vertices || !_indices || !_ormt) { if (error && !*error) *error=failure(@"Could not allocate mesh or material resources"); return nil; }
     MTLRenderPipelineDescriptor* pd=[MTLRenderPipelineDescriptor new];
     pd.vertexFunction=[library newFunctionWithName:@"filmMeshVertex"];
     pd.fragmentFunction=[library newFunctionWithName:sceneOcclusion ? @"filmMeshOccludedFragment" : @"filmMeshFragment"];
@@ -72,6 +86,9 @@ void normalize(float* v) { const float n=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]
     [self encode:encoder seconds:seconds aspect:aspect textured:textured sceneDistance:nil];
 }
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect textured:(BOOL)textured sceneDistance:(id<MTLTexture>)sceneDistance {
+    [self encode:encoder seconds:seconds aspect:aspect materialOptions:textured ? 7u : 0u sceneDistance:sceneDistance];
+}
+- (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect materialOptions:(uint32_t)options sceneDistance:(id<MTLTexture>)sceneDistance {
     NSCAssert(!_sceneOcclusion || sceneDistance, @"Occlusion-enabled film mesh requires scene distance");
     // The Windows film swaps to the Shenzhen kit during this act.
     if (seconds >= 245 && seconds < 275) return;
@@ -84,12 +101,13 @@ void normalize(float* v) { const float n=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]
     float r[3]{camera.up[1]*f[2]-camera.up[2]*f[1],camera.up[2]*f[0]-camera.up[0]*f[2],camera.up[0]*f[1]-camera.up[1]*f[0]}; normalize(r);
     const float u[3]{f[1]*r[2]-f[2]*r[1],f[2]*r[0]-f[0]*r[2],f[0]*r[1]-f[1]*r[0]};
     for (int i=0;i<3;++i) { uniform.rows[12+i]=camera.eye[i]; uniform.rows[16+i]=r[i]; uniform.rows[20+i]=u[i]; uniform.rows[24+i]=f[i]; }
-    uniform.rows[15]=camera.fovYRadians; uniform.rows[19]=aspect; uniform.textured=textured;
+    uniform.rows[15]=camera.fovYRadians; uniform.rows[19]=aspect; uniform.materialOptions=options;
     [encoder setRenderPipelineState:_pipeline]; [encoder setDepthStencilState:_depth]; [encoder setCullMode:MTLCullModeNone];
     [encoder setVertexBuffer:_vertices offset:0 atIndex:0];
     [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
     [encoder setFragmentTexture:_albedo atIndex:0]; [encoder setFragmentSamplerState:_sampler atIndex:0];
     if (_sceneOcclusion) [encoder setFragmentTexture:sceneDistance atIndex:1];
+    [encoder setFragmentTexture:_normal atIndex:2]; [encoder setFragmentTexture:_ormt atIndex:3];
     [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_indices indexBufferOffset:0];
 }
 @end

@@ -24,8 +24,9 @@ Windows image within a measured tolerance.
 - `assets/shaders/m2_mesh.hlsl` uses mesh material and part IDs, original UVs,
   BC7 albedo/alpha, BC5 normals, BC7 ORMT, HDR environment maps, a multiple
   scattering LUT, local probes and city lights. Its raster and inline-ray paths
-  share substantial material logic. The new component samples only the albedo;
-  it does not use its alpha and does not port the upstream shading model.
+  share substantial material logic. The new component samples albedo, normal
+  and ORMT arrays and includes the isotropic direct-GGX body. It does not use
+  albedo alpha or port the remainder of the upstream material/lighting model.
 - The authored full-film camera is `evaluateShowCamera` in
   `src/render/m1_scene.cpp`. `assets/cues/film_360s.json` and the shared audio
   synthesizer carry the timing contract; `platform/mac-film-core/run-tests.sh`

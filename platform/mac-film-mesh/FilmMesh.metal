@@ -1,8 +1,8 @@
 #include <metal_stdlib>
 using namespace metal;
 struct FilmVertex { float4 positionMaterial, normalPart, uvThicknessRoughness, tangentSign; };
-struct FilmUniforms { float4 model0, model1, model2, eyeFov, rightAspect, up, forward; uint textured; };
-struct FilmVarying { float4 position [[position]]; float3 world; float3 normal; float2 uv; uint material [[flat]]; };
+struct FilmUniforms { float4 model0, model1, model2, eyeFov, rightAspect, up, forward; uint materialOptions; };
+struct FilmVarying { float4 position [[position]]; float3 world; float3 normal; float4 tangent; float2 uv; uint material [[flat]]; };
 vertex FilmVarying filmMeshVertex(uint id [[vertex_id]], const device FilmVertex* vertices [[buffer(0)]], constant FilmUniforms& u [[buffer(1)]]) {
     FilmVertex v = vertices[id];
     float4 p = float4(v.positionMaterial.xyz, 1);
@@ -13,24 +13,81 @@ vertex FilmVarying filmMeshVertex(uint id [[vertex_id]], const device FilmVertex
     out.position = float4(dot(d,u.rightAspect.xyz)/(t*u.rightAspect.w), dot(d,u.up.xyz)/t, (z-.1)*3200.0/3199.9, z);
     float3 n = v.normalPart.xyz;
     out.normal = normalize(float3(dot(u.model0.xyz,n),dot(u.model1.xyz,n),dot(u.model2.xyz,n)));
+    float3 tangent=v.tangentSign.xyz;
+    out.tangent=float4(normalize(float3(dot(u.model0.xyz,tangent),dot(u.model1.xyz,tangent),dot(u.model2.xyz,tangent))),v.tangentSign.w);
     out.world = world;
     out.uv = v.uvThicknessRoughness.xy;
     out.material = min(uint(v.positionMaterial.w), 41u);
     return out;
 }
-fragment float4 filmMeshFragment(FilmVarying in [[stage_in]], constant FilmUniforms& u [[buffer(1)]],
-                                 texture2d_array<float> albedo [[texture(0)]], sampler wrapSampler [[sampler(0)]]) {
-    float3 base = u.textured ? albedo.sample(wrapSampler, in.uv, in.material).rgb : float3(.35,.35,.35);
-    float light = .22 + .78*abs(dot(normalize(in.normal), normalize(float3(.35,.8,-.4))));
-    return float4(base*light,1);
+// MikkTSpace reconstruction and distance fade follow PSMain in m2_mesh.hlsl.
+float3 filmNormal(float3 geometric,float4 tangent,float2 sampleXY,float distance,uint material,bool front) {
+    float3 n=normalize(front ? geometric : -geometric);
+    float3 projected=tangent.xyz-n*dot(n,tangent.xyz);
+    float len2=dot(projected,projected);
+    float3 T=len2>1e-8 ? projected*rsqrt(len2) : normalize(abs(n.y)<.99 ? cross(float3(0,1,0),n) : cross(float3(1,0,0),n));
+    float sign=(front ? 1.0 : -1.0)*(tangent.w>=0 ? 1.0 : -1.0);
+    float3 B=cross(n,T)*sign;
+    float fade=1.0/(1.0+distance*.016);
+    if (material==34 || material==40) fade*=.03;
+    float2 xy=(sampleXY*2.0-1.0)*fade;
+    return normalize(T*xy.x+B*xy.y+n*sqrt(saturate(1.0-dot(xy,xy))));
+}
+// Isotropic direct GGX body from evalGgxDirect, with clearcoat and multi-scattering
+// disabled until the surrounding original material and lighting paths are ported.
+float3 filmGgx(float3 n,float3 v,float3 l,float3 base,float rough,float metallic) {
+    float nl=saturate(dot(n,l)); if (nl<=1e-4) return float3(0);
+    float nv=max(dot(n,v),1e-3);
+    float3 h=normalize(v+l);
+    float nh=saturate(dot(n,h)),vh=saturate(dot(v,h));
+    float3 f0=mix(float3(.04),base,metallic);
+    float3 F=f0+(1.0-f0)*pow(1.0-vh,5.0);
+    float alpha=max(rough*rough,.0012),a2=alpha*alpha;
+    float denom=nh*nh*(a2-1.0)+1.0;
+    float D=a2/(M_PI_F*denom*denom);
+    float k=(rough+1.0)*(rough+1.0)*.125;
+    float G=(nv/(nv*(1.0-k)+k))*(nl/(nl*(1.0-k)+k));
+    float3 spec=min(D*G*F/max(4.0*nv*nl,.004),float3(14.0));
+    float3 diffuse=(1.0-F)*(1.0-metallic)*base/M_PI_F;
+    return (diffuse+spec)*nl;
+}
+float3 filmShade(FilmVarying in,constant FilmUniforms& u,bool front,
+                 texture2d_array<float> albedo,texture2d_array<float> normalMap,texture2d_array<float> ormt,sampler wrapSampler) {
+    float3 base=(u.materialOptions&1u) ? albedo.sample(wrapSampler,in.uv,in.material).rgb : float3(.35);
+    float2 normalXY=(u.materialOptions&2u) ? normalMap.sample(wrapSampler,in.uv,in.material).xy : float2(.5);
+    float4 orm=(u.materialOptions&4u) ? ormt.sample(wrapSampler,in.uv,in.material) : float4(1,.5,0,0);
+    float3 n=filmNormal(in.normal,in.tangent,normalXY,length(in.world-u.eyeFov.xyz),in.material,front);
+    float3 v=normalize(u.eyeFov.xyz-in.world), l=normalize(float3(.35,.8,-.4));
+    float rough=clamp(orm.y,.020,.98),metallic=saturate(orm.z);
+    return base*orm.x*.12 + filmGgx(n,v,l,base,rough,metallic)*2.0;
+}
+fragment float4 filmMeshFragment(FilmVarying in [[stage_in]], bool front [[front_facing]], constant FilmUniforms& u [[buffer(1)]],
+                                 texture2d_array<float> albedo [[texture(0)]],texture2d_array<float> normals [[texture(2)]],
+                                 texture2d_array<float> ormt [[texture(3)]], sampler wrapSampler [[sampler(0)]]) {
+    return float4(filmShade(in,u,front,albedo,normals,ormt,wrapSampler),1);
 }
 struct FilmSceneOutput { float4 hdr [[color(0)]]; float rayDistance [[color(1)]]; };
-fragment FilmSceneOutput filmMeshOccludedFragment(FilmVarying in [[stage_in]], constant FilmUniforms& u [[buffer(1)]],
+fragment FilmSceneOutput filmMeshOccludedFragment(FilmVarying in [[stage_in]], bool front [[front_facing]], constant FilmUniforms& u [[buffer(1)]],
         texture2d_array<float> albedo [[texture(0)]], texture2d<float, access::read> sceneDistance [[texture(1)]],
+        texture2d_array<float> normals [[texture(2)]],texture2d_array<float> ormt [[texture(3)]],
         sampler wrapSampler [[sampler(0)]]) {
+    // Sample mipmapped textures before the potentially divergent occlusion
+    // discard, keeping implicit derivatives defined across the fragment quad.
+    float3 shade=filmShade(in,u,front,albedo,normals,ormt,wrapSampler);
     float distance = length(in.world-u.eyeFov.xyz);
     if (distance > sceneDistance.read(uint2(in.position.xy)).r + .001) discard_fragment();
-    float3 base = u.textured ? albedo.sample(wrapSampler, in.uv, in.material).rgb : float3(.35,.35,.35);
-    float light = .22 + .78*abs(dot(normalize(in.normal), normalize(float3(.35,.8,-.4))));
-    return {float4(base*light,1), distance};
+    return {float4(shade,1), distance};
+}
+
+// Fixed synthetic input for comparison to an independent CPU reference.
+kernel void filmMaterialReference(device float4* out [[buffer(0)]], uint id [[thread_position_in_grid]]) {
+    if (id==0) out[0]=float4(filmNormal(float3(0,0,1),float4(1,0,0,1),float2(.75,.25),10,0,true),1);
+    if (id==1) out[1]=float4(filmGgx(float3(0,0,1),float3(0,0,1),normalize(float3(.3,.4,1)),float3(.6,.3,.1),.45,.25),1);
+}
+struct FilmSamplePoint { uint x,y,slice,mip; };
+kernel void filmSampleNormal(texture2d_array<float,access::read> source [[texture(0)]],
+                             device const FilmSamplePoint* points [[buffer(0)]],
+                             device float4* out [[buffer(1)]], uint id [[thread_position_in_grid]]) {
+    FilmSamplePoint p=points[id];
+    out[id]=source.read(uint2(p.x,p.y),p.slice,p.mip);
 }
