@@ -26,9 +26,16 @@ NS_ASSUME_NONNULL_BEGIN
  materialOptions:(uint32_t)options sceneDistance:(id<MTLTexture> _Nullable)sceneDistance;
 // Diagnostic scene bits: 1 = orchid, 2 = cathedral, 4 = Taipei and basin,
 // 8 = Shenzhen kit, 16 = hide its aircraft, 32 = Shanghai kit,
-// 64 = hide Shanghai helicopter, 128 = microbial sanctuary, 256 = dawn alcove, 512 = disable generated city modules.
+// 64 = hide Shanghai helicopter, 128 = microbial sanctuary, 256 = dawn alcove,
+// 512 = disable generated city modules, 1024 = defer dawn material-40 window.
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect
  materialOptions:(uint32_t)options sceneOptions:(uint32_t)sceneOptions sceneDistance:(id<MTLTexture> _Nullable)sceneDistance;
+// Call after opaque meshes and sky with snapshots of their HDR and distance.
+- (void)encodeDawnWindow:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect
+             sceneColor:(id<MTLTexture>)color sceneDistance:(id<MTLTexture>)distance;
+@property(nonatomic, readonly) NSUInteger dawnWindowSubmeshCount;
+@property(nonatomic, readonly) id<MTLTexture> environmentTexture;
+@property(nonatomic, readonly) BOOL environmentUsesFallback;
 @property(nonatomic, readonly) NSUInteger cityPlacementCount, cityVisiblePlacements, cityDrawInstances, cityBatchCount;
 @property(nonatomic, readonly) NSUInteger taipeiOriginalIndexCount, taipeiCompactedIndexCount;
 @property(nonatomic, readonly) NSUInteger shenzhenOriginalIndexCount, shenzhenCompactedIndexCount;

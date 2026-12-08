@@ -2,7 +2,7 @@
 using namespace metal;
 struct FilmVertex { float4 positionMaterial, normalPart, uvThicknessRoughness, tangentSign; };
 struct FilmUniforms { float4 model0, model1, model2, eyeFov, rightAspect, up, forward; uint materialOptions; };
-struct FilmVarying { float4 position [[position]]; float3 world; float3 normal; float4 tangent; float2 uv; uint material [[flat]]; };
+struct FilmVarying { float4 position [[position]]; float3 world; float3 normal; float4 tangent; float2 uv; float thickness; uint material [[flat]]; };
 vertex FilmVarying filmMeshVertex(uint id [[vertex_id]], const device FilmVertex* vertices [[buffer(0)]], constant FilmUniforms& u [[buffer(1)]]) {
     FilmVertex v = vertices[id];
     float4 p = float4(v.positionMaterial.xyz, 1);
@@ -17,6 +17,7 @@ vertex FilmVarying filmMeshVertex(uint id [[vertex_id]], const device FilmVertex
     out.tangent=float4(normalize(float3(dot(u.model0.xyz,tangent),dot(u.model1.xyz,tangent),dot(u.model2.xyz,tangent))),v.tangentSign.w);
     out.world = world;
     out.uv = v.uvThicknessRoughness.xy;
+    out.thickness = v.uvThicknessRoughness.z;
     out.material = min(uint(v.positionMaterial.w), 41u);
     return out;
 }
@@ -44,7 +45,7 @@ vertex FilmVarying filmCityVertex(uint id [[vertex_id]], uint instanceId [[insta
     out.normal=filmCityNormal(c0,c1,c2,v.normalPart.xyz);
     float3 tangent=v.tangentSign.xyz;
     out.tangent=float4(normalize(c0*tangent.x+c1*tangent.y+c2*tangent.z),v.tangentSign.w);
-    out.world=world; out.uv=v.uvThicknessRoughness.xy; out.material=min(uint(v.positionMaterial.w),41u);
+    out.world=world; out.uv=v.uvThicknessRoughness.xy; out.thickness=v.uvThicknessRoughness.z; out.material=min(uint(v.positionMaterial.w),41u);
     return out;
 }
 // MikkTSpace reconstruction and distance fade follow PSMain in m2_mesh.hlsl.
@@ -104,6 +105,40 @@ fragment FilmSceneOutput filmMeshOccludedFragment(FilmVarying in [[stage_in]], b
     float distance = length(in.world-u.eyeFov.xyz);
     if (distance > sceneDistance.read(uint2(in.position.xy)).r + .001) discard_fragment();
     return {float4(shade,1), distance};
+}
+
+// Source material 40: low-iron float glass. The snapshot is the opaque HDR
+// and distance after the sky; the partial reflection is the authored IBL
+// lookup. The complete Windows cloud-key/reflection and normal-map paths remain.
+float3 filmWindowColor(float3 transmitted,float3 reflected,float ndotv,float thickness,float3 sunRadiance,float specKey) {
+    float fres=.04f+.96f*pow(1.0f-ndotv,5.0f);
+    float paneThickness=clamp(thickness,.008f,.04f)/max(ndotv,.28f);
+    float3 beer=exp(-float3(.28f,.10f,.14f)*paneThickness*1.8f);
+    float reflection=clamp(.018f+.54f*fres,.018f,.60f);
+    return mix(transmitted*beer,reflected*.88f,reflection)+specKey*sunRadiance*.95f;
+}
+fragment FilmSceneOutput filmDawnWindow(FilmVarying in [[stage_in]],bool front [[front_facing]],constant FilmUniforms& u [[buffer(1)]],
+        texture2d<float,access::read> sceneColor [[texture(0)]], texture2d<float,access::read> sceneDistance [[texture(1)]],
+        texture2d_array<float> environment [[texture(2)]], sampler equi [[sampler(0)]]) {
+    float distance=length(in.world-u.eyeFov.xyz);
+    float behind=sceneDistance.read(uint2(in.position.xy)).r;
+    if (behind < distance-max(.015f,distance*.0025f)) discard_fragment();
+    float3 v=normalize(u.eyeFov.xyz-in.world);
+    float3 n=normalize(front ? in.normal : -in.normal);
+    float nv=saturate(dot(n,v));
+    float3 reflectedDir=normalize(reflect(-v,n));
+    float2 uv=float2(atan2(reflectedDir.x,reflectedDir.z)/(2.0f*M_PI_F)+.5f,acos(clamp(reflectedDir.y,-1.0f,1.0f))/M_PI_F);
+    float hemi=smoothstep(-.08f,.56f,reflectedDir.x)*smoothstep(-.22f,.24f,reflectedDir.y);
+    float3 reflected=environment.sample(equi,uv,2,level(.16f)).rgb*mix(.11f,1.15f,hemi);
+    float3 sun=normalize(float3(.80f,.34f,-.49f));
+    float ramp=smoothstep(336.0f,346.0f,u.up.w);
+    float3 sunRadiance=mix(float3(.55f,.62f,.82f),float3(4.68f,3.36f,2.04f),ramp);
+    float specKey=pow(saturate(dot(n,normalize(v+sun))),220.0f);
+    float3 color=filmWindowColor(sceneColor.read(uint2(in.position.xy)).rgb,reflected,nv,in.thickness,sunRadiance,specKey);
+    return {float4(color,1),distance};
+}
+kernel void filmWindowReference(device float4* out [[buffer(0)]], uint id [[thread_position_in_grid]]) {
+    if(id==0) out[0]=float4(filmWindowColor(float3(.8f,.6f,.4f),float3(.2f,.3f,.4f),.8f,.012f,float3(1),0),1);
 }
 
 // Fixed synthetic input for comparison to an independent CPU reference.

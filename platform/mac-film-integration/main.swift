@@ -19,6 +19,18 @@ if CommandLine.arguments.count == 5 && CommandLine.arguments[4] == "--verify-sha
     print("Partial ray shadows: missing kernel reports fallback and baseline graph renders")
     exit(0)
 }
+if CommandLine.arguments.contains("--verify-environment-fallback") {
+    let fallback=try TaipeiPipeline(libraryURL:URL(fileURLWithPath:CommandLine.arguments[1]),useNeuralCaustics:false,
+                                    assetRoot:URL(fileURLWithPath:CommandLine.arguments[2]))
+    guard fallback.environmentUsesFallback else { throw PreviewError("Missing environment did not select fallback") }
+    let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
+    d.storageMode = .private; d.usage = .renderTarget
+    guard let texture=fallback.device.makeTexture(descriptor:d) else { throw PreviewError("Environment fallback output allocation failed") }
+    _ = try fallback.renderAndWait(to:texture,seconds:350)
+    guard fallback.dawnWindowActive else { throw PreviewError("Window failed with environment fallback") }
+    print("Missing original HDRI: neutral source fallback selected; dawn window graph rendered")
+    exit(0)
+}
 guard CommandLine.arguments.count == 4 else { fatalError("Usage: film-integration <metallib> <assets> <capture.png>") }
 let pipeline = try TaipeiPipeline(libraryURL: URL(fileURLWithPath: CommandLine.arguments[1]), useNeuralCaustics: true,
                                   assetRoot: URL(fileURLWithPath: CommandLine.arguments[2]))
@@ -87,6 +99,48 @@ func verifyMeshOcclusion() throws {
         guard distances.allSatisfy({ $0.isFinite && $0 >= 0 && $0 < 1000 }) else { throw PreviewError("Invalid mesh distance output") }
         return distances.filter { $0 > 0 }.count
     }
+    guard mesh.dawnWindowSubmeshCount > 0 && !mesh.environmentUsesFallback && mesh.environmentTexture.width == 512 &&
+          mesh.environmentTexture.height == 256 && mesh.environmentTexture.arrayLength == 3 && mesh.environmentTexture.mipmapLevelCount == 9 else {
+        throw PreviewError("Dawn window mesh or authored environment texture missing")
+    }
+    let envData=try Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[2]).appendingPathComponent("textures/pbr_ibl_env.btex"))
+    var sliceBytes=0
+    for mip in 0..<9 { sliceBytes += max(1,512 >> mip) * max(1,256 >> mip) * 8 }
+    for slice in [0,2] {
+        let x=123,y=45,offset=64+slice*sliceBytes+(y*512+x)*8
+        guard envData.count >= offset+8 else { throw PreviewError("Environment source is truncated") }
+        var texel=[UInt8](repeating:0,count:8)
+        texel.withUnsafeMutableBytes { mesh.environmentTexture.getBytes($0.baseAddress!,bytesPerRow:8,bytesPerImage:8,
+            from:MTLRegionMake2D(x,y,1,1),mipmapLevel:0,slice:slice) }
+        guard texel.elementsEqual(envData[offset..<(offset+8)]) else { throw PreviewError("Environment slice GPU upload differs from source") }
+    }
+    func runWindow(_ sceneDepth: Float, _ depthClear: Double) throws -> Int {
+        func texture(_ format: MTLPixelFormat, _ usage: MTLTextureUsage) throws -> MTLTexture {
+            let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:width,height:height,mipmapped:false)
+            d.storageMode = .shared; d.usage=usage
+            guard let t=device.makeTexture(descriptor:d) else { throw PreviewError("Window test texture allocation failed") }; return t
+        }
+        let source=try texture(.r32Float,.shaderRead), snapshot=try texture(.rgba16Float,.shaderRead)
+        let color=try texture(.rgba16Float,.renderTarget), distance=try texture(.r32Float,.renderTarget), depth=try texture(.depth32Float,.renderTarget)
+        let values=[Float](repeating:sceneDepth,count:width*height)
+        values.withUnsafeBytes { source.replace(region:MTLRegionMake2D(0,0,width,height),mipmapLevel:0,withBytes:$0.baseAddress!,bytesPerRow:width*4) }
+        let rgba=[UInt16](repeating:0x3800,count:width*height*4)
+        rgba.withUnsafeBytes { snapshot.replace(region:MTLRegionMake2D(0,0,width,height),mipmapLevel:0,withBytes:$0.baseAddress!,bytesPerRow:width*8) }
+        let pass=MTLRenderPassDescriptor(); pass.colorAttachments[0].texture=color; pass.colorAttachments[0].loadAction = .clear; pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[1].texture=distance; pass.colorAttachments[1].loadAction = .clear; pass.colorAttachments[1].storeAction = .store
+        pass.depthAttachment.texture=depth; pass.depthAttachment.loadAction = .clear; pass.depthAttachment.clearDepth=depthClear
+        guard let command=pipeline.queue.makeCommandBuffer(),let encoder=command.makeRenderCommandEncoder(descriptor:pass) else { throw PreviewError("Window test encoder failed") }
+        mesh.encodeDawnWindow(encoder,seconds:350,aspect:Float(width)/Float(height),sceneColor:snapshot,sceneDistance:source)
+        encoder.endEncoding();command.commit();command.waitUntilCompleted()
+        guard command.status == .completed else { throw PreviewError("Window test GPU failed: \(String(describing:command.error))") }
+        var result=[Float](repeating:0,count:width*height)
+        result.withUnsafeMutableBytes { distance.getBytes($0.baseAddress!,bytesPerRow:width*4,from:MTLRegionMake2D(0,0,width,height),mipmapLevel:0) }
+        guard result.allSatisfy({$0.isFinite && $0>=0 && $0<3200}) else { throw PreviewError("Invalid window distance") }
+        return result.filter{$0>0}.count
+    }
+    let foreground=try runWindow(0.01,1), depthOccluded=try runWindow(3200,0), windowVisible=try runWindow(3200,1)
+    guard foreground==0 && depthOccluded==0 && windowVisible>500 else { throw PreviewError("Window occlusion failed: \(foreground)/\(depthOccluded)/\(windowVisible)") }
+    print("Dawn window: \(mesh.dawnWindowSubmeshCount) source submeshes; scene-distance and depth occlude all fragments; \(windowVisible) appear against far background")
     for seconds: Float in [48, 86, 175, 250, 350] {
         let hidden=try run(0.01, seconds), visible=try run(1000, seconds)
         guard hidden == 0 && visible > 500 else { throw PreviewError("Depth occlusion failed at \(seconds): hidden \(hidden), visible \(visible)") }
@@ -94,12 +148,12 @@ func verifyMeshOcclusion() throws {
     }
 }
 try verifyMeshOcclusion()
-func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline) throws -> ([UInt8], Double) {
+func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline, _ glass: Bool = true) throws -> ([UInt8], Double) {
     let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
     d.storageMode = .shared
     d.usage = .renderTarget
     guard let texture=renderer.device.makeTexture(descriptor:d) else { throw PreviewError("No output texture") }
-    let ms=try renderer.renderAndWait(to:texture, seconds:seconds, showMesh:mesh)
+    let ms=try renderer.renderAndWait(to:texture, seconds:seconds, showMesh:mesh, showDawnGlass:glass)
     var bytes=[UInt8](repeating:0,count:width*height*4)
     bytes.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow:width*4, from:MTLRegionMake2D(0,0,width,height), mipmapLevel:0) }
     return (bytes,ms)
@@ -114,6 +168,8 @@ let (shenzhenReference,_)=try frame(250,false)
 let (microbial,_)=try frame(175,true)
 let (microbialReference,_)=try frame(175,false)
 let (dawn,_)=try frame(350,true)
+guard pipeline.dawnWindowActive else { throw PreviewError("Dawn window did not activate") }
+let (dawnOpaque,_)=try frame(350,true,pipeline,false)
 let (dawnReference,_)=try frame(350,false)
 let (dawnStart,_)=try frame(338.5,false)
 let (dawnPreceding,_)=try frame(338.499,false)
@@ -133,12 +189,13 @@ let (outsideBaseline,_) = try frame(82,true)
 guard outsideRayShadow == outsideBaseline else { throw PreviewError("Opt-in shadows changed a frame outside their supported interval") }
 guard withMesh == repeatFrame else { throw PreviewError("Repeat comparison failed") }
 guard orbit == orbitWithoutMesh else { throw PreviewError("Ordinary meshes were drawn during the orbital cutaway") }
-var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0, orbitChanged=0, rayShadowChanged=0, dawnSkyChanged=0, dawnSkyVaried=0
+var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0, orbitChanged=0, rayShadowChanged=0, dawnSkyChanged=0, dawnSkyVaried=0, glassChanged=0
 for i in stride(from:0,to:withMesh.count,by:4) {
     if withMesh[i] != withoutMesh[i] || withMesh[i+1] != withoutMesh[i+1] || withMesh[i+2] != withoutMesh[i+2] { changed += 1 }
     if shanghai[i] != shanghaiReference[i] || shanghai[i+1] != shanghaiReference[i+1] || shanghai[i+2] != shanghaiReference[i+2] { shanghaiChanged += 1 }
     if shenzhen[i] != shenzhenReference[i] || shenzhen[i+1] != shenzhenReference[i+1] || shenzhen[i+2] != shenzhenReference[i+2] { shenzhenChanged += 1 }
     if microbial[i] != microbialReference[i] || microbial[i+1] != microbialReference[i+1] || microbial[i+2] != microbialReference[i+2] { microbialChanged += 1 }
+    if dawn[i] != dawnOpaque[i] || dawn[i+1] != dawnOpaque[i+1] || dawn[i+2] != dawnOpaque[i+2] { glassChanged += 1 }
     if dawnStart[i] != dawnPreceding[i] || dawnStart[i+1] != dawnPreceding[i+1] || dawnStart[i+2] != dawnPreceding[i+2] { dawnSkyChanged += 1 }
     if dawnReference[i] != dawnReference[0] || dawnReference[i+1] != dawnReference[1] || dawnReference[i+2] != dawnReference[2] { dawnSkyVaried += 1 }
     if dawn[i] != dawnReference[i] || dawn[i+1] != dawnReference[i+1] || dawn[i+2] != dawnReference[i+2] { dawnChanged += 1 }
@@ -149,6 +206,8 @@ guard changed > 100 else { throw PreviewError("Integrated mesh changed only \(ch
 guard shanghaiChanged > 100 else { throw PreviewError("Integrated Shanghai mesh changed only \(shanghaiChanged) pixels") }
 guard shenzhenChanged > 100 else { throw PreviewError("Integrated Shenzhen mesh changed only \(shenzhenChanged) pixels") }
 guard microbialChanged > 100 else { throw PreviewError("Integrated microbial scene changed only \(microbialChanged) pixels") }
+guard glassChanged > 500 else { throw PreviewError("Dawn window changed only \(glassChanged) pixels") }
+print("Dawn window: \(glassChanged) final pixels differ from the opaque fallback")
 guard dawnSkyChanged > 1000 && dawnSkyVaried > 1000 else { throw PreviewError("Dawn sky background did not render varied output") }
 print("Dawn sky background: \(dawnSkyChanged) pixels differ from the preceding fallback; \(dawnSkyVaried) differ from the first pixel at 350s")
 guard dawnChanged > 100 else { throw PreviewError("Integrated dawn scene changed only \(dawnChanged) pixels") }
@@ -185,5 +244,15 @@ if ProcessInfo.processInfo.environment["BOO_PROFILE_SHADOW"] == "1" {
         for _ in 0..<3 { _ = try renderer.renderAndWait(to:output,seconds:48) }
         let timings=try (0..<30).map { _ in try renderer.renderAndWait(to:output,seconds:48) }.sorted()
         print(String(format:"1440p %@ full-graph 30 serial GPU frames: median %.2f ms, p95 %.2f ms, max %.2f ms",name,timings[15],timings[28],timings[29]))
+    }
+}
+if ProcessInfo.processInfo.environment["BOO_PROFILE_DAWN"] == "1" {
+    let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:2560,height:1440,mipmapped:false)
+    d.storageMode = .private; d.usage = .renderTarget
+    guard let output=pipeline.device.makeTexture(descriptor:d) else { throw PreviewError("Could not allocate dawn 1440p profile output") }
+    for (name,glass) in [("opaque fallback",false),("window transmission",true)] {
+        for _ in 0..<3 { _ = try pipeline.renderAndWait(to:output,seconds:350,showDawnGlass:glass) }
+        let timings=try (0..<30).map { _ in try pipeline.renderAndWait(to:output,seconds:350,showDawnGlass:glass) }.sorted()
+        print(String(format:"1440p dawn %@ 30 serial full-graph GPU frames: median %.2f ms, p95 %.2f ms, max %.2f ms",name,timings[15],timings[28],timings[29]))
     }
 }

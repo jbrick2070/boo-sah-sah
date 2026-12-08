@@ -65,9 +65,13 @@ final class TaipeiPipeline {
     let rayShadowUnavailableReason: String?
     private let tensorField: MTLTexture
     private let linearClamp: MTLSamplerState
+    private let environmentSampler: MTLSamplerState
     private var targets: TaipeiTargets?
+    private var glassSnapshot: (color: MTLTexture, distance: MTLTexture)?
+    private(set) var dawnWindowActive = false
 
     var usesNeuralCaustics: Bool { sirenWeights != nil }
+    var environmentUsesFallback: Bool { mesh.environmentUsesFallback }
 
     init(libraryURL: URL, useNeuralCaustics: Bool, assetRoot: URL, useRayShadow: Bool = false) throws {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
@@ -162,9 +166,13 @@ final class TaipeiPipeline {
             throw PreviewError("Could not create the bloom and composite sampler.")
         }
         self.linearClamp = linearClamp
+        sampler.sAddressMode = .repeat
+        sampler.tAddressMode = .clampToEdge
+        guard let environmentSampler = device.makeSamplerState(descriptor:sampler) else { throw PreviewError("Could not create environment sampler.") }
+        self.environmentSampler = environmentSampler
     }
 
-    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true) throws {
+    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true) throws {
         guard let destination = output.colorAttachments[0].texture else {
             throw PreviewError("The Taipei render needs an output texture.")
         }
@@ -172,6 +180,7 @@ final class TaipeiPipeline {
         let height = destination.height
         if targets?.hdr.width != width || targets?.hdr.height != height {
             targets = try TaipeiTargets(device: device, width: width, height: height)
+            glassSnapshot = nil
         }
         guard let targets else { throw PreviewError("Could not create the Taipei scene targets.") }
 
@@ -193,6 +202,8 @@ final class TaipeiPipeline {
             scenePass.colorAttachments[1].loadAction = .dontCare
             let sky = try renderEncoder(command, pass: scenePass, pipeline: dawnPipeline)
             sceneWords.withUnsafeBytes { sky.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
+            sky.setFragmentTexture(mesh.environmentTexture, index: 0)
+            sky.setFragmentSamplerState(environmentSampler, index: 0)
             drawFullscreen(sky)
         } else if route == .neutralPlaceholder {
             // Diagnostic neutral background, not a port of the original sky.
@@ -217,6 +228,19 @@ final class TaipeiPipeline {
             drawFullscreen(scene)
         }
 
+        dawnWindowActive = false
+        if route == .dawnClearSky && showMesh && showDawnGlass && glassSnapshot == nil {
+            func snapshot(_ format: MTLPixelFormat) -> MTLTexture? {
+                let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:width,height:height,mipmapped:false)
+                d.storageMode = .private; d.usage = .shaderRead
+                return device.makeTexture(descriptor:d)
+            }
+            if let color=snapshot(.rgba16Float), let distance=snapshot(.r32Float) {
+                glassSnapshot=(color,distance)
+            }
+        }
+        let useDawnWindow = route == .dawnClearSky && showMesh && showDawnGlass && glassSnapshot != nil
+        dawnWindowActive = useDawnWindow
         var finalDistance = targets.distance
         if showMesh && route != .orbital {
             guard let copy = command.makeBlitCommandEncoder() else { throw PreviewError("Could not copy scene distance.") }
@@ -231,14 +255,31 @@ final class TaipeiPipeline {
             meshPass.depthAttachment.texture = targets.depth
             meshPass.depthAttachment.loadAction = .clear
             meshPass.depthAttachment.clearDepth = 1
-            meshPass.depthAttachment.storeAction = .dontCare
+            meshPass.depthAttachment.storeAction = useDawnWindow ? .store : .dontCare
             guard let encoder = command.makeRenderCommandEncoder(descriptor: meshPass) else {
                 throw PreviewError("Could not start the film mesh pass.")
             }
-            mesh.encode(encoder, seconds: seconds, aspect: Float(width)/Float(height), textured: true,
-                        sceneDistance: targets.distance)
+            mesh.encode(encoder, seconds: seconds, aspect: Float(width)/Float(height), materialOptions:7,
+                        sceneOptions:useDawnWindow ? 431 | 1024 : 431, sceneDistance:targets.distance)
             encoder.endEncoding()
             finalDistance = targets.meshDistance
+            if useDawnWindow, let snapshot=glassSnapshot {
+                guard let copy=command.makeBlitCommandEncoder() else { throw PreviewError("Could not snapshot dawn glass background.") }
+                let size=MTLSize(width:width,height:height,depth:1)
+                copy.copy(from:targets.hdr,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(),sourceSize:size,
+                          to:snapshot.color,destinationSlice:0,destinationLevel:0,destinationOrigin:MTLOrigin())
+                copy.copy(from:targets.meshDistance,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(),sourceSize:size,
+                          to:snapshot.distance,destinationSlice:0,destinationLevel:0,destinationOrigin:MTLOrigin())
+                copy.endEncoding()
+                let glassPass=renderPass(to:targets.hdr,load:.load)
+                glassPass.colorAttachments[1].texture=targets.meshDistance
+                glassPass.colorAttachments[1].loadAction = .load; glassPass.colorAttachments[1].storeAction = .store
+                glassPass.depthAttachment.texture=targets.depth; glassPass.depthAttachment.loadAction = .load
+                glassPass.depthAttachment.storeAction = .dontCare
+                guard let glass=command.makeRenderCommandEncoder(descriptor:glassPass) else { throw PreviewError("Could not render dawn glass.") }
+                mesh.encodeDawnWindow(glass,seconds:seconds,aspect:Float(width)/Float(height),sceneColor:snapshot.color,sceneDistance:snapshot.distance)
+                glass.endEncoding()
+            }
         }
 
         var sceneHDR = targets.hdr
@@ -280,11 +321,11 @@ final class TaipeiPipeline {
         partialRayShadow?.supportsSeconds(seconds) ?? false
     }
 
-    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true) throws -> Double {
+    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true) throws -> Double {
         guard let command = queue.makeCommandBuffer() else {
             throw PreviewError("Could not create the Metal command buffer.")
         }
-        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh)
+        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass)
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else {

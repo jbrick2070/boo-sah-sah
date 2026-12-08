@@ -21,12 +21,13 @@ struct Uniforms { float rows[28]; uint32_t materialOptions, padding[3]; };
 NSError* failure(NSString* message) { return [NSError errorWithDomain:@"FilmMeshRenderer" code:1 userInfo:@{NSLocalizedDescriptionKey:message}]; }
 void normalize(float* v) { const float n=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]); for (int i=0;i<3;++i) v[i]/=n; }
 id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::path& path,
-                                   uint32_t expectedDxgi, MTLPixelFormat format, NSError** error) {
+                                   uint32_t expectedDxgi, MTLPixelFormat format, NSError** error, uint32_t minimumSlices=42, bool* usedFallback=nullptr) {
     boo::Btex texture;
     std::string why;
-    if (!boo::loadBtex(path,texture,&why)) { if (error) *error=failure([NSString stringWithUTF8String:why.c_str()]); return nil; }
-    if (texture.dxgiFormat!=expectedDxgi || texture.arraySize<42) {
-        if (error) *error=failure(@"Original material array has changed format or slice count"); return nil;
+    const bool loaded=boo::loadBtex(path,texture,&why);
+    if (!loaded || texture.dxgiFormat!=expectedDxgi || texture.arraySize<minimumSlices) {
+        if (usedFallback && expectedDxgi==10) { texture=boo::buildFallbackEnvIblArray(); *usedFallback=true; }
+        else { if (error) *error=failure(loaded ? @"Original texture array has changed format or slice count" : [NSString stringWithUTF8String:why.c_str()]); return nil; }
     }
     MTLTextureDescriptor* td=[MTLTextureDescriptor new];
     td.textureType=MTLTextureType2DArray; td.pixelFormat=format;
@@ -43,19 +44,20 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 }
 }
 @implementation FilmMeshRenderer {
-    id<MTLRenderPipelineState> _pipeline, _cityPipeline;
+    id<MTLRenderPipelineState> _pipeline, _cityPipeline, _windowPipeline;
     id<MTLDevice> _device;
     std::unique_ptr<macfilm::city::Scene> _city;
     NSMutableArray<id<MTLBuffer>> *_cityVertices, *_cityIndices;
     NSUInteger _cityVisible, _cityDraws, _cityBatches;
-    id<MTLDepthStencilState> _depth;
-    id<MTLSamplerState> _sampler;
+    id<MTLDepthStencilState> _depth, _windowDepth;
+    id<MTLSamplerState> _sampler, _environmentSampler;
     id<MTLBuffer> _vertices, _indices, _cathedralVertices, _cathedralIndices, _taipeiVertices, _taipeiIndices, _basinVertices, _basinIndices, _shenzhenVertices, _shenzhenIndices, _shanghaiVertices, _shanghaiIndices, _policeVertices, _policeIndices, _microbialVertices, _microbialIndices, _dawnVertices, _dawnIndices;
-    id<MTLTexture> _albedo, _normal, _ormt;
+    id<MTLTexture> _albedo, _normal, _ormt, _environment;
     NSUInteger _indexCount, _cathedralIndexCount, _taipeiIndexCount, _basinIndexCount, _replacedGroundSubmeshCount, _shenzhenIndexCount, _shanghaiIndexCount, _policeIndexCount, _microbialIndexCount, _dawnIndexCount;
     std::vector<boo::BmeshSubmesh> _cathedralSubmeshes, _taipeiSubmeshes, _shenzhenSubmeshes, _policeSubmeshes, _microbialSubmeshes, _dawnSubmeshes;
     boo::BakedPhysics _irisPhysics;
     BOOL _sceneOcclusion;
+    bool _environmentFallback;
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device library:(id<MTLLibrary>)library assetRoot:(NSURL*)root colorFormat:(MTLPixelFormat)format error:(NSError**)error {
     return [self initWithDevice:device library:library assetRoot:root colorFormat:format sceneOcclusion:NO error:error];
@@ -136,7 +138,8 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     _normal=loadMaterialTexture(device,base/"textures/pbr_normal.btex",83,MTLPixelFormatBC5_RGUnorm,error);
     if (!_normal) return nil;
     _ormt=loadMaterialTexture(device,base/"textures/pbr_ormt.btex",98,MTLPixelFormatBC7_RGBAUnorm,error);
-    if (!_vertices || !_indices || !_cathedralVertices || !_cathedralIndices || !_taipeiVertices || !_taipeiIndices || !_shenzhenVertices || !_shenzhenIndices || !_shanghaiVertices || !_shanghaiIndices || !_policeVertices || !_policeIndices || !_microbialVertices || !_microbialIndices || !_dawnVertices || !_dawnIndices || !_ormt) { if (error && !*error) *error=failure(@"Could not allocate mesh or material resources"); return nil; }
+    _environment=loadMaterialTexture(device,base/"textures/pbr_ibl_env.btex",10,MTLPixelFormatRGBA16Float,error,3,&_environmentFallback);
+    if (!_vertices || !_indices || !_cathedralVertices || !_cathedralIndices || !_taipeiVertices || !_taipeiIndices || !_shenzhenVertices || !_shenzhenIndices || !_shanghaiVertices || !_shanghaiIndices || !_policeVertices || !_policeIndices || !_microbialVertices || !_microbialIndices || !_dawnVertices || !_dawnIndices || !_ormt || !_environment) { if (error && !*error) *error=failure(@"Could not allocate mesh or material resources"); return nil; }
     MTLRenderPipelineDescriptor* pd=[MTLRenderPipelineDescriptor new];
     pd.vertexFunction=[library newFunctionWithName:@"filmMeshVertex"];
     pd.fragmentFunction=[library newFunctionWithName:sceneOcclusion ? @"filmMeshOccludedFragment" : @"filmMeshFragment"];
@@ -147,6 +150,11 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     pd.vertexFunction=[library newFunctionWithName:@"filmCityVertex"];
     if (!pd.vertexFunction) { if (error) *error=failure(@"Film city shader missing"); return nil; }
     _cityPipeline=[device newRenderPipelineStateWithDescriptor:pd error:error];
+    if (sceneOcclusion) {
+        pd.vertexFunction=[library newFunctionWithName:@"filmMeshVertex"];
+        pd.fragmentFunction=[library newFunctionWithName:@"filmDawnWindow"];
+        _windowPipeline=[device newRenderPipelineStateWithDescriptor:pd error:error];
+    }
     _cityVertices=[NSMutableArray new]; _cityIndices=[NSMutableArray new];
     for (auto& module : _city->layout.modules) {
         id<MTLBuffer> v=[device newBufferWithBytes:module.vertices.data() length:module.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
@@ -157,12 +165,17 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     }
     MTLDepthStencilDescriptor* dd=[MTLDepthStencilDescriptor new]; dd.depthCompareFunction=MTLCompareFunctionLess; dd.depthWriteEnabled=YES;
     _depth=[device newDepthStencilStateWithDescriptor:dd];
+    dd.depthCompareFunction=MTLCompareFunctionLessEqual; _windowDepth=[device newDepthStencilStateWithDescriptor:dd];
     MTLSamplerDescriptor* sd=[MTLSamplerDescriptor new]; sd.minFilter=MTLSamplerMinMagFilterLinear; sd.magFilter=MTLSamplerMinMagFilterLinear;
     sd.mipFilter=MTLSamplerMipFilterLinear; sd.sAddressMode=MTLSamplerAddressModeRepeat; sd.tAddressMode=MTLSamplerAddressModeRepeat;
     _sampler=[device newSamplerStateWithDescriptor:sd];
-    if (!_pipeline || !_cityPipeline || !_depth || !_sampler) { if (error && !*error) *error=failure(@"Could not initialize mesh pipeline"); return nil; }
+    sd.sAddressMode=MTLSamplerAddressModeRepeat; sd.tAddressMode=MTLSamplerAddressModeClampToEdge;
+    _environmentSampler=[device newSamplerStateWithDescriptor:sd];
+    if (!_pipeline || !_cityPipeline || !_depth || !_sampler || !_environmentSampler || (sceneOcclusion && (!_windowPipeline || !_windowDepth))) { if (error && !*error) *error=failure(@"Could not initialize mesh pipeline"); return nil; }
     return self;
 }
+- (BOOL)environmentUsesFallback { return _environmentFallback; }
+- (id<MTLTexture>)environmentTexture { return _environment; }
 - (NSUInteger)cityPlacementCount { return _city->layout.placements.size(); }
 - (NSUInteger)cityVisiblePlacements { return _cityVisible; }
 - (NSUInteger)cityDrawInstances { return _cityDraws; }
@@ -289,6 +302,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
         [encoder setVertexBuffer:_dawnVertices offset:0 atIndex:0];
         for (const auto& part : _dawnSubmeshes) {
             if (!macfilm::dawnActive(part.part,seconds)) continue;
+            if ((sceneOptions&1024u) && part.part==237 && part.material==40) continue;
             [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32
                                indexBuffer:_dawnIndices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];
         }
@@ -317,4 +331,26 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
         }
     }
 }
+- (NSUInteger)dawnWindowSubmeshCount {
+    return std::count_if(_dawnSubmeshes.begin(),_dawnSubmeshes.end(),[](const auto& part){return part.part==237 && part.material==40;});
+}
+- (void)encodeDawnWindow:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect sceneColor:(id<MTLTexture>)color sceneDistance:(id<MTLTexture>)distance {
+    NSCAssert(_sceneOcclusion && color && distance,@"Dawn glass requires the scene snapshot");
+    const auto camera=macfilm::filmCamera(static_cast<int64_t>(seconds*48000));
+    Uniforms uniform{}; macfilm::dawnTransform(seconds,uniform.rows);
+    float f[3]{camera.target[0]-camera.eye[0],camera.target[1]-camera.eye[1],camera.target[2]-camera.eye[2]}; normalize(f);
+    float r[3]{camera.up[1]*f[2]-camera.up[2]*f[1],camera.up[2]*f[0]-camera.up[0]*f[2],camera.up[0]*f[1]-camera.up[1]*f[0]}; normalize(r);
+    const float up[3]{f[1]*r[2]-f[2]*r[1],f[2]*r[0]-f[0]*r[2],f[0]*r[1]-f[1]*r[0]};
+    for(int i=0;i<3;++i) { uniform.rows[12+i]=camera.eye[i]; uniform.rows[16+i]=r[i]; uniform.rows[20+i]=up[i]; uniform.rows[24+i]=f[i]; }
+    uniform.rows[15]=camera.fovYRadians; uniform.rows[19]=aspect; uniform.rows[23]=seconds;
+    [encoder setRenderPipelineState:_windowPipeline]; [encoder setDepthStencilState:_windowDepth];
+    [encoder setCullMode:MTLCullModeBack]; [encoder setVertexBuffer:_dawnVertices offset:0 atIndex:0];
+    [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
+    [encoder setFragmentTexture:color atIndex:0]; [encoder setFragmentTexture:distance atIndex:1]; [encoder setFragmentTexture:_environment atIndex:2];
+    [encoder setFragmentSamplerState:_environmentSampler atIndex:0];
+    for(const auto& part:_dawnSubmeshes) if(part.part==237 && part.material==40 && macfilm::dawnActive(part.part,seconds)) {
+        [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_dawnIndices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];
+    }
+}
+
 @end

@@ -36,3 +36,11 @@ xcrun swiftc -O -import-objc-header platform/mac-film-integration/Bridging.h \
     -lc++ -Xlinker -dead_strip -o "$build/verify"
 "$build/verify" "$build/film.metallib" assets "$output"
 "$build/verify" "$build/no-shadow.metallib" assets "$build/fallback.png" --verify-shadow-fallback
+
+mkdir -p "$build/fallback-assets/textures"
+ln -s "$PWD/assets/meshes" "$build/fallback-assets/meshes"
+ln -s "$PWD/assets/physics" "$build/fallback-assets/physics"
+for texture in pbr_albedo_alpha.btex pbr_normal.btex pbr_ormt.btex; do
+    ln -s "$PWD/assets/textures/$texture" "$build/fallback-assets/textures/$texture"
+done
+"$build/verify" "$build/film.metallib" "$build/fallback-assets" "$build/env-fallback.png" --verify-environment-fallback

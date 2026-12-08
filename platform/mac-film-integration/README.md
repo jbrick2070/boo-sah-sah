@@ -20,13 +20,31 @@ behind the procedural scene's ray distance, and writes surviving mesh distance
 to the copied target. Bloom and the film composite then consume the combined
 HDR and distance before producing the captured image.
 
-At `338.5 <= t < 360`, the graph uses the clear-dawn gradient, sun glow and
-disc from `skyImpl` in the original `m2_mesh.hlsl`, with the source sky
-distance of 3200. This partial background does not yet implement the original
-clouds, HDRI window blend, sanctuary shafts or atmospheric fog. Current opaque
-dawn geometry covers every background pixel in the 350s test capture; the
-window is not yet transparent, so the sky is verified behind the scene but is
-not visibly presented through the window at that time.
+At `338.5 <= t < 360`, the graph uses the clear-dawn gradient, sun glow,
+disc and HDRI window blend from `skyImpl` in `m2_mesh.hlsl`, with the source
+sky distance of 3200. It loads all nine mips and three slices of the original
+RGBA16F `pbr_ibl_env.btex`; a missing or invalid environment selects the source
+neutral fallback and is reported in the Technologies panel.
+
+The part-237, material-40 dawn windows are deferred while opaque geometry and
+sky render. The graph snapshots their HDR and distance, then draws the window
+against the retained mesh depth. The partial glass shader uses the source's
+low-iron absorption, Fresnel and environment-reflection terms. It samples the
+unshifted scene at the current pixel, as for the source flat pane; unlike the
+Windows shader it does not gather four distance taps. Reflection, normal-map,
+cloud-key lighting and glass-over-glass behavior remain incomplete. If the
+snapshot textures cannot be allocated, the graph retains opaque windows and
+reports that fallback. Other glass materials and the part-238 shower are not
+ported to this deferred pass.
+
+At 350 seconds on this M6, the deferred window made the sky and city visible
+through the pane. Controlled 640x360 tests rejected every fragment behind near
+scene-distance and hardware-depth occluders and rendered 70,735 window pixels
+against far backgrounds. The final image differed from the opaque fallback at
+99,467 pixels. The tests also compare source-formula HDRI and glass results and
+check uploaded environment texels against the original BTEX. These are not
+Windows image comparisons. The background still lacks source clouds, sanctuary
+shafts and atmospheric fog; material/lighting parity remains incomplete.
 
 The 295–301 second orbital insert uses a Metal translation of the original
 screen-space orbital shader, writes the source's 3200-unit distance, suppresses
@@ -49,7 +67,12 @@ An optional partial ray-shadow path for the static orchid and cathedral at
 45–82 seconds is described in `platform/mac-film-ray-shadow/README.md`. The
 verifier checks its final-image change, interval boundary and fallback. Set
 `BOO_PROFILE_SHADOW=1` when running the verifier for a 1440p offscreen GPU
-comparison; this measures a single scene time, not presented playback.
+comparison; this measures a single scene time, not presented playback. Set
+`BOO_PROFILE_DAWN=1` to compare the dawn scene with and without the deferred
+window. On the M6, 30 serial 1440p offscreen GPU frames at 350s measured
+2.69 ms p95 with the window (2.52 ms median); the opaque fallback measured
+4.14 ms p95 (2.26 ms median). These noisy single-scene measurements do not
+establish a window performance improvement or end-to-end playback speed.
 
 Outside those placeholder, dawn-sky, and orbital windows, the background remains the old 60-second
 procedural Taipei slice, evaluated with a different camera; it is not the
@@ -60,7 +83,7 @@ Taipei blocks from the 175-second sanctuary and a foreground obstruction from th
 350-second dawn mirror, but the scene remains visually incomplete.
 The meshes use albedo, normal and ORMT inputs, the
 original isotropic direct-GGX body and a diagnostic light, not the complete
-original lighting model, transparent glass, or complete animations and scene ray tracing. Missing
+original lighting model, general glass, or complete animations and scene ray tracing. Missing
 environment geometry can no longer incorrectly hide these meshes, but it also
 cannot occlude meshes that should be hidden. The hard fallback boundaries are
 not validated against the original transition design. The

@@ -31,5 +31,41 @@ int main(int argc,const char* argv[]) { @autoreleasepool {
         maxError=std::max(maxError,std::abs(actual[i][c]-expected[i][c]));
     }
     std::printf("Authored dawn clear-sky GPU vs source-formula reference: 6 directions/times, max absolute error %.6f\n",maxError);
-    return maxError<.002f ? 0 : 1;
+    if (maxError>=.002f) return 1;
+    // Synthetic constant HDRI: checks mask, equirectangular lookup, array slice,
+    // source 1.88 multiplier and solar ordering without depending on artwork.
+    MTLTextureDescriptor* td=[MTLTextureDescriptor new]; td.textureType=MTLTextureType2DArray;
+    td.pixelFormat=MTLPixelFormatRGBA16Float; td.width=2; td.height=2; td.arrayLength=3; td.mipmapLevelCount=1;
+    td.storageMode=MTLStorageModeShared; td.usage=MTLTextureUsageShaderRead;
+    id<MTLTexture> tex=[device newTextureWithDescriptor:td];
+    const uint16_t texel[16]{0x3400,0x3800,0x3c00,0x3c00, 0x3400,0x3800,0x3c00,0x3c00,
+                             0x3400,0x3800,0x3c00,0x3c00, 0x3400,0x3800,0x3c00,0x3c00};
+    [tex replaceRegion:MTLRegionMake2D(0,0,2,2) mipmapLevel:0 slice:2 withBytes:texel bytesPerRow:16 bytesPerImage:32];
+    MTLSamplerDescriptor* samplerDesc=[MTLSamplerDescriptor new]; samplerDesc.minFilter=MTLSamplerMinMagFilterLinear; samplerDesc.magFilter=MTLSamplerMinMagFilterLinear;
+    samplerDesc.sAddressMode=MTLSamplerAddressModeRepeat; samplerDesc.tAddressMode=MTLSamplerAddressModeClampToEdge;
+    id<MTLSamplerState> sampler=[device newSamplerStateWithDescriptor:samplerDesc];
+    const simd_float4 envProbe{1,-.05f,0,350};
+    id<MTLBuffer> envInput=[device newBufferWithBytes:&envProbe length:sizeof(envProbe) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> envResult=[device newBufferWithLength:sizeof(envProbe) options:MTLResourceStorageModeShared];
+    id<MTLComputePipelineState> envState=[device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"dawnEnvironmentReference"] error:&error];
+    command=[queue commandBuffer]; encoder=[command computeCommandEncoder];
+    if (!tex || !sampler || !envInput || !envResult || !envState || !encoder) return 1;
+    [encoder setComputePipelineState:envState]; [encoder setBuffer:envInput offset:0 atIndex:0]; [encoder setBuffer:envResult offset:0 atIndex:1];
+    [encoder setTexture:tex atIndex:0]; [encoder setSamplerState:sampler atIndex:0];
+    [encoder dispatchThreads:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)]; [encoder endEncoding]; [command commit]; [command waitUntilCompleted];
+    const float envExpected[]{1.035074107f,1.180954317f,1.625390705f}; auto envActual=static_cast<const float*>(envResult.contents);
+    for (int i=0;i<3;++i) if(command.status!=MTLCommandBufferStatusCompleted || !std::isfinite(envActual[i]) || std::abs(envActual[i]-envExpected[i])>1e-4f) {
+        std::fprintf(stderr,"Dawn HDRI blend mismatch %d: %f vs %f\n",i,envActual[i],envExpected[i]); return 1;
+    }
+    id<MTLComputePipelineState> windowState=[device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"filmWindowReference"] error:&error];
+    command=[queue commandBuffer]; encoder=[command computeCommandEncoder];
+    if(!windowState || !encoder) return 1;
+    [encoder setComputePipelineState:windowState]; [encoder setBuffer:envResult offset:0 atIndex:0];
+    [encoder dispatchThreads:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)]; [encoder endEncoding]; [command commit]; [command waitUntilCompleted];
+    const float windowExpected[]{.769400487f,.585085181f,.396642104f};
+    for(int i=0;i<3;++i) if(command.status!=MTLCommandBufferStatusCompleted || !std::isfinite(envActual[i]) || std::abs(envActual[i]-windowExpected[i])>1e-5f) {
+        std::fprintf(stderr,"Float glass optics mismatch %d\n",i); return 1;
+    }
+    std::printf("PASS source HDRI blend and float-glass absorption/Fresnel reference cases\n");
+    return 0;
 } }

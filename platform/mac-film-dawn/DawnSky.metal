@@ -20,16 +20,36 @@ float3 dawnClearSky(float3 direction, float time) {
     float disc=pow(sunDot,260.0f)*6.0f*dawn;
     return sky+float3(1.0f,.76f,.52f)*(disc+glow);
 }
+float2 dawnEquirectUv(float3 d) {
+    d=normalize(d);
+    return float2(atan2(d.x,d.z)/(2.0f*M_PI_F)+.5f,acos(clamp(d.y,-1.0f,1.0f))/M_PI_F);
+}
+float3 dawnSkyWithEnvironment(float3 direction,float time,texture2d_array<float> env,sampler equi) {
+    float3 d=normalize(direction); float dawn=smoothstep(336.0f,346.0f,time);
+    float mask=smoothstep(.14f,.52f,d.x)*(1.0f-smoothstep(.16f,.48f,d.y))*smoothstep(-.14f,-.01f,d.y)*dawn;
+    float3 clear=dawnClearSky(d,time);
+    // The source blends the HDRI into clearDawn before adding the sun. Remove
+    // and restore the solar contribution so it is never faded by the HDRI.
+    float sunDot=saturate(dot(d,normalize(float3(.80f,.34f,-.49f))));
+    float3 sun=float3(1,.76f,.52f)*(pow(sunDot,12.0f)*.62f+pow(sunDot,260.0f)*6.0f)*dawn;
+    if (mask>.001f) clear=mix(clear-sun,env.sample(equi,dawnEquirectUv(d),2,level(0)).rgb*1.88f,mask*.78f)+sun;
+    return clear;
+}
 struct DawnScene { float4 eyeFov, rightAspect, upTime, forward; };
 struct DawnIn { float2 uv [[user(locn0)]]; };
 struct DawnOut { float4 hdr [[color(0)]]; float distance [[color(1)]]; };
-fragment DawnOut PSDawnSky(DawnIn in [[stage_in]],constant DawnScene& c [[buffer(0)]]) {
+fragment DawnOut PSDawnSky(DawnIn in [[stage_in]],constant DawnScene& c [[buffer(0)]],texture2d_array<float> env [[texture(0)]],sampler equi [[sampler(0)]]) {
     float2 p=in.uv*float2(2,-2)+float2(-1,1);
     float t=tan(c.eyeFov.w*.5f);
     float3 d=normalize(c.forward.xyz+c.rightAspect.xyz*(p.x*c.rightAspect.w*t)+c.upTime.xyz*(p.y*t));
-    DawnOut out; out.hdr=float4(dawnClearSky(d,c.upTime.w),1); out.distance=3200.0f; return out;
+    DawnOut out; out.hdr=float4(dawnSkyWithEnvironment(d,c.upTime.w,env,equi),1); out.distance=3200.0f; return out;
 }
 struct DawnProbe { float4 directionTime; };
 kernel void dawnReference(const device DawnProbe* probes [[buffer(0)]], device float4* result [[buffer(1)]],uint id [[thread_position_in_grid]]) {
     result[id]=float4(dawnClearSky(probes[id].directionTime.xyz,probes[id].directionTime.w),1);
+}
+
+kernel void dawnEnvironmentReference(const device DawnProbe* probes [[buffer(0)]],device float4* result [[buffer(1)]],
+       texture2d_array<float> env [[texture(0)]],sampler equi [[sampler(0)]],uint id [[thread_position_in_grid]]) {
+    result[id]=float4(dawnSkyWithEnvironment(probes[id].directionTime.xyz,probes[id].directionTime.w,env,equi),1);
 }
