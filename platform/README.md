@@ -82,6 +82,8 @@ handoff's shared support changes are reconciled in the common source tree.
 - `bash platform/mac-film-particles/verify.sh /tmp/boo-particles.png` checks an
   HDR/depth particle draw. The experimental graph now draws supported particle
   cues; Shenzhen rotor wash and Windows image comparison remain outstanding.
+- `bash platform/mac-film-rotor-wash/verify.sh` checks the separate Shenzhen
+  rotor-wash draw; it is not yet connected to the film graph.
 
 On the M6, the Taipei preview's neural path and ray hit/miss probe passed.
 In a one-minute 2560×1440 presentation test, it averaged 59.95 fps with
