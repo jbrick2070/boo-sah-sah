@@ -8,6 +8,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) uint64_t renderedFrame;
 @property (nonatomic, readonly) uint64_t callbackCount;
 @property (nonatomic, readonly) uint64_t renderErrors;
+// The documented maximum downstream pipeline latency, not a measured acoustic delay.
+@property (nonatomic, readonly) NSTimeInterval reportedOutputPresentationLatency;
+// A route/configuration change invalidates the timing map until stop/start.
+@property (nonatomic, readonly) BOOL presentationTimingInvalid;
 @property (atomic, getter=isPaused) BOOL paused;
 @property (atomic, getter=isMuted) BOOL muted;
 @property (atomic) BOOL midnightEdition;
@@ -17,6 +21,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)start:(NSError **)error;
 - (void)stop;
 - (void)seekToFrame:(uint64_t)frame;
+// Conservative host-time estimate, or NO if unavailable/stale. No claim of
+// sample-accurate speaker presentation; do not call from the audio callback.
+- (BOOL)estimatePresentedFrame:(uint64_t *)frame;
 // For test/offline rendering only; do not invoke while using device output.
 - (AVAudioEngineManualRenderingStatus)renderOffline:(AVAudioFrameCount)frames toBuffer:(AVAudioPCMBuffer *)buffer error:(NSError **)error;
 @end

@@ -15,7 +15,8 @@ handoff's shared support changes are reconciled in the common source tree.
   does not provide six-minute audiovisual playback.
 - `bash platform/mac-film-audio/verify.sh --offline` and `--live` exercise the
   streaming procedural score foundation; it is not yet tied to film playback
-  or a hardware presentation clock and does not include the bundled tracks.
+  and its presentation estimate is not physically validated. Bundled tracks
+  and track switching are also outstanding.
 - `bash platform/mac-assets/verify.sh` checks original mesh and texture assets,
   Metal texture storage and a limited GPU shader-read path.
 - `bash platform/mac-mesh-probe/run.sh /tmp/boo-orchid.png` draws the original

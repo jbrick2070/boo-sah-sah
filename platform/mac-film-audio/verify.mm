@@ -5,6 +5,10 @@
 #include <cstdlib>
 #include <cstring>
 
+@interface FilmAudio (Verification)
+- (void)simulateConfigurationChangeForTest;
+@end
+
 static void require(bool value, const char* message) {
     if (!value) { std::fprintf(stderr, "FAIL: %s\n", message); std::exit(1); }
 }
@@ -94,20 +98,47 @@ static void live() {
     require([audio start:&error], error ? error.localizedDescription.UTF8String : "start hardware engine");
     [NSThread sleepForTimeInterval:.4];
     require(audio.callbackCount > 0 && audio.renderedFrame > 0, "hardware output did not request source audio");
+    auto estimate = [&] {
+        uint64_t position = 0;
+        for (int i = 0; i < 30; ++i) {
+            if ([audio estimatePresentedFrame:&position]) return position;
+            [NSThread sleepForTimeInterval:.01];
+        }
+        require(false, "presentation estimate unavailable");
+        return uint64_t(0);
+    };
+    uint64_t beforePause = estimate();
+    require(beforePause < audio.renderedFrame, "initial presentation estimate is not behind render head");
+    uint64_t observedLead = audio.renderedFrame - beforePause;
+    require(observedLead < 48000, "initial presentation estimate exceeds one-second lead bound");
     audio.paused = YES;
     [NSThread sleepForTimeInterval:.1];
     uint64_t held = audio.renderedFrame;
     [NSThread sleepForTimeInterval:.1];
     require(audio.renderedFrame == held, "hardware pause did not hold source head");
+    require(estimate() == held, "presentation estimate did not settle at paused head");
     [audio seekToFrame:150ull * 48000];
     [NSThread sleepForTimeInterval:.1];
     require(audio.renderedFrame == 150ull * 48000, "hardware paused seek failed");
+    require(estimate() == 150ull * 48000, "presentation estimate did not follow paused seek");
     audio.paused = NO;
     [NSThread sleepForTimeInterval:.2];
     require(audio.renderedFrame > 150ull * 48000, "hardware resume after seek failed");
+    uint64_t afterResume = estimate();
+    require(afterResume >= 150ull * 48000 && afterResume < audio.renderedFrame, "presentation estimate did not follow resume");
     require(audio.renderErrors == 0, "hardware callback format error");
-    std::printf("AVAudioEngine hardware output: PASS; mixer muted; %llu callbacks, source head %.3f s after pause/seek/resume\n", audio.callbackCount, double(audio.renderedFrame)/48000);
+    [audio simulateConfigurationChangeForTest];
+    uint64_t stalePosition = 0;
+    require(audio.presentationTimingInvalid && ![audio estimatePresentedFrame:&stalePosition], "configuration change did not invalidate timing");
     [audio stop];
+    require([audio start:&error], error ? error.localizedDescription.UTF8String : "restart after configuration change");
+    [NSThread sleepForTimeInterval:.2];
+    require(!audio.presentationTimingInvalid, "timing remained invalid after restart");
+    require(estimate() >= 150ull * 48000, "timing did not recover after restart");
+    std::printf("AVAudioEngine hardware output: PASS; mixer muted; %llu callbacks; reported downstream latency %.3f ms; initial estimated head lead %.3f ms; pause/seek/resume and simulated configuration invalidation/restart passed\n", audio.callbackCount, audio.reportedOutputPresentationLatency * 1000, double(observedLead) / 48);
+    [audio stop];
+    uint64_t stoppedPosition = 0;
+    require(![audio estimatePresentedFrame:&stoppedPosition], "stopped engine exposed stale presentation estimate");
 }
 int main(int argc, char** argv) {
     @autoreleasepool {
