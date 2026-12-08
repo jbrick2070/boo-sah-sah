@@ -3,7 +3,7 @@
 `bash platform/mac-film-core/run-tests.sh` compiles and exercises the original
 seven-act cue parser, full-film camera evaluator, and procedural audio synthesizer
 on macOS. The temporary build adapts the cue parser's Windows SHA-256 call to
-CommonCrypto and uses the Windows-guarded audio source from the Taipei preview.
+CommonCrypto and uses the shared audio source with its Windows-only paths guarded.
 Two platform-independent helper functions are extracted from the shared Windows
 translation units at build time, so the tests use their current implementation.
 It does not change shared Windows files and removes its build directory on exit.

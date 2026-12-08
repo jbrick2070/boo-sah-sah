@@ -1,4 +1,6 @@
 #include "boo/audio.hpp"
+
+#ifdef _WIN32
 #include "boo/logging.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -17,6 +19,7 @@
 #include <mfreadwrite.h>
 #include <mferror.h>
 #include <wrl/client.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -25,7 +28,9 @@
 
 namespace boo {
 
+#ifdef _WIN32
 using Microsoft::WRL::ComPtr;
+#endif
 
 namespace {
 
@@ -33,6 +38,7 @@ constexpr double kPi    = 3.14159265358979323846;
 constexpr double kTwoPi = 6.28318530717958647692;
 constexpr double kInvSr = 1.0 / 48000.0;
 
+#ifdef _WIN32
 std::string wideToUtf8(const wchar_t* wstr) {
     if (!wstr || !*wstr) return {};
     const int len = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
@@ -126,6 +132,7 @@ private:
     std::atomic<AudioEngine*> owner_{nullptr};
 };
 
+#endif
 } // namespace
 
 AudioBandSnapshot computeAnalyticalAudioBands(
@@ -196,6 +203,7 @@ AudioBandSnapshot computeAnalyticalAudioBands(
 // Dynamic Media Foundation MP3 / WAV / FLAC / M4A / AAC Decoder -> 48k Stereo
 // ============================================================================
 
+#ifdef _WIN32
 bool loadCustomAudioFile48k(
     const std::filesystem::path& filePath,
     CustomAudioTrack48k& outTrack,
@@ -451,6 +459,7 @@ bool loadCustomAudioFile48k(
     }
     return ok;
 }
+#endif
 
 // ============================================================================
 // AudioSynthesizer48k — Deterministic Multi-Voice C1 Crossfade Synthesizer
@@ -1166,6 +1175,7 @@ uint32_t AudioSynthesizer48k::renderFrames(
 // AudioEngine — WASAPI Presentation Clock + Endpoint Migration
 // ============================================================================
 
+#ifdef _WIN32
 const char* AudioEngine::bundledSoundtrackTitle(uint32_t slot1To4) noexcept {
     switch (slot1To4) {
         case 1u: return "1. Neon Orchid - Taiwanese Spy Jazz";
@@ -2332,4 +2342,5 @@ void AudioEngine::audioThreadMain() noexcept {
     running_.store(false, std::memory_order_release);
 }
 
+#endif
 } // namespace boo

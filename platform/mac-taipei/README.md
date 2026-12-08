@@ -19,7 +19,7 @@ for stage in fullscreen tensor scene bloom-down bloom-up composite-vertex compos
 done
 ```
 
-Do not assume generated shaders are in sync after changing HLSL; they must be regenerated and revalidated. The prototype's support headers and guarded audio source are kept here for the Mac preview; the Windows build remains unchanged.
+Do not assume generated shaders are in sync after changing HLSL; they must be regenerated and revalidated. The shared support headers and guarded audio source are reconciled with the Windows handoff.
 
 Use Command-T to open Technologies and Command-Shift-M to toggle mute. To open the Technologies panel with the score muted:
 

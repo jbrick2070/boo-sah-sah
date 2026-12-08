@@ -3,8 +3,8 @@
 This is an in-progress port based on Boo Sah Sah 2.4.2.0 (`b01f460`), not a
 complete Mac release. The separately preserved prototype remains the reference
 for the 60-second Taipei preview. The Mac preview incorporates the Windows
-handoff's 60 fps target, 1440p ceiling and technology panel; the Windows shared
-source is unchanged by this checkpoint.
+handoff's 60 fps target, 1440p ceiling and technology panel. The tested Windows
+handoff's shared support changes are reconciled in the common source tree.
 
 ## What can be run
 
@@ -18,6 +18,8 @@ source is unchanged by this checkpoint.
 - `bash platform/mac-mesh-probe/run.sh /tmp/boo-orchid.png` draws the original
   orchid mesh with a diagnostic material and the authored film camera. This is
   not the finished scene renderer.
+- `bash platform/mac-codec-probe/run.sh` performs a short hardware H.264
+  encode/decode round trip on synthetic frames and checks reconstruction error.
 
 On the M6, the Taipei preview's neural path and ray hit/miss probe passed.
 In a one-minute 2560×1440 presentation test, it averaged 59.95 fps with
@@ -25,7 +27,9 @@ In a one-minute 2560×1440 presentation test, it averaged 59.95 fps with
 pending at report. The full measurement and its limits are in the preview
 README. The Windows handoff checkout built successfully and 11 selected
 software regression cases passed, including an interactive-console WARP
-playback rerun. Six Windows UI and hardware cases remain untested.
+playback rerun. Six Windows UI and hardware cases remain untested. The codec
+probe passed on M6 with both hardware status properties true; this does not
+establish film integration or sustained codec performance.
 
 ## Remaining release work
 
