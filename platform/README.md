@@ -15,17 +15,18 @@ handoff's shared support changes are reconciled in the common source tree.
   does not provide six-minute audiovisual playback.
 - `bash platform/mac-film-audio/verify.sh --offline` and `--live` exercise the
   streaming procedural score foundation; it is not yet tied to film playback
-  and its presentation estimate is not physically validated. Bundled tracks
-  and track switching are also outstanding.
+  and its presentation estimate is not physically validated. The separate
+  `verify_soundtrack.sh` checks bundled-track streaming; its integration and
+  Windows-style track transitions are outstanding.
 - `bash platform/mac-assets/verify.sh` checks original mesh and texture assets,
   Metal texture storage and a limited GPU shader-read path.
 - `bash platform/mac-mesh-probe/run.sh /tmp/boo-orchid.png` draws the original
   orchid mesh with a diagnostic material and the authored film camera. This is
   not the finished scene renderer.
 - `bash platform/mac-film-mesh/verify.sh /tmp/boo-film-mesh.png` tests a
-  reusable Metal encoder for original orchid, cathedral, Taipei, basin,
-  Shanghai and Shenzhen meshes and material maps. Its handoff describes
-  remaining work.
+  reusable Metal encoder for original orchid, cathedral, sanctuary, dawn,
+  Taipei, basin, Shanghai and Shenzhen meshes and material maps. Its handoff
+  describes remaining work.
 - `bash platform/mac-film-integration/verify.sh /tmp/boo-film-integration.png`
   tests mesh depth, HDR, bloom and compositing in an experimental offscreen
   graph. Its placeholder background is not the finished film scene.
@@ -47,6 +48,9 @@ handoff's shared support changes are reconciled in the common source tree.
 - `bash platform/mac-shadow-probe/run.sh /tmp/boo-shadow.png` tests primary
   and shadow rays on selected original meshes with diagnostic lighting; it is
   not integrated scene lighting.
+- `bash platform/mac-shadow-mask/verify.sh /tmp/boo-shadow-mask.png` validates
+  a ray-visibility mask using mesh depth. Applying it to the film's separate
+  direct-light contribution remains outstanding.
 - `bash platform/mac-particle-probe/run.sh` compares Metal implementations of
   the authored particle simulation equations with a scalar CPU transcription;
   particle drawing and integration remain outstanding.
