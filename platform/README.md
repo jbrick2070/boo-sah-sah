@@ -65,7 +65,7 @@ handoff's shared support changes are reconciled in the common source tree.
   static geometry from 45–82 seconds and is disabled by default.
 - `bash platform/mac-path-probe/run.sh /tmp/boo-path.png` checks diffuse paths
   on selected original geometry against CPU and convergence references. Its
-  diagnostic materials and sky are not integrated film path tracing.
+  source-texture/environment mode is partial and not integrated into the film.
 - `bash platform/mac-particle-probe/run.sh` compares Metal implementations of
   the authored particle simulation equations with a scalar CPU transcription;
   particle drawing and integration remain outstanding.

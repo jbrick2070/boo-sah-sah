@@ -2,10 +2,12 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include "boo/bmesh.hpp"
+#include "boo/btex.hpp"
 #include "boo/m1_scene.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -21,7 +23,7 @@ struct Vec3 { float x,y,z; };
 struct alignas(16) Vec4 { float x,y,z,w; };
 struct CameraRay { Vec4 origin,direction; };
 struct PathOutput { Vec4 color; float primaryDistance,firstDistance; uint32_t flags,padding; };
-struct PathParams { uint32_t width,height,temporalFrames,pathsPerFrame,frameOffset; };
+struct PathParams { uint32_t width,height,temporalFrames,pathsPerFrame,frameOffset,sourceMode; };
 static_assert(sizeof(Vec4)==16 && sizeof(PathOutput)==32 && sizeof(CameraRay)==32);
 Vec3 operator+(Vec3 a,Vec3 b) { return {a.x+b.x,a.y+b.y,a.z+b.z}; }
 Vec3 operator-(Vec3 a,Vec3 b) { return {a.x-b.x,a.y-b.y,a.z-b.z}; }
@@ -93,15 +95,16 @@ PathOutput cpuOne(uint32_t pixel,const CameraRay& camera,const std::vector<Vec4>
     return {{value.x,value.y,value.z,1},primary.distance,bounceDistance,flags,0};
 }
 
-void append(const boo::Bmesh& mesh,const float* rows,bool cathedral,std::vector<Vec4>& vertices,std::vector<uint32_t>& indices) {
+void append(const boo::Bmesh& mesh,const float* rows,bool cathedral,std::vector<Vec4>& vertices,std::vector<uint32_t>& indices,std::vector<std::array<float,2>>& uvs,std::vector<uint32_t>& materials) {
     const uint32_t base=static_cast<uint32_t>(vertices.size());
     for(const auto& v:mesh.vertices) {
         const float* p=v.positionMaterial;
+        uvs.push_back({v.uvThicknessRoughness[0],v.uvThicknessRoughness[1]});
         vertices.push_back({rows[0]*p[0]+rows[1]*p[1]+rows[2]*p[2]+rows[3],rows[4]*p[0]+rows[5]*p[1]+rows[6]*p[2]+rows[7],rows[8]*p[0]+rows[9]*p[1]+rows[10]*p[2]+rows[11],0});
     }
     for(const auto& sub:mesh.submeshes) {
         if(cathedral && (sub.part<200u || sub.part>215u)) continue;
-        for(uint32_t i=0;i<sub.indexCount;++i) indices.push_back(base+mesh.indices[sub.firstIndex+i]);
+        for(uint32_t i=0;i<sub.indexCount;++i) { indices.push_back(base+mesh.indices[sub.firstIndex+i]); if(i%3==0) materials.push_back(sub.material); }
     }
 }
 std::vector<CameraRay> cameraRays(uint32_t w=width,uint32_t h=height) {
@@ -134,16 +137,86 @@ int run(const char* assetRoot,const char* libraryPath,const char* outputPath) {
     const std::filesystem::path root(assetRoot); boo::Bmesh orchid,cathedral; std::string error;
     if(!boo::loadBmesh(root/"meshes/glass_orchid_hero.bmesh",orchid,&error)) throw std::runtime_error(error);
     if(!boo::loadBmesh(root/"meshes/enamel_cathedral.bmesh",cathedral,&error)) throw std::runtime_error(error);
-    std::vector<Vec4> vertices; std::vector<uint32_t> indices;
+    std::vector<Vec4> vertices; std::vector<uint32_t> indices,materials; std::vector<std::array<float,2>> uvs;
     float model[12]; const float position[3]{0,5.85f,5.5f}; boo::writeModelTransform(model,position,-.10f,0,0,1.05f);
-    append(orchid,model,false,vertices,indices); const float identity[12]{1,0,0,0,0,1,0,0,0,0,1,0}; append(cathedral,identity,true,vertices,indices);
+    append(orchid,model,false,vertices,indices,uvs,materials); const float identity[12]{1,0,0,0,0,1,0,0,0,0,1,0}; append(cathedral,identity,true,vertices,indices,uvs,materials);
     const auto rays=cameraRays(); id<MTLDevice> device=MTLCreateSystemDefaultDevice(); id<MTLCommandQueue> queue=[device newCommandQueue];
     require(device && queue && device.supportsRaytracing,"Metal ray tracing unavailable");
     id<MTLBuffer> vb=[device newBufferWithBytes:vertices.data() length:vertices.size()*sizeof(Vec4) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> uvBuffer=[device newBufferWithBytes:uvs.data() length:uvs.size()*sizeof(uvs[0]) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> materialBuffer=[device newBufferWithBytes:materials.data() length:materials.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     id<MTLBuffer> ib=[device newBufferWithBytes:indices.data() length:indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     id<MTLBuffer> rb=[device newBufferWithBytes:rays.data() length:rays.size()*sizeof(CameraRay) options:MTLResourceStorageModeShared];
     id<MTLBuffer> output=[device newBufferWithLength:rays.size()*sizeof(PathOutput) options:MTLResourceStorageModeShared];
-    require(vb && ib && rb && output,"Could not allocate path buffers");
+    require(vb && ib && rb && output && uvBuffer && materialBuffer,"Could not allocate path buffers");
+    auto loadTexture=[&](const char* filename,uint32_t format,MTLPixelFormat pixelFormat) -> id<MTLTexture> {
+        boo::Btex source; std::string why;
+        if(!boo::loadBtex(root/"textures"/filename,source,&why)) throw std::runtime_error(why);
+        require(source.dxgiFormat==format && !source.proceduralFallback,"Unexpected original texture format or fallback");
+        MTLTextureDescriptor* td=[MTLTextureDescriptor new]; td.textureType=MTLTextureType2DArray;
+        td.pixelFormat=pixelFormat; td.width=source.width; td.height=source.height; td.arrayLength=source.arraySize;
+        td.mipmapLevelCount=source.mipCount; td.storageMode=MTLStorageModeShared; td.usage=MTLTextureUsageShaderRead;
+        id<MTLTexture> tex=[device newTextureWithDescriptor:td]; require(tex,"Original texture allocation failed");
+        for(uint32_t slice=0;slice<source.arraySize;++slice) for(uint32_t mip=0;mip<source.mipCount;++mip) {
+            const auto& sub=source.subresources[slice*source.mipCount+mip];
+            [tex replaceRegion:MTLRegionMake2D(0,0,sub.width,sub.height) mipmapLevel:mip slice:slice
+                    withBytes:source.payload.data()+sub.byteOffset bytesPerRow:sub.rowBytes bytesPerImage:sub.byteSize];
+        }
+        return tex;
+    };
+    id<MTLTexture> albedo=loadTexture("pbr_albedo_alpha.btex",99,MTLPixelFormatBC7_RGBAUnorm_sRGB);
+    id<MTLTexture> ormt=loadTexture("pbr_ormt.btex",98,MTLPixelFormatBC7_RGBAUnorm);
+    id<MTLTexture> environment=loadTexture("pbr_ibl_env.btex",10,MTLPixelFormatRGBA16Float);
+    require(albedo.arrayLength>=42 && ormt.arrayLength>=42 && environment.arrayLength>=3 && environment.mipmapLevelCount>=9,"Original texture array layout mismatch");
+    MTLSamplerDescriptor* sd=[MTLSamplerDescriptor new]; sd.minFilter=MTLSamplerMinMagFilterLinear;
+    sd.magFilter=MTLSamplerMinMagFilterLinear; sd.mipFilter=MTLSamplerMipFilterLinear;
+    sd.sAddressMode=MTLSamplerAddressModeRepeat; sd.tAddressMode=MTLSamplerAddressModeRepeat;
+    id<MTLSamplerState> materialSampler=[device newSamplerStateWithDescriptor:sd];
+    sd.tAddressMode=MTLSamplerAddressModeClampToEdge; id<MTLSamplerState> envSampler=[device newSamplerStateWithDescriptor:sd];
+    require(materialSampler && envSampler,"Texture samplers unavailable");
+    auto bindTextures=[&](id<MTLComputeCommandEncoder> encoder) {
+        [encoder setBuffer:uvBuffer offset:0 atIndex:6]; [encoder setBuffer:materialBuffer offset:0 atIndex:7];
+        [encoder setTexture:albedo atIndex:0]; [encoder setTexture:ormt atIndex:1]; [encoder setTexture:environment atIndex:2];
+        [encoder setSamplerState:materialSampler atIndex:0]; [encoder setSamplerState:envSampler atIndex:1];
+    };
+    // Compare hardware BC7 filtered samples with independent scalar bilinear and
+    // mip interpolation. Metal decodes BC7 texels; interpolation is CPU-side.
+    struct TextureRequest { float u,v,lod; uint32_t material; };
+    std::vector<TextureRequest> requests;
+    for(size_t k=0;k<32;++k) {
+        size_t tri=(k*7919u)%materials.size(); const auto uv=uvs[indices[tri*3]];
+        requests.push_back({uv[0]+.137f,uv[1]-.219f,1.f+float(k%6)+.37f,std::min(materials[tri],41u)});
+    }
+    NSError* testError=nil;
+    id<MTLLibrary> testLibrary=[device newLibraryWithURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:libraryPath]] error:&testError];
+    id<MTLComputePipelineState> testPipeline=[device newComputePipelineStateWithFunction:[testLibrary newFunctionWithName:@"verifyMaterialSampling"] error:&testError];
+    require(testPipeline,"Material sampling verification pipeline failed");
+    id<MTLBuffer> requestsBuffer=[device newBufferWithBytes:requests.data() length:requests.size()*sizeof(TextureRequest) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> testOutput=[device newBufferWithLength:requests.size()*18*sizeof(Vec4) options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> testCommand=[queue commandBuffer]; id<MTLComputeCommandEncoder> te=[testCommand computeCommandEncoder];
+    [te setComputePipelineState:testPipeline]; [te setBuffer:requestsBuffer offset:0 atIndex:0]; [te setBuffer:testOutput offset:0 atIndex:1];
+    [te setTexture:albedo atIndex:0]; [te setTexture:ormt atIndex:1]; [te setSamplerState:materialSampler atIndex:0];
+    [te dispatchThreads:MTLSizeMake(requests.size(),1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+    [te endEncoding]; [testCommand commit]; [testCommand waitUntilCompleted];
+    require(testCommand.status==MTLCommandBufferStatusCompleted,"Material sampling verification command failed");
+    const auto* decoded=static_cast<const Vec4*>(testOutput.contents); float materialError=0;
+    for(size_t i=0;i<requests.size();++i) for(uint32_t texture=0;texture<2;++texture) {
+        const auto& r=requests[i]; const uint32_t mip=uint32_t(std::floor(r.lod)); const Vec4* raw=decoded+i*18+texture*9;
+        for(uint32_t channel=0;channel<3;++channel) {
+            float filtered[2];
+            for(uint32_t m=0;m<2;++m) {
+                const float w=float(std::max(NSUInteger(1),albedo.width>>(mip+m))),h=float(std::max(NSUInteger(1),albedo.height>>(mip+m)));
+                const float x=r.u*w-.5f,y=r.v*h-.5f,fx=x-std::floor(x),fy=y-std::floor(y);
+                auto channelValue=[&](uint32_t j){ const Vec4& v=raw[1+m*4+j]; return channel==0?v.x:(channel==1?v.y:v.z); };
+                filtered[m]=(channelValue(0)*(1-fx)+channelValue(1)*fx)*(1-fy)+(channelValue(2)*(1-fx)+channelValue(3)*fx)*fy;
+            }
+            const float expected=filtered[0]*(1.f-(r.lod-mip))+filtered[1]*(r.lod-mip);
+            const float actual=channel==0?raw[0].x:(channel==1?raw[0].y:raw[0].z);
+            materialError=std::max(materialError,std::abs(expected-actual));
+        }
+    }
+    require(materialError<.005f,"Material sampling differs from scalar interpolation");
+    std::printf("PASS %zu authored UV/material samples: Metal BC7 decode, CPU linear/mip interpolation, max error %.7f\n",requests.size(),materialError);
     MTLAccelerationStructureTriangleGeometryDescriptor* tri=[MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
     tri.vertexBuffer=vb; tri.vertexStride=sizeof(Vec4); tri.indexBuffer=ib; tri.indexType=MTLIndexTypeUInt32; tri.triangleCount=indices.size()/3;
     MTLPrimitiveAccelerationStructureDescriptor* desc=[MTLPrimitiveAccelerationStructureDescriptor descriptor]; desc.geometryDescriptors=@[tri];
@@ -157,10 +230,10 @@ int run(const char* assetRoot,const char* libraryPath,const char* outputPath) {
     NSError* nsError=nil; id<MTLLibrary> library=[device newLibraryWithURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:libraryPath]] error:&nsError];
     id<MTLFunction> function=[library newFunctionWithName:@"diffusePath"];
     id<MTLComputePipelineState> pipeline=function?[device newComputePipelineStateWithFunction:function error:&nsError]:nil; require(pipeline,"Path compute pipeline failed");
-    auto render=[&](uint32_t temporalFrames,bool readback,uint32_t frameOffset=0,uint32_t pathsPerFrame=1)->std::pair<std::vector<PathOutput>,double> {
+    auto render=[&](uint32_t temporalFrames,bool readback,uint32_t frameOffset=0,uint32_t pathsPerFrame=1,bool sourceMode=false)->std::pair<std::vector<PathOutput>,double> {
         id<MTLCommandBuffer> command=[queue commandBuffer]; id<MTLComputeCommandEncoder> encoder=[command computeCommandEncoder];
-        require(command && encoder,"Path command allocation failed"); const PathParams params{width,height,temporalFrames,pathsPerFrame,frameOffset};
-        [encoder setComputePipelineState:pipeline]; [encoder setAccelerationStructure:as atBufferIndex:0];
+        require(command && encoder,"Path command allocation failed"); const PathParams params{width,height,temporalFrames,pathsPerFrame,frameOffset,uint32_t(sourceMode)};
+        [encoder setComputePipelineState:pipeline]; [encoder setAccelerationStructure:as atBufferIndex:0]; bindTextures(encoder);
         [encoder setBuffer:vb offset:0 atIndex:1]; [encoder setBuffer:ib offset:0 atIndex:2]; [encoder setBuffer:rb offset:0 atIndex:3];
         [encoder setBuffer:output offset:0 atIndex:4]; [encoder setBytes:&params length:sizeof(params) atIndex:5];
         [encoder dispatchThreads:MTLSizeMake(rays.size(),1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
@@ -217,11 +290,46 @@ int run(const char* assetRoot,const char* libraryPath,const char* outputPath) {
     }
     require(checkedHigh==16,"Four-path CPU reference coverage incomplete");
     const std::array<uint32_t,5> spp{1,4,16,64,256}; std::array<std::vector<PathOutput>,5> frames;
-    frames[0]=one;
-    for(size_t i=1;i<spp.size();++i) frames[i]=render(spp[i],true).first;
+    frames[0]=render(1,true,0,1,true).first;
+    const auto sourceRepeat=render(1,true,0,1,true).first;
+    size_t changed=0, sourceHits=0;
+    for(size_t i=0;i<frames[0].size();++i) {
+        const auto& a=frames[0][i]; const auto& b=sourceRepeat[i];
+        require(std::isfinite(a.color.x) && std::isfinite(a.color.y) && std::isfinite(a.color.z),"Source material path returned non-finite color");
+        require(a.color.x==b.color.x && a.color.y==b.color.y && a.color.z==b.color.z,"Source material path is not deterministic");
+        if(a.flags&2u) { ++sourceHits; if(std::abs(a.color.x-one[i].color.x)>.0001f || std::abs(a.color.y-one[i].color.y)>.0001f || std::abs(a.color.z-one[i].color.z)>.0001f) ++changed; }
+    }
+    require(sourceHits>100 && changed>100,"Source material paths did not exercise changed lighting");
+    std::printf("PASS source-input frame deterministic and finite; %zu/%zu bounce-hit pixels differ from diagnostic input\n",changed,sourceHits);
+    for(size_t i=1;i<spp.size();++i) frames[i]=render(spp[i],true,0,1,true).first;
     // Use disjoint temporal seeds for the reference rather than including the
     // low-sample estimates in the image they are compared against.
-    const auto reference=render(1024,true,4096).first;
+    // CPU independently samples the original uncompressed RGBA16F night layer.
+    boo::Btex envCpu; std::string envError;
+    if(!boo::loadBtex(root/"textures/pbr_ibl_env.btex",envCpu,&envError)) throw std::runtime_error(envError);
+    auto cpuNight=[&](Vec3 dir) -> Vec3 {
+        dir=norm(dir); const float u=std::atan2(dir.x,dir.z)/(2*pi)+.5f,v=std::acos(std::clamp(dir.y,-1.f,1.f))/pi;
+        auto sample=[&](uint32_t mip) -> Vec3 {
+            const auto& sub=envCpu.subresources[mip];
+            const float x=u*sub.width-.5f,y=v*sub.height-.5f,fx=x-std::floor(x),fy=y-std::floor(y);
+            const int ix=int(std::floor(x)),iy=int(std::floor(y));
+            auto texel=[&](int dx,int dy) -> Vec3 {
+                const int px=((ix+dx)%int(sub.width)+int(sub.width))%int(sub.width),py=std::clamp(iy+dy,0,int(sub.height)-1);
+                const uint8_t* ptr=envCpu.payload.data()+sub.byteOffset+size_t(py)*sub.rowBytes+size_t(px)*8;
+                _Float16 channels[4]; std::memcpy(channels,ptr,8); return {float(channels[0]),float(channels[1]),float(channels[2])};
+            };
+            return (texel(0,0)*(1-fx)+texel(1,0)*fx)*(1-fy)+(texel(0,1)*(1-fx)+texel(1,1)*fx)*fy;
+        };
+        return (sample(1)*.56f+sample(2)*.44f)*.55f;
+    };
+    size_t envChecked=0; float envMaxError=0;
+    for(size_t i=0;i<frames[0].size() && envChecked<64;++i) if(!(frames[0][i].flags&1u)) {
+        const Vec3 expected=cpuNight(xyz(rays[i].direction)); const auto actual=frames[0][i].color;
+        envMaxError=std::max({envMaxError,std::abs(expected.x-actual.x),std::abs(expected.y-actual.y),std::abs(expected.z-actual.z)}); ++envChecked;
+    }
+    require(envChecked==64 && envMaxError<.003f,"Original night environment differs from CPU reference");
+    std::printf("PASS %zu original HDR night environment samples vs scalar CPU sampler; max RGB error %.7f\n",envChecked,envMaxError);
+    const auto reference=render(1024,true,4096,1,true).first;
     std::array<double,5> rms{}; size_t shaded=0;
     for(size_t i=0;i<reference.size();++i) {
         if(!(reference[i].flags&1u)) continue;
@@ -234,16 +342,16 @@ int run(const char* assetRoot,const char* libraryPath,const char* outputPath) {
     require(shaded>100,"Too few visible film geometry pixels");
     for(double& value:rms) value=std::sqrt(value/(shaded*3));
     for(size_t i=1;i<rms.size();++i) require(rms[i]<rms[i-1],"Path sampling did not converge toward the 1024-sample reference");
-    savePng(reference,outputPath); savePng(one,std::string(outputPath)+".one-sample.png");
+    savePng(reference,outputPath); savePng(frames[0],std::string(outputPath)+".one-sample.png");
     std::array<std::array<double,3>,2> timings{};
     for(size_t k=0;k<2;++k) {
-        const uint32_t samples=k==0?1:4; for(int j=0;j<3;++j) (void)render(1,false,uint32_t(j),samples);
-        std::vector<double> t; for(int j=0;j<30;++j) t.push_back(render(1,false,uint32_t(j+3),samples).second);
+        const uint32_t samples=k==0?1:4; for(int j=0;j<3;++j) (void)render(1,false,uint32_t(j),samples,true);
+        std::vector<double> t; for(int j=0;j<30;++j) t.push_back(render(1,false,uint32_t(j+3),samples,true).second);
         std::sort(t.begin(),t.end()); timings[k]={t[15],t[28],t.back()};
     }
     std::printf("%s | 48s orchid + cathedral | %zu triangles | %zu visible pixels\n",device.name.UTF8String,indices.size()/3,shaded);
-    std::printf("PASS 48 CPU/GPU sample paths [%zu background,%zu first-bounce miss,%zu hit], max RGB error %.7f, max distance error %.7f\n",checked[0],checked[1],checked[2],maxError,maxDistance);
-    std::printf("PASS %zu four-path frame averages against CPU; repeated frame bit-identical\n",checkedHigh);
+    std::printf("PASS 48 diagnostic CPU/GPU sample paths [%zu background,%zu first-bounce miss,%zu hit], max RGB error %.7f, max distance error %.7f\n",checked[0],checked[1],checked[2],maxError,maxDistance);
+    std::printf("PASS %zu diagnostic four-path frame averages against CPU; repeated frame bit-identical\n",checkedHigh);
     std::printf("Secondary ray coverage: key visible %zu, blocked %zu; environment continuation visible %zu, blocked %zu\n",keyVisible,keyBlocked,continuationVisible,continuationBlocked);
     std::printf("RGB RMS vs independent 1024-sample temporal reference: 1 %.6f, 4 %.6f, 16 %.6f, 64 %.6f, 256 %.6f\n",rms[0],rms[1],rms[2],rms[3],rms[4]);
     std::printf("%ux%u isolated GPU 30-frame p95: 1 sample %.3f ms (max %.3f), 4 samples %.3f ms (max %.3f); output %s\n",width,height,timings[0][1],timings[0][2],timings[1][1],timings[1][2],outputPath);
@@ -256,10 +364,10 @@ int run(const char* assetRoot,const char* libraryPath,const char* outputPath) {
         for(uint32_t samples : {1u,4u}) {
             std::vector<double> values;
             for(int frame=0;frame<33;++frame) {
-                const PathParams params{w,h,1u,samples,uint32_t(frame)};
+                const PathParams params{w,h,1u,samples,uint32_t(frame),1u};
                 id<MTLCommandBuffer> command=[queue commandBuffer]; id<MTLComputeCommandEncoder> encoder=[command computeCommandEncoder];
                 require(command && encoder,"1440p path profile command unavailable");
-                [encoder setComputePipelineState:pipeline]; [encoder setAccelerationStructure:as atBufferIndex:0];
+                [encoder setComputePipelineState:pipeline]; [encoder setAccelerationStructure:as atBufferIndex:0]; bindTextures(encoder);
                 [encoder setBuffer:vb offset:0 atIndex:1]; [encoder setBuffer:ib offset:0 atIndex:2]; [encoder setBuffer:fullInput offset:0 atIndex:3];
                 [encoder setBuffer:fullOutput offset:0 atIndex:4]; [encoder setBytes:&params length:sizeof(params) atIndex:5];
                 [encoder dispatchThreads:MTLSizeMake(fullRays.size(),1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];

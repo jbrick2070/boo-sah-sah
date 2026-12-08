@@ -1,51 +1,59 @@
 # Metal diffuse-path prototype
 
 `bash platform/mac-path-probe/run.sh /tmp/boo-path.png` renders an offscreen
-diagnostic image using the authored 48-second camera and 101,180 original
-orchid and cathedral triangles. The requested image is a 1024-sample reference;
-`/tmp/boo-path.png.one-sample.png` shows a single sample. Without an output
-argument both images and the temporary build are removed automatically.
+experiment with the authored 48-second camera and 101,180 original orchid and
+cathedral triangles. The requested image uses 1024 temporal samples;
+`/tmp/boo-path.png.one-sample.png` shows one sample. Without an argument the
+images and temporary build are removed automatically.
 
-The source reference is `traceDiffusePath`, `pathRandom` and
-`sampleDiffuseDirection` in `assets/shaders/m2_mesh.hlsl`. This probe ports the
-same integer RNG, per-frame and per-path seed mix, cosine-weighted hemisphere
-basis, first indirect intersection, secondary directional-light visibility,
-independent diffuse continuation, and 3200-unit far distance. It uses the same
-0.010 receiver offset, 0.008 indirect-ray minimum, 0.012 second-hit normal
-offset and 0.016 shadow-ray minimum. The 1/2/4 same-frame path budgets match
-the source's Low/Medium/High counts; the convergence test additionally
-averages multiple independent temporal seeds in one diagnostic dispatch.
+The source is `traceDiffusePath`, `pathRandom`, `sampleDiffuseDirection` and
+`sampleIblEnv` in `assets/shaders/m2_mesh.hlsl`. The probe uses the original
+BC7 sRGB albedo and BC7 linear ORMT texture arrays, per-submesh material slice,
+interpolated mesh UVs, and source distance-based mip and reflectance formula.
+It also samples the original RGBA16F equirectangular night-environment layer
+at roughness 0.18 and multiplies that component by 0.55. Its selected source
+key is the act 1, daylight-zero direction and radiance, with cloud transmission
+fixed at 1. These are controlled source-derived inputs, not a claim that all
+actual scene conditions at 48 seconds have been reproduced.
 
-The CPU reference is a separately written Möller–Trumbore intersector and
-scalar sampler. It checks 48 spatially distributed single paths, including
-primary misses, indirect misses and indirect hits; its selected secondary rays
-include visible and blocked key and environment cases. Sixteen four-path frame
-averages are also checked, and a repeated frame must be bit-identical. In one
-M6 run the maximum CPU/GPU color error was 0.0000001 and the maximum sampled
-intersection-distance error was 0.0000014 scene units.
+The procedural sky component, time-varying night factor, scene flags, emissive
+term, cloud transmission, alpha cutouts, glass and animated or missing scene
+geometry remain unimplemented. The source uses an anisotropic wrap sampler
+with a -0.25 mip bias; this probe uses trilinear wrap at the shader-specified
+mip and has not established parity with Direct3D's anisotropic sampling.
+Primary and secondary normals are geometric, and there is no original primary
+raster shading, denoising or player integration. This is not full-film path
+tracing, and the isolated image is not a faithful frame of the film.
 
-For convergence, the image at 1, 4, 16, 64 and 256 accumulated temporal seeds
-is compared against a **disjoint** 1024-seed reference on visible geometry
-pixels. The measured RGB RMS errors were 0.106997, 0.053441, 0.026766,
-0.013819 and 0.007495 respectively. The reference is itself sampled and this
-is a fixed-camera 160×90 diagnostic, not a ground-truth film image or a test
-of temporal motion, reprojection, or denoising.
+The diagnostic mode retains fixed material, sky and key so a separately
+written scalar CPU Möller–Trumbore intersector and path sampler can check the
+transport. It checks 48 spatially distributed single paths including primary
+misses, bounce misses and bounce hits, plus 16 four-path averages. The RNG,
+seed mix, cosine hemisphere, key and environment visibility, 3200-unit far
+distance, and 0.010 / 0.008 / 0.012 / 0.016 origin and minimum distances
+follow the source. One M6 run had a maximum diagnostic CPU/GPU color error of
+0.0000001 and distance error of 0.0000014 units.
 
-This is intentionally **not the original Windows renderer or full-film path
-tracing**. The Windows shader reads the original albedo, metallic and emissive
-materials, alpha cutouts, authored sky/environment, sun and cloud transmission.
-Here all geometry is opaque, primary and secondary normals are geometric,
-reflectance and the key light are fixed diagnostic values, the sky is an
-analytic diagnostic gradient, and emission is zero. It omits most scene
-geometry, glass, animation, primary raster shading, source integration and
-denoisers. GPU work is not connected to the experimental player. Do not use
-these numbers to choose a release quality setting until actual material,
-lighting, scene and image comparisons are made.
+For source inputs, 32 authored-geometry UV/material test samples compare GPU
+filtered BC7 values to independently calculated CPU bilinear and mip
+interpolation of individual GPU-decoded texels: maximum RGB error 0.0002289.
+The CPU check depends on Metal's BC7 decompression and is not an independent
+BC7 decoder or a Direct3D comparison. Another 64 background directions compare
+the GPU environment samples to a scalar CPU interpolation of the original
+RGBA16F bytes, with maximum RGB error 0.0000217. This tests texture sampling
+separately; the complete source-input path has not been compared to an
+independent CPU radiance reference. The source-input frame is also checked for
+finite, repeatable output.
 
-Set `BOO_PATH_PROFILE_1440=1` to additionally time 30 warmed 2560×1440 isolated
-GPU path dispatches at one and four paths per pixel. Those measurements omit
-acceleration-structure creation, the rest of the render graph, display and
-frame-to-frame motion; they are not full-frame or sustained playback timings.
-One M6 run measured 3.05 ms p95 for one path and 8.56 ms p95 for four paths
-at 1440p. No release quality default follows from this isolated experiment.
+At 160×90, source-input images at 1, 4, 16, 64 and 256 accumulated temporal
+seeds had RGB RMS errors of 0.034341, 0.017004, 0.008619, 0.004357 and
+0.002366 against a **disjoint** 1024-seed reference on visible geometry. The
+reference is itself sampled and the incomplete lighting makes this a noise
+convergence test, not an image-quality measurement against the Windows film.
+
+Set `BOO_PATH_PROFILE_1440=1` to time 30 warmed 2560×1440 isolated GPU path
+dispatches. On the M6 the source-input probe measured 5.60 ms p95 at one path
+and 20.48 ms p95 at four paths. These timings omit acceleration-structure
+creation, the rest of the graph, display, and motion and do not represent full
+frame time or sustained playback. Do not use them to select release defaults.
 The prototype uses Apple's documented [Metal acceleration structures](https://developer.apple.com/documentation/metal/ray-tracing-with-acceleration-structures).
