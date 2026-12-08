@@ -172,7 +172,7 @@ final class TaipeiPipeline {
         self.environmentSampler = environmentSampler
     }
 
-    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true) throws {
+    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true) throws {
         guard let destination = output.colorAttachments[0].texture else {
             throw PreviewError("The Taipei render needs an output texture.")
         }
@@ -201,6 +201,7 @@ final class TaipeiPipeline {
         } else if route == .dawnClearSky {
             scenePass.colorAttachments[1].loadAction = .dontCare
             let sky = try renderEncoder(command, pass: scenePass, pipeline: dawnPipeline)
+            sceneWords[16] = showDawnClouds ? 1 : 0
             sceneWords.withUnsafeBytes { sky.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
             sky.setFragmentTexture(mesh.environmentTexture, index: 0)
             sky.setFragmentSamplerState(environmentSampler, index: 0)
@@ -321,11 +322,11 @@ final class TaipeiPipeline {
         partialRayShadow?.supportsSeconds(seconds) ?? false
     }
 
-    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true) throws -> Double {
+    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true) throws -> Double {
         guard let command = queue.makeCommandBuffer() else {
             throw PreviewError("Could not create the Metal command buffer.")
         }
-        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass)
+        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass, showDawnClouds:showDawnClouds)
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else {

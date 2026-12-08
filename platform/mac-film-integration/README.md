@@ -20,8 +20,8 @@ behind the procedural scene's ray distance, and writes surviving mesh distance
 to the copied target. Bloom and the film composite then consume the combined
 HDR and distance before producing the captured image.
 
-At `338.5 <= t < 360`, the graph uses the clear-dawn gradient, sun glow,
-disc and HDRI window blend from `skyImpl` in `m2_mesh.hlsl`, with the source
+At `338.5 <= t < 360`, the graph uses the dawn gradient, sun glow,
+disc, procedural clouds and HDRI window blend from `skyImpl` in `m2_mesh.hlsl`, with the source
 sky distance of 3200. It loads all nine mips and three slices of the original
 RGBA16F `pbr_ibl_env.btex`; a missing or invalid environment selects the source
 neutral fallback and is reported in the Technologies panel.
@@ -43,8 +43,14 @@ scene-distance and hardware-depth occluders and rendered 70,735 window pixels
 against far backgrounds. The final image differed from the opaque fallback at
 99,467 pixels. The tests also compare source-formula HDRI and glass results and
 check uploaded environment texels against the original BTEX. These are not
-Windows image comparisons. The background still lacks source clouds, sanctuary
-shafts and atmospheric fog; material/lighting parity remains incomplete.
+Windows image comparisons. The full-detail sky cloud path translates the source curved cloud layers,
+noise, slopes, wind, wisps and dusk/dawn lighting. Its tensor-field tint uses
+a neutral 0.5 fallback; cloud shadows on geometry, sanctuary shafts and
+atmospheric fog remain unported. Material/lighting parity remains incomplete.
+At 350s, clouds changed 80,272 background pixels and 46,490 final pixels at
+640x360. Five cloud noise and sky samples agree with the separate
+`platform/mac-film-dawn/reference_clouds.py` double-precision evaluation to
+within 0.000001; the test also verifies the panorama mask and depth routing.
 
 The 295–301 second orbital insert uses a Metal translation of the original
 screen-space orbital shader, writes the source's 3200-unit distance, suppresses
@@ -69,10 +75,10 @@ verifier checks its final-image change, interval boundary and fallback. Set
 `BOO_PROFILE_SHADOW=1` when running the verifier for a 1440p offscreen GPU
 comparison; this measures a single scene time, not presented playback. Set
 `BOO_PROFILE_DAWN=1` to compare the dawn scene with and without the deferred
-window. On the M6, 30 serial 1440p offscreen GPU frames at 350s measured
-2.69 ms p95 with the window (2.52 ms median); the opaque fallback measured
-4.14 ms p95 (2.26 ms median). These noisy single-scene measurements do not
-establish a window performance improvement or end-to-end playback speed.
+window. On the M6, 30 serial 1440p offscreen GPU frames at 350s measured 5.00 ms p95
+(2.78 ms median) for the window and clear sky, and 5.28 ms p95 (2.87 ms
+median) with clouds. These noisy single-scene measurements do not establish
+end-to-end playback speed.
 
 Outside those placeholder, dawn-sky, and orbital windows, the background remains the old 60-second
 procedural Taipei slice, evaluated with a different camera; it is not the

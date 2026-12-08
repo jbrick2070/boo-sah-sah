@@ -148,12 +148,12 @@ func verifyMeshOcclusion() throws {
     }
 }
 try verifyMeshOcclusion()
-func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline, _ glass: Bool = true) throws -> ([UInt8], Double) {
+func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline, _ glass: Bool = true, _ clouds: Bool = true) throws -> ([UInt8], Double) {
     let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
     d.storageMode = .shared
     d.usage = .renderTarget
     guard let texture=renderer.device.makeTexture(descriptor:d) else { throw PreviewError("No output texture") }
-    let ms=try renderer.renderAndWait(to:texture, seconds:seconds, showMesh:mesh, showDawnGlass:glass)
+    let ms=try renderer.renderAndWait(to:texture, seconds:seconds, showMesh:mesh, showDawnGlass:glass, showDawnClouds:clouds)
     var bytes=[UInt8](repeating:0,count:width*height*4)
     bytes.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow:width*4, from:MTLRegionMake2D(0,0,width,height), mipmapLevel:0) }
     return (bytes,ms)
@@ -170,7 +170,9 @@ let (microbialReference,_)=try frame(175,false)
 let (dawn,_)=try frame(350,true)
 guard pipeline.dawnWindowActive else { throw PreviewError("Dawn window did not activate") }
 let (dawnOpaque,_)=try frame(350,true,pipeline,false)
+let (dawnNoClouds,_)=try frame(350,true,pipeline,true,false)
 let (dawnReference,_)=try frame(350,false)
+let (dawnReferenceNoClouds,_)=try frame(350,false,pipeline,true,false)
 let (dawnStart,_)=try frame(338.5,false)
 let (dawnPreceding,_)=try frame(338.499,false)
 let (orbit,_)=try frame(298,true)
@@ -189,12 +191,14 @@ let (outsideBaseline,_) = try frame(82,true)
 guard outsideRayShadow == outsideBaseline else { throw PreviewError("Opt-in shadows changed a frame outside their supported interval") }
 guard withMesh == repeatFrame else { throw PreviewError("Repeat comparison failed") }
 guard orbit == orbitWithoutMesh else { throw PreviewError("Ordinary meshes were drawn during the orbital cutaway") }
-var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0, orbitChanged=0, rayShadowChanged=0, dawnSkyChanged=0, dawnSkyVaried=0, glassChanged=0
+var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0, orbitChanged=0, rayShadowChanged=0, dawnSkyChanged=0, dawnSkyVaried=0, glassChanged=0, cloudBackgroundChanged=0, cloudFrameChanged=0
 for i in stride(from:0,to:withMesh.count,by:4) {
     if withMesh[i] != withoutMesh[i] || withMesh[i+1] != withoutMesh[i+1] || withMesh[i+2] != withoutMesh[i+2] { changed += 1 }
     if shanghai[i] != shanghaiReference[i] || shanghai[i+1] != shanghaiReference[i+1] || shanghai[i+2] != shanghaiReference[i+2] { shanghaiChanged += 1 }
     if shenzhen[i] != shenzhenReference[i] || shenzhen[i+1] != shenzhenReference[i+1] || shenzhen[i+2] != shenzhenReference[i+2] { shenzhenChanged += 1 }
     if microbial[i] != microbialReference[i] || microbial[i+1] != microbialReference[i+1] || microbial[i+2] != microbialReference[i+2] { microbialChanged += 1 }
+    if dawnReference[i] != dawnReferenceNoClouds[i] || dawnReference[i+1] != dawnReferenceNoClouds[i+1] || dawnReference[i+2] != dawnReferenceNoClouds[i+2] { cloudBackgroundChanged += 1 }
+    if dawn[i] != dawnNoClouds[i] || dawn[i+1] != dawnNoClouds[i+1] || dawn[i+2] != dawnNoClouds[i+2] { cloudFrameChanged += 1 }
     if dawn[i] != dawnOpaque[i] || dawn[i+1] != dawnOpaque[i+1] || dawn[i+2] != dawnOpaque[i+2] { glassChanged += 1 }
     if dawnStart[i] != dawnPreceding[i] || dawnStart[i+1] != dawnPreceding[i+1] || dawnStart[i+2] != dawnPreceding[i+2] { dawnSkyChanged += 1 }
     if dawnReference[i] != dawnReference[0] || dawnReference[i+1] != dawnReference[1] || dawnReference[i+2] != dawnReference[2] { dawnSkyVaried += 1 }
@@ -206,6 +210,8 @@ guard changed > 100 else { throw PreviewError("Integrated mesh changed only \(ch
 guard shanghaiChanged > 100 else { throw PreviewError("Integrated Shanghai mesh changed only \(shanghaiChanged) pixels") }
 guard shenzhenChanged > 100 else { throw PreviewError("Integrated Shenzhen mesh changed only \(shenzhenChanged) pixels") }
 guard microbialChanged > 100 else { throw PreviewError("Integrated microbial scene changed only \(microbialChanged) pixels") }
+print("Dawn clouds: \(cloudBackgroundChanged) background and \(cloudFrameChanged) final pixels differ from clear sky")
+guard cloudBackgroundChanged > 1000 && cloudFrameChanged > 100 else { throw PreviewError("Dawn cloud graph comparison failed") }
 guard glassChanged > 500 else { throw PreviewError("Dawn window changed only \(glassChanged) pixels") }
 print("Dawn window: \(glassChanged) final pixels differ from the opaque fallback")
 guard dawnSkyChanged > 1000 && dawnSkyVaried > 1000 else { throw PreviewError("Dawn sky background did not render varied output") }
@@ -250,9 +256,9 @@ if ProcessInfo.processInfo.environment["BOO_PROFILE_DAWN"] == "1" {
     let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:2560,height:1440,mipmapped:false)
     d.storageMode = .private; d.usage = .renderTarget
     guard let output=pipeline.device.makeTexture(descriptor:d) else { throw PreviewError("Could not allocate dawn 1440p profile output") }
-    for (name,glass) in [("opaque fallback",false),("window transmission",true)] {
-        for _ in 0..<3 { _ = try pipeline.renderAndWait(to:output,seconds:350,showDawnGlass:glass) }
-        let timings=try (0..<30).map { _ in try pipeline.renderAndWait(to:output,seconds:350,showDawnGlass:glass) }.sorted()
+    for (name,glass,clouds) in [("opaque fallback",false,true),("window with clear sky",true,false),("window with clouds",true,true)] {
+        for _ in 0..<3 { _ = try pipeline.renderAndWait(to:output,seconds:350,showDawnGlass:glass,showDawnClouds:clouds) }
+        let timings=try (0..<30).map { _ in try pipeline.renderAndWait(to:output,seconds:350,showDawnGlass:glass,showDawnClouds:clouds) }.sorted()
         print(String(format:"1440p dawn %@ 30 serial full-graph GPU frames: median %.2f ms, p95 %.2f ms, max %.2f ms",name,timings[15],timings[28],timings[29]))
     }
 }

@@ -66,6 +66,35 @@ int main(int argc,const char* argv[]) { @autoreleasepool {
     for(int i=0;i<3;++i) if(command.status!=MTLCommandBufferStatusCompleted || !std::isfinite(envActual[i]) || std::abs(envActual[i]-windowExpected[i])>1e-5f) {
         std::fprintf(stderr,"Float glass optics mismatch %d\n",i); return 1;
     }
+    const simd_float2 noiseInput[]{{0,0},{1.25f,2.75f},{-3.25f,4.125f},{9.5f,-2.5f},{13.4f,8.2f}};
+    const float noiseExpected[][3]{{0,0,0},{.433980527f,-.548896823f,.456086155f},
+        {.409720811f,-.675732276f,-.020212207f},{.679092079f,.422472596f,-.388421416f},
+        {.440306419f,-.365761534f,-.399869532f}};
+    const simd_float4 cloudInput[]{{.1f,.5f,.8f,338.5f},{.4f,.2f,.8f,342},{-.3f,.3f,.9f,350},
+                                   {0,-.5f,1,350},{.4f,.2f,.8f,350}};
+    // From reference_clouds.py, a separate double-precision scalar evaluation.
+    const float cloudExpected[][3]{{.286721570f,.310554557f,.379272965f},{.401043453f,.503230243f,.713124320f},
+        {.3f,.4f,.6f},{.3f,.4f,.6f},{.399387151f,.499387151f,.705799225f}};
+    auto checkCloud=[&](NSString* name,const void* data,NSUInteger bytes,const float expected[][3],float tolerance) {
+        id<MTLComputePipelineState> pipe=[device newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&error];
+        id<MTLBuffer> input=[device newBufferWithBytes:data length:bytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> output=[device newBufferWithLength:5*sizeof(simd_float4) options:MTLResourceStorageModeShared];
+        id<MTLCommandBuffer> cmd=[queue commandBuffer]; id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
+        if(!pipe || !input || !output || !enc) return false;
+        [enc setComputePipelineState:pipe]; [enc setBuffer:input offset:0 atIndex:0]; [enc setBuffer:output offset:0 atIndex:1];
+        [enc dispatchThreads:MTLSizeMake(5,1,1) threadsPerThreadgroup:MTLSizeMake(5,1,1)]; [enc endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
+        const auto* result=static_cast<const simd_float4*>(output.contents); float max=0;
+        for(int i=0;i<5;++i) for(int c=0;c<3;++c) {
+            if(!std::isfinite(result[i][c])) return false;
+            max=std::max(max,std::abs(result[i][c]-expected[i][c]));
+        }
+        std::printf("%s GPU/CPU max error %.7f\n",name.UTF8String,max);
+        return cmd.status==MTLCommandBufferStatusCompleted && max<tolerance;
+    };
+    const float panoramaExpected[][3]{{.3f,.4f,.6f},{.3f,.4f,.6f},{.3f,.4f,.6f},{.3f,.4f,.6f},{.3f,.4f,.6f}};
+    if(!checkCloud(@"dawnCloudPanoramaReference",cloudInput,sizeof(cloudInput),panoramaExpected,.00001f) ||
+       !checkCloud(@"dawnCloudNoiseReference",noiseInput,sizeof(noiseInput),noiseExpected,.00001f) ||
+       !checkCloud(@"dawnCloudReference",cloudInput,sizeof(cloudInput),cloudExpected,.002f)) return 1;
     std::printf("PASS source HDRI blend and float-glass absorption/Fresnel reference cases\n");
     return 0;
 } }
