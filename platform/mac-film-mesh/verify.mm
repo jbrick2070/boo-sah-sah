@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #import "FilmMeshRenderer.h"
+#include "CathedralScene.hpp"
 #include "boo/btex.hpp"
 #include <algorithm>
 #include <array>
@@ -69,7 +70,7 @@ static bool checkBC5(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLLibrar
     std::printf("BC5 original normal texture: %zu GPU samples vs CPU decode, max error %.6f\n",points.size(),maxError);
     return maxError<=1.f/255.f+1e-5f;
 }
-static Capture capture(id<MTLDevice> device, id<MTLCommandQueue> queue, FilmMeshRenderer* renderer, float seconds, uint32_t materialOptions) {
+static Capture capture(id<MTLDevice> device, id<MTLCommandQueue> queue, FilmMeshRenderer* renderer, float seconds, uint32_t materialOptions, uint32_t sceneOptions=3) {
     constexpr NSUInteger w=640,h=360;
     MTLTextureDescriptor* cd=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB width:w height:h mipmapped:NO];
     cd.storageMode=MTLStorageModeShared; cd.usage=MTLTextureUsageRenderTarget;
@@ -84,7 +85,7 @@ static Capture capture(id<MTLDevice> device, id<MTLCommandQueue> queue, FilmMesh
     pass.depthAttachment.storeAction=MTLStoreActionDontCare; pass.depthAttachment.clearDepth=1;
     id<MTLRenderCommandEncoder> encoder=[cmd renderCommandEncoderWithDescriptor:pass];
     if (!color || !depth || !cmd || !encoder) { std::fprintf(stderr,"render setup failed\n"); std::exit(1); }
-    [renderer encode:encoder seconds:seconds aspect:float(w)/float(h) materialOptions:materialOptions sceneDistance:nil];
+    [renderer encode:encoder seconds:seconds aspect:float(w)/float(h) materialOptions:materialOptions sceneOptions:sceneOptions sceneDistance:nil];
     [encoder endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
     if (cmd.status!=MTLCommandBufferStatusCompleted) { std::fprintf(stderr,"Metal failed: %s\n",cmd.error.localizedDescription.UTF8String); std::exit(1); }
     Capture result; result.pixels.resize(w*h*4); result.gpuMs=(cmd.GPUEndTime-cmd.GPUStartTime)*1000;
@@ -99,6 +100,24 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     FilmMeshRenderer* renderer=[[FilmMeshRenderer alloc] initWithDevice:device library:lib assetRoot:[NSURL fileURLWithPath:@(argv[1])]
         colorFormat:MTLPixelFormatRGBA8Unorm_sRGB error:&error];
     if (!renderer || !queue) { std::fprintf(stderr,"renderer initialization failed: %s\n",error.localizedDescription.UTF8String); return 1; }
+    struct SceneCase { uint32_t part; float t; bool active; float y; };
+    // Explicit expected values from the Windows full-film selection and transform.
+    const SceneCase cases[]{
+        {210,30.49f,false,-4.5f},{210,30.5f,true,-4.5f},{210,38.f,true,0.f},
+        {200,44.99f,false,0.f},{200,45.f,true,0.f},{200,99.99f,true,0.f},{200,100.f,false,0.f},
+        {216,99.99f,false,0.f},{216,100.f,true,0.f},{216,149.99f,true,0.f},{216,150.f,false,0.f},
+        {210,244.99f,true,0.f},{210,245.f,false,0.f},{210,275.f,true,0.f},
+        {200,335.5f,true,0.f},{200,337.f,true,-3.1f},{200,338.5f,false,-6.2f},
+        {210,335.5f,true,0.f},{210,338.5f,true,-4.5f},{210,341.8f,false,-9.f},
+    };
+    for (const auto& c : cases) {
+        if (macfilm::cathedralPartActive(c.part,c.t)!=c.active) { std::fprintf(stderr,"cathedral activation mismatch at %.2f part %u\n",c.t,c.part); return 1; }
+        if (c.part<216 && std::abs(macfilm::cathedralPartY(c.part,c.t)-c.y)>1e-3f) {
+            std::fprintf(stderr,"cathedral transform mismatch at %.2f part %u\n",c.t,c.part); return 1;
+        }
+    }
+    // Independently evaluated from the authored formula at 120 seconds.
+    if (std::abs(macfilm::cathedralPartY(218,120.f)-(-.082190675f))>1e-5f) { std::fprintf(stderr,"ribbon translation mismatch\n"); return 1; }
     if (!checkBC5(device,queue,lib,argv[1])) { std::fprintf(stderr,"BC5 CPU/GPU comparison failed\n"); return 1; }
     id<MTLFunction> reference=[lib newFunctionWithName:@"filmMaterialReference"];
     id<MTLComputePipelineState> compute=[device newComputePipelineStateWithFunction:reference error:&error];
@@ -116,8 +135,9 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     const auto textured=capture(device,queue,renderer,48,7), repeat=capture(device,queue,renderer,48,7);
     const auto plain=capture(device,queue,renderer,48,0), noNormal=capture(device,queue,renderer,48,5);
     const auto noOrmt=capture(device,queue,renderer,48,3), later=capture(device,queue,renderer,72,7), hidden=capture(device,queue,renderer,250,7);
+    const auto orchidOnly=capture(device,queue,renderer,48,7,1), cathedralOnly=capture(device,queue,renderer,48,7,2);
     if (textured.pixels!=repeat.pixels) { std::fprintf(stderr,"repeated capture differs\n"); return 1; }
-    size_t drawn=0, different=0, moved=0, hiddenDrawn=0, normalChanged=0, ormtChanged=0;
+    size_t drawn=0, different=0, moved=0, hiddenDrawn=0, normalChanged=0, ormtChanged=0, cathedralChanged=0, cathedralDrawn=0;
     for (size_t i=0;i<textured.pixels.size();i+=4) {
         if (std::memcmp(&textured.pixels[i],textured.pixels.data(),3)) ++drawn;
         if (std::memcmp(&textured.pixels[i],&plain.pixels[i],3)) ++different;
@@ -125,18 +145,21 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
         if (std::memcmp(&textured.pixels[i],&noNormal.pixels[i],3)) ++normalChanged;
         if (std::memcmp(&textured.pixels[i],&noOrmt.pixels[i],3)) ++ormtChanged;
         if (std::memcmp(&hidden.pixels[i],hidden.pixels.data(),3)) ++hiddenDrawn;
+        if (std::memcmp(&textured.pixels[i],&orchidOnly.pixels[i],3)) ++cathedralChanged;
+        if (std::memcmp(&cathedralOnly.pixels[i],cathedralOnly.pixels.data(),3)) ++cathedralDrawn;
     }
-    if (drawn<500 || different<500 || moved<500 || normalChanged<100 || ormtChanged<100 || hiddenDrawn!=0) {
-        std::fprintf(stderr,"unexpected output: drawn=%zu textured=%zu moved=%zu normal=%zu ormt=%zu hidden=%zu\n",drawn,different,moved,normalChanged,ormtChanged,hiddenDrawn); return 1;
+    if (drawn<500 || different<500 || moved<500 || normalChanged<100 || ormtChanged<100 || cathedralChanged<100 || cathedralDrawn<100 || hiddenDrawn!=0) {
+        std::fprintf(stderr,"unexpected output: drawn=%zu textured=%zu moved=%zu normal=%zu ormt=%zu cathedral=%zu/%zu hidden=%zu\n",drawn,different,moved,normalChanged,ormtChanged,cathedralDrawn,cathedralChanged,hiddenDrawn); return 1;
     }
     NSBitmapImageRep* image=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nil pixelsWide:640 pixelsHigh:360 bitsPerSample:8 samplesPerPixel:4
         hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:640*4 bitsPerPixel:32];
     std::memcpy(image.bitmapData,textured.pixels.data(),textured.pixels.size());
     NSData* png=[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
     if (![png writeToFile:@(argv[3]) atomically:YES]) { std::fprintf(stderr,"PNG write failed\n"); return 1; }
-    std::printf("%s | %lu original triangles | 48s: %zu visible pixels, %zu changed by material maps, 72s: %zu changed by camera\n",
+    std::printf("%s | %lu orchid triangles | 48s: %zu visible pixels, %zu changed by material maps, 72s: %zu changed by camera\n",
         device.name.UTF8String,(unsigned long)renderer.triangleCount,drawn,different,moved);
     std::printf("Normal map changed %zu pixels; ORMT changed %zu; normal and GGX GPU calculations matched CPU reference (1e-5)\n",normalChanged,ormtChanged);
-    std::printf("Repeat capture identical; 250s orchid correctly omitted; diagnostic draw %.2f ms GPU\nCapture: %s\n",textured.gpuMs,argv[3]);
+    std::printf("Cathedral: %lu original triangles, %zu standalone pixels, %zu changed in combined scene; act and transform boundary checks passed\n",(unsigned long)renderer.cathedralTriangleCount,cathedralDrawn,cathedralChanged);
+    std::printf("Repeat capture identical; 250s meshes correctly omitted; diagnostic draw %.2f ms GPU\nCapture: %s\n",textured.gpuMs,argv[3]);
     return 0;
 } }

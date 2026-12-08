@@ -2,7 +2,7 @@
 #import <Metal/Metal.h>
 
 // An incremental reusable Metal draw component. The current implementation
-// covers the static orchid mesh and selected authored material inputs, not the full scene.
+// covers the orchid and cathedral meshes with selected materials, not the full scene.
 NS_ASSUME_NONNULL_BEGIN
 @interface FilmMeshRenderer : NSObject
 - (nullable instancetype)initWithDevice:(id<MTLDevice>)device
@@ -24,6 +24,10 @@ NS_ASSUME_NONNULL_BEGIN
 // current incremental material; toggles allow independent render comparisons.
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect
  materialOptions:(uint32_t)options sceneDistance:(id<MTLTexture> _Nullable)sceneDistance;
+// Diagnostic scene bits: 1 = orchid, 2 = selected cathedral parts.
+- (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect
+ materialOptions:(uint32_t)options sceneOptions:(uint32_t)sceneOptions sceneDistance:(id<MTLTexture> _Nullable)sceneDistance;
 @property(nonatomic, readonly) NSUInteger triangleCount;
+@property(nonatomic, readonly) NSUInteger cathedralTriangleCount;
 @end
 NS_ASSUME_NONNULL_END

@@ -22,8 +22,8 @@ handoff's shared support changes are reconciled in the common source tree.
   orchid mesh with a diagnostic material and the authored film camera. This is
   not the finished scene renderer.
 - `bash platform/mac-film-mesh/verify.sh /tmp/boo-film-mesh.png` tests a
-  reusable Metal encoder for the original orchid mesh and material maps. Its
-  handoff describes the remaining scene and material integration.
+  reusable Metal encoder for the original orchid and cathedral meshes and
+  material maps. Its handoff describes the remaining scene and material work.
 - `bash platform/mac-film-integration/verify.sh /tmp/boo-film-integration.png`
   tests mesh depth, HDR, bloom and compositing in an experimental offscreen
   graph. Its placeholder background is not the finished film scene.
@@ -48,9 +48,13 @@ In a one-minute 2560×1440 presentation test, it averaged 59.95 fps with
 pending at report. The full measurement and its limits are in the preview
 README. The Windows handoff checkout built successfully and 11 selected
 software regression cases passed, including an interactive-console WARP
-playback rerun. The six Windows cases still untested are `BooResultsDialog`,
-`BooHardwareIntegrationTests`, `BooTrilogyCaptures`, `BooFilmCaptures`,
-`BooInteractiveCaptures`, and `BooFilmStress`. The codec
+playback rerun. A separate console run passed `BooHardwareIntegrationTests`,
+`BooTrilogyCaptures`, `BooFilmCaptures`, `BooInteractiveCaptures`, and
+`BooFilmStress`; it used the staged build directory as its working directory so
+captures stayed outside the Windows source checkout. `BooResultsDialog` failed
+because its fixture could not load strings beside the multi-config executable;
+its rerun and fix remain to be verified. Logs are in the PC's
+`D:/boo-sah-sah/mac-port-regression-20261208/console-hardware-suite`. The codec
 probe passed on M6 with both hardware status properties true; this does not
 establish film integration or sustained codec performance.
 

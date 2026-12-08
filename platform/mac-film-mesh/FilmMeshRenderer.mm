@@ -1,4 +1,5 @@
 #import "FilmMeshRenderer.h"
+#include "CathedralScene.hpp"
 #include "boo/bmesh.hpp"
 #include "boo/btex.hpp"
 #include "boo/m1_scene.hpp"
@@ -6,6 +7,7 @@
 #include <cmath>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace {
 struct Uniforms { float rows[28]; uint32_t materialOptions, padding[3]; };
@@ -37,9 +39,10 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     id<MTLRenderPipelineState> _pipeline;
     id<MTLDepthStencilState> _depth;
     id<MTLSamplerState> _sampler;
-    id<MTLBuffer> _vertices, _indices;
+    id<MTLBuffer> _vertices, _indices, _cathedralVertices, _cathedralIndices;
     id<MTLTexture> _albedo, _normal, _ormt;
-    NSUInteger _indexCount;
+    NSUInteger _indexCount, _cathedralIndexCount;
+    std::vector<boo::BmeshSubmesh> _cathedralSubmeshes;
     BOOL _sceneOcclusion;
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device library:(id<MTLLibrary>)library assetRoot:(NSURL*)root colorFormat:(MTLPixelFormat)format error:(NSError**)error {
@@ -60,12 +63,20 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     _vertices=[device newBufferWithBytes:mesh.vertices.data() length:mesh.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
     _indices=[device newBufferWithBytes:mesh.indices.data() length:mesh.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     _indexCount=mesh.indices.size();
+    boo::Bmesh cathedral;
+    if (!boo::loadBmesh(base / "meshes/enamel_cathedral.bmesh",cathedral,&why)) {
+        if (error) *error=failure([NSString stringWithUTF8String:why.c_str()]); return nil;
+    }
+    _cathedralVertices=[device newBufferWithBytes:cathedral.vertices.data() length:cathedral.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
+    _cathedralIndices=[device newBufferWithBytes:cathedral.indices.data() length:cathedral.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
+    _cathedralIndexCount=cathedral.indices.size();
+    _cathedralSubmeshes=std::move(cathedral.submeshes);
     _albedo=loadMaterialTexture(device,base/"textures/pbr_albedo_alpha.btex",99,MTLPixelFormatBC7_RGBAUnorm_sRGB,error);
     if (!_albedo) return nil;
     _normal=loadMaterialTexture(device,base/"textures/pbr_normal.btex",83,MTLPixelFormatBC5_RGUnorm,error);
     if (!_normal) return nil;
     _ormt=loadMaterialTexture(device,base/"textures/pbr_ormt.btex",98,MTLPixelFormatBC7_RGBAUnorm,error);
-    if (!_vertices || !_indices || !_ormt) { if (error && !*error) *error=failure(@"Could not allocate mesh or material resources"); return nil; }
+    if (!_vertices || !_indices || !_cathedralVertices || !_cathedralIndices || !_ormt) { if (error && !*error) *error=failure(@"Could not allocate mesh or material resources"); return nil; }
     MTLRenderPipelineDescriptor* pd=[MTLRenderPipelineDescriptor new];
     pd.vertexFunction=[library newFunctionWithName:@"filmMeshVertex"];
     pd.fragmentFunction=[library newFunctionWithName:sceneOcclusion ? @"filmMeshOccludedFragment" : @"filmMeshFragment"];
@@ -82,6 +93,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     return self;
 }
 - (NSUInteger)triangleCount { return _indexCount/3; }
+- (NSUInteger)cathedralTriangleCount { return _cathedralIndexCount/3; }
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect textured:(BOOL)textured {
     [self encode:encoder seconds:seconds aspect:aspect textured:textured sceneDistance:nil];
 }
@@ -89,6 +101,9 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     [self encode:encoder seconds:seconds aspect:aspect materialOptions:textured ? 7u : 0u sceneDistance:sceneDistance];
 }
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect materialOptions:(uint32_t)options sceneDistance:(id<MTLTexture>)sceneDistance {
+    [self encode:encoder seconds:seconds aspect:aspect materialOptions:options sceneOptions:3u sceneDistance:sceneDistance];
+}
+- (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect materialOptions:(uint32_t)options sceneOptions:(uint32_t)sceneOptions sceneDistance:(id<MTLTexture>)sceneDistance {
     NSCAssert(!_sceneOcclusion || sceneDistance, @"Occlusion-enabled film mesh requires scene distance");
     // The Windows film swaps to the Shenzhen kit during this act.
     if (seconds >= 245 && seconds < 275) return;
@@ -103,11 +118,24 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     for (int i=0;i<3;++i) { uniform.rows[12+i]=camera.eye[i]; uniform.rows[16+i]=r[i]; uniform.rows[20+i]=u[i]; uniform.rows[24+i]=f[i]; }
     uniform.rows[15]=camera.fovYRadians; uniform.rows[19]=aspect; uniform.materialOptions=options;
     [encoder setRenderPipelineState:_pipeline]; [encoder setDepthStencilState:_depth]; [encoder setCullMode:MTLCullModeNone];
-    [encoder setVertexBuffer:_vertices offset:0 atIndex:0];
-    [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
     [encoder setFragmentTexture:_albedo atIndex:0]; [encoder setFragmentSamplerState:_sampler atIndex:0];
     if (_sceneOcclusion) [encoder setFragmentTexture:sceneDistance atIndex:1];
     [encoder setFragmentTexture:_normal atIndex:2]; [encoder setFragmentTexture:_ormt atIndex:3];
-    [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_indices indexBufferOffset:0];
+    if (sceneOptions&1u) {
+        [encoder setVertexBuffer:_vertices offset:0 atIndex:0];
+        [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
+        [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_indices indexBufferOffset:0];
+    }
+    if (sceneOptions&2u) {
+        [encoder setVertexBuffer:_cathedralVertices offset:0 atIndex:0];
+        for (const auto& part : _cathedralSubmeshes) {
+            if (!macfilm::cathedralPartActive(part.part,seconds)) continue;
+            const float partPosition[3]{0,macfilm::cathedralPartY(part.part,seconds),0};
+            boo::writeModelTransform(uniform.rows,partPosition,0,0,0,1);
+            [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
+            [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32
+                               indexBuffer:_cathedralIndices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];
+        }
+    }
 }
 @end
