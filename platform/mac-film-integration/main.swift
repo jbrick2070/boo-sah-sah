@@ -63,15 +63,17 @@ func frame(_ seconds: Float, _ mesh: Bool) throws -> ([UInt8], Double) {
 let (withMesh, ms)=try frame(48,true)
 let (repeatFrame,_)=try frame(48,true)
 let (withoutMesh,_)=try frame(48,false)
-let (hidden,_)=try frame(250,true)
-let (hiddenReference,_)=try frame(250,false)
-guard withMesh == repeatFrame, hidden == hiddenReference else { throw PreviewError("Repeat or act-visibility comparison failed") }
-var changed=0
+let (shenzhen,_)=try frame(250,true)
+let (shenzhenReference,_)=try frame(250,false)
+guard withMesh == repeatFrame else { throw PreviewError("Repeat comparison failed") }
+var changed=0, shenzhenChanged=0
 for i in stride(from:0,to:withMesh.count,by:4) {
     if withMesh[i] != withoutMesh[i] || withMesh[i+1] != withoutMesh[i+1] || withMesh[i+2] != withoutMesh[i+2] { changed += 1 }
+    if shenzhen[i] != shenzhenReference[i] || shenzhen[i+1] != shenzhenReference[i+1] || shenzhen[i+2] != shenzhenReference[i+2] { shenzhenChanged += 1 }
 }
 guard changed > 100 else { throw PreviewError("Integrated mesh changed only \(changed) pixels") }
-var rgba=withMesh
+guard shenzhenChanged > 100 else { throw PreviewError("Integrated Shenzhen mesh changed only \(shenzhenChanged) pixels") }
+var rgba=shenzhen
 for i in stride(from:0,to:rgba.count,by:4) { rgba.swapAt(i,i+2) }
 guard let image=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:width,pixelsHigh:height,bitsPerSample:8,samplesPerPixel:4,
                                  hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:width*4,bitsPerPixel:32),
@@ -79,6 +81,6 @@ guard let image=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:width,pixelsHig
 rgba.withUnsafeBytes { dest.update(from:$0.baseAddress!.assumingMemoryBound(to:UInt8.self),count:rgba.count) }
 guard let png=image.representation(using:.png,properties:[:]) else { throw PreviewError("Could not encode PNG") }
 try png.write(to:URL(fileURLWithPath:CommandLine.arguments[3]))
-print("\(pipeline.device.name) | 48s integrated mesh changed \(changed) final pixels; repeat identical; 250s omission identical")
+print("\(pipeline.device.name) | 48s integrated mesh changed \(changed) final pixels; repeat identical; 250s Shenzhen changed \(shenzhenChanged) pixels")
 print(String(format:"640x360 full graph GPU %.2f ms",ms))
-print("Capture: \(CommandLine.arguments[3])")
+print("250s capture: \(CommandLine.arguments[3])")

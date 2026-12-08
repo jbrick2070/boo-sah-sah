@@ -1,6 +1,7 @@
 #import "FilmMeshRenderer.h"
 #include "CathedralScene.hpp"
 #include "TaipeiScene.hpp"
+#include "ShenzhenScene.hpp"
 #include "boo/bmesh.hpp"
 #include "boo/btex.hpp"
 #include "boo/m1_scene.hpp"
@@ -40,10 +41,10 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     id<MTLRenderPipelineState> _pipeline;
     id<MTLDepthStencilState> _depth;
     id<MTLSamplerState> _sampler;
-    id<MTLBuffer> _vertices, _indices, _cathedralVertices, _cathedralIndices, _taipeiVertices, _taipeiIndices, _basinVertices, _basinIndices;
+    id<MTLBuffer> _vertices, _indices, _cathedralVertices, _cathedralIndices, _taipeiVertices, _taipeiIndices, _basinVertices, _basinIndices, _shenzhenVertices, _shenzhenIndices;
     id<MTLTexture> _albedo, _normal, _ormt;
-    NSUInteger _indexCount, _cathedralIndexCount, _taipeiIndexCount, _basinIndexCount, _replacedGroundSubmeshCount;
-    std::vector<boo::BmeshSubmesh> _cathedralSubmeshes, _taipeiSubmeshes;
+    NSUInteger _indexCount, _cathedralIndexCount, _taipeiIndexCount, _basinIndexCount, _replacedGroundSubmeshCount, _shenzhenIndexCount;
+    std::vector<boo::BmeshSubmesh> _cathedralSubmeshes, _taipeiSubmeshes, _shenzhenSubmeshes;
     BOOL _sceneOcclusion;
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device library:(id<MTLLibrary>)library assetRoot:(NSURL*)root colorFormat:(MTLPixelFormat)format error:(NSError**)error {
@@ -94,12 +95,20 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     _taipeiIndices=[device newBufferWithBytes:taipei.indices.data() length:taipei.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     _taipeiIndexCount=taipei.indices.size();
     _taipeiSubmeshes=std::move(taipei.submeshes);
+    boo::Bmesh shenzhen;
+    if (!boo::loadBmesh(base / "meshes/shenzhen_evtol.bmesh",shenzhen,&why)) {
+        if (error) *error=failure([NSString stringWithUTF8String:why.c_str()]); return nil;
+    }
+    _shenzhenVertices=[device newBufferWithBytes:shenzhen.vertices.data() length:shenzhen.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
+    _shenzhenIndices=[device newBufferWithBytes:shenzhen.indices.data() length:shenzhen.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
+    _shenzhenIndexCount=shenzhen.indices.size();
+    _shenzhenSubmeshes=std::move(shenzhen.submeshes);
     _albedo=loadMaterialTexture(device,base/"textures/pbr_albedo_alpha.btex",99,MTLPixelFormatBC7_RGBAUnorm_sRGB,error);
     if (!_albedo) return nil;
     _normal=loadMaterialTexture(device,base/"textures/pbr_normal.btex",83,MTLPixelFormatBC5_RGUnorm,error);
     if (!_normal) return nil;
     _ormt=loadMaterialTexture(device,base/"textures/pbr_ormt.btex",98,MTLPixelFormatBC7_RGBAUnorm,error);
-    if (!_vertices || !_indices || !_cathedralVertices || !_cathedralIndices || !_taipeiVertices || !_taipeiIndices || !_ormt) { if (error && !*error) *error=failure(@"Could not allocate mesh or material resources"); return nil; }
+    if (!_vertices || !_indices || !_cathedralVertices || !_cathedralIndices || !_taipeiVertices || !_taipeiIndices || !_shenzhenVertices || !_shenzhenIndices || !_ormt) { if (error && !*error) *error=failure(@"Could not allocate mesh or material resources"); return nil; }
     MTLRenderPipelineDescriptor* pd=[MTLRenderPipelineDescriptor new];
     pd.vertexFunction=[library newFunctionWithName:@"filmMeshVertex"];
     pd.fragmentFunction=[library newFunctionWithName:sceneOcclusion ? @"filmMeshOccludedFragment" : @"filmMeshFragment"];
@@ -120,6 +129,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 - (NSUInteger)taipeiTriangleCount { return (_taipeiIndexCount+_basinIndexCount)/3; }
 - (NSUInteger)surveyedBasinTriangleCount { return _basinIndexCount/3; }
 - (NSUInteger)replacedGroundSubmeshCount { return _replacedGroundSubmeshCount; }
+- (NSUInteger)shenzhenTriangleCount { return _shenzhenIndexCount/3; }
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect textured:(BOOL)textured {
     [self encode:encoder seconds:seconds aspect:aspect textured:textured sceneDistance:nil];
 }
@@ -127,12 +137,10 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     [self encode:encoder seconds:seconds aspect:aspect materialOptions:textured ? 7u : 0u sceneDistance:sceneDistance];
 }
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect materialOptions:(uint32_t)options sceneDistance:(id<MTLTexture>)sceneDistance {
-    [self encode:encoder seconds:seconds aspect:aspect materialOptions:options sceneOptions:7u sceneDistance:sceneDistance];
+    [self encode:encoder seconds:seconds aspect:aspect materialOptions:options sceneOptions:15u sceneDistance:sceneDistance];
 }
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect materialOptions:(uint32_t)options sceneOptions:(uint32_t)sceneOptions sceneDistance:(id<MTLTexture>)sceneDistance {
     NSCAssert(!_sceneOcclusion || sceneDistance, @"Occlusion-enabled film mesh requires scene distance");
-    // The Windows film swaps to the Shenzhen kit during this act.
-    if (seconds >= 245 && seconds < 275) return;
     const auto camera=boo::evaluateShowCamera(boo::ShowVisualMode::FullFilm360s, static_cast<int64_t>(seconds*48000),48000);
     const float x=std::clamp((seconds-335.5f)/6.0f,0.f,1.f), care=x*x*x*(x*(x*6.f-15.f)+10.f);
     const float position[3]{.402f*care,5.85f-2.113f*care,5.5f+.735f*care};
@@ -147,7 +155,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     [encoder setFragmentTexture:_albedo atIndex:0]; [encoder setFragmentSamplerState:_sampler atIndex:0];
     if (_sceneOcclusion) [encoder setFragmentTexture:sceneDistance atIndex:1];
     [encoder setFragmentTexture:_normal atIndex:2]; [encoder setFragmentTexture:_ormt atIndex:3];
-    if (sceneOptions&1u) {
+    if ((sceneOptions&1u) && !macfilm::shenzhenActive(seconds)) {
         [encoder setVertexBuffer:_vertices offset:0 atIndex:0];
         [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
         [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_indices indexBufferOffset:0];
@@ -178,6 +186,16 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
             [encoder setVertexBuffer:_basinVertices offset:0 atIndex:0];
             [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_basinIndexCount indexType:MTLIndexTypeUInt32
                                indexBuffer:_basinIndices indexBufferOffset:0];
+        }
+    }
+    if ((sceneOptions&8u) && macfilm::shenzhenActive(seconds)) {
+        [encoder setVertexBuffer:_shenzhenVertices offset:0 atIndex:0];
+        for (const auto& part : _shenzhenSubmeshes) {
+            if ((sceneOptions&16u) && part.part>=100 && part.part<=125) continue;
+            macfilm::shenzhenPartTransform(part.part,seconds,uniform.rows);
+            [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
+            [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32
+                               indexBuffer:_shenzhenIndices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];
         }
     }
 }

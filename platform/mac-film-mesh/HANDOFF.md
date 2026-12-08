@@ -1,9 +1,9 @@
 # Film scene integration handoff
 
 The `FilmMeshRenderer` component draws the original textured orchid, selected
-enamel cathedral parts, Taipei kit and surveyed basin into an existing Metal
+enamel cathedral parts, Taipei kit, surveyed basin, and Shenzhen eVTOL kit into an existing Metal
 render encoder. It is an integration building block, not a
-playable film. The 48-second capture in `verify.sh` is deliberately isolated
+playable film. The 250-second capture in `verify.sh` is deliberately isolated
 on a plain background; its lighting and apparent material finish are not the
 Windows reference. The actual material test confirms only that the uploaded
 albedo changes the pixels, not that the compressed samples or color match the
@@ -17,8 +17,9 @@ Windows image within a measured tolerance.
   function applies per-kit and per-part choreography, baked physics, and
   animation; an entire kit cannot generally share one transform. The current
   component implements the orchid's whole-kit placement, cathedral part
-  activation and translation, and Taipei's base kit and dawn-finale transform,
-  but not all deformation, material or physics.
+  activation and translation, Taipei's base kit and dawn-finale transform, and
+  the Shenzhen eVTOL pose and six rotor transforms. It does not yet include
+  all deformation, material, generated city objects or physics.
 - The Taipei kit uses a 0.080 scale and a translation near `(18.5, 0, 60)`;
   its late bathroom placement changes. The component uses the matching relief
   asset for the known kit CRC, but still renders the kit's original static city

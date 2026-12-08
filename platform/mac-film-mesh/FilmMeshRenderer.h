@@ -2,7 +2,7 @@
 #import <Metal/Metal.h>
 
 // An incremental reusable Metal draw component. The current implementation
-// covers selected orchid, cathedral and Taipei meshes, not the full scene.
+// covers selected orchid, cathedral, Taipei and Shenzhen meshes, not the full scene.
 NS_ASSUME_NONNULL_BEGIN
 @interface FilmMeshRenderer : NSObject
 - (nullable instancetype)initWithDevice:(id<MTLDevice>)device
@@ -24,7 +24,8 @@ NS_ASSUME_NONNULL_BEGIN
 // current incremental material; toggles allow independent render comparisons.
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect
  materialOptions:(uint32_t)options sceneDistance:(id<MTLTexture> _Nullable)sceneDistance;
-// Diagnostic scene bits: 1 = orchid, 2 = cathedral, 4 = Taipei and basin.
+// Diagnostic scene bits: 1 = orchid, 2 = cathedral, 4 = Taipei and basin,
+// 8 = Shenzhen kit, 16 = hide its aircraft for isolated verification.
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect
  materialOptions:(uint32_t)options sceneOptions:(uint32_t)sceneOptions sceneDistance:(id<MTLTexture> _Nullable)sceneDistance;
 @property(nonatomic, readonly) NSUInteger triangleCount;
@@ -32,5 +33,6 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) NSUInteger taipeiTriangleCount;
 @property(nonatomic, readonly) NSUInteger surveyedBasinTriangleCount;
 @property(nonatomic, readonly) NSUInteger replacedGroundSubmeshCount;
+@property(nonatomic, readonly) NSUInteger shenzhenTriangleCount;
 @end
 NS_ASSUME_NONNULL_END
