@@ -23,8 +23,9 @@ handoff's shared support changes are reconciled in the common source tree.
   orchid mesh with a diagnostic material and the authored film camera. This is
   not the finished scene renderer.
 - `bash platform/mac-film-mesh/verify.sh /tmp/boo-film-mesh.png` tests a
-  reusable Metal encoder for original orchid, cathedral, Taipei, basin and
-  Shenzhen meshes and material maps. Its handoff describes remaining work.
+  reusable Metal encoder for original orchid, cathedral, Taipei, basin,
+  Shanghai and Shenzhen meshes and material maps. Its handoff describes
+  remaining work.
 - `bash platform/mac-film-integration/verify.sh /tmp/boo-film-integration.png`
   tests mesh depth, HDR, bloom and compositing in an experimental offscreen
   graph. Its placeholder background is not the finished film scene.
@@ -43,6 +44,9 @@ handoff's shared support changes are reconciled in the common source tree.
 - `bash platform/mac-scene-ray-probe/run.sh` tests Metal intersections with the
   original orchid geometry against an independent CPU reference; it is not yet
   ray-traced film lighting.
+- `bash platform/mac-shadow-probe/run.sh /tmp/boo-shadow.png` tests primary
+  and shadow rays on selected original meshes with diagnostic lighting; it is
+  not integrated scene lighting.
 - `bash platform/mac-particle-probe/run.sh` compares Metal implementations of
   the authored particle simulation equations with a scalar CPU transcription;
   particle drawing and integration remain outstanding.
