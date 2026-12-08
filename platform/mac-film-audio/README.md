@@ -9,6 +9,23 @@ This is a foundation and is **not yet connected to the film player**. In particu
 - The hardware test below mutes this engine's mixer to avoid playing audio during automated verification. It verifies that the output device requests source frames; it does not establish audible speaker output, physical endpoint-switch recovery, interruption handling, or six-minute stability.
 - There is no direct timing benchmark under a full renderer load, no sample-accurate presentation latency compensation, and no user-facing UI or bundled application in this directory.
 
+## Bundled soundtrack foundation
+
+`SoundtrackPlayer` is a separate AVAudioEngine/AVAudioPlayerNode component. It opens the four existing original FLAC assets in place through `AVAudioFile`, requests 48 kHz stereo playback, and does not create a full-file PCM copy itself. AVFoundation's internal buffering has not been measured. It requires all four files to open in the expected format and reports an error otherwise; Windows' missing-track fallback is not yet implemented. No soundtrack assets are copied or modified.
+
+Slot 1 is selected initially. Slots 1–4 select the original tracks, slot 0 signals that the host should use its procedural synth, and forward/backward cycling follows `1 → 2 → 3 → 4 → 0 → 1`. On track completion, the album advances `1 → 2 → 3 → 4 → 1`; generation checks prevent a late completion from overriding a newer selection. The component supports pause and explicit **track** seeking. Calls that change playback are made from a single control thread; completion handling is dispatched away from the audio callback. `trackFrame` is based on the player's render timeline and is not a verified speaker-presentation clock.
+
+This component is not wired into `FilmAudio` or the experimental film player. The host still needs to coordinate slot 0 with the synth and the film timeline; film seeks must not accidentally seek an active song, as the Windows film keeps songs continuous across scene cuts. Selection currently stops and restarts the player immediately, and automatic advance starts after the preceding track's playback completion. Unlike the Windows synth mixer, it does **not** implement the 16 ms raised-cosine crossfade or early, potentially gapless album transition. Custom tracks, independent missing-file fallback, end-of-film fade, route recovery, audio/visual clock synchronization, and full-film listening remain open.
+
+Run the soundtrack checks from the repository root:
+
+```sh
+./platform/mac-film-audio/verify_soundtrack.sh --offline
+./platform/mac-film-audio/verify_soundtrack.sh --live
+```
+
+On this M6, the offline engine matched direct `AVAudioFile` decoding exactly at the beginning and 30-second point of each FLAC, and passed slot cycling and invalid-request checks. The live test muted its own mixer and observed playback progress, pause, paused seek, every automatic album transition and suppression of a stale completion. It did not check audible playback, crossfade quality, gap length, end-of-film behavior, route changes, or sustained playback under renderer load. Both tests compile to a temporary executable and remove it after use.
+
 Run from the repository root with Xcode command-line tools installed:
 
 ```sh
@@ -24,4 +41,4 @@ For each rendered source segment, the callback records its logical timeline star
 
 The estimate returns unavailable when timestamps are missing or too old, the engine is stopped, or the timing map is invalid. An AVAudioEngine configuration notification or a CoreAudio default-output-device change invalidates the map; the control thread must stop and restart the engine to refresh latency before using it again. If registering the default-output listener fails, the estimate remains unavailable. The simulated-notification test checks invalidation and restart, but a real device/route change has not been tested. A latency change that arrives without either observed event, unusual device buffering, sample-rate conversion, wireless output, and acoustic delay can all reduce accuracy. This is not yet validated for A/V synchronization.
 
-Apple API references: [source-node render callback and HAL timestamp](https://developer.apple.com/documentation/avfaudio/avaudiosourcenoderenderblock), [output presentation latency](https://developer.apple.com/documentation/avfaudio/avaudionode/outputpresentationlatency), [audio engine configuration changes](https://developer.apple.com/documentation/foundation/nsnotification/name-swift.struct/avaudioengineconfigurationchange), [AVAudioEngine and manual rendering](https://developer.apple.com/documentation/avfaudio/avaudioengine).
+Apple API references: [AVAudioFile](https://developer.apple.com/documentation/avfaudio/avaudiofile), [AVAudioPlayerNode](https://developer.apple.com/documentation/avfaudio/avaudioplayernode), [source-node render callback and HAL timestamp](https://developer.apple.com/documentation/avfaudio/avaudiosourcenoderenderblock), [output presentation latency](https://developer.apple.com/documentation/avfaudio/avaudionode/outputpresentationlatency), [audio engine configuration changes](https://developer.apple.com/documentation/foundation/nsnotification/name-swift.struct/avaudioengineconfigurationchange), [AVAudioEngine and manual rendering](https://developer.apple.com/documentation/avfaudio/avaudioengine).
