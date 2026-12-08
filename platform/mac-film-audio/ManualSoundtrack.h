@@ -1,0 +1,23 @@
+#import <AVFoundation/AVFoundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+// Experimental isolated manual-switch mixer. Not connected to the film player.
+// Calls are made on one control thread; the source callback never decodes files.
+@interface ManualSoundtrack : NSObject
+@property(nonatomic, readonly) NSUInteger activeSlot;
+@property(nonatomic, readonly) uint64_t activeFrame;
+@property(nonatomic, readonly) uint64_t switchCount;
+@property(nonatomic, readonly) uint64_t underrunFrames;
+@property(nonatomic, readonly) uint64_t decoderFailures;
+@property(nonatomic, readonly) uint64_t lastSwitchOldFrame;
+@property(nonatomic, readonly) uint64_t lastSwitchNewFrame;
+@property(nonatomic) float outputVolume;
+- (nullable instancetype)initWithAssetRoot:(NSURL*)root offline:(BOOL)offline error:(NSError**)error;
+- (BOOL)start:(NSError**)error;
+- (void)stop;
+// Slot 0 is the 360-second procedural synth, slots 1–4 are the original FLACs.
+// Track starts at zero; synth starts at the supplied 48 kHz film frame.
+- (BOOL)selectSlot:(NSUInteger)slot filmFrame:(uint64_t)filmFrame;
+- (AVAudioEngineManualRenderingStatus)renderOffline:(AVAudioFrameCount)frames toBuffer:(AVAudioPCMBuffer*)buffer error:(NSError**)error;
+@end
+NS_ASSUME_NONNULL_END

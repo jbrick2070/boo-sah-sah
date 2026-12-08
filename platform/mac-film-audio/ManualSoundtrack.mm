@@ -1,0 +1,241 @@
+#import "ManualSoundtrack.h"
+#include "SoundtrackCrossfade.hpp"
+#include "boo/audio.hpp"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <thread>
+
+namespace {
+constexpr uint32_t kRate=48000, kChunk=512, kRingFrames=65536, kDecode=2048, kReadyFrames=8192;
+constexpr uint64_t kFilmFrames=360ull*kRate;
+static_assert(std::atomic<uint64_t>::is_always_lock_free);
+struct Stream {
+    std::array<float,kRingFrames*2> samples{};
+    std::atomic<uint64_t> request{0}, ready{0}, failed{0}, read{0}, written{0};
+    std::atomic<uint32_t> slot{0};
+    std::atomic<uint64_t> frame{0};
+    uint64_t workerRequest=0;
+    AVAudioFile* __strong file=nil;
+    AVAudioPCMBuffer* __strong buffer=nil;
+};
+struct Mixer {
+    NSArray<NSURL*>* __strong urls;
+    std::array<uint64_t,5> lengths{};
+    std::array<Stream,2> streams;
+    std::array<boo::AudioSynthesizer48k,2> synths;
+    std::array<std::array<float,kChunk*2>,2> temp{};
+    std::atomic<bool> stopping{false};
+    std::thread worker;
+    std::atomic<uint64_t> command{0}, switchCount{0}, underruns{0}, failures{0}, oldFrame{0}, newFrame{0}, publishedFrame{0};
+    std::atomic<uint32_t> activeSlot{1};
+    uint64_t requestCounter=0, handledCommand=0, pendingCommand=0, targetRequest=0;
+    std::array<uint64_t,2> position{};
+    std::array<uint32_t,2> voiceSlot{1,0};
+    int active=0, target=1;
+    bool initialized=false, fading=false, preparing=false;
+    uint32_t fadeFrame=0;
+
+    explicit Mixer(NSArray<NSURL*>* paths, const std::array<uint64_t,5>& lens):urls(paths),lengths(lens) {
+        for(auto& synth:synths) synth.setDurationSamples(kFilmFrames);
+        requestStream(0,1,0);
+        worker=std::thread([this]{ runWorker(); });
+    }
+    ~Mixer() { stopping.store(true); if(worker.joinable()) worker.join(); }
+    uint64_t requestStream(int index,uint32_t slot,uint64_t frame) noexcept {
+        auto& s=streams[index];
+        const uint64_t id=++requestCounter;
+        s.slot.store(slot,std::memory_order_relaxed); s.frame.store(frame,std::memory_order_relaxed);
+        s.request.store(id,std::memory_order_release);
+        return id;
+    }
+    void runWorker() {
+        @autoreleasepool {
+            while(!stopping.load(std::memory_order_relaxed)) {
+                bool didWork=false;
+                for(auto& s:streams) {
+                    uint64_t req=s.request.load(std::memory_order_acquire);
+                    if(!req) continue;
+                    if(req!=s.workerRequest) {
+                        @autoreleasepool {
+                            uint32_t slot=s.slot.load(std::memory_order_relaxed);
+                            uint64_t frame=s.frame.load(std::memory_order_relaxed);
+                            NSError* error=nil;
+                            AVAudioFile* file=[[AVAudioFile alloc] initForReading:urls[slot-1] error:&error];
+                            if (!file || frame>=static_cast<uint64_t>(file.length)) { s.failed.store(req,std::memory_order_release); failures.fetch_add(1); s.workerRequest=req; continue; }
+                            AVAudioPCMBuffer* buffer=[[AVAudioPCMBuffer alloc] initWithPCMFormat:file.processingFormat frameCapacity:kDecode];
+                            if (!buffer) { s.failed.store(req,std::memory_order_release); failures.fetch_add(1); s.workerRequest=req; continue; }
+                            file.framePosition=static_cast<AVAudioFramePosition>(frame);
+                            s.file=file; s.buffer=buffer; s.read.store(0,std::memory_order_relaxed); s.written.store(0,std::memory_order_relaxed);
+                            s.workerRequest=req;
+                        }
+                    }
+                    if(!s.file || s.failed.load(std::memory_order_relaxed)==req) continue;
+                    uint64_t read=s.read.load(std::memory_order_acquire), written=s.written.load(std::memory_order_relaxed);
+                    if(written-read+kDecode>kRingFrames) continue;
+                    @autoreleasepool {
+                        NSError* error=nil;
+                        if (![s.file readIntoBuffer:s.buffer frameCount:kDecode error:&error]) { s.failed.store(req,std::memory_order_release); failures.fetch_add(1); continue; }
+                        if(s.buffer.frameLength==0) {
+                            s.file.framePosition=0;
+                            if (![s.file readIntoBuffer:s.buffer frameCount:kDecode error:&error] || s.buffer.frameLength==0) { s.failed.store(req,std::memory_order_release); failures.fetch_add(1); continue; }
+                        }
+                        if(s.request.load(std::memory_order_acquire)!=req) continue;
+                        uint32_t n=s.buffer.frameLength;
+                        for(uint32_t i=0;i<n;++i) {
+                            size_t at=(written+i)%kRingFrames;
+                            s.samples[2*at]=s.buffer.floatChannelData[0][i];
+                            s.samples[2*at+1]=s.buffer.floatChannelData[1][i];
+                        }
+                        s.written.store(written+n,std::memory_order_release);
+                        if(written+n-read>=kReadyFrames) s.ready.store(req,std::memory_order_release);
+                        didWork=true;
+                    }
+                }
+                if(!didWork) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        }
+    }
+    void prepare(uint64_t cmd) noexcept {
+        pendingCommand=cmd; preparing=true;
+        const uint32_t slot=uint32_t(cmd&7u);
+        uint64_t frame=(cmd>>3)&0x1fffffffu;
+        voiceSlot[target]=slot; position[target]=slot?0:frame%kFilmFrames;
+        if(slot==0) { synths[target].reset(position[target],1.f); targetRequest=0; }
+        else targetRequest=requestStream(target,slot,0);
+    }
+    bool fillVoice(int voice,uint32_t count) noexcept {
+        if(voiceSlot[voice]==0) { synths[voice].renderFrames(temp[voice].data(),count,false,false,1.f); return true; }
+        auto& s=streams[voice];
+        uint64_t read=s.read.load(std::memory_order_relaxed), written=s.written.load(std::memory_order_acquire);
+        if(written-read<count) return false;
+        for(uint32_t i=0;i<count;++i) {
+            size_t at=(read+i)%kRingFrames;
+            float seam=macsoundtrack::seamGain(position[voice]+i,lengths[voiceSlot[voice]]);
+            temp[voice][2*i]=s.samples[2*at]*seam;
+            temp[voice][2*i+1]=s.samples[2*at+1]*seam;
+        }
+        s.read.store(read+count,std::memory_order_release);
+        return true;
+    }
+    OSStatus render(AudioBufferList* output,uint32_t count) noexcept {
+        if(!output || output->mNumberBuffers!=2 || !output->mBuffers[0].mData || !output->mBuffers[1].mData ||
+           output->mBuffers[0].mDataByteSize<count*sizeof(float) || output->mBuffers[1].mDataByteSize<count*sizeof(float)) return kAudio_ParamError;
+        float* left=static_cast<float*>(output->mBuffers[0].mData), *right=static_cast<float*>(output->mBuffers[1].mData);
+        if(!initialized) {
+            if(streams[0].ready.load(std::memory_order_acquire)!=streams[0].request.load(std::memory_order_acquire)) {
+                std::fill_n(left,count,0.f); std::fill_n(right,count,0.f); return noErr;
+            }
+            initialized=true;
+        }
+        uint32_t offset=0;
+        while(offset<count) {
+            uint64_t cmd=command.load(std::memory_order_acquire);
+            if(!fading && cmd && cmd!=handledCommand && (!preparing || cmd!=pendingCommand)) prepare(cmd);
+            if(!fading && preparing && targetRequest && streams[target].failed.load(std::memory_order_acquire)==targetRequest) {
+                handledCommand=pendingCommand; preparing=false;
+            }
+            if(!fading && preparing && (voiceSlot[target]==0 || streams[target].ready.load(std::memory_order_acquire)==targetRequest)) {
+                oldFrame.store(position[active]); newFrame.store(position[target]);
+                handledCommand=pendingCommand; preparing=false; fading=true; fadeFrame=0;
+                activeSlot.store(voiceSlot[target]); switchCount.fetch_add(1);
+            }
+            uint32_t n=std::min<uint32_t>(kChunk,count-offset);
+            if(fading) n=std::min<uint32_t>(n,macsoundtrack::kCrossfadeSamples-fadeFrame);
+            // Check both rings before consuming either, so one late decoder cannot desynchronize voices.
+            auto available=[&](int v) { return voiceSlot[v]==0 || streams[v].written.load(std::memory_order_acquire)-streams[v].read.load(std::memory_order_relaxed)>=n; };
+            if(!available(active) || (fading && !available(target))) {
+                std::fill_n(left+offset,count-offset,0.f); std::fill_n(right+offset,count-offset,0.f);
+                underruns.fetch_add(count-offset); return noErr;
+            }
+            if(!fillVoice(active,n) || (fading && !fillVoice(target,n))) {
+                std::fill_n(left+offset,count-offset,0.f); std::fill_n(right+offset,count-offset,0.f);
+                underruns.fetch_add(count-offset); return noErr;
+            }
+            for(uint32_t i=0;i<n;++i) {
+                float in=fading?macsoundtrack::incomingGain(fadeFrame+i):0.f;
+                left[offset+i]=std::clamp(temp[active][2*i]*(1.f-in)+(fading?temp[target][2*i]*in:0.f),-1.f,1.f);
+                right[offset+i]=std::clamp(temp[active][2*i+1]*(1.f-in)+(fading?temp[target][2*i+1]*in:0.f),-1.f,1.f);
+            }
+            position[active]+=n;
+            if(voiceSlot[active]) position[active]%=lengths[voiceSlot[active]]; else position[active]%=kFilmFrames;
+            if(fading) {
+                position[target]+=n;
+                if(voiceSlot[target]) position[target]%=lengths[voiceSlot[target]]; else position[target]%=kFilmFrames;
+                fadeFrame+=n;
+                if(fadeFrame==macsoundtrack::kCrossfadeSamples) { std::swap(active,target); fading=false; }
+            }
+            publishedFrame.store(position[fading?target:active],std::memory_order_release);
+            offset+=n;
+        }
+        return noErr;
+    }
+};
+}
+
+@implementation ManualSoundtrack {
+    AVAudioEngine* _engine;
+    AVAudioSourceNode* _source;
+    Mixer* _mixer;
+    BOOL _offline;
+    uint32_t _commandSequence;
+}
+- (instancetype)initWithAssetRoot:(NSURL*)root offline:(BOOL)offline error:(NSError**)error {
+    if(!(self=[super init])) return nil;
+    NSArray<NSString*>* names=@[@"01_neon_orchid.flac",@"02_acid_lotus.flac",@"03_velvet_cipher.flac",@"04_glass_dragon.flac"];
+    NSMutableArray<NSURL*>* paths=[NSMutableArray array]; std::array<uint64_t,5> lengths{};
+    for(NSUInteger i=0;i<4;++i) {
+        NSURL* url=[[root URLByAppendingPathComponent:@"audio" isDirectory:YES] URLByAppendingPathComponent:names[i]];
+        AVAudioFile* file=[[AVAudioFile alloc] initForReading:url error:error];
+        if(!file || file.processingFormat.sampleRate!=48000 || file.processingFormat.channelCount!=2 || file.processingFormat.commonFormat!=AVAudioPCMFormatFloat32 || file.processingFormat.isInterleaved || file.length<6000) return nil;
+        [paths addObject:url]; lengths[i+1]=static_cast<uint64_t>(file.length);
+    }
+    _offline=offline; _mixer=new Mixer([paths copy],lengths); _engine=[AVAudioEngine new];
+    AVAudioFormat* format=[[AVAudioFormat alloc] initStandardFormatWithSampleRate:48000 channels:2]; Mixer* mixer=_mixer;
+    _source=[[AVAudioSourceNode alloc] initWithFormat:format renderBlock:^OSStatus(BOOL* silence,const AudioTimeStamp*,AVAudioFrameCount count,AudioBufferList* output) { *silence=NO; return mixer->render(output,count); }];
+    [_engine attachNode:_source];
+    if(@available(macOS 27.0,*)) { if(![_engine connect:_source to:_engine.mainMixerNode format:format error:error]) return nil; }
+    else {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        [_engine connect:_source to:_engine.mainMixerNode format:format];
+#pragma clang diagnostic pop
+    }
+    if(offline && ![_engine enableManualRenderingMode:AVAudioEngineManualRenderingModeOffline format:format maximumFrameCount:512 error:error]) return nil;
+    return self;
+}
+- (void)dealloc { [_engine stop]; delete _mixer; }
+- (BOOL)start:(NSError**)error { [_engine prepare]; return [_engine startAndReturnError:error]; }
+- (void)stop { [_engine stop]; }
+- (BOOL)selectSlot:(NSUInteger)slot filmFrame:(uint64_t)frame {
+    if(slot>4 || frame>=kFilmFrames) return NO;
+    uint64_t seq=++_commandSequence;
+    _mixer->command.store((seq<<32)|(frame<<3)|slot,std::memory_order_release);
+    return YES;
+}
+- (NSUInteger)activeSlot { return _mixer->activeSlot.load(); }
+- (uint64_t)activeFrame { return _mixer->publishedFrame.load(std::memory_order_acquire); }
+- (uint64_t)switchCount { return _mixer->switchCount.load(); }
+- (uint64_t)underrunFrames { return _mixer->underruns.load(); }
+- (uint64_t)decoderFailures { return _mixer->failures.load(); }
+- (uint64_t)lastSwitchOldFrame { return _mixer->oldFrame.load(); }
+- (uint64_t)lastSwitchNewFrame { return _mixer->newFrame.load(); }
+- (float)outputVolume { return _engine.mainMixerNode.outputVolume; }
+- (void)setOutputVolume:(float)value { _engine.mainMixerNode.outputVolume=std::isfinite(value)?std::clamp(value,0.f,1.f):0.f; }
+- (AVAudioEngineManualRenderingStatus)renderOffline:(AVAudioFrameCount)frames toBuffer:(AVAudioPCMBuffer*)buffer error:(NSError**)error {
+    if(!_offline) return AVAudioEngineManualRenderingStatusError;
+    return [_engine renderOffline:frames toBuffer:buffer error:error];
+}
+#ifdef BOO_AUDIO_VERIFY
+- (void)installVerificationTap:(AVAudioNodeTapBlock)block {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [_source installTapOnBus:0 bufferSize:512 format:nil block:block];
+#pragma clang diagnostic pop
+}
+- (void)removeVerificationTap { [_source removeTapOnBus:0]; }
+#endif
+@end
