@@ -13,13 +13,16 @@ handoff's shared support changes are reconciled in the common source tree.
 - `bash platform/mac-film-core/run-tests.sh` checks the original seven-act cue
   sheet, camera evaluation, and both six-minute procedural score editions. It
   does not provide six-minute audiovisual playback.
+- `bash platform/mac-film-audio/verify.sh --offline` and `--live` exercise the
+  streaming procedural score foundation; it is not yet tied to film playback
+  or a hardware presentation clock and does not include the bundled tracks.
 - `bash platform/mac-assets/verify.sh` checks original mesh and texture assets,
   Metal texture storage and a limited GPU shader-read path.
 - `bash platform/mac-mesh-probe/run.sh /tmp/boo-orchid.png` draws the original
   orchid mesh with a diagnostic material and the authored film camera. This is
   not the finished scene renderer.
 - `bash platform/mac-film-mesh/verify.sh /tmp/boo-film-mesh.png` tests a
-  reusable Metal encoder for the original orchid mesh and BC7 albedo. Its
+  reusable Metal encoder for the original orchid mesh and material maps. Its
   handoff describes the remaining scene and material integration.
 - `bash platform/mac-film-integration/verify.sh /tmp/boo-film-integration.png`
   tests mesh depth, HDR, bloom and compositing in an experimental offscreen
