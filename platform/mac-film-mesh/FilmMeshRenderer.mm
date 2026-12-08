@@ -1,0 +1,84 @@
+#import "FilmMeshRenderer.h"
+#include "boo/bmesh.hpp"
+#include "boo/btex.hpp"
+#include "boo/m1_scene.hpp"
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <string>
+
+namespace {
+struct Uniforms { float rows[28]; uint32_t textured, padding[3]; };
+NSError* failure(NSString* message) { return [NSError errorWithDomain:@"FilmMeshRenderer" code:1 userInfo:@{NSLocalizedDescriptionKey:message}]; }
+void normalize(float* v) { const float n=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]); for (int i=0;i<3;++i) v[i]/=n; }
+}
+@implementation FilmMeshRenderer {
+    id<MTLRenderPipelineState> _pipeline;
+    id<MTLDepthStencilState> _depth;
+    id<MTLSamplerState> _sampler;
+    id<MTLBuffer> _vertices, _indices;
+    id<MTLTexture> _albedo;
+    NSUInteger _indexCount;
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device library:(id<MTLLibrary>)library assetRoot:(NSURL*)root colorFormat:(MTLPixelFormat)format error:(NSError**)error {
+    if (!(self = [super init])) return nil;
+    std::filesystem::path base(root.fileSystemRepresentation);
+    boo::Bmesh mesh;
+    boo::Btex texture;
+    std::string why;
+    if (!boo::loadBmesh(base / "meshes/glass_orchid_hero.bmesh", mesh, &why) ||
+        !boo::loadBtex(base / "textures/pbr_albedo_alpha.btex", texture, &why)) {
+        if (error) *error=failure([NSString stringWithUTF8String:why.c_str()]); return nil;
+    }
+    if (!device.supportsBCTextureCompression || texture.dxgiFormat != 99 || texture.arraySize < 42) {
+        if (error) *error=failure(@"Original BC7 sRGB albedo array is not supported or has changed format"); return nil;
+    }
+    _vertices=[device newBufferWithBytes:mesh.vertices.data() length:mesh.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
+    _indices=[device newBufferWithBytes:mesh.indices.data() length:mesh.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
+    _indexCount=mesh.indices.size();
+    MTLTextureDescriptor* td=[MTLTextureDescriptor new];
+    td.textureType=MTLTextureType2DArray; td.pixelFormat=MTLPixelFormatBC7_RGBAUnorm_sRGB;
+    td.width=texture.width; td.height=texture.height; td.arrayLength=texture.arraySize; td.mipmapLevelCount=texture.mipCount;
+    td.storageMode=MTLStorageModeShared; td.usage=MTLTextureUsageShaderRead;
+    _albedo=[device newTextureWithDescriptor:td];
+    if (!_vertices || !_indices || !_albedo) { if (error) *error=failure(@"Could not allocate mesh or albedo resources"); return nil; }
+    for (uint32_t slice=0;slice<texture.arraySize;++slice) for (uint32_t mip=0;mip<texture.mipCount;++mip) {
+        const auto& s=texture.subresources[slice*texture.mipCount+mip];
+        [_albedo replaceRegion:MTLRegionMake2D(0,0,s.width,s.height) mipmapLevel:mip slice:slice
+                    withBytes:texture.payload.data()+s.byteOffset bytesPerRow:s.rowBytes bytesPerImage:s.byteSize];
+    }
+    MTLRenderPipelineDescriptor* pd=[MTLRenderPipelineDescriptor new];
+    pd.vertexFunction=[library newFunctionWithName:@"filmMeshVertex"];
+    pd.fragmentFunction=[library newFunctionWithName:@"filmMeshFragment"];
+    pd.colorAttachments[0].pixelFormat=format; pd.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
+    if (!pd.vertexFunction || !pd.fragmentFunction) { if (error) *error=failure(@"Film mesh shader functions missing"); return nil; }
+    _pipeline=[device newRenderPipelineStateWithDescriptor:pd error:error];
+    MTLDepthStencilDescriptor* dd=[MTLDepthStencilDescriptor new]; dd.depthCompareFunction=MTLCompareFunctionLess; dd.depthWriteEnabled=YES;
+    _depth=[device newDepthStencilStateWithDescriptor:dd];
+    MTLSamplerDescriptor* sd=[MTLSamplerDescriptor new]; sd.minFilter=MTLSamplerMinMagFilterLinear; sd.magFilter=MTLSamplerMinMagFilterLinear;
+    sd.mipFilter=MTLSamplerMipFilterLinear; sd.sAddressMode=MTLSamplerAddressModeRepeat; sd.tAddressMode=MTLSamplerAddressModeRepeat;
+    _sampler=[device newSamplerStateWithDescriptor:sd];
+    if (!_pipeline || !_depth || !_sampler) { if (error && !*error) *error=failure(@"Could not initialize mesh pipeline"); return nil; }
+    return self;
+}
+- (NSUInteger)triangleCount { return _indexCount/3; }
+- (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect textured:(BOOL)textured {
+    // The Windows film swaps to the Shenzhen kit during this act.
+    if (seconds >= 245 && seconds < 275) return;
+    const auto camera=boo::evaluateShowCamera(boo::ShowVisualMode::FullFilm360s, static_cast<int64_t>(seconds*48000),48000);
+    const float x=std::clamp((seconds-335.5f)/6.0f,0.f,1.f), care=x*x*x*(x*(x*6.f-15.f)+10.f);
+    const float position[3]{.402f*care,5.85f-2.113f*care,5.5f+.735f*care};
+    Uniforms uniform{};
+    boo::writeModelTransform(uniform.rows,position,-.10f-.08f*care,0,0,1.05f*(1.f-.962f*care));
+    float f[3]{camera.target[0]-camera.eye[0],camera.target[1]-camera.eye[1],camera.target[2]-camera.eye[2]}; normalize(f);
+    float r[3]{camera.up[1]*f[2]-camera.up[2]*f[1],camera.up[2]*f[0]-camera.up[0]*f[2],camera.up[0]*f[1]-camera.up[1]*f[0]}; normalize(r);
+    const float u[3]{f[1]*r[2]-f[2]*r[1],f[2]*r[0]-f[0]*r[2],f[0]*r[1]-f[1]*r[0]};
+    for (int i=0;i<3;++i) { uniform.rows[12+i]=camera.eye[i]; uniform.rows[16+i]=r[i]; uniform.rows[20+i]=u[i]; uniform.rows[24+i]=f[i]; }
+    uniform.rows[15]=camera.fovYRadians; uniform.rows[19]=aspect; uniform.textured=textured;
+    [encoder setRenderPipelineState:_pipeline]; [encoder setDepthStencilState:_depth]; [encoder setCullMode:MTLCullModeNone];
+    [encoder setVertexBuffer:_vertices offset:0 atIndex:0];
+    [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
+    [encoder setFragmentTexture:_albedo atIndex:0]; [encoder setFragmentSamplerState:_sampler atIndex:0];
+    [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_indices indexBufferOffset:0];
+}
+@end

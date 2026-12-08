@@ -1,0 +1,20 @@
+# Incremental film mesh renderer
+
+`FilmMeshRenderer` is a reusable Metal render-encoder component for the original
+Glass Orchid BMESH and its original BC7 sRGB albedo array. It uses the original
+full-film camera and the authored static orchid kit placement, including the
+late-film keepsake scale/position and the Shenzhen-act omission. It accepts an
+existing render encoder, so a later film renderer can compose it with other
+geometry. The host must supply a `.depth32Float` depth attachment and a Metal
+library containing `FilmMesh.metal`.
+
+Run `bash platform/mac-film-mesh/verify.sh /tmp/boo-film-mesh.png`. This loads
+the original assets through their CRC-validating loaders, compares texture-on
+and texture-off Metal renders, checks camera movement and deterministic repeat,
+and confirms that the orchid is omitted in the Shenzhen act. Its temporary
+build is deleted on exit. It requires BC texture compression support.
+
+This is one static object and a simple diagnostic light. It does not implement
+the original PBR, normal/ORMT/IBL maps, transparency, petal animations, city
+instances, RT or post-processing, so it is not a completed film renderer or
+evidence of image parity. Its GPU timing is only for this diagnostic draw.
