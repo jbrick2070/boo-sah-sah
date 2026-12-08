@@ -1,8 +1,8 @@
 # Incremental film mesh renderer
 
 `FilmMeshRenderer` is a reusable Metal render-encoder component for the original
-Glass Orchid, enamel cathedral, Taipei 101, surveyed basin, Shenzhen eVTOL and
-Shanghai trestle
+Glass Orchid, enamel cathedral, microbial sanctuary, dawn alcove, Taipei 101,
+surveyed basin, Shenzhen eVTOL and Shanghai trestle
 BMESH assets and the original BC7 sRGB albedo,
 BC5 tangent-space normal, and BC7 linear ORMT arrays. It uses the original
 full-film camera, the authored orchid kit placement including the late keepsake
@@ -40,7 +40,11 @@ trestle from 82 to 90 seconds, as well as the upstream-generated police
 helicopter and its authored motion and rotor transforms. The verifier checks
 the insert boundaries, camera and rotor hubs and compares captures with the
 helicopter enabled and disabled. The saved image shows Shanghai at 86 seconds. Its temporary
-build is deleted on exit. It requires BC texture compression support.
+build is deleted on exit. The microbial and dawn meshes are checked separately
+at 175 and 350 seconds, including the authored reveal timing and rise, baked
+iris data and vane pivot. The requested image shows dawn; a second image with
+`.microbial.png` appended shows the microbial sanctuary. It requires BC
+texture compression support.
 
 These are original mesh kits with the original isotropic direct-GGX body and a
 diagnostic light. It does not yet implement the full original material model,
@@ -51,7 +55,11 @@ replaces some with generated city modules, which are not yet ported. Shenzhen
 also retains its original blocks and lacks generated city modules, aircraft wake,
 refueling pair, motion blur and other animated scene components. The Shanghai
 insert lacks generated river vessels, birds, city effects, and the complete
-original lighting and transparency. Normal-map
+original lighting and transparency. The microbial iris uses the original baked
+vane track with a fixed neutral director value of 0.5; the renderer reports
+whether all four tracks loaded and uses the original scripted fallback when a
+track is missing. Director-driven modulation, orchid deformation, full materials,
+and the 295–301 second orbital cutaway are not yet ported. Normal-map
 samples are checked against a CPU decoder; BC7
 sample/color parity and full image quality against Windows remain unverified.
 It is not a completed film renderer or evidence of image parity. Its GPU timing

@@ -5,6 +5,7 @@
 #include "TaipeiScene.hpp"
 #include "ShenzhenScene.hpp"
 #include "ShanghaiScene.hpp"
+#include "SanctuaryScene.hpp"
 #include "boo/btex.hpp"
 #include <algorithm>
 #include <array>
@@ -73,7 +74,7 @@ static bool checkBC5(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLLibrar
     std::printf("BC5 original normal texture: %zu GPU samples vs CPU decode, max error %.6f\n",points.size(),maxError);
     return maxError<=1.f/255.f+1e-5f;
 }
-static Capture capture(id<MTLDevice> device, id<MTLCommandQueue> queue, FilmMeshRenderer* renderer, float seconds, uint32_t materialOptions, uint32_t sceneOptions=47) {
+static Capture capture(id<MTLDevice> device, id<MTLCommandQueue> queue, FilmMeshRenderer* renderer, float seconds, uint32_t materialOptions, uint32_t sceneOptions=431) {
     constexpr NSUInteger w=640,h=360;
     MTLTextureDescriptor* cd=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB width:w height:h mipmapped:NO];
     cd.storageMode=MTLStorageModeShared; cd.usage=MTLTextureUsageRenderTarget;
@@ -184,6 +185,44 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     if (std::abs(policeRotorA[0]-policeRotorB[0])<.01f && std::abs(policeRotorA[2]-policeRotorB[2])<.01f) {
         std::fprintf(stderr,"Shanghai police main rotor did not rotate\n"); return 1;
     }
+    struct SanctuaryCase { uint32_t part; float t; bool active; };
+    const SanctuaryCase microbialCases[]{ {220,149.99f,false},{220,150,true},{227,194.99f,true},{220,195,false},
+        {220,274.99f,false},{220,275,true},{227,338.49f,true},{220,338.5f,false} };
+    for (const auto& c : microbialCases) if (macfilm::microbialActive(c.part,c.t)!=c.active) {
+        std::fprintf(stderr,"microbial activation mismatch at %.2f\n",c.t); return 1;
+    }
+    if (macfilm::dawnActive(230,335.49f) || !macfilm::dawnActive(230,335.5f) || !macfilm::dawnActive(238,360) || macfilm::dawnActive(230,360.01f)) {
+        std::fprintf(stderr,"dawn activation mismatch\n"); return 1;
+    }
+    for (const auto& c : {std::array<float,2>{335.5f,-4.8f},std::array<float,2>{338.5f,-2.4f},std::array<float,2>{341.5f,0.f}}) {
+        float rows[12]; macfilm::dawnTransform(c[0],rows);
+        if (std::abs(rows[7]-c[1])>1e-4f) { std::fprintf(stderr,"dawn transform mismatch\n"); return 1; }
+    }
+    boo::BakedPhysics iris;
+    std::string irisError;
+    if (!renderer.usesBakedIris || !boo::loadBakedPhysics(std::filesystem::path(argv[1])/"physics/iris_mechanism.bphys",iris,&irisError) || iris.tracks.size()!=4) {
+        std::fprintf(stderr,"iris baked tracks were not loaded: %s\n",irisError.c_str()); return 1;
+    }
+    const auto* vane=iris.find("iris_vane_0");
+    if (!vane) { std::fprintf(stderr,"iris vane missing\n"); return 1; }
+    const auto baked=vane->sample(.5f);
+    if (std::abs(baked.position[0]-2.41870689f)>1e-5f || std::abs(baked.rotation[1]-(-.089136198f))>1e-5f) {
+        std::fprintf(stderr,"iris baked reference mismatch\n"); return 1;
+    }
+    float irisRows[12],unbakedRows[12],baseRows[12];
+    macfilm::microbialTransform(220,175,iris,irisRows);
+    const boo::BakedPhysics empty;
+    macfilm::microbialTransform(220,175,empty,unbakedRows);
+    const float origin[3]{0,5.75f,5.5f};
+    boo::writeModelTransform(baseRows,origin,.018f*std::sin(175.f*.4f),0,.04f*std::sin(175.f*.32f),1);
+    for (int axis=0;axis<3;++axis) {
+        float expectedPivot=baseRows[axis*4+3],actualPivot=irisRows[axis*4+3];
+        for (int col=0;col<3;++col) { expectedPivot+=baseRows[axis*4+col]*baked.position[col]; actualPivot+=irisRows[axis*4+col]*baked.position[col]; }
+        if (std::abs(expectedPivot-actualPivot)>1e-4f) { std::fprintf(stderr,"iris vane pivot mismatch\n"); return 1; }
+    }
+    if (std::abs(irisRows[0]-unbakedRows[0])<.001f && std::abs(irisRows[2]-unbakedRows[2])<.001f) {
+        std::fprintf(stderr,"baked vane did not change transform\n"); return 1;
+    }
     if (!checkBC5(device,queue,lib,argv[1])) { std::fprintf(stderr,"BC5 CPU/GPU comparison failed\n"); return 1; }
     id<MTLFunction> reference=[lib newFunctionWithName:@"filmMaterialReference"];
     id<MTLComputePipelineState> compute=[device newComputePipelineStateWithFunction:reference error:&error];
@@ -208,10 +247,15 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     const auto shanghai=capture(device,queue,renderer,86,7,32), shanghaiStatic=capture(device,queue,renderer,86,7,96);
     const auto shanghaiBefore=capture(device,queue,renderer,81.99f,7,32), shanghaiAfter=capture(device,queue,renderer,90.f,7,32);
     const auto nonShanghaiDuring=capture(device,queue,renderer,86,7,15);
+    const auto microbial=capture(device,queue,renderer,175,7,128), microbialScene=capture(device,queue,renderer,175,7,431);
+    const auto withoutMicrobial=capture(device,queue,renderer,175,7,303);
+    const auto dawn=capture(device,queue,renderer,350,7,256), dawnScene=capture(device,queue,renderer,350,7,431);
+    const auto withoutDawn=capture(device,queue,renderer,350,7,175);
     if (textured.pixels!=repeat.pixels) { std::fprintf(stderr,"repeated capture differs\n"); return 1; }
     size_t drawn=0, different=0, moved=0, hiddenDrawn=0, normalChanged=0, ormtChanged=0, cathedralChanged=0, cathedralDrawn=0, taipeiChanged=0, taipeiDrawn=0;
     size_t shenzhenDrawn=0, aircraftChanged=0, shenzhenOutside=0;
     size_t shanghaiDrawn=0, helicopterChanged=0, shanghaiOutside=0, nonShanghaiDrawn=0;
+    size_t microbialDrawn=0,microbialChanged=0,dawnDrawn=0,dawnChanged=0;
     for (size_t i=0;i<textured.pixels.size();i+=4) {
         if (std::memcmp(&textured.pixels[i],textured.pixels.data(),3)) ++drawn;
         if (std::memcmp(&textured.pixels[i],&plain.pixels[i],3)) ++different;
@@ -230,17 +274,26 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
         if (std::memcmp(&shanghai.pixels[i],&shanghaiStatic.pixels[i],3)) ++helicopterChanged;
         if (std::memcmp(&shanghaiBefore.pixels[i],shanghaiBefore.pixels.data(),3) || std::memcmp(&shanghaiAfter.pixels[i],shanghaiAfter.pixels.data(),3)) ++shanghaiOutside;
         if (std::memcmp(&nonShanghaiDuring.pixels[i],nonShanghaiDuring.pixels.data(),3)) ++nonShanghaiDrawn;
+        if (std::memcmp(&microbial.pixels[i],hidden.pixels.data(),3)) ++microbialDrawn;
+        if (std::memcmp(&microbialScene.pixels[i],&withoutMicrobial.pixels[i],3)) ++microbialChanged;
+        if (std::memcmp(&dawn.pixels[i],hidden.pixels.data(),3)) ++dawnDrawn;
+        if (std::memcmp(&dawnScene.pixels[i],&withoutDawn.pixels[i],3)) ++dawnChanged;
     }
-    if (drawn<500 || different<500 || moved<500 || normalChanged<100 || ormtChanged<100 || cathedralChanged<100 || cathedralDrawn<100 || taipeiDrawn<100 || hiddenDrawn!=0 || shenzhenDrawn<500 || aircraftChanged<100 || shenzhenOutside!=0 || shanghaiDrawn<500 || helicopterChanged<20 || shanghaiOutside!=0 || nonShanghaiDrawn!=0) {
+    if (drawn<500 || different<500 || moved<500 || normalChanged<100 || ormtChanged<100 || cathedralChanged<100 || cathedralDrawn<100 || taipeiDrawn<100 || hiddenDrawn!=0 || shenzhenDrawn<500 || aircraftChanged<100 || shenzhenOutside!=0 || shanghaiDrawn<500 || helicopterChanged<20 || shanghaiOutside!=0 || nonShanghaiDrawn!=0 || microbialDrawn<100 || microbialChanged<100 || dawnDrawn<100 || dawnChanged<100) {
+        std::fprintf(stderr,"Sanctuary drawn=%zu changed=%zu dawn drawn=%zu changed=%zu\n",microbialDrawn,microbialChanged,dawnDrawn,dawnChanged);
         std::fprintf(stderr,"Shanghai drawn=%zu police=%zu outside=%zu other=%zu\n",shanghaiDrawn,helicopterChanged,shanghaiOutside,nonShanghaiDrawn);
         std::fprintf(stderr,"Shenzhen drawn=%zu aircraft=%zu outside=%zu\n",shenzhenDrawn,aircraftChanged,shenzhenOutside);
         std::fprintf(stderr,"unexpected output: drawn=%zu textured=%zu moved=%zu normal=%zu ormt=%zu cathedral=%zu/%zu taipei=%zu/%zu hidden=%zu\n",drawn,different,moved,normalChanged,ormtChanged,cathedralDrawn,cathedralChanged,taipeiDrawn,taipeiChanged,hiddenDrawn); return 1;
     }
     NSBitmapImageRep* image=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nil pixelsWide:640 pixelsHigh:360 bitsPerSample:8 samplesPerPixel:4
         hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:640*4 bitsPerPixel:32];
-    std::memcpy(image.bitmapData,shanghai.pixels.data(),shanghai.pixels.size());
+    std::memcpy(image.bitmapData,dawn.pixels.data(),dawn.pixels.size());
     NSData* png=[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
     if (![png writeToFile:@(argv[3]) atomically:YES]) { std::fprintf(stderr,"PNG write failed\n"); return 1; }
+    std::memcpy(image.bitmapData,microbial.pixels.data(),microbial.pixels.size());
+    NSData* microbialPng=[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    const std::string microbialPath=std::string(argv[3])+".microbial.png";
+    if (![microbialPng writeToFile:@(microbialPath.c_str()) atomically:YES]) { std::fprintf(stderr,"microbial PNG write failed\n"); return 1; }
     std::printf("%s | %lu orchid triangles | 48s: %zu visible pixels, %zu changed by material maps, 72s: %zu changed by camera\n",
         device.name.UTF8String,(unsigned long)renderer.triangleCount,drawn,different,moved);
     std::printf("Normal map changed %zu pixels; ORMT changed %zu; normal and GGX GPU calculations matched CPU reference (1e-5)\n",normalChanged,ormtChanged);
@@ -248,6 +301,8 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     std::printf("Taipei and basin: %lu source triangles, %lu surveyed basin triangles replace %lu ground submeshes; %zu standalone pixels at 10s, %zu changed at 48s; act and placement checks passed\n",(unsigned long)renderer.taipeiTriangleCount,(unsigned long)renderer.surveyedBasinTriangleCount,(unsigned long)renderer.replacedGroundSubmeshCount,taipeiDrawn,taipeiChanged);
     std::printf("Shenzhen: %lu source triangles, %zu visible pixels at 250s, aircraft changes %zu pixels; act boundaries and rotor pivots passed\n",(unsigned long)renderer.shenzhenTriangleCount,shenzhenDrawn,aircraftChanged);
     std::printf("Shanghai: %lu source triangles, %lu generated police triangles, %zu visible pixels at 86s, helicopter changes %zu pixels; camera, bounds and rotor hubs passed\n",(unsigned long)renderer.shanghaiTriangleCount,(unsigned long)renderer.shanghaiPoliceTriangleCount,shanghaiDrawn,helicopterChanged);
-    std::printf("Repeat capture identical; prior-act meshes omitted at 250s; diagnostic draw %.2f ms GPU\nShanghai capture: %s\n",textured.gpuMs,argv[3]);
+    std::printf("Microbial sanctuary: %lu triangles, %zu standalone pixels and %zu changed in scene; baked iris checks passed\n",(unsigned long)renderer.microbialTriangleCount,microbialDrawn,microbialChanged);
+    std::printf("Dawn: %lu triangles, %zu standalone pixels and %zu changed in scene; act and rise checks passed\n",(unsigned long)renderer.dawnTriangleCount,dawnDrawn,dawnChanged);
+    std::printf("Repeat capture identical; diagnostic draw %.2f ms GPU\nDawn capture: %s\nMicrobial capture: %s\n",textured.gpuMs,argv[3],microbialPath.c_str());
     return 0;
 } }

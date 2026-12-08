@@ -2,9 +2,10 @@
 
 The `FilmMeshRenderer` component draws the original textured orchid, selected
 enamel cathedral parts, Taipei kit, surveyed basin, Shenzhen eVTOL kit, and
-Shanghai trestle and generated police helicopter into an existing Metal
+Shanghai trestle, generated police helicopter, microbial sanctuary and dawn
+alcove into an existing Metal
 render encoder. It is an integration building block, not a
-playable film. The 86-second capture in `verify.sh` is deliberately isolated
+playable film. The 175- and 350-second captures in `verify.sh` are deliberately isolated
 on a plain background; its lighting and apparent material finish are not the
 Windows reference. The actual material test confirms only that the uploaded
 albedo changes the pixels, not that the compressed samples or color match the
@@ -21,7 +22,9 @@ Windows image within a measured tolerance.
   activation and translation, Taipei's base kit and dawn-finale transform, and
   the Shenzhen eVTOL pose and six rotor transforms. At 82–90 seconds it selects
   the river insert camera, Shanghai kit, and generated police helicopter with
-  sourced pose and rotor transforms. It does not yet include
+  sourced pose and rotor transforms. Microbial parts use the original baked
+  iris-vane tracks when present with a fixed neutral director value; dawn parts
+  use their authored rise. It does not yet include
   all deformation, material, generated city objects or physics.
 - The Taipei kit uses a 0.080 scale and a translation near `(18.5, 0, 60)`;
   its late bathroom placement changes. The component uses the matching relief

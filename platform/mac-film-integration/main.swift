@@ -63,7 +63,7 @@ func verifyMeshOcclusion() throws {
         guard distances.allSatisfy({ $0.isFinite && $0 >= 0 && $0 < 1000 }) else { throw PreviewError("Invalid mesh distance output") }
         return distances.filter { $0 > 0 }.count
     }
-    for seconds: Float in [48, 86, 250] {
+    for seconds: Float in [48, 86, 175, 250, 350] {
         let hidden=try run(0.01, seconds), visible=try run(1000, seconds)
         guard hidden == 0 && visible > 500 else { throw PreviewError("Depth occlusion failed at \(seconds): hidden \(hidden), visible \(visible)") }
         print("Mesh depth \(seconds)s: \(hidden) fragments behind near surface; \(visible) visible against far surface")
@@ -87,24 +87,40 @@ let (shanghai,_)=try frame(86,true)
 let (shanghaiReference,_)=try frame(86,false)
 let (shenzhen,_)=try frame(250,true)
 let (shenzhenReference,_)=try frame(250,false)
+let (microbial,_)=try frame(175,true)
+let (microbialReference,_)=try frame(175,false)
+let (dawn,_)=try frame(350,true)
+let (dawnReference,_)=try frame(350,false)
 guard withMesh == repeatFrame else { throw PreviewError("Repeat comparison failed") }
-var changed=0, shanghaiChanged=0, shenzhenChanged=0
+var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0
 for i in stride(from:0,to:withMesh.count,by:4) {
     if withMesh[i] != withoutMesh[i] || withMesh[i+1] != withoutMesh[i+1] || withMesh[i+2] != withoutMesh[i+2] { changed += 1 }
     if shanghai[i] != shanghaiReference[i] || shanghai[i+1] != shanghaiReference[i+1] || shanghai[i+2] != shanghaiReference[i+2] { shanghaiChanged += 1 }
     if shenzhen[i] != shenzhenReference[i] || shenzhen[i+1] != shenzhenReference[i+1] || shenzhen[i+2] != shenzhenReference[i+2] { shenzhenChanged += 1 }
+    if microbial[i] != microbialReference[i] || microbial[i+1] != microbialReference[i+1] || microbial[i+2] != microbialReference[i+2] { microbialChanged += 1 }
+    if dawn[i] != dawnReference[i] || dawn[i+1] != dawnReference[i+1] || dawn[i+2] != dawnReference[i+2] { dawnChanged += 1 }
 }
 guard changed > 100 else { throw PreviewError("Integrated mesh changed only \(changed) pixels") }
 guard shanghaiChanged > 100 else { throw PreviewError("Integrated Shanghai mesh changed only \(shanghaiChanged) pixels") }
 guard shenzhenChanged > 100 else { throw PreviewError("Integrated Shenzhen mesh changed only \(shenzhenChanged) pixels") }
-var rgba=shenzhen
-for i in stride(from:0,to:rgba.count,by:4) { rgba.swapAt(i,i+2) }
-guard let image=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:width,pixelsHigh:height,bitsPerSample:8,samplesPerPixel:4,
+guard microbialChanged > 100 else { throw PreviewError("Integrated microbial scene changed only \(microbialChanged) pixels") }
+guard dawnChanged > 100 else { throw PreviewError("Integrated dawn scene changed only \(dawnChanged) pixels") }
+func save(_ bgra: [UInt8], to path: String) throws {
+    var rgba=bgra
+    for i in stride(from:0,to:rgba.count,by:4) { rgba.swapAt(i,i+2) }
+    guard let image=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:width,pixelsHigh:height,bitsPerSample:8,samplesPerPixel:4,
                                  hasAlpha:true,isPlanar:false,colorSpaceName:.deviceRGB,bytesPerRow:width*4,bitsPerPixel:32),
-      let dest=image.bitmapData else { throw PreviewError("Could not allocate image") }
-rgba.withUnsafeBytes { dest.update(from:$0.baseAddress!.assumingMemoryBound(to:UInt8.self),count:rgba.count) }
-guard let png=image.representation(using:.png,properties:[:]) else { throw PreviewError("Could not encode PNG") }
-try png.write(to:URL(fileURLWithPath:CommandLine.arguments[3]))
-print("\(pipeline.device.name) | integrated mesh changed \(changed) pixels at 48s, \(shanghaiChanged) at 86s and \(shenzhenChanged) at 250s; repeat identical")
+          let dest=image.bitmapData else { throw PreviewError("Could not allocate image") }
+    rgba.withUnsafeBytes { dest.update(from:$0.baseAddress!.assumingMemoryBound(to:UInt8.self),count:rgba.count) }
+    guard let png=image.representation(using:.png,properties:[:]) else { throw PreviewError("Could not encode PNG") }
+    try png.write(to:URL(fileURLWithPath:path))
+}
+let path=CommandLine.arguments[3]
+try save(shenzhen,to:path)
+try save(microbial,to:path+".microbial.png")
+try save(dawn,to:path+".dawn.png")
+try save(microbialReference,to:path+".microbial-background.png")
+try save(dawnReference,to:path+".dawn-background.png")
+print("\(pipeline.device.name) | integrated mesh changed \(changed) pixels at 48s, \(shanghaiChanged) at 86s, \(microbialChanged) at 175s, \(shenzhenChanged) at 250s and \(dawnChanged) at 350s; repeat identical")
 print(String(format:"640x360 full graph GPU %.2f ms",ms))
-print("250s capture: \(CommandLine.arguments[3])")
+print("250s capture: \(path); 175s and 350s captures use .microbial.png and .dawn.png suffixes")

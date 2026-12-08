@@ -16,7 +16,7 @@ xcrun metal -c platform/mac-film-mesh/FilmMesh.metal -o "$build/mesh.air"
 xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" -o "$build/film.metallib"
 for source in platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \
     platform/mac-taipei/caustics.cpp platform/mac-taipei/post.cpp src/render/m1_scene.cpp src/render/city_modules.cpp \
-    src/render/bmesh.cpp src/render/btex.cpp; do
+    src/render/bmesh.cpp src/render/btex.cpp src/core/baked_physics.cpp; do
     object="$build/$(basename "${source%.cpp}").o"
     xcrun clang++ -std=c++20 -O2 -ffunction-sections -fdata-sections -Iinclude -Isrc/core -Isrc/render -Iplatform/mac-taipei -c "$source" -o "$object"
 done
@@ -24,6 +24,6 @@ xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-mesh/Film
 xcrun swiftc -O -import-objc-header platform/mac-film-integration/Bridging.h \
     platform/mac-film-integration/main.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-taipei/RayProbe.swift \
     "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
-    "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/FilmMeshRenderer.o" \
+    "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/baked_physics.o" "$build/FilmMeshRenderer.o" \
     -lc++ -Xlinker -dead_strip -o "$build/verify"
 "$build/verify" "$build/film.metallib" assets "$output"
