@@ -27,6 +27,9 @@ handoff's shared support changes are reconciled in the common source tree.
   reusable Metal encoder for original orchid, cathedral, sanctuary, dawn,
   Taipei, basin, Shanghai and Shenzhen meshes and material maps. Its handoff
   describes remaining work.
+- `platform/mac-film-city` checks the original generated city layouts against
+  Windows and renders diagnostic Metal instance batches. The player does not
+  yet use the compacted kits or generated city instances.
 - `bash platform/mac-film-integration/verify.sh /tmp/boo-film-integration.png`
   tests mesh depth, HDR, bloom and compositing in an experimental offscreen
   graph. Its placeholder background is not the finished film scene.
