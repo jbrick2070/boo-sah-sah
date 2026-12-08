@@ -69,6 +69,9 @@ handoff's shared support changes are reconciled in the common source tree.
 - `bash platform/mac-film-path/verify.sh` checks an isolated path component.
   Its additive output can double-count ambient light and must not be used as
   film lighting until the material graph exposes a separate diffuse IBL term.
+- `bash platform/mac-film-path-split/verify.sh` checks source-equation diffuse
+  IBL replacement without changing direct light or emission. The film graph
+  does not yet expose all inputs needed to use this component.
 - `bash platform/mac-particle-probe/run.sh` compares Metal implementations of
   the authored particle simulation equations with a scalar CPU transcription;
   particle drawing and integration remain outstanding.
