@@ -26,6 +26,9 @@ handoff's shared support changes are reconciled in the common source tree.
 - `bash platform/mac-texture-probe/run.sh` checks a synchronized, private
   two-process GPU texture handoff using an IOSurface and a Mach right. It is a
   synthetic test, not the film's clean-output feature.
+- `platform/mac-director-probe` converts the original director model to Core ML
+  and checks sampled outputs against OpenVINO CPU. Neural Engine execution and
+  film integration are not established.
 
 On the M6, the Taipei preview's neural path and ray hit/miss probe passed.
 In a one-minute 2560×1440 presentation test, it averaged 59.95 fps with
