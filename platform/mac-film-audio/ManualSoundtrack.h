@@ -11,6 +11,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) uint64_t decoderFailures;
 @property(nonatomic, readonly) uint64_t lastSwitchOldFrame;
 @property(nonatomic, readonly) uint64_t lastSwitchNewFrame;
+@property(nonatomic, readonly) uint64_t latestCommandSequence;
+@property(nonatomic, readonly) uint64_t appliedCommandSequence;
+@property(nonatomic, readonly) uint64_t failedCommandSequence;
+@property(nonatomic, readonly) uint64_t renderedFilmFrame;
+@property(nonatomic, readonly) BOOL presentationTimingInvalid;
+@property(nonatomic, readonly) NSTimeInterval reportedOutputPresentationLatency;
 @property(nonatomic, getter=isPaused) BOOL paused;
 @property(nonatomic) float outputVolume;
 - (nullable instancetype)initWithAssetRoot:(NSURL*)root offline:(BOOL)offline error:(NSError**)error;
@@ -19,8 +25,12 @@ NS_ASSUME_NONNULL_BEGIN
 // Slot 0 is the 360-second procedural synth, slots 1–4 are the original FLACs.
 // Track starts at zero; synth starts at the supplied 48 kHz film frame.
 - (BOOL)selectSlot:(NSUInteger)slot filmFrame:(uint64_t)filmFrame;
+- (void)selectSynthAtFilmHead;
 // Seek the current track only; film-timeline seeks must not reset soundtrack tracks.
 - (BOOL)seekTrackToFrame:(uint64_t)frame;
+- (void)seekFilmToFrame:(uint64_t)frame;
+- (void)seekFilmToFrame:(uint64_t)frame rephaseSynth:(BOOL)rephase;
+- (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame;
 - (AVAudioEngineManualRenderingStatus)renderOffline:(AVAudioFrameCount)frames toBuffer:(AVAudioPCMBuffer*)buffer error:(NSError**)error;
 @end
 NS_ASSUME_NONNULL_END

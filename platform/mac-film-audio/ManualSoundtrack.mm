@@ -1,4 +1,6 @@
 #import "ManualSoundtrack.h"
+#import <CoreAudio/CoreAudio.h>
+#include "PresentationClock.hpp"
 #include "SoundtrackCrossfade.hpp"
 #include "boo/audio.hpp"
 #include <algorithm>
@@ -8,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <thread>
+#include <limits>
 
 namespace {
 constexpr uint32_t kRate=48000, kChunk=512, kRingFrames=65536, kDecode=2048, kReadyFrames=8192;
@@ -28,8 +31,11 @@ struct Mixer {
     std::array<std::array<float,kChunk*2>,2> temp{};
     std::atomic<bool> stopping{false};
     std::atomic<bool> paused{false};
+    PresentationClock clock;
+    std::atomic<uint64_t> filmSeek{UINT64_MAX}, filmHead{0};
     std::thread worker;
     std::atomic<uint64_t> command{0}, switchCount{0}, underruns{0}, failures{0}, oldFrame{0}, newFrame{0}, publishedFrame{0};
+    std::atomic<uint64_t> appliedCommand{0}, failedCommand{0};
     std::atomic<uint32_t> activeSlot{1};
     uint64_t requestCounter=0, handledCommand=0, pendingCommand=0, targetRequest=0;
     std::array<uint64_t,2> position{};
@@ -100,12 +106,12 @@ struct Mixer {
             }
         }
     }
-    void prepare(uint64_t cmd) noexcept {
+    void prepare(uint64_t cmd,uint64_t filmFrame) noexcept {
         pendingCommand=cmd; preparing=true; autoPending=false; autoReached=false;
         const uint32_t slot=uint32_t(cmd&7u);
         uint64_t frame=(cmd>>3)&0x0fffffffu;
         bool trackSeek=(cmd & 0x80000000ull)!=0;
-        voiceSlot[target]=slot; position[target]=slot?(trackSeek?frame:0):frame%kFilmFrames;
+        voiceSlot[target]=slot; position[target]=slot?(trackSeek?frame:0):(trackSeek?filmFrame:frame%kFilmFrames);
         if(slot==0) { synths[target].reset(position[target],1.f); targetRequest=0; }
         else targetRequest=requestStream(target,slot,position[target]);
     }
@@ -129,7 +135,7 @@ struct Mixer {
         s.read.store(read+count,std::memory_order_release);
         return true;
     }
-    OSStatus render(AudioBufferList* output,uint32_t count) noexcept {
+    OSStatus render(AudioBufferList* output,uint32_t count,const AudioTimeStamp* timestamp) noexcept {
         if(!output || output->mNumberBuffers!=2 || !output->mBuffers[0].mData || !output->mBuffers[1].mData ||
            output->mBuffers[0].mDataByteSize<count*sizeof(float) || output->mBuffers[1].mDataByteSize<count*sizeof(float)) return kAudio_ParamError;
         float* left=static_cast<float*>(output->mBuffers[0].mData), *right=static_cast<float*>(output->mBuffers[1].mData);
@@ -139,26 +145,48 @@ struct Mixer {
             }
             initialized=true;
         }
+        uint64_t film=filmHead.load(std::memory_order_relaxed);
+        uint64_t seek=filmSeek.exchange(UINT64_MAX,std::memory_order_acq_rel);
+        if(seek!=UINT64_MAX) {
+            film=seek&0x7fffffffull;
+            if(seek&0x80000000ull) {
+                uint64_t desired=(seek&0xffffffff00000000ull)|(film<<3);
+                uint64_t prior=command.load(std::memory_order_acquire);
+                while((prior>>32)<(desired>>32) && !command.compare_exchange_weak(prior,desired,std::memory_order_acq_rel)) {}
+            }
+        }
+        const uint64_t blockFilmStart=film;
+        bool held=paused.load(std::memory_order_relaxed);
+        for(uint32_t off=0;off<count;) {
+            uint32_t n=held?count-off:static_cast<uint32_t>(std::min<uint64_t>(count-off,kFilmFrames-film));
+            if(timestamp && (timestamp->mFlags&kAudioTimeStampHostTimeValid))
+                clock.publish(timestamp->mHostTime+static_cast<uint64_t>(off*clock.ticksPerSecond/kRate),film,n,held);
+            if(!held) film=(film+n)%kFilmFrames;
+            off+=n;
+        }
+        filmHead.store(film,std::memory_order_release);
         uint32_t offset=0;
-        const bool isPaused=paused.load(std::memory_order_relaxed);
+        const bool isPaused=held;
         const float desired=isPaused?0.f:1.f;
         if(desired!=rampTarget) { rampStart=gain; rampTarget=desired; rampFrame=0; }
         while(offset<count) {
             uint64_t cmd=command.load(std::memory_order_acquire);
-            if(!fading && cmd && cmd!=handledCommand && (!preparing || cmd!=pendingCommand)) prepare(cmd);
+            if(!fading && cmd && cmd!=handledCommand && (!preparing || cmd!=pendingCommand)) prepare(cmd,(blockFilmStart+(held?0:offset))%kFilmFrames);
             if(!fading && !preparing && !autoFailed && voiceSlot[active]) prepareAutomatic();
             if(!fading && preparing && targetRequest && streams[target].failed.load(std::memory_order_acquire)==targetRequest) {
-                if(autoPending) autoFailed=true; else handledCommand=pendingCommand;
+                if(autoPending) autoFailed=true; else { handledCommand=pendingCommand; failedCommand.store(pendingCommand>>32,std::memory_order_release); }
                 preparing=false; autoPending=false;
             }
             if(autoPending && position[active]>=lengths[voiceSlot[active]]-1200) autoReached=true;
             bool autoDue=autoPending && autoReached;
             if(!fading && preparing && (!autoPending || autoDue) && (voiceSlot[target]==0 || streams[target].ready.load(std::memory_order_acquire)==targetRequest)) {
                 oldFrame.store(position[active]); newFrame.store(position[target]);
+                uint64_t completedCommand=autoPending?0:pendingCommand;
                 if(!autoPending) handledCommand=pendingCommand;
                 preparing=false; autoPending=false; autoFailed=false; fading=true; fadeFrame=0;
                 targetAutoDue=voiceSlot[target] && position[target]>=lengths[voiceSlot[target]]-1200;
                 activeSlot.store(voiceSlot[target]); switchCount.fetch_add(1);
+                if(completedCommand) appliedCommand.store(completedCommand>>32,std::memory_order_release);
             }
             if(isPaused && gain==0.f && rampFrame>=576) {
                 std::fill_n(left+offset,count-offset,0.f); std::fill_n(right+offset,count-offset,0.f); return noErr;
@@ -166,6 +194,8 @@ struct Mixer {
             uint32_t n=std::min<uint32_t>(kChunk,count-offset);
             if(fading) n=std::min<uint32_t>(n,macsoundtrack::kCrossfadeSamples-fadeFrame);
             if(rampFrame<576) n=std::min<uint32_t>(n,576-rampFrame);
+            if(!voiceSlot[active]) n=std::min<uint64_t>(n,kFilmFrames-position[active]);
+            if(fading && !voiceSlot[target]) n=std::min<uint64_t>(n,kFilmFrames-position[target]);
             if(!fading && autoPending && position[active]<lengths[voiceSlot[active]]-1200)
                 n=std::min<uint64_t>(n,lengths[voiceSlot[active]]-1200-position[active]);
             // Check both rings before consuming either, so one late decoder cannot desynchronize voices.
@@ -185,11 +215,13 @@ struct Mixer {
                 right[offset+i]=std::clamp((temp[active][2*i+1]*(1.f-in)+(fading?temp[target][2*i+1]*in:0.f))*gain,-1.f,1.f);
             }
             position[active]+=n;
-            if(voiceSlot[active]) position[active]%=lengths[voiceSlot[active]]; else position[active]%=kFilmFrames;
+            if(voiceSlot[active]) position[active]%=lengths[voiceSlot[active]];
+            else if(position[active]>=kFilmFrames) { position[active]%=kFilmFrames; synths[active].seekTo(position[active]); }
             if(fading) {
                 if(voiceSlot[target] && position[target]+n>=lengths[voiceSlot[target]]-1200) targetAutoDue=true;
                 position[target]+=n;
-                if(voiceSlot[target]) position[target]%=lengths[voiceSlot[target]]; else position[target]%=kFilmFrames;
+                if(voiceSlot[target]) position[target]%=lengths[voiceSlot[target]];
+                else if(position[target]>=kFilmFrames) { position[target]%=kFilmFrames; synths[target].seekTo(position[target]); }
                 fadeFrame+=n;
                 if(fadeFrame==macsoundtrack::kCrossfadeSamples) { std::swap(active,target); fading=false; }
             }
@@ -207,6 +239,10 @@ struct Mixer {
     Mixer* _mixer;
     BOOL _offline;
     uint32_t _commandSequence;
+    BOOL _routeTrackingAvailable;
+    id _configurationObserver;
+    AudioObjectPropertyListenerBlock _routeListener;
+    dispatch_queue_t _routeQueue;
 }
 - (instancetype)initWithAssetRoot:(NSURL*)root offline:(BOOL)offline error:(NSError**)error {
     if(!(self=[super init])) return nil;
@@ -220,7 +256,7 @@ struct Mixer {
     }
     _offline=offline; _mixer=new Mixer([paths copy],lengths); _engine=[AVAudioEngine new];
     AVAudioFormat* format=[[AVAudioFormat alloc] initStandardFormatWithSampleRate:48000 channels:2]; Mixer* mixer=_mixer;
-    _source=[[AVAudioSourceNode alloc] initWithFormat:format renderBlock:^OSStatus(BOOL* silence,const AudioTimeStamp*,AVAudioFrameCount count,AudioBufferList* output) { *silence=NO; return mixer->render(output,count); }];
+    _source=[[AVAudioSourceNode alloc] initWithFormat:format renderBlock:^OSStatus(BOOL* silence,const AudioTimeStamp* ts,AVAudioFrameCount count,AudioBufferList* output) { *silence=NO; return mixer->render(output,count,ts); }];
     [_engine attachNode:_source];
     if(@available(macOS 27.0,*)) { if(![_engine connect:_source to:_engine.mainMixerNode format:format error:error]) return nil; }
     else {
@@ -230,17 +266,44 @@ struct Mixer {
 #pragma clang diagnostic pop
     }
     if(offline && ![_engine enableManualRenderingMode:AVAudioEngineManualRenderingModeOffline format:format maximumFrameCount:512 error:error]) return nil;
+    if(!offline) {
+        __weak ManualSoundtrack* weakSelf=self;
+        _configurationObserver=[[NSNotificationCenter defaultCenter] addObserverForName:AVAudioEngineConfigurationChangeNotification object:_engine queue:nil usingBlock:^(NSNotification*) {
+            ManualSoundtrack* p=weakSelf; if(p) { p->_mixer->clock.epoch.fetch_add(1); p->_mixer->clock.invalid.store(true); }
+        }];
+        _routeQueue=dispatch_queue_create("org.boosahsah.soundtrack.route",DISPATCH_QUEUE_SERIAL);
+        _routeListener=^(UInt32,const AudioObjectPropertyAddress*) { ManualSoundtrack* p=weakSelf; if(p) { p->_mixer->clock.epoch.fetch_add(1); p->_mixer->clock.invalid.store(true); } };
+        AudioObjectPropertyAddress address{kAudioHardwarePropertyDefaultOutputDevice,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
+        _routeTrackingAvailable=AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject,&address,_routeQueue,_routeListener)==noErr;
+    }
     return self;
 }
-- (void)dealloc { [_engine stop]; delete _mixer; }
-- (BOOL)start:(NSError**)error { [_engine prepare]; return [_engine startAndReturnError:error]; }
-- (void)stop { [_engine stop]; }
+- (void)dealloc {
+    if(_configurationObserver) [[NSNotificationCenter defaultCenter] removeObserver:_configurationObserver];
+    if(_routeTrackingAvailable) { AudioObjectPropertyAddress a{kAudioHardwarePropertyDefaultOutputDevice,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain}; AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject,&a,_routeQueue,_routeListener); }
+    [_engine stop]; delete _mixer;
+}
+- (BOOL)start:(NSError**)error {
+    auto& clock=_mixer->clock; clock.invalid.store(true); uint64_t generation=clock.epoch.fetch_add(1)+1;
+    [_engine prepare]; if(![_engine startAndReturnError:error]) return NO;
+    if(!_offline && _routeTrackingAvailable && clock.ticksPerSecond>0) {
+        double latency=_source.outputPresentationLatency;
+        if(std::isfinite(latency) && latency>=0 && latency<10) {
+            clock.latency.store(static_cast<uint64_t>(latency*clock.ticksPerSecond));
+            if(clock.epoch.load()==generation) clock.invalid.store(false);
+            if(clock.epoch.load()!=generation) clock.invalid.store(true);
+        }
+    }
+    return YES;
+}
+- (void)stop { _mixer->clock.invalid.store(true); _mixer->clock.epoch.fetch_add(1); [_engine stop]; }
 - (BOOL)selectSlot:(NSUInteger)slot filmFrame:(uint64_t)frame {
     if(slot>4 || frame>=kFilmFrames) return NO;
     uint64_t seq=++_commandSequence;
     _mixer->command.store((seq<<32)|(frame<<3)|slot,std::memory_order_release);
     return YES;
 }
+- (void)selectSynthAtFilmHead { uint64_t seq=++_commandSequence; _mixer->command.store((seq<<32)|0x80000000ull,std::memory_order_release); }
 - (BOOL)seekTrackToFrame:(uint64_t)frame {
     uint32_t slot=_mixer->activeSlot.load(std::memory_order_acquire);
     if(!slot || frame>=_mixer->lengths[slot] || frame>=0x10000000ull) return NO;
@@ -257,6 +320,18 @@ struct Mixer {
 - (uint64_t)decoderFailures { return _mixer->failures.load(); }
 - (uint64_t)lastSwitchOldFrame { return _mixer->oldFrame.load(); }
 - (uint64_t)lastSwitchNewFrame { return _mixer->newFrame.load(); }
+- (uint64_t)latestCommandSequence { return _commandSequence; }
+- (uint64_t)appliedCommandSequence { return _mixer->appliedCommand.load(std::memory_order_acquire); }
+- (uint64_t)failedCommandSequence { return _mixer->failedCommand.load(std::memory_order_acquire); }
+- (uint64_t)renderedFilmFrame { return _mixer->filmHead.load(std::memory_order_acquire); }
+- (void)seekFilmToFrame:(uint64_t)frame { [self seekFilmToFrame:frame rephaseSynth:NO]; }
+- (void)seekFilmToFrame:(uint64_t)frame rephaseSynth:(BOOL)rephase {
+    uint64_t seq=++_commandSequence;
+    _mixer->filmSeek.store((seq<<32)|(rephase?0x80000000ull:0)|(frame%kFilmFrames),std::memory_order_release);
+}
+- (BOOL)presentationTimingInvalid { return !_offline && _mixer->clock.invalid.load(); }
+- (NSTimeInterval)reportedOutputPresentationLatency { auto& c=_mixer->clock; return c.ticksPerSecond>0?c.latency.load()/c.ticksPerSecond:0; }
+- (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame { return frame && !_offline && _engine.isRunning && _mixer->clock.estimate(mach_absolute_time(),*frame); }
 - (float)outputVolume { return _engine.mainMixerNode.outputVolume; }
 - (void)setOutputVolume:(float)value { _engine.mainMixerNode.outputVolume=std::isfinite(value)?std::clamp(value,0.f,1.f):0.f; }
 - (AVAudioEngineManualRenderingStatus)renderOffline:(AVAudioFrameCount)frames toBuffer:(AVAudioPCMBuffer*)buffer error:(NSError**)error {
@@ -271,5 +346,6 @@ struct Mixer {
 #pragma clang diagnostic pop
 }
 - (void)removeVerificationTap { [_source removeTapOnBus:0]; }
+- (void)simulateConfigurationChangeForTest { [[NSNotificationCenter defaultCenter] postNotificationName:AVAudioEngineConfigurationChangeNotification object:_engine]; }
 #endif
 @end
