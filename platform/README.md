@@ -29,6 +29,9 @@ handoff's shared support changes are reconciled in the common source tree.
 - `platform/mac-director-probe` converts the original director model to Core ML
   and checks sampled outputs against OpenVINO CPU. Neural Engine execution and
   film integration are not established.
+- `bash platform/mac-scene-ray-probe/run.sh` tests Metal intersections with the
+  original orchid geometry against an independent CPU reference; it is not yet
+  ray-traced film lighting.
 
 On the M6, the Taipei preview's neural path and ray hit/miss probe passed.
 In a one-minute 2560×1440 presentation test, it averaged 59.95 fps with
@@ -36,7 +39,9 @@ In a one-minute 2560×1440 presentation test, it averaged 59.95 fps with
 pending at report. The full measurement and its limits are in the preview
 README. The Windows handoff checkout built successfully and 11 selected
 software regression cases passed, including an interactive-console WARP
-playback rerun. Six Windows UI and hardware cases remain untested. The codec
+playback rerun. The six Windows cases still untested are `BooResultsDialog`,
+`BooHardwareIntegrationTests`, `BooTrilogyCaptures`, `BooFilmCaptures`,
+`BooInteractiveCaptures`, and `BooFilmStress`. The codec
 probe passed on M6 with both hardware status properties true; this does not
 establish film integration or sustained codec performance.
 
