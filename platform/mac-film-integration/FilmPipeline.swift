@@ -2,15 +2,15 @@ import Metal
 
 enum FilmBackgroundRoute: Equatable {
     case taipeiPrototype
-    case neutralCityPlaceholder
+    case neutralPlaceholder
 }
 
-// The film's Shanghai river insert and Shenzhen act use different city kits.
-// Their original sky/background is not yet ported, so do not treat unrelated
-// Taipei raster depth as an occluder in these intervals.
+// Where an authored scene/background is not yet ported, do not let unrelated
+// Taipei prototype geometry obscure the meshes that are present.
 func filmBackgroundRoute(at seconds: Float) -> FilmBackgroundRoute {
-    ((seconds >= 82 && seconds < 90) || (seconds >= 245 && seconds < 275))
-        ? .neutralCityPlaceholder : .taipeiPrototype
+    ((seconds >= 82 && seconds < 90) || (seconds >= 150 && seconds < 195) ||
+     (seconds >= 245 && seconds < 275) || (seconds >= 295 && seconds < 301) ||
+     (seconds >= 335.5 && seconds < 360)) ? .neutralPlaceholder : .taipeiPrototype
 }
 
 private struct TaipeiTargets {
@@ -159,9 +159,9 @@ final class TaipeiPipeline {
         let scenePass = renderPass(to: targets.hdr)
         scenePass.colorAttachments[1].texture = targets.distance
         scenePass.colorAttachments[1].storeAction = .store
-        if filmBackgroundRoute(at: seconds) == .neutralCityPlaceholder {
-            // Diagnostic neutral background, not a port of the original city sky.
-            // A far distance allows authored city geometry to depth-test against
+        if filmBackgroundRoute(at: seconds) == .neutralPlaceholder {
+            // Diagnostic neutral background, not a port of the original sky.
+            // A far distance allows authored scene geometry to depth-test against
             // other meshes without the Taipei prototype discarding it.
             scenePass.colorAttachments[0].loadAction = .clear
             scenePass.colorAttachments[0].clearColor = MTLClearColorMake(0.018, 0.025, 0.038, 1)

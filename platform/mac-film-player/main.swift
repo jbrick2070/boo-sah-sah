@@ -146,14 +146,14 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     @objc func showTechnologies(_ sender: Any?) {
         let alert = NSAlert()
         alert.messageText = "Experimental film technologies"
-        let cityPlaceholder = filmBackgroundRoute(at: Float(lastSubmittedFrame) / 48000) == .neutralCityPlaceholder
-        let background = cityPlaceholder
-            ? "Background — Placeholder: neutral slate; original Shanghai/Shenzhen sky is awaiting port."
+        let placeholder = filmBackgroundRoute(at: Float(lastSubmittedFrame) / 48000) == .neutralPlaceholder
+        let background = placeholder
+            ? "Background — Placeholder: neutral slate; the original scene background is awaiting port."
             : "Background — Prototype: Taipei raster scene; seven-act visual parity is incomplete."
         let caustics = pipeline.usesNeuralCaustics
-            ? (cityPlaceholder ? "GPU neural caustics — Inactive: no field is dispatched in this placeholder interval."
+            ? (placeholder ? "GPU neural caustics — Inactive: no field is dispatched in this placeholder interval."
                                : "GPU neural caustics — Selected: 64-layer SIREN in the Taipei prototype scene.")
-            : (cityPlaceholder ? "Caustics — Inactive: no field is dispatched in this placeholder interval."
+            : (placeholder ? "Caustics — Inactive: no field is dispatched in this placeholder interval."
                                : "Caustics — Fallback: scalar field selected in the Taipei prototype scene.")
         alert.informativeText = [
             completedFrames > 0 ? "Metal graph — Probe passed: GPU command completion observed in this session." : "Metal graph — Configured: no GPU completion observed yet.",

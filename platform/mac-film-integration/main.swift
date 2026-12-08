@@ -11,23 +11,29 @@ let pipeline = try TaipeiPipeline(libraryURL: URL(fileURLWithPath: CommandLine.a
                                   assetRoot: URL(fileURLWithPath: CommandLine.arguments[2]))
 let width=640, height=360
 let routeChecks: [(Float, FilmBackgroundRoute)] = [
-    (81.999, .taipeiPrototype), (82, .neutralCityPlaceholder),
-    (89.999, .neutralCityPlaceholder), (90, .taipeiPrototype),
-    (244.999, .taipeiPrototype), (245, .neutralCityPlaceholder),
-    (274.999, .neutralCityPlaceholder), (275, .taipeiPrototype),
+    (81.999, .taipeiPrototype), (82, .neutralPlaceholder),
+    (89.999, .neutralPlaceholder), (90, .taipeiPrototype),
+    (149.999, .taipeiPrototype), (150, .neutralPlaceholder),
+    (194.999, .neutralPlaceholder), (195, .taipeiPrototype),
+    (244.999, .taipeiPrototype), (245, .neutralPlaceholder),
+    (274.999, .neutralPlaceholder), (275, .taipeiPrototype),
+    (294.999, .taipeiPrototype), (295, .neutralPlaceholder),
+    (300.999, .neutralPlaceholder), (301, .taipeiPrototype),
+    (335.499, .taipeiPrototype), (335.5, .neutralPlaceholder),
+    (359.999, .neutralPlaceholder), (360, .taipeiPrototype),
 ]
 for (seconds, expected) in routeChecks {
     guard filmBackgroundRoute(at: seconds) == expected else { throw PreviewError("Wrong background route at \(seconds)s") }
 }
-for seconds: Float in [86, 250] {
+for seconds: Float in [86, 150, 175, 194.999, 250, 295, 298, 300.999, 335.5, 350, 359.999] {
     let depth = try pipeline.backgroundDepthForVerification(seconds: seconds, width: width, height: height)
-    guard depth.allSatisfy({ $0 == 1000 }) else { throw PreviewError("City placeholder depth is not uniformly far at \(seconds)s") }
+    guard depth.allSatisfy({ $0 == 1000 }) else { throw PreviewError("Placeholder depth is not uniformly far at \(seconds)s") }
 }
 let taipeiDepth = try pipeline.backgroundDepthForVerification(seconds: 48, width: width, height: height)
 guard taipeiDepth.contains(where: { $0.isFinite && $0 > 0 && $0 < 999 }) else {
     throw PreviewError("Taipei scene did not retain a finite foreground occluder")
 }
-print("Background routes: Shanghai and Shenzhen intervals clear to far depth; Taipei retains scene depth; boundaries verified")
+print("Background routes: placeholder intervals clear to far depth; Taipei retains scene depth; boundaries verified")
 // Exercise the exact mesh MRT shader with controlled distances. The main scene
 // comparison alone cannot establish that hidden fragments were rejected.
 func verifyMeshOcclusion() throws {
