@@ -13,7 +13,8 @@ done
 xcrun metal -std=metal4.0 -c platform/mac-taipei/SirenCaustics.metal -o "$build/siren.air"
 xcrun metal -std=metal4.0 -c platform/mac-taipei/RayProbe.metal -o "$build/ray.air"
 xcrun metal -c platform/mac-film-mesh/FilmMesh.metal -o "$build/mesh.air"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" -o "$build/film.metallib"
+xcrun metal -c platform/mac-film-orbital/orbital.metal -o "$build/orbital.air"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/orbital.air" -o "$build/film.metallib"
 for source in platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \
     platform/mac-taipei/caustics.cpp platform/mac-taipei/post.cpp src/render/m1_scene.cpp src/render/city_modules.cpp \
     src/render/bmesh.cpp src/render/btex.cpp src/core/baked_physics.cpp; do

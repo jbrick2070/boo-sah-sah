@@ -24,7 +24,8 @@ Windows image within a measured tolerance.
   the river insert camera, Shanghai kit, and generated police helicopter with
   sourced pose and rotor transforms. Microbial parts use the original baked
   iris-vane tracks when present with a fixed neutral director value; dawn parts
-  use their authored rise. It does not yet include
+  use their authored rise. The 295–301 second screen-space orbital insert
+  suppresses ordinary meshes and is handled by `mac-film-orbital`. It does not yet include
   all deformation, material, generated city objects or physics.
 - The Taipei kit uses a 0.080 scale and a translation near `(18.5, 0, 60)`;
   its late bathroom placement changes. The component uses the matching relief

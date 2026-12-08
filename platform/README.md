@@ -30,6 +30,8 @@ handoff's shared support changes are reconciled in the common source tree.
 - `bash platform/mac-film-integration/verify.sh /tmp/boo-film-integration.png`
   tests mesh depth, HDR, bloom and compositing in an experimental offscreen
   graph. Its placeholder background is not the finished film scene.
+- `bash platform/mac-film-orbital/verify.sh /tmp/boo-orbital.png` checks the
+  source-derived orbital cutaway shader; Windows image parity remains untested.
 - `bash platform/mac-film-player/build.sh` builds a local, experimental
   audio-driven player using the current graph. It is not a distributable
   release; onscreen playback and controls remain unverified while the Mac is

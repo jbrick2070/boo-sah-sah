@@ -17,17 +17,21 @@ let routeChecks: [(Float, FilmBackgroundRoute)] = [
     (194.999, .neutralPlaceholder), (195, .taipeiPrototype),
     (244.999, .taipeiPrototype), (245, .neutralPlaceholder),
     (274.999, .neutralPlaceholder), (275, .taipeiPrototype),
-    (294.999, .taipeiPrototype), (295, .neutralPlaceholder),
-    (300.999, .neutralPlaceholder), (301, .taipeiPrototype),
+    (294.999, .taipeiPrototype), (295, .orbital),
+    (300.999, .orbital), (301, .taipeiPrototype),
     (335.499, .taipeiPrototype), (335.5, .neutralPlaceholder),
     (359.999, .neutralPlaceholder), (360, .taipeiPrototype),
 ]
 for (seconds, expected) in routeChecks {
     guard filmBackgroundRoute(at: seconds) == expected else { throw PreviewError("Wrong background route at \(seconds)s") }
 }
-for seconds: Float in [86, 150, 175, 194.999, 250, 295, 298, 300.999, 335.5, 350, 359.999] {
+for seconds: Float in [86, 150, 175, 194.999, 250, 335.5, 350, 359.999] {
     let depth = try pipeline.backgroundDepthForVerification(seconds: seconds, width: width, height: height)
     guard depth.allSatisfy({ $0 == 1000 }) else { throw PreviewError("Placeholder depth is not uniformly far at \(seconds)s") }
+}
+for seconds: Float in [295, 298, 300.999] {
+    let depth = try pipeline.backgroundDepthForVerification(seconds: seconds, width: width, height: height)
+    guard depth.allSatisfy({ $0 == 3200 }) else { throw PreviewError("Orbital distance differs from the source shader at \(seconds)s") }
 }
 let taipeiDepth = try pipeline.backgroundDepthForVerification(seconds: 48, width: width, height: height)
 guard taipeiDepth.contains(where: { $0.isFinite && $0 > 0 && $0 < 999 }) else {
@@ -97,20 +101,27 @@ let (microbial,_)=try frame(175,true)
 let (microbialReference,_)=try frame(175,false)
 let (dawn,_)=try frame(350,true)
 let (dawnReference,_)=try frame(350,false)
+let (orbit,_)=try frame(298,true)
+let (orbitWithoutMesh,_)=try frame(298,false)
+let (orbitEarly,_)=try frame(295.1,true)
+let (orbitLate,_)=try frame(300.9,true)
 guard withMesh == repeatFrame else { throw PreviewError("Repeat comparison failed") }
-var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0
+guard orbit == orbitWithoutMesh else { throw PreviewError("Ordinary meshes were drawn during the orbital cutaway") }
+var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0, orbitChanged=0
 for i in stride(from:0,to:withMesh.count,by:4) {
     if withMesh[i] != withoutMesh[i] || withMesh[i+1] != withoutMesh[i+1] || withMesh[i+2] != withoutMesh[i+2] { changed += 1 }
     if shanghai[i] != shanghaiReference[i] || shanghai[i+1] != shanghaiReference[i+1] || shanghai[i+2] != shanghaiReference[i+2] { shanghaiChanged += 1 }
     if shenzhen[i] != shenzhenReference[i] || shenzhen[i+1] != shenzhenReference[i+1] || shenzhen[i+2] != shenzhenReference[i+2] { shenzhenChanged += 1 }
     if microbial[i] != microbialReference[i] || microbial[i+1] != microbialReference[i+1] || microbial[i+2] != microbialReference[i+2] { microbialChanged += 1 }
     if dawn[i] != dawnReference[i] || dawn[i+1] != dawnReference[i+1] || dawn[i+2] != dawnReference[i+2] { dawnChanged += 1 }
+    if orbitEarly[i] != orbitLate[i] || orbitEarly[i+1] != orbitLate[i+1] || orbitEarly[i+2] != orbitLate[i+2] { orbitChanged += 1 }
 }
 guard changed > 100 else { throw PreviewError("Integrated mesh changed only \(changed) pixels") }
 guard shanghaiChanged > 100 else { throw PreviewError("Integrated Shanghai mesh changed only \(shanghaiChanged) pixels") }
 guard shenzhenChanged > 100 else { throw PreviewError("Integrated Shenzhen mesh changed only \(shenzhenChanged) pixels") }
 guard microbialChanged > 100 else { throw PreviewError("Integrated microbial scene changed only \(microbialChanged) pixels") }
 guard dawnChanged > 100 else { throw PreviewError("Integrated dawn scene changed only \(dawnChanged) pixels") }
+guard orbitChanged > 1000 else { throw PreviewError("Orbital scene changed only \(orbitChanged) pixels across the cutaway") }
 func save(_ bgra: [UInt8], to path: String) throws {
     var rgba=bgra
     for i in stride(from:0,to:rgba.count,by:4) { rgba.swapAt(i,i+2) }
@@ -125,8 +136,10 @@ let path=CommandLine.arguments[3]
 try save(shenzhen,to:path)
 try save(microbial,to:path+".microbial.png")
 try save(dawn,to:path+".dawn.png")
+try save(orbit,to:path+".orbital.png")
 try save(microbialReference,to:path+".microbial-background.png")
 try save(dawnReference,to:path+".dawn-background.png")
 print("\(pipeline.device.name) | integrated mesh changed \(changed) pixels at 48s, \(shanghaiChanged) at 86s, \(microbialChanged) at 175s, \(shenzhenChanged) at 250s and \(dawnChanged) at 350s; repeat identical")
+print("Orbital scene: \(orbitChanged) pixels change during cutaway; city and hero meshes suppressed")
 print(String(format:"640x360 full graph GPU %.2f ms",ms))
 print("250s capture: \(path); 175s and 350s captures use .microbial.png and .dawn.png suffixes")

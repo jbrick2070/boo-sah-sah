@@ -178,6 +178,8 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect materialOptions:(uint32_t)options sceneOptions:(uint32_t)sceneOptions sceneDistance:(id<MTLTexture>)sceneDistance {
     NSCAssert(!_sceneOcclusion || sceneDistance, @"Occlusion-enabled film mesh requires scene distance");
     const auto sample=static_cast<int64_t>(seconds*48000);
+    // The original cutaway is screen-space: no city or hero meshes are drawn.
+    if (macfilm::orbitalActive(sample)) return;
     const bool river=macfilm::shanghaiActive(sample);
     const auto camera=macfilm::filmCamera(sample);
     const float x=std::clamp((seconds-335.5f)/6.0f,0.f,1.f), care=x*x*x*(x*(x*6.f-15.f)+10.f);

@@ -4,7 +4,7 @@ cd "$(dirname "$0")/../.."
 root="$PWD"
 build=$(mktemp -d "${TMPDIR:-/tmp}/boo-film-player.XXXXXX")
 trap 'rm -r "$build"' EXIT
-app="$root/platform/mac-film-player/.build/Boo Sah Sah Experimental.app"
+app="${FILM_PLAYER_APP:-$root/platform/mac-film-player/.build/Boo Sah Sah Experimental.app}"
 resources="$app/Contents/Resources"
 mkdir -p "$resources" "$app/Contents/MacOS"
 stages=(fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment)
@@ -16,7 +16,8 @@ done
 xcrun metal -std=metal4.0 -c platform/mac-taipei/SirenCaustics.metal -o "$build/siren.air"
 xcrun metal -std=metal4.0 -c platform/mac-taipei/RayProbe.metal -o "$build/ray.air"
 xcrun metal -c platform/mac-film-mesh/FilmMesh.metal -o "$build/mesh.air"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" -o "$resources/film.metallib"
+xcrun metal -c platform/mac-film-orbital/orbital.metal -o "$build/orbital.air"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/orbital.air" -o "$resources/film.metallib"
 for source in platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \
     platform/mac-taipei/caustics.cpp platform/mac-taipei/post.cpp src/render/m1_scene.cpp src/render/city_modules.cpp \
     src/render/bmesh.cpp src/render/btex.cpp src/core/baked_physics.cpp src/audio/engine.cpp; do

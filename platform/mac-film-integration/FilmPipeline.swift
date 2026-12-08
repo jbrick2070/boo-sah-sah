@@ -3,13 +3,16 @@ import Metal
 enum FilmBackgroundRoute: Equatable {
     case taipeiPrototype
     case neutralPlaceholder
+    case orbital
 }
+private struct OrbitalConstants { var time:Float; var aspect:Float; var height:UInt32; var flags:UInt32 }
 
 // Where an authored scene/background is not yet ported, do not let unrelated
 // Taipei prototype geometry obscure the meshes that are present.
 func filmBackgroundRoute(at seconds: Float) -> FilmBackgroundRoute {
-    ((seconds >= 82 && seconds < 90) || (seconds >= 150 && seconds < 195) ||
-     (seconds >= 245 && seconds < 275) || (seconds >= 295 && seconds < 301) ||
+    if seconds >= 295 && seconds < 301 { return .orbital }
+    return ((seconds >= 82 && seconds < 90) || (seconds >= 150 && seconds < 195) ||
+     (seconds >= 245 && seconds < 275) ||
      (seconds >= 335.5 && seconds < 360)) ? .neutralPlaceholder : .taipeiPrototype
 }
 
@@ -50,6 +53,7 @@ final class TaipeiPipeline {
     private let tensorPipeline: MTLComputePipelineState
     private let sirenWeights: MTLBuffer?
     private let scenePipeline: MTLRenderPipelineState
+    private let orbitalPipeline: MTLRenderPipelineState
     private let bloomDown: MTLRenderPipelineState
     private let bloomUp: MTLRenderPipelineState
     private let composite: MTLRenderPipelineState
@@ -116,6 +120,7 @@ final class TaipeiPipeline {
             tensorPipeline = try device.makeComputePipelineState(function: function("CSLiveTensorSub"))
         }
         scenePipeline = try renderPipeline("PSRasterTaipeiScene", formats: [.rgba16Float, .r32Float])
+        orbitalPipeline = try renderPipeline("PSOrbital", formats: [.rgba16Float, .r32Float])
         bloomDown = try renderPipeline("PSBloomDownsample", formats: [.rgba16Float])
         bloomUp = try renderPipeline("PSBloomUpsample", formats: [.rgba16Float], additive: true)
         composite = try renderPipeline("PSCompositeCanvas", vertex: "VSCompositeCanvas", formats: [.bgra8Unorm])
@@ -159,7 +164,14 @@ final class TaipeiPipeline {
         let scenePass = renderPass(to: targets.hdr)
         scenePass.colorAttachments[1].texture = targets.distance
         scenePass.colorAttachments[1].storeAction = .store
-        if filmBackgroundRoute(at: seconds) == .neutralPlaceholder {
+        let route = filmBackgroundRoute(at: seconds)
+        if route == .orbital {
+            scenePass.colorAttachments[1].loadAction = .dontCare
+            let orbital = try renderEncoder(command, pass: scenePass, pipeline: orbitalPipeline)
+            var constants = OrbitalConstants(time:seconds, aspect:Float(width)/Float(height), height:UInt32(height), flags:0)
+            orbital.setFragmentBytes(&constants,length:MemoryLayout<OrbitalConstants>.stride,index:0)
+            drawFullscreen(orbital)
+        } else if route == .neutralPlaceholder {
             // Diagnostic neutral background, not a port of the original sky.
             // A far distance allows authored scene geometry to depth-test against
             // other meshes without the Taipei prototype discarding it.
@@ -183,7 +195,7 @@ final class TaipeiPipeline {
         }
 
         var finalDistance = targets.distance
-        if showMesh {
+        if showMesh && route != .orbital {
             guard let copy = command.makeBlitCommandEncoder() else { throw PreviewError("Could not copy scene distance.") }
             copy.copy(from: targets.distance, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
                       sourceSize: MTLSize(width: width, height: height, depth: 1), to: targets.meshDistance,

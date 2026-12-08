@@ -31,6 +31,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     var clockFrame: UInt64 = 0
     var clockAvailable = false
     var lastSubmittedFrame: UInt64 = 0
+    var lastCompletedFrame: UInt64 = 0
     var renderedFrames = 0
     var completedFrames = 0
     var presentedFrames = 0
@@ -108,11 +109,12 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
               let command = pipeline.queue.makeCommandBuffer() else { return }
         do {
             lastSubmittedFrame = clockFrame
+            let submittedFrame = clockFrame
             try pipeline.encode(command, to: pass, seconds: Float(clockFrame) / 48000)
             command.addCompletedHandler { [weak self] result in
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    if result.status == .completed { self.completedFrames += 1 }
+                    if result.status == .completed { self.completedFrames += 1; self.lastCompletedFrame = submittedFrame }
                     else if self.firstDrawError == nil { self.firstDrawError = result.error?.localizedDescription ?? "GPU command failed" }
                 }
             }
@@ -146,15 +148,19 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     @objc func showTechnologies(_ sender: Any?) {
         let alert = NSAlert()
         alert.messageText = "Experimental film technologies"
-        let placeholder = filmBackgroundRoute(at: Float(lastSubmittedFrame) / 48000) == .neutralPlaceholder
-        let background = placeholder
-            ? "Background — Placeholder: neutral slate; the original scene background is awaiting port."
-            : "Background — Prototype: Taipei raster scene; seven-act visual parity is incomplete."
+        let route = filmBackgroundRoute(at: Float(lastSubmittedFrame) / 48000)
+        let prototypeScene = route == .taipeiPrototype
+        let background: String
+        switch route {
+        case .neutralPlaceholder: background = "Background — Placeholder: neutral slate; the original scene background is awaiting port."
+        case .taipeiPrototype: background = "Background — Prototype: Taipei raster scene; seven-act visual parity is incomplete."
+        case .orbital: background = "Orbital scene — Selected: original screen-space station, Earth and stars; Windows image comparison pending."
+        }
         let caustics = pipeline.usesNeuralCaustics
-            ? (placeholder ? "GPU neural caustics — Inactive: no field is dispatched in this placeholder interval."
-                               : "GPU neural caustics — Selected: 64-layer SIREN in the Taipei prototype scene.")
-            : (placeholder ? "Caustics — Inactive: no field is dispatched in this placeholder interval."
-                               : "Caustics — Fallback: scalar field selected in the Taipei prototype scene.")
+            ? (prototypeScene ? "GPU neural caustics — Selected: 64-layer SIREN in the Taipei prototype scene."
+                               : "GPU neural caustics — Inactive: no field is dispatched in this scene.")
+            : (prototypeScene ? "Caustics — Fallback: scalar field selected in the Taipei prototype scene."
+                               : "Caustics — Inactive: no field is dispatched in this scene.")
         alert.informativeText = [
             completedFrames > 0 ? "Metal graph — Probe passed: GPU command completion observed in this session." : "Metal graph — Configured: no GPU completion observed yet.",
             background,
@@ -189,7 +195,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     func runVerification() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             guard self.clockSamples > 0, self.completedFrames > 0, self.clockFrame > 0, self.firstDrawError == nil else {
-                fputs("PLAYER VERIFY FAIL: no audio-timed frames or render error\n", stderr); exit(1)
+                fputs("PLAYER VERIFY FAIL: clock samples \(self.clockSamples), GPU completions \(self.completedFrames), clock frame \(self.clockFrame), error \(self.firstDrawError ?? "none")\n", stderr); exit(1)
             }
             self.audio.isPaused = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
@@ -205,8 +211,17 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
                                   self.lastSubmittedFrame >= 150 * 48000, self.firstDrawError == nil else {
                                 fputs("PLAYER VERIFY FAIL: seek/resume timing\n", stderr); exit(1)
                             }
-                            print("PLAYER VERIFY PASS: \(self.renderedFrames) submitted, \(self.completedFrames) GPU-completed, \(self.presentedFrames) presented frames; \(self.clockSamples) audio estimates; paused at \(held), seek/resume produced frame at \(Double(self.lastSubmittedFrame)/48000)s")
-                            fflush(stdout); self.audio.stop(); NSApp.terminate(nil)
+                            self.seek(seconds: 298)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                                let completedTime = Float(self.lastCompletedFrame) / 48000
+                                guard self.audio.renderedFrame >= 298 * 48000,
+                                      filmBackgroundRoute(at: completedTime) == .orbital,
+                                      self.firstDrawError == nil else {
+                                    fputs("PLAYER VERIFY FAIL: no GPU-completed orbital frame after seek\n", stderr); exit(1)
+                                }
+                                print("PLAYER VERIFY PASS: \(self.renderedFrames) submitted, \(self.completedFrames) GPU-completed, \(self.presentedFrames) presented frames; \(self.clockSamples) audio estimates; paused at \(held), seek/resume and orbital GPU frame at \(completedTime)s")
+                                fflush(stdout); self.audio.stop(); NSApp.terminate(nil)
+                            }
                         }
                     }
                 }

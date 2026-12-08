@@ -159,6 +159,9 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     macfilm::shenzhenPartTransform(120,250.f,rotorA); macfilm::shenzhenPartTransform(120,250.05f,rotorB);
     if (std::abs(rotorA[0]-rotorB[0])<.01f) { std::fprintf(stderr,"rotor did not rotate\n"); return 1; }
     constexpr int64_t sr=48000;
+    if (macfilm::orbitalActive(295*sr-1) || !macfilm::orbitalActive(295*sr) || !macfilm::orbitalActive(301*sr-1) || macfilm::orbitalActive(301*sr)) {
+        std::fprintf(stderr,"orbital cutaway boundaries mismatch\n"); return 1;
+    }
     if (macfilm::shanghaiActive(82*sr-1) || !macfilm::shanghaiActive(82*sr) || !macfilm::shanghaiActive(90*sr-1) || macfilm::shanghaiActive(90*sr)) {
         std::fprintf(stderr,"Shanghai insert boundaries mismatch\n"); return 1;
     }
@@ -251,11 +254,12 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     const auto withoutMicrobial=capture(device,queue,renderer,175,7,303);
     const auto dawn=capture(device,queue,renderer,350,7,256), dawnScene=capture(device,queue,renderer,350,7,431);
     const auto withoutDawn=capture(device,queue,renderer,350,7,175);
+    const auto orbitalMeshes=capture(device,queue,renderer,298,7,431);
     if (textured.pixels!=repeat.pixels) { std::fprintf(stderr,"repeated capture differs\n"); return 1; }
     size_t drawn=0, different=0, moved=0, hiddenDrawn=0, normalChanged=0, ormtChanged=0, cathedralChanged=0, cathedralDrawn=0, taipeiChanged=0, taipeiDrawn=0;
     size_t shenzhenDrawn=0, aircraftChanged=0, shenzhenOutside=0;
     size_t shanghaiDrawn=0, helicopterChanged=0, shanghaiOutside=0, nonShanghaiDrawn=0;
-    size_t microbialDrawn=0,microbialChanged=0,dawnDrawn=0,dawnChanged=0;
+    size_t microbialDrawn=0,microbialChanged=0,dawnDrawn=0,dawnChanged=0,orbitalMeshDrawn=0;
     for (size_t i=0;i<textured.pixels.size();i+=4) {
         if (std::memcmp(&textured.pixels[i],textured.pixels.data(),3)) ++drawn;
         if (std::memcmp(&textured.pixels[i],&plain.pixels[i],3)) ++different;
@@ -278,8 +282,10 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
         if (std::memcmp(&microbialScene.pixels[i],&withoutMicrobial.pixels[i],3)) ++microbialChanged;
         if (std::memcmp(&dawn.pixels[i],hidden.pixels.data(),3)) ++dawnDrawn;
         if (std::memcmp(&dawnScene.pixels[i],&withoutDawn.pixels[i],3)) ++dawnChanged;
+        if (std::memcmp(&orbitalMeshes.pixels[i],hidden.pixels.data(),3)) ++orbitalMeshDrawn;
     }
-    if (drawn<500 || different<500 || moved<500 || normalChanged<100 || ormtChanged<100 || cathedralChanged<100 || cathedralDrawn<100 || taipeiDrawn<100 || hiddenDrawn!=0 || shenzhenDrawn<500 || aircraftChanged<100 || shenzhenOutside!=0 || shanghaiDrawn<500 || helicopterChanged<20 || shanghaiOutside!=0 || nonShanghaiDrawn!=0 || microbialDrawn<100 || microbialChanged<100 || dawnDrawn<100 || dawnChanged<100) {
+    if (drawn<500 || different<500 || moved<500 || normalChanged<100 || ormtChanged<100 || cathedralChanged<100 || cathedralDrawn<100 || taipeiDrawn<100 || hiddenDrawn!=0 || shenzhenDrawn<500 || aircraftChanged<100 || shenzhenOutside!=0 || shanghaiDrawn<500 || helicopterChanged<20 || shanghaiOutside!=0 || nonShanghaiDrawn!=0 || microbialDrawn<100 || microbialChanged<100 || dawnDrawn<100 || dawnChanged<100 || orbitalMeshDrawn!=0) {
+        std::fprintf(stderr,"Orbital interval drew %zu ordinary-mesh pixels\n",orbitalMeshDrawn);
         std::fprintf(stderr,"Sanctuary drawn=%zu changed=%zu dawn drawn=%zu changed=%zu\n",microbialDrawn,microbialChanged,dawnDrawn,dawnChanged);
         std::fprintf(stderr,"Shanghai drawn=%zu police=%zu outside=%zu other=%zu\n",shanghaiDrawn,helicopterChanged,shanghaiOutside,nonShanghaiDrawn);
         std::fprintf(stderr,"Shenzhen drawn=%zu aircraft=%zu outside=%zu\n",shenzhenDrawn,aircraftChanged,shenzhenOutside);

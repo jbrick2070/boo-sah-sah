@@ -58,8 +58,9 @@ insert lacks generated river vessels, birds, city effects, and the complete
 original lighting and transparency. The microbial iris uses the original baked
 vane track with a fixed neutral director value of 0.5; the renderer reports
 whether all four tracks loaded and uses the original scripted fallback when a
-track is missing. Director-driven modulation, orchid deformation, full materials,
-and the 295–301 second orbital cutaway are not yet ported. Normal-map
+track is missing. Director-driven modulation, orchid deformation and full materials
+are not yet ported. The screen-space orbital cutaway is handled by the separate
+`mac-film-orbital` shader. Normal-map
 samples are checked against a CPU decoder; BC7
 sample/color parity and full image quality against Windows remain unverified.
 It is not a completed film renderer or evidence of image parity. Its GPU timing

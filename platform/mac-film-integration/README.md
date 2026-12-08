@@ -9,7 +9,7 @@ This graph uses the film camera and original textured city and hero meshes.
 Outside the fallback intervals below, it still uses the existing procedural
 Taipei scene as the HDR background and linear ray-distance source. During the
 Shanghai river insert (`82 <= t < 90`), sanctuary act (`150 <= t < 195`),
-Shenzhen act (`245 <= t < 275`), orbital cutaway (`295 <= t < 301`), and dawn
+Shenzhen act (`245 <= t < 275`), and dawn
 transition (`335.5 <= t < 360`), it instead clears to a neutral slate placeholder
 and a far distance of 1000 units. This avoids using unrelated Taipei geometry as an
 occluder for the available meshes. It is not the original scene background or an
@@ -20,16 +20,21 @@ behind the procedural scene's ray distance, and writes surviving mesh distance
 to the copied target. Bloom and the film composite then consume the combined
 HDR and distance before producing the captured image.
 
+The 295–301 second orbital insert uses a Metal translation of the original
+screen-space orbital shader, writes the source's 3200-unit distance, suppresses
+ordinary scene meshes and then uses the same bloom/composite graph. It has not
+yet been compared with a Windows reference capture.
+
 The verifier checks the route boundaries and reads back the actual background
 depth to verify the far clear across the fallback intervals and retained Taipei
 foreground depth at 48 seconds. It checks controlled near/far occlusion against the mesh
 shader at 48, 86, 175, 250 and 350 seconds, compares each final image with and
 without meshes, and repeats the 48-second capture. The requested image is from
-250 seconds; `.microbial.png` and `.dawn.png` sidecars contain the 175- and
+250 seconds; `.orbital.png` contains the 298-second cutaway. `.microbial.png` and `.dawn.png` sidecars contain the 175- and
 350-second graph, and matching `-background.png` sidecars contain mesh-disabled
 reference captures. These are render-graph checks, not a Windows image comparison.
 
-Outside those placeholder windows, the background remains the old 60-second
+Outside those placeholder and orbital windows, the background remains the old 60-second
 procedural Taipei slice, evaluated with a different camera; it is not the
 original seven-act scene. It also has
 its own procedural orchid, so the output can contain overlapping flowers and
