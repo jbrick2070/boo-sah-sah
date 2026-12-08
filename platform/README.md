@@ -23,6 +23,9 @@ handoff's shared support changes are reconciled in the common source tree.
   handoff describes the remaining scene and material integration.
 - `bash platform/mac-codec-probe/run.sh` performs a short hardware H.264
   encode/decode round trip on synthetic frames and checks reconstruction error.
+- `bash platform/mac-texture-probe/run.sh` checks a synchronized, private
+  two-process GPU texture handoff using an IOSurface and a Mach right. It is a
+  synthetic test, not the film's clean-output feature.
 
 On the M6, the Taipei preview's neural path and ray hit/miss probe passed.
 In a one-minute 2560×1440 presentation test, it averaged 59.95 fps with
