@@ -35,6 +35,9 @@ handoff's shared support changes are reconciled in the common source tree.
 - `bash platform/mac-scene-ray-probe/run.sh` tests Metal intersections with the
   original orchid geometry against an independent CPU reference; it is not yet
   ray-traced film lighting.
+- `bash platform/mac-particle-probe/run.sh` compares Metal implementations of
+  the authored particle simulation equations with a scalar CPU transcription;
+  particle drawing and integration remain outstanding.
 
 On the M6, the Taipei preview's neural path and ray hit/miss probe passed.
 In a one-minute 2560×1440 presentation test, it averaged 59.95 fps with
