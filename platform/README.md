@@ -51,6 +51,9 @@ handoff's shared support changes are reconciled in the common source tree.
 - `bash platform/mac-shadow-mask/verify.sh /tmp/boo-shadow-mask.png` validates
   a ray-visibility mask using mesh depth. Applying it to the film's separate
   direct-light contribution remains outstanding.
+- `bash platform/mac-shadow-material-probe/verify.sh /tmp/boo-shadow-material.png`
+  checks a split direct-light prototype against the mesh renderer and CPU
+  shadow references; it is not yet part of the player.
 - `bash platform/mac-particle-probe/run.sh` compares Metal implementations of
   the authored particle simulation equations with a scalar CPU transcription;
   particle drawing and integration remain outstanding.
