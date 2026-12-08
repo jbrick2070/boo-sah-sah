@@ -10,6 +10,24 @@ guard CommandLine.arguments.count == 4 else { fatalError("Usage: film-integratio
 let pipeline = try TaipeiPipeline(libraryURL: URL(fileURLWithPath: CommandLine.arguments[1]), useNeuralCaustics: true,
                                   assetRoot: URL(fileURLWithPath: CommandLine.arguments[2]))
 let width=640, height=360
+let routeChecks: [(Float, FilmBackgroundRoute)] = [
+    (81.999, .taipeiPrototype), (82, .neutralCityPlaceholder),
+    (89.999, .neutralCityPlaceholder), (90, .taipeiPrototype),
+    (244.999, .taipeiPrototype), (245, .neutralCityPlaceholder),
+    (274.999, .neutralCityPlaceholder), (275, .taipeiPrototype),
+]
+for (seconds, expected) in routeChecks {
+    guard filmBackgroundRoute(at: seconds) == expected else { throw PreviewError("Wrong background route at \(seconds)s") }
+}
+for seconds: Float in [86, 250] {
+    let depth = try pipeline.backgroundDepthForVerification(seconds: seconds, width: width, height: height)
+    guard depth.allSatisfy({ $0 == 1000 }) else { throw PreviewError("City placeholder depth is not uniformly far at \(seconds)s") }
+}
+let taipeiDepth = try pipeline.backgroundDepthForVerification(seconds: 48, width: width, height: height)
+guard taipeiDepth.contains(where: { $0.isFinite && $0 > 0 && $0 < 999 }) else {
+    throw PreviewError("Taipei scene did not retain a finite foreground occluder")
+}
+print("Background routes: Shanghai and Shenzhen intervals clear to far depth; Taipei retains scene depth; boundaries verified")
 // Exercise the exact mesh MRT shader with controlled distances. The main scene
 // comparison alone cannot establish that hidden fragments were rejected.
 func verifyMeshOcclusion() throws {
@@ -17,7 +35,7 @@ func verifyMeshOcclusion() throws {
     let library=try device.makeLibrary(URL:URL(fileURLWithPath:CommandLine.arguments[1]))
     let mesh=try FilmMeshRenderer(device:device,library:library,assetRoot:URL(fileURLWithPath:CommandLine.arguments[2]),
                                    colorFormat:.rgba16Float,sceneOcclusion:true)
-    func run(_ sceneDepth: Float) throws -> Int {
+    func run(_ sceneDepth: Float, _ seconds: Float) throws -> Int {
         func texture(_ format:MTLPixelFormat,_ usage:MTLTextureUsage) throws -> MTLTexture {
             let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:width,height:height,mipmapped:false)
             d.storageMode = .shared; d.usage=usage
@@ -37,7 +55,7 @@ func verifyMeshOcclusion() throws {
         guard let command=pipeline.queue.makeCommandBuffer(), let encoder=command.makeRenderCommandEncoder(descriptor:pass) else {
             throw PreviewError("Occlusion test encoder failed")
         }
-        mesh.encode(encoder,seconds:48,aspect:Float(width)/Float(height),textured:true,sceneDistance:source)
+        mesh.encode(encoder,seconds:seconds,aspect:Float(width)/Float(height),textured:true,sceneDistance:source)
         encoder.endEncoding(); command.commit(); command.waitUntilCompleted()
         guard command.status == .completed else { throw PreviewError("Occlusion test GPU failed") }
         var distances=[Float](repeating:0,count:width*height)
@@ -45,9 +63,11 @@ func verifyMeshOcclusion() throws {
         guard distances.allSatisfy({ $0.isFinite && $0 >= 0 && $0 < 1000 }) else { throw PreviewError("Invalid mesh distance output") }
         return distances.filter { $0 > 0 }.count
     }
-    let hidden=try run(0.01), visible=try run(1000)
-    guard hidden == 0 && visible > 500 else { throw PreviewError("Depth occlusion failed: hidden \(hidden), visible \(visible)") }
-    print("Mesh depth verification: \(hidden) fragments behind near surface; \(visible) visible against far surface")
+    for seconds: Float in [48, 86, 250] {
+        let hidden=try run(0.01, seconds), visible=try run(1000, seconds)
+        guard hidden == 0 && visible > 500 else { throw PreviewError("Depth occlusion failed at \(seconds): hidden \(hidden), visible \(visible)") }
+        print("Mesh depth \(seconds)s: \(hidden) fragments behind near surface; \(visible) visible against far surface")
+    }
 }
 try verifyMeshOcclusion()
 func frame(_ seconds: Float, _ mesh: Bool) throws -> ([UInt8], Double) {
@@ -63,15 +83,19 @@ func frame(_ seconds: Float, _ mesh: Bool) throws -> ([UInt8], Double) {
 let (withMesh, ms)=try frame(48,true)
 let (repeatFrame,_)=try frame(48,true)
 let (withoutMesh,_)=try frame(48,false)
+let (shanghai,_)=try frame(86,true)
+let (shanghaiReference,_)=try frame(86,false)
 let (shenzhen,_)=try frame(250,true)
 let (shenzhenReference,_)=try frame(250,false)
 guard withMesh == repeatFrame else { throw PreviewError("Repeat comparison failed") }
-var changed=0, shenzhenChanged=0
+var changed=0, shanghaiChanged=0, shenzhenChanged=0
 for i in stride(from:0,to:withMesh.count,by:4) {
     if withMesh[i] != withoutMesh[i] || withMesh[i+1] != withoutMesh[i+1] || withMesh[i+2] != withoutMesh[i+2] { changed += 1 }
+    if shanghai[i] != shanghaiReference[i] || shanghai[i+1] != shanghaiReference[i+1] || shanghai[i+2] != shanghaiReference[i+2] { shanghaiChanged += 1 }
     if shenzhen[i] != shenzhenReference[i] || shenzhen[i+1] != shenzhenReference[i+1] || shenzhen[i+2] != shenzhenReference[i+2] { shenzhenChanged += 1 }
 }
 guard changed > 100 else { throw PreviewError("Integrated mesh changed only \(changed) pixels") }
+guard shanghaiChanged > 100 else { throw PreviewError("Integrated Shanghai mesh changed only \(shanghaiChanged) pixels") }
 guard shenzhenChanged > 100 else { throw PreviewError("Integrated Shenzhen mesh changed only \(shenzhenChanged) pixels") }
 var rgba=shenzhen
 for i in stride(from:0,to:rgba.count,by:4) { rgba.swapAt(i,i+2) }
@@ -81,6 +105,6 @@ guard let image=NSBitmapImageRep(bitmapDataPlanes:nil,pixelsWide:width,pixelsHig
 rgba.withUnsafeBytes { dest.update(from:$0.baseAddress!.assumingMemoryBound(to:UInt8.self),count:rgba.count) }
 guard let png=image.representation(using:.png,properties:[:]) else { throw PreviewError("Could not encode PNG") }
 try png.write(to:URL(fileURLWithPath:CommandLine.arguments[3]))
-print("\(pipeline.device.name) | 48s integrated mesh changed \(changed) final pixels; repeat identical; 250s Shenzhen changed \(shenzhenChanged) pixels")
+print("\(pipeline.device.name) | integrated mesh changed \(changed) pixels at 48s, \(shanghaiChanged) at 86s and \(shenzhenChanged) at 250s; repeat identical")
 print(String(format:"640x360 full graph GPU %.2f ms",ms))
 print("250s capture: \(CommandLine.arguments[3])")

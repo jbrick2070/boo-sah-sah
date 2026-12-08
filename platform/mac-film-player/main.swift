@@ -146,19 +146,30 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     @objc func showTechnologies(_ sender: Any?) {
         let alert = NSAlert()
         alert.messageText = "Experimental film technologies"
+        let cityPlaceholder = filmBackgroundRoute(at: Float(lastSubmittedFrame) / 48000) == .neutralCityPlaceholder
+        let background = cityPlaceholder
+            ? "Background — Placeholder: neutral slate; original Shanghai/Shenzhen sky is awaiting port."
+            : "Background — Prototype: Taipei raster scene; seven-act visual parity is incomplete."
+        let caustics = pipeline.usesNeuralCaustics
+            ? (cityPlaceholder ? "GPU neural caustics — Inactive: no field is dispatched in this placeholder interval."
+                               : "GPU neural caustics — Selected: 64-layer SIREN in the Taipei prototype scene.")
+            : (cityPlaceholder ? "Caustics — Inactive: no field is dispatched in this placeholder interval."
+                               : "Caustics — Fallback: scalar field selected in the Taipei prototype scene.")
         alert.informativeText = [
-            "Metal raster rendering — Active: experimental graph; seven-act visual parity is incomplete.",
+            completedFrames > 0 ? "Metal graph — Probe passed: GPU command completion observed in this session." : "Metal graph — Configured: no GPU completion observed yet.",
+            background,
             "Scene ray tracing — Awaiting integration: a separate original-mesh intersection probe passed.",
             "Path tracing — Awaiting port: not active in this player.",
-            pipeline.usesNeuralCaustics ? "GPU neural caustics — Active: 64-layer SIREN in the graph." : "GPU neural caustics — Fallback: scalar field.",
+            caustics,
             "Particles — Awaiting integration: a separate Metal simulation probe passed.",
             "Neural Engine director — Unverified: Core ML model matches the CPU reference; ANE execution is not established.",
             "H.264 hardware round trip — Probe passed: synthetic frames; not active in this player.",
             "Clean texture output — Probe passed: synthetic two-process handoff; not active in this player.",
             "MetalFX upscaling — Awaiting integration: not active in this graph.",
-            "Mesh materials — Active: selected assets; lighting and geometry remain incomplete.",
-            "HDR bloom — Active: experimental graph.",
-            "Procedural score — Active: 360-second synthesizer; presentation time is estimated.",
+            "Mesh materials — Selected: experimental assets; lighting and geometry remain incomplete.",
+            "HDR bloom — Selected: experimental graph.",
+            audio.presentationTimingInvalid ? "Procedural score — Timing unavailable: output configuration changed or could not be monitored." :
+                (audio.isPaused ? "Procedural score — Paused: 360-second synthesizer." : "Procedural score — Active: 360-second synthesizer; presentation time is estimated."),
             "Original soundtrack tracks — Awaiting port: procedural score only."
         ].joined(separator: "\n\n")
         alert.addButton(withTitle: "Close")

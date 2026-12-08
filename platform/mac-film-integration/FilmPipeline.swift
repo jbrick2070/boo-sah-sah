@@ -1,5 +1,18 @@
 import Metal
 
+enum FilmBackgroundRoute: Equatable {
+    case taipeiPrototype
+    case neutralCityPlaceholder
+}
+
+// The film's Shanghai river insert and Shenzhen act use different city kits.
+// Their original sky/background is not yet ported, so do not treat unrelated
+// Taipei raster depth as an occluder in these intervals.
+func filmBackgroundRoute(at seconds: Float) -> FilmBackgroundRoute {
+    ((seconds >= 82 && seconds < 90) || (seconds >= 245 && seconds < 275))
+        ? .neutralCityPlaceholder : .taipeiPrototype
+}
+
 private struct TaipeiTargets {
     let hdr: MTLTexture
     let distance: MTLTexture
@@ -143,18 +156,31 @@ final class TaipeiPipeline {
         let reveal = sceneWords.withUnsafeMutableBufferPointer {
             taipeiCamera(seconds, Float(width) / Float(height), $0.baseAddress!)
         }
-        try encodeTensorField(command, seconds: seconds, reveal: reveal)
-
         let scenePass = renderPass(to: targets.hdr)
         scenePass.colorAttachments[1].texture = targets.distance
-        scenePass.colorAttachments[1].loadAction = .dontCare
         scenePass.colorAttachments[1].storeAction = .store
-        let scene = try renderEncoder(command, pass: scenePass, pipeline: scenePipeline)
-        sceneWords.withUnsafeBytes {
-            scene.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0)
+        if filmBackgroundRoute(at: seconds) == .neutralCityPlaceholder {
+            // Diagnostic neutral background, not a port of the original city sky.
+            // A far distance allows authored city geometry to depth-test against
+            // other meshes without the Taipei prototype discarding it.
+            scenePass.colorAttachments[0].loadAction = .clear
+            scenePass.colorAttachments[0].clearColor = MTLClearColorMake(0.018, 0.025, 0.038, 1)
+            scenePass.colorAttachments[1].loadAction = .clear
+            scenePass.colorAttachments[1].clearColor = MTLClearColorMake(1000, 0, 0, 0)
+            guard let clear = command.makeRenderCommandEncoder(descriptor: scenePass) else {
+                throw PreviewError("Could not clear the city placeholder background.")
+            }
+            clear.endEncoding()
+        } else {
+            try encodeTensorField(command, seconds: seconds, reveal: reveal)
+            scenePass.colorAttachments[1].loadAction = .dontCare
+            let scene = try renderEncoder(command, pass: scenePass, pipeline: scenePipeline)
+            sceneWords.withUnsafeBytes {
+                scene.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0)
+            }
+            scene.setFragmentTexture(tensorField, index: 0)
+            drawFullscreen(scene)
         }
-        scene.setFragmentTexture(tensorField, index: 0)
-        drawFullscreen(scene)
 
         var finalDistance = targets.distance
         if showMesh {
@@ -221,6 +247,31 @@ final class TaipeiPipeline {
             throw PreviewError("Metal failed to render: \(String(describing: command.error))")
         }
         return (command.gpuEndTime - command.gpuStartTime) * 1000
+    }
+
+    // Verifier-only inspection of the scene's pre-mesh linear distance target.
+    func backgroundDepthForVerification(seconds: Float, width: Int, height: Int) throws -> [Float] {
+        guard width > 0, height > 0, width % 64 == 0 else { throw PreviewError("Invalid background-depth verification dimensions.") }
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+        descriptor.storageMode = .private
+        descriptor.usage = .renderTarget
+        guard let texture = device.makeTexture(descriptor: descriptor),
+              let command = queue.makeCommandBuffer(),
+              let buffer = device.makeBuffer(length: width * height * MemoryLayout<Float>.stride, options: .storageModeShared) else {
+            throw PreviewError("Could not allocate background-depth verification resources.")
+        }
+        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: false)
+        guard let distance = targets?.distance, let copy = command.makeBlitCommandEncoder() else {
+            throw PreviewError("Could not read background distance.")
+        }
+        copy.copy(from: distance, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                  sourceSize: MTLSize(width: width, height: height, depth: 1), to: buffer,
+                  destinationOffset: 0, destinationBytesPerRow: width * MemoryLayout<Float>.stride,
+                  destinationBytesPerImage: width * height * MemoryLayout<Float>.stride)
+        copy.endEncoding()
+        command.commit(); command.waitUntilCompleted()
+        guard command.status == .completed else { throw PreviewError("Background depth GPU readback failed: \(String(describing: command.error))") }
+        return Array(UnsafeBufferPointer(start: buffer.contents().assumingMemoryBound(to: Float.self), count: width * height))
     }
 
     func probeRayTracing() throws -> Float {

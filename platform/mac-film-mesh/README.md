@@ -1,7 +1,8 @@
 # Incremental film mesh renderer
 
 `FilmMeshRenderer` is a reusable Metal render-encoder component for the original
-Glass Orchid, enamel cathedral, Taipei 101, surveyed basin and Shenzhen eVTOL
+Glass Orchid, enamel cathedral, Taipei 101, surveyed basin, Shenzhen eVTOL and
+Shanghai trestle
 BMESH assets and the original BC7 sRGB albedo,
 BC5 tangent-space normal, and BC7 linear ORMT arrays. It uses the original
 full-film camera, the authored orchid kit placement including the late keepsake
@@ -34,7 +35,11 @@ translations against explicit values from the Windows film logic. It separately
 renders the Taipei kit at 10 seconds and checks its part activation, transform
 and basin replacement. It also checks Shenzhen act boundaries, the aircraft
 origin and rotor pivots, and compares a 250-second capture with the aircraft
-enabled and disabled. The saved image shows Shenzhen at 250 seconds. Its temporary
+enabled and disabled. The Shanghai insert selects the original river camera and
+trestle from 82 to 90 seconds, as well as the upstream-generated police
+helicopter and its authored motion and rotor transforms. The verifier checks
+the insert boundaries, camera and rotor hubs and compares captures with the
+helicopter enabled and disabled. The saved image shows Shanghai at 86 seconds. Its temporary
 build is deleted on exit. It requires BC texture compression support.
 
 These are original mesh kits with the original isotropic direct-GGX body and a
@@ -44,7 +49,9 @@ instances, the Taipei damper's animation, other cathedral animation and physics,
 or RT. The Taipei mesh still contains its original static city blocks; Windows
 replaces some with generated city modules, which are not yet ported. Shenzhen
 also retains its original blocks and lacks generated city modules, aircraft wake,
-refueling pair, motion blur and other animated scene components. Normal-map
+refueling pair, motion blur and other animated scene components. The Shanghai
+insert lacks generated river vessels, birds, city effects, and the complete
+original lighting and transparency. Normal-map
 samples are checked against a CPU decoder; BC7
 sample/color parity and full image quality against Windows remain unverified.
 It is not a completed film renderer or evidence of image parity. Its GPU timing

@@ -1,13 +1,14 @@
 #include "boo/m1_scene.hpp"
 #include "camera.h"
 #include "cue_seed.hpp"
+#include "../mac-film-mesh/FilmCamera.hpp"
 
 #include <simd/simd.h>
 
 float taipeiCamera(float seconds, float aspect, float* constants)
 {
     const auto sample = static_cast<int64_t>(seconds * static_cast<double>(TaipeiSampleRate));
-    const auto camera = boo::evaluateShowCamera(boo::ShowVisualMode::FullFilm360s, sample, TaipeiSampleRate, 0.5f, false);
+    const auto camera = macfilm::filmCamera(sample,TaipeiSampleRate);
     const simd_float3 eye{camera.eye[0], camera.eye[1], camera.eye[2]};
     const simd_float3 target{camera.target[0], camera.target[1], camera.target[2]};
     const simd_float3 forward = simd_normalize(target - eye);

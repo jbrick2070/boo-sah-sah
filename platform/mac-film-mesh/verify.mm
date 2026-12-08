@@ -4,6 +4,7 @@
 #include "CathedralScene.hpp"
 #include "TaipeiScene.hpp"
 #include "ShenzhenScene.hpp"
+#include "ShanghaiScene.hpp"
 #include "boo/btex.hpp"
 #include <algorithm>
 #include <array>
@@ -72,7 +73,7 @@ static bool checkBC5(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLLibrar
     std::printf("BC5 original normal texture: %zu GPU samples vs CPU decode, max error %.6f\n",points.size(),maxError);
     return maxError<=1.f/255.f+1e-5f;
 }
-static Capture capture(id<MTLDevice> device, id<MTLCommandQueue> queue, FilmMeshRenderer* renderer, float seconds, uint32_t materialOptions, uint32_t sceneOptions=15) {
+static Capture capture(id<MTLDevice> device, id<MTLCommandQueue> queue, FilmMeshRenderer* renderer, float seconds, uint32_t materialOptions, uint32_t sceneOptions=47) {
     constexpr NSUInteger w=640,h=360;
     MTLTextureDescriptor* cd=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB width:w height:h mipmapped:NO];
     cd.storageMode=MTLStorageModeShared; cd.usage=MTLTextureUsageRenderTarget;
@@ -156,6 +157,33 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     float rotorA[12],rotorB[12];
     macfilm::shenzhenPartTransform(120,250.f,rotorA); macfilm::shenzhenPartTransform(120,250.05f,rotorB);
     if (std::abs(rotorA[0]-rotorB[0])<.01f) { std::fprintf(stderr,"rotor did not rotate\n"); return 1; }
+    constexpr int64_t sr=48000;
+    if (macfilm::shanghaiActive(82*sr-1) || !macfilm::shanghaiActive(82*sr) || !macfilm::shanghaiActive(90*sr-1) || macfilm::shanghaiActive(90*sr)) {
+        std::fprintf(stderr,"Shanghai insert boundaries mismatch\n"); return 1;
+    }
+    const auto riverCamera=macfilm::filmCamera(86*sr), riverReference=boo::evaluateShanghaiRiverCamera(50*sr,sr,false,1.f);
+    for (int axis=0;axis<3;++axis) if (riverCamera.eye[axis]!=riverReference.eye[axis] || riverCamera.target[axis]!=riverReference.target[axis]) {
+        std::fprintf(stderr,"Shanghai authored camera was not selected\n"); return 1;
+    }
+    float policeBody[12]; macfilm::shanghaiPoliceTransform(boo::kShanghaiPoliceCabin,86,policeBody);
+    if (std::abs(policeBody[3]-2.f)>1e-5f || std::abs(policeBody[7]-19.7f)>1e-5f || std::abs(policeBody[11]-57.f)>1e-5f) {
+        std::fprintf(stderr,"Shanghai helicopter position mismatch\n"); return 1;
+    }
+    for (const uint32_t part : {boo::kShanghaiPoliceRotor,boo::kShanghaiPoliceFan}) {
+        float rows[12]; macfilm::shanghaiPoliceTransform(part,86,rows);
+        const auto& hub=part==boo::kShanghaiPoliceRotor ? boo::kShanghaiMainHub : boo::kShanghaiTailHub;
+        for (int axis=0;axis<3;++axis) {
+            float expected=policeBody[axis*4+3];
+            for (int col=0;col<3;++col) expected+=policeBody[axis*4+col]*hub[col];
+            if (std::abs(expected-rows[axis*4+3])>1e-4f) { std::fprintf(stderr,"Shanghai police rotor hub mismatch\n"); return 1; }
+        }
+    }
+    float policeRotorA[12],policeRotorB[12];
+    macfilm::shanghaiPoliceTransform(boo::kShanghaiPoliceRotor,86,policeRotorA);
+    macfilm::shanghaiPoliceTransform(boo::kShanghaiPoliceRotor,86.05f,policeRotorB);
+    if (std::abs(policeRotorA[0]-policeRotorB[0])<.01f && std::abs(policeRotorA[2]-policeRotorB[2])<.01f) {
+        std::fprintf(stderr,"Shanghai police main rotor did not rotate\n"); return 1;
+    }
     if (!checkBC5(device,queue,lib,argv[1])) { std::fprintf(stderr,"BC5 CPU/GPU comparison failed\n"); return 1; }
     id<MTLFunction> reference=[lib newFunctionWithName:@"filmMaterialReference"];
     id<MTLComputePipelineState> compute=[device newComputePipelineStateWithFunction:reference error:&error];
@@ -177,9 +205,13 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     const auto withoutTaipei=capture(device,queue,renderer,48,7,3), taipeiOnly=capture(device,queue,renderer,10,7,4);
     const auto shenzhen=capture(device,queue,renderer,250,7,8), shenzhenStatic=capture(device,queue,renderer,250,7,24);
     const auto shenzhenBefore=capture(device,queue,renderer,244.99f,7,8), shenzhenAfter=capture(device,queue,renderer,275.f,7,8);
+    const auto shanghai=capture(device,queue,renderer,86,7,32), shanghaiStatic=capture(device,queue,renderer,86,7,96);
+    const auto shanghaiBefore=capture(device,queue,renderer,81.99f,7,32), shanghaiAfter=capture(device,queue,renderer,90.f,7,32);
+    const auto nonShanghaiDuring=capture(device,queue,renderer,86,7,15);
     if (textured.pixels!=repeat.pixels) { std::fprintf(stderr,"repeated capture differs\n"); return 1; }
     size_t drawn=0, different=0, moved=0, hiddenDrawn=0, normalChanged=0, ormtChanged=0, cathedralChanged=0, cathedralDrawn=0, taipeiChanged=0, taipeiDrawn=0;
     size_t shenzhenDrawn=0, aircraftChanged=0, shenzhenOutside=0;
+    size_t shanghaiDrawn=0, helicopterChanged=0, shanghaiOutside=0, nonShanghaiDrawn=0;
     for (size_t i=0;i<textured.pixels.size();i+=4) {
         if (std::memcmp(&textured.pixels[i],textured.pixels.data(),3)) ++drawn;
         if (std::memcmp(&textured.pixels[i],&plain.pixels[i],3)) ++different;
@@ -194,14 +226,19 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
         if (std::memcmp(&shenzhen.pixels[i],hidden.pixels.data(),3)) ++shenzhenDrawn;
         if (std::memcmp(&shenzhen.pixels[i],&shenzhenStatic.pixels[i],3)) ++aircraftChanged;
         if (std::memcmp(&shenzhenBefore.pixels[i],shenzhenBefore.pixels.data(),3) || std::memcmp(&shenzhenAfter.pixels[i],shenzhenAfter.pixels.data(),3)) ++shenzhenOutside;
+        if (std::memcmp(&shanghai.pixels[i],hidden.pixels.data(),3)) ++shanghaiDrawn;
+        if (std::memcmp(&shanghai.pixels[i],&shanghaiStatic.pixels[i],3)) ++helicopterChanged;
+        if (std::memcmp(&shanghaiBefore.pixels[i],shanghaiBefore.pixels.data(),3) || std::memcmp(&shanghaiAfter.pixels[i],shanghaiAfter.pixels.data(),3)) ++shanghaiOutside;
+        if (std::memcmp(&nonShanghaiDuring.pixels[i],nonShanghaiDuring.pixels.data(),3)) ++nonShanghaiDrawn;
     }
-    if (drawn<500 || different<500 || moved<500 || normalChanged<100 || ormtChanged<100 || cathedralChanged<100 || cathedralDrawn<100 || taipeiDrawn<100 || hiddenDrawn!=0 || shenzhenDrawn<500 || aircraftChanged<100 || shenzhenOutside!=0) {
+    if (drawn<500 || different<500 || moved<500 || normalChanged<100 || ormtChanged<100 || cathedralChanged<100 || cathedralDrawn<100 || taipeiDrawn<100 || hiddenDrawn!=0 || shenzhenDrawn<500 || aircraftChanged<100 || shenzhenOutside!=0 || shanghaiDrawn<500 || helicopterChanged<20 || shanghaiOutside!=0 || nonShanghaiDrawn!=0) {
+        std::fprintf(stderr,"Shanghai drawn=%zu police=%zu outside=%zu other=%zu\n",shanghaiDrawn,helicopterChanged,shanghaiOutside,nonShanghaiDrawn);
         std::fprintf(stderr,"Shenzhen drawn=%zu aircraft=%zu outside=%zu\n",shenzhenDrawn,aircraftChanged,shenzhenOutside);
         std::fprintf(stderr,"unexpected output: drawn=%zu textured=%zu moved=%zu normal=%zu ormt=%zu cathedral=%zu/%zu taipei=%zu/%zu hidden=%zu\n",drawn,different,moved,normalChanged,ormtChanged,cathedralDrawn,cathedralChanged,taipeiDrawn,taipeiChanged,hiddenDrawn); return 1;
     }
     NSBitmapImageRep* image=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nil pixelsWide:640 pixelsHigh:360 bitsPerSample:8 samplesPerPixel:4
         hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:640*4 bitsPerPixel:32];
-    std::memcpy(image.bitmapData,shenzhen.pixels.data(),shenzhen.pixels.size());
+    std::memcpy(image.bitmapData,shanghai.pixels.data(),shanghai.pixels.size());
     NSData* png=[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
     if (![png writeToFile:@(argv[3]) atomically:YES]) { std::fprintf(stderr,"PNG write failed\n"); return 1; }
     std::printf("%s | %lu orchid triangles | 48s: %zu visible pixels, %zu changed by material maps, 72s: %zu changed by camera\n",
@@ -210,6 +247,7 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     std::printf("Cathedral: %lu original triangles, %zu standalone pixels, %zu changed in combined scene; act and transform boundary checks passed\n",(unsigned long)renderer.cathedralTriangleCount,cathedralDrawn,cathedralChanged);
     std::printf("Taipei and basin: %lu source triangles, %lu surveyed basin triangles replace %lu ground submeshes; %zu standalone pixels at 10s, %zu changed at 48s; act and placement checks passed\n",(unsigned long)renderer.taipeiTriangleCount,(unsigned long)renderer.surveyedBasinTriangleCount,(unsigned long)renderer.replacedGroundSubmeshCount,taipeiDrawn,taipeiChanged);
     std::printf("Shenzhen: %lu source triangles, %zu visible pixels at 250s, aircraft changes %zu pixels; act boundaries and rotor pivots passed\n",(unsigned long)renderer.shenzhenTriangleCount,shenzhenDrawn,aircraftChanged);
-    std::printf("Repeat capture identical; prior-act meshes omitted at 250s; diagnostic draw %.2f ms GPU\nShenzhen capture: %s\n",textured.gpuMs,argv[3]);
+    std::printf("Shanghai: %lu source triangles, %lu generated police triangles, %zu visible pixels at 86s, helicopter changes %zu pixels; camera, bounds and rotor hubs passed\n",(unsigned long)renderer.shanghaiTriangleCount,(unsigned long)renderer.shanghaiPoliceTriangleCount,shanghaiDrawn,helicopterChanged);
+    std::printf("Repeat capture identical; prior-act meshes omitted at 250s; diagnostic draw %.2f ms GPU\nShanghai capture: %s\n",textured.gpuMs,argv[3]);
     return 0;
 } }
