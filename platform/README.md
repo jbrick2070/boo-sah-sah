@@ -66,6 +66,9 @@ handoff's shared support changes are reconciled in the common source tree.
 - `bash platform/mac-path-probe/run.sh /tmp/boo-path.png` checks diffuse paths
   on selected original geometry against CPU and convergence references. Its
   source-texture/environment mode is partial and not integrated into the film.
+- `bash platform/mac-film-path/verify.sh` checks an isolated path component.
+  Its additive output can double-count ambient light and must not be used as
+  film lighting until the material graph exposes a separate diffuse IBL term.
 - `bash platform/mac-particle-probe/run.sh` compares Metal implementations of
   the authored particle simulation equations with a scalar CPU transcription;
   particle drawing and integration remain outstanding.
