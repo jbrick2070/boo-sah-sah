@@ -19,11 +19,11 @@ xcrun metal -c platform/mac-film-ray-shadow/FilmRayShadow.metal -o "$build/mesh.
 xcrun metal -std=metal4.0 -c platform/mac-shadow-mask/FilmShadowMask.metal -o "$build/shadow.air"
 xcrun metal -c platform/mac-film-orbital/orbital.metal -o "$build/orbital.air"
 xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" -o "$resources/film.metallib"
-for source in platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \
+for source in platform/mac-film-city/CityLayout.cpp platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \
     platform/mac-taipei/caustics.cpp platform/mac-taipei/post.cpp src/render/m1_scene.cpp src/render/city_modules.cpp \
     src/render/bmesh.cpp src/render/btex.cpp src/core/baked_physics.cpp src/audio/engine.cpp; do
     object="$build/$(basename "${source%.cpp}").o"
-    xcrun clang++ -std=c++20 -O2 -ffunction-sections -fdata-sections -Iinclude -Isrc/core -Isrc/render -Iplatform/mac-taipei -c "$source" -o "$object"
+    xcrun clang++ -std=c++20 -O2 -ffp-contract=off -ffunction-sections -fdata-sections -Iinclude -Isrc/core -Isrc/render -Iplatform/mac-taipei -c "$source" -o "$object"
 done
 for source in platform/mac-film-mesh/FilmMeshRenderer.mm platform/mac-film-audio/FilmAudio.mm \
     platform/mac-film-ray-shadow/FilmRayShadowRenderer.mm platform/mac-shadow-mask/FilmShadowMask.mm; do
@@ -32,7 +32,7 @@ for source in platform/mac-film-mesh/FilmMeshRenderer.mm platform/mac-film-audio
 done
 xcrun swiftc -O -import-objc-header platform/mac-film-player/Bridging.h \
     platform/mac-film-player/main.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-taipei/RayProbe.swift \
-    "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
+    "$build/CityLayout.o" "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
     "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/baked_physics.o" "$build/engine.o" "$build/FilmMeshRenderer.o" "$build/FilmAudio.o" "$build/FilmRayShadowRenderer.o" "$build/FilmShadowMask.o" \
     -lc++ -framework AVFoundation -framework AudioToolbox -framework CoreAudio -Xlinker -dead_strip -o "$app/Contents/MacOS/FilmPlayer"
 cp platform/mac-film-player/Info.plist "$app/Contents/Info.plist"

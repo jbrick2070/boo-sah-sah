@@ -45,18 +45,39 @@ The comparison checks identity fields, chunks and float deltas. A fresh Windows 
 requires a Windows compiler and the same original asset files; do not modify
 the original checkout to produce it.
 
-## Integration still required
+## Experimental film integration and limits
 
-- The current experimental film renderer draws the unmodified Taipei and
-  Shenzhen authored kits. It must use the compacted `Scene::taipei` and
-  `Scene::shenzhen` meshes together with these generated modules. Drawing the
-  modules on top of the unmodified kits would duplicate buildings.
-- `CityMetalRenderer` currently draws an isolated diagnostic pass with its own
-  depth buffer. It does not load original material textures, write film HDR or
-  linear distance, share the film depth, or integrate with ray tracing. Its
-  small offscreen GPU timing is not film performance.
-- The CPU selector exposes ray-only candidates but the diagnostic renderer
-  draws visible instances only. The original renderer also applies additional
-  city lighting, skies, atmosphere, moving vehicles and scene-specific effects.
-- Compare actual city frames against Windows reference captures and profile the
-  whole scene on the M6 before choosing a quality or frame-rate default.
+`FilmMeshRenderer` now draws the compacted Taipei and Shenzhen kits with the
+selected original city modules, batched by prototype and submesh into the same
+HDR, scene-distance and depth pass as the other experimental film meshes. It
+uses the original albedo, normal and ORMT arrays through the existing partial
+material shader. Per-instance normals use inverse-transpose transforms. The
+Shanghai insert and orbital cutaway do not select these modules. Scene bit 512
+is a diagnostic switch to disable city modules for image comparisons.
+
+On the M6 at 640x360, the mesh verifier selected 980 placements / 1,553
+submesh instances in 65 batches at 12s Taipei, changing 32,529 pixels against
+the same compacted kit with modules disabled. At 250s Shenzhen it selected
+431 / 954 in 46 batches, changing 22,258 pixels. One sample of mesh-encoding
+CPU time was 0.189 ms and 0.115 ms respectively; these are not full-frame
+measurements. The verifier checks compacted index counts, act exclusions,
+source selection counts, pixel differences, and a GPU nonuniform-scale normal
+reference. One run observed one differing pixel between identical captures;
+the test permits up to 100 changed pixels out of 230,400 rather than asserting
+bitwise deterministic city rasterization.
+
+The full graph verified shared scene depth and the opt-in partial ray-shadow
+foreground preservation. At 48s, after three warmups, 30 serial 1440p offscreen
+GPU frames measured 12.58 ms median / 12.61 ms p95 without the partial shadow
+pass and 13.64 / 13.71 ms with it. This GPU-only result is one scene and does
+not establish 60 fps end-to-end playback or performance across the film.
+
+The partial ray-shadow acceleration structure still contains only orchid and
+cathedral geometry, so city modules do not cast or receive those ray-traced
+shadows. The standalone `CityMetalRenderer` remains a diagnostic palette pass.
+The integrated material is also incomplete: original city facade effects,
+additional lighting, skies, atmosphere, moving vehicles and scene-specific
+features are not yet ported. Compare full city images with Windows reference
+captures and measure actual playback before claiming visual or performance
+parity. The source selector exposes ray-only candidates, which are not yet used
+by the integrated city pass.

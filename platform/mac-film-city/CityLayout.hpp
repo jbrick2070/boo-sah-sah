@@ -30,6 +30,9 @@ struct Scene {
     boo::Bmesh shanghai, shenzhen, taipei;
     boo::CityModuleLayout layout;
     std::vector<Chunk> chunks;
+    // Cached source submesh anchors for per-frame detail fading.
+    std::vector<std::vector<std::array<float,3>>> detailCenters;
+    size_t shenzhenOriginalIndices=0, taipeiOriginalIndices=0;
     bool load(const std::filesystem::path& assets,std::string* error=nullptr);
     std::vector<Selected> select(const boo::M1CameraState& camera,float aspect,uint32_t kit,
                                  const std::array<float,12>& kitRows,bool trace) const;

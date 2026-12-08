@@ -12,10 +12,24 @@ bool Scene::load(const std::filesystem::path& root,std::string* error) {
     if (!boo::loadBmesh(root/"meshes/shanghai_trestle.bmesh",next.shanghai,error) ||
         !boo::loadBmesh(root/"meshes/shenzhen_evtol.bmesh",next.shenzhen,error) ||
         !boo::loadBmesh(root/"meshes/taipei_101_hero.bmesh",next.taipei,error)) return false;
+    next.shenzhenOriginalIndices=next.shenzhen.indices.size();
+    next.taipeiOriginalIndices=next.taipei.indices.size();
     // Upstream explicitly has no Shanghai city-module conversion. Its authored
     // mesh remains intact; kits 1 and 2 use the exact original generator.
     boo::appendCityModules(next.layout,1,next.shenzhen);
     boo::appendCityModules(next.layout,2,next.taipei);
+    next.detailCenters.resize(next.layout.modules.size());
+    for(size_t m=0;m<next.layout.modules.size();++m) {
+        const auto& mesh=next.layout.modules[m]; auto& centers=next.detailCenters[m]; centers.resize(mesh.submeshes.size());
+        for(size_t j=0;j<mesh.submeshes.size();++j) {
+            const auto& sub=mesh.submeshes[j]; if(!(sub.part>>16)) continue;
+            std::array<float,3> lo,hi; lo.fill(std::numeric_limits<float>::max()); hi.fill(std::numeric_limits<float>::lowest());
+            for(uint32_t i=0;i<sub.vertexCount;++i) for(int a=0;a<3;++a) {
+                const float v=mesh.vertices[sub.firstVertex+i].positionMaterial[a]; lo[a]=std::min(lo[a],v); hi[a]=std::max(hi[a],v);
+            }
+            for(int a=0;a<3;++a) centers[j][a]=(lo[a]+hi[a])*.5f;
+        }
+    }
     std::map<std::tuple<uint32_t,int32_t,int32_t>,std::vector<uint32_t>> groups;
     for (uint32_t i=0;i<next.layout.placements.size();++i) {
         const auto& p=next.layout.placements[i]; groups[{p.kit,p.chunk[0],p.chunk[1]}].push_back(i);
@@ -82,12 +96,9 @@ std::vector<Draw> Scene::draws(const std::vector<Selected>& selected,const std::
                 draw.rows[row*4+3]=kit[row*4]*placement.rows[3]+kit[row*4+1]*placement.rows[7]+kit[row*4+2]*placement.rows[11]+kit[row*4+3];
             }
             if(fade<1.f) {
-                std::array<float,3> lo,hi; lo.fill(std::numeric_limits<float>::max()); hi.fill(std::numeric_limits<float>::lowest());
-                for(uint32_t i=0;i<sub.vertexCount;++i) for(int a=0;a<3;++a) {
-                    const float v=mesh.vertices[sub.firstVertex+i].positionMaterial[a]; lo[a]=std::min(lo[a],v); hi[a]=std::max(hi[a],v);
-                }
+                const auto& center=detailCenters.at(s.module).at(subIndex);
                 for(int row=0;row<3;++row) for(int a=0;a<3;++a) {
-                    draw.rows[row*4+3]+=(1.f-fade)*draw.rows[row*4+a]*(lo[a]+hi[a])*.5f;
+                    draw.rows[row*4+3]+=(1.f-fade)*draw.rows[row*4+a]*center[a];
                     draw.rows[row*4+a]*=fade;
                 }
             }

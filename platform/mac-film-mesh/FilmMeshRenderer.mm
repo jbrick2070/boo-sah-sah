@@ -4,12 +4,15 @@
 #include "ShenzhenScene.hpp"
 #include "ShanghaiScene.hpp"
 #include "SanctuaryScene.hpp"
+#include "../mac-film-city/CityLayout.hpp"
 #include "boo/bmesh.hpp"
 #include "boo/btex.hpp"
 #include "boo/m1_scene.hpp"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -40,7 +43,11 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 }
 }
 @implementation FilmMeshRenderer {
-    id<MTLRenderPipelineState> _pipeline;
+    id<MTLRenderPipelineState> _pipeline, _cityPipeline;
+    id<MTLDevice> _device;
+    std::unique_ptr<macfilm::city::Scene> _city;
+    NSMutableArray<id<MTLBuffer>> *_cityVertices, *_cityIndices;
+    NSUInteger _cityVisible, _cityDraws, _cityBatches;
     id<MTLDepthStencilState> _depth;
     id<MTLSamplerState> _sampler;
     id<MTLBuffer> _vertices, _indices, _cathedralVertices, _cathedralIndices, _taipeiVertices, _taipeiIndices, _basinVertices, _basinIndices, _shenzhenVertices, _shenzhenIndices, _shanghaiVertices, _shanghaiIndices, _policeVertices, _policeIndices, _microbialVertices, _microbialIndices, _dawnVertices, _dawnIndices;
@@ -55,7 +62,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 }
 - (instancetype)initWithDevice:(id<MTLDevice>)device library:(id<MTLLibrary>)library assetRoot:(NSURL*)root colorFormat:(MTLPixelFormat)format sceneOcclusion:(BOOL)sceneOcclusion error:(NSError**)error {
     if (!(self = [super init])) return nil;
-    _sceneOcclusion=sceneOcclusion;
+    _sceneOcclusion=sceneOcclusion; _device=device;
     std::filesystem::path base(root.fileSystemRepresentation);
     boo::Bmesh mesh;
     std::string why;
@@ -76,10 +83,9 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     _cathedralIndices=[device newBufferWithBytes:cathedral.indices.data() length:cathedral.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     _cathedralIndexCount=cathedral.indices.size();
     _cathedralSubmeshes=std::move(cathedral.submeshes);
-    boo::Bmesh taipei;
-    if (!boo::loadBmesh(base / "meshes/taipei_101_hero.bmesh",taipei,&why)) {
-        if (error) *error=failure([NSString stringWithUTF8String:why.c_str()]); return nil;
-    }
+    _city=std::make_unique<macfilm::city::Scene>();
+    if (!_city->load(base,&why)) { if (error) *error=failure([NSString stringWithUTF8String:why.c_str()]); return nil; }
+    boo::Bmesh taipei=std::move(_city->taipei);
     // Match the Windows replacement of the legacy rectangular ground with
     // surveyed relief for this specific version of the original Taipei kit.
     if (taipei.sourcePayloadCrc==0x252bd557u) {
@@ -98,18 +104,12 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     _taipeiIndices=[device newBufferWithBytes:taipei.indices.data() length:taipei.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     _taipeiIndexCount=taipei.indices.size();
     _taipeiSubmeshes=std::move(taipei.submeshes);
-    boo::Bmesh shenzhen;
-    if (!boo::loadBmesh(base / "meshes/shenzhen_evtol.bmesh",shenzhen,&why)) {
-        if (error) *error=failure([NSString stringWithUTF8String:why.c_str()]); return nil;
-    }
+    boo::Bmesh shenzhen=std::move(_city->shenzhen);
     _shenzhenVertices=[device newBufferWithBytes:shenzhen.vertices.data() length:shenzhen.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
     _shenzhenIndices=[device newBufferWithBytes:shenzhen.indices.data() length:shenzhen.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     _shenzhenIndexCount=shenzhen.indices.size();
     _shenzhenSubmeshes=std::move(shenzhen.submeshes);
-    boo::Bmesh shanghai;
-    if (!boo::loadBmesh(base / "meshes/shanghai_trestle.bmesh",shanghai,&why)) {
-        if (error) *error=failure([NSString stringWithUTF8String:why.c_str()]); return nil;
-    }
+    boo::Bmesh shanghai=std::move(_city->shanghai);
     _shanghaiVertices=[device newBufferWithBytes:shanghai.vertices.data() length:shanghai.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
     _shanghaiIndices=[device newBufferWithBytes:shanghai.indices.data() length:shanghai.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     _shanghaiIndexCount=shanghai.indices.size();
@@ -144,14 +144,33 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     if (sceneOcclusion) pd.colorAttachments[1].pixelFormat=MTLPixelFormatR32Float;
     if (!pd.vertexFunction || !pd.fragmentFunction) { if (error) *error=failure(@"Film mesh shader functions missing"); return nil; }
     _pipeline=[device newRenderPipelineStateWithDescriptor:pd error:error];
+    pd.vertexFunction=[library newFunctionWithName:@"filmCityVertex"];
+    if (!pd.vertexFunction) { if (error) *error=failure(@"Film city shader missing"); return nil; }
+    _cityPipeline=[device newRenderPipelineStateWithDescriptor:pd error:error];
+    _cityVertices=[NSMutableArray new]; _cityIndices=[NSMutableArray new];
+    for (auto& module : _city->layout.modules) {
+        id<MTLBuffer> v=[device newBufferWithBytes:module.vertices.data() length:module.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> i=[device newBufferWithBytes:module.indices.data() length:module.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        if (!v || !i) { if (error) *error=failure(@"Could not allocate city module geometry"); return nil; }
+        [_cityVertices addObject:v]; [_cityIndices addObject:i];
+        std::vector<boo::BmeshVertex>().swap(module.vertices); std::vector<uint32_t>().swap(module.indices);
+    }
     MTLDepthStencilDescriptor* dd=[MTLDepthStencilDescriptor new]; dd.depthCompareFunction=MTLCompareFunctionLess; dd.depthWriteEnabled=YES;
     _depth=[device newDepthStencilStateWithDescriptor:dd];
     MTLSamplerDescriptor* sd=[MTLSamplerDescriptor new]; sd.minFilter=MTLSamplerMinMagFilterLinear; sd.magFilter=MTLSamplerMinMagFilterLinear;
     sd.mipFilter=MTLSamplerMipFilterLinear; sd.sAddressMode=MTLSamplerAddressModeRepeat; sd.tAddressMode=MTLSamplerAddressModeRepeat;
     _sampler=[device newSamplerStateWithDescriptor:sd];
-    if (!_pipeline || !_depth || !_sampler) { if (error && !*error) *error=failure(@"Could not initialize mesh pipeline"); return nil; }
+    if (!_pipeline || !_cityPipeline || !_depth || !_sampler) { if (error && !*error) *error=failure(@"Could not initialize mesh pipeline"); return nil; }
     return self;
 }
+- (NSUInteger)cityPlacementCount { return _city->layout.placements.size(); }
+- (NSUInteger)cityVisiblePlacements { return _cityVisible; }
+- (NSUInteger)cityDrawInstances { return _cityDraws; }
+- (NSUInteger)cityBatchCount { return _cityBatches; }
+- (NSUInteger)taipeiOriginalIndexCount { return _city->taipeiOriginalIndices; }
+- (NSUInteger)taipeiCompactedIndexCount { return _taipeiIndexCount; }
+- (NSUInteger)shenzhenOriginalIndexCount { return _city->shenzhenOriginalIndices; }
+- (NSUInteger)shenzhenCompactedIndexCount { return _shenzhenIndexCount; }
 - (NSUInteger)triangleCount { return _indexCount/3; }
 - (NSUInteger)cathedralTriangleCount { return _cathedralIndexCount/3; }
 - (NSUInteger)taipeiTriangleCount { return (_taipeiIndexCount+_basinIndexCount)/3; }
@@ -177,6 +196,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 }
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect materialOptions:(uint32_t)options sceneOptions:(uint32_t)sceneOptions sceneDistance:(id<MTLTexture>)sceneDistance {
     NSCAssert(!_sceneOcclusion || sceneDistance, @"Occlusion-enabled film mesh requires scene distance");
+    _cityVisible=0; _cityDraws=0; _cityBatches=0;
     const auto sample=static_cast<int64_t>(seconds*48000);
     // The original cutaway is screen-space: no city or hero meshes are drawn.
     if (macfilm::orbitalActive(sample)) return;
@@ -271,6 +291,29 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
             if (!macfilm::dawnActive(part.part,seconds)) continue;
             [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32
                                indexBuffer:_dawnIndices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];
+        }
+    }
+    // Original city instances share the current HDR/depth pass. They are not
+    // included in the separate, partial ray-shadow acceleration structure.
+    const bool shenzhen=macfilm::shenzhenActive(seconds);
+    const uint32_t kit=shenzhen ? 1u : 2u;
+    if (!river && !(sceneOptions&512u) && ((shenzhen && (sceneOptions&8u)) || (!shenzhen && (sceneOptions&4u)))) {
+        const auto rows=macfilm::city::kitTransform(kit,seconds);
+        const auto selected=_city->select(camera,aspect,kit,rows,false);
+        const auto draws=_city->draws(selected,rows);
+        _cityVisible=selected.size(); _cityDraws=draws.size();
+        std::map<std::pair<uint32_t,uint32_t>,std::vector<std::array<float,12>>> batches;
+        for (const auto& draw : draws) batches[{draw.module,draw.submesh}].push_back(draw.rows);
+        _cityBatches=batches.size();
+        [encoder setRenderPipelineState:_cityPipeline];
+        [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1];
+        [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
+        for (const auto& [key,instances] : batches) {
+            id<MTLBuffer> buffer=[_device newBufferWithBytes:instances.data() length:instances.size()*sizeof(instances[0]) options:MTLResourceStorageModeShared];
+            const auto& sub=_city->layout.modules[key.first].submeshes[key.second];
+            [encoder setVertexBuffer:_cityVertices[key.first] offset:0 atIndex:0];
+            [encoder setVertexBuffer:buffer offset:0 atIndex:2];
+            [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:sub.indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_cityIndices[key.first] indexBufferOffset:sub.firstIndex*sizeof(uint32_t) instanceCount:instances.size()];
         }
     }
 }

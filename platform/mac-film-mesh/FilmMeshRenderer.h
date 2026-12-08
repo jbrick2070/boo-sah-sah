@@ -26,9 +26,12 @@ NS_ASSUME_NONNULL_BEGIN
  materialOptions:(uint32_t)options sceneDistance:(id<MTLTexture> _Nullable)sceneDistance;
 // Diagnostic scene bits: 1 = orchid, 2 = cathedral, 4 = Taipei and basin,
 // 8 = Shenzhen kit, 16 = hide its aircraft, 32 = Shanghai kit,
-// 64 = hide Shanghai helicopter, 128 = microbial sanctuary, 256 = dawn alcove.
+// 64 = hide Shanghai helicopter, 128 = microbial sanctuary, 256 = dawn alcove, 512 = disable generated city modules.
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect
  materialOptions:(uint32_t)options sceneOptions:(uint32_t)sceneOptions sceneDistance:(id<MTLTexture> _Nullable)sceneDistance;
+@property(nonatomic, readonly) NSUInteger cityPlacementCount, cityVisiblePlacements, cityDrawInstances, cityBatchCount;
+@property(nonatomic, readonly) NSUInteger taipeiOriginalIndexCount, taipeiCompactedIndexCount;
+@property(nonatomic, readonly) NSUInteger shenzhenOriginalIndexCount, shenzhenCompactedIndexCount;
 @property(nonatomic, readonly) NSUInteger triangleCount;
 @property(nonatomic, readonly) NSUInteger cathedralTriangleCount;
 @property(nonatomic, readonly) NSUInteger taipeiTriangleCount;

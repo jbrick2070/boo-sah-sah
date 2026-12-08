@@ -20,6 +20,33 @@ vertex FilmVarying filmMeshVertex(uint id [[vertex_id]], const device FilmVertex
     out.material = min(uint(v.positionMaterial.w), 41u);
     return out;
 }
+struct FilmCityInstance { float4 row0,row1,row2; };
+float3 filmCityNormal(float3 c0,float3 c1,float3 c2,float3 n) {
+    float3 normal=cross(c1,c2)*n.x+cross(c2,c0)*n.y+cross(c0,c1)*n.z;
+    return normalize(normal*(dot(c0,cross(c1,c2))<0 ? -1.f : 1.f));
+}
+kernel void filmCityNormalReference(device float4* output [[buffer(0)]],uint id [[thread_position_in_grid]]) {
+    if (id==0) output[0]=float4(filmCityNormal(float3(2,0,0),float3(0,1,0),float3(0,0,.5),normalize(float3(1,1,1))),1);
+}
+vertex FilmVarying filmCityVertex(uint id [[vertex_id]], uint instanceId [[instance_id]],
+        const device FilmVertex* vertices [[buffer(0)]], constant FilmUniforms& u [[buffer(1)]],
+        const device FilmCityInstance* instances [[buffer(2)]]) {
+    FilmVertex v=vertices[id]; FilmCityInstance m=instances[instanceId];
+    float4 p=float4(v.positionMaterial.xyz,1);
+    float3 world=float3(dot(m.row0,p),dot(m.row1,p),dot(m.row2,p));
+    float3 d=world-u.eyeFov.xyz;
+    float z=dot(d,u.forward.xyz), t=tan(u.eyeFov.w*.5);
+    FilmVarying out;
+    out.position=float4(dot(d,u.rightAspect.xyz)/(t*u.rightAspect.w),dot(d,u.up.xyz)/t,(z-.1)*3200.0/3199.9,z);
+    // City instances can be nonuniformly scaled. Transform normals by the
+    // inverse transpose, while tangents use the forward linear transform.
+    float3 c0=float3(m.row0.x,m.row1.x,m.row2.x),c1=float3(m.row0.y,m.row1.y,m.row2.y),c2=float3(m.row0.z,m.row1.z,m.row2.z);
+    out.normal=filmCityNormal(c0,c1,c2,v.normalPart.xyz);
+    float3 tangent=v.tangentSign.xyz;
+    out.tangent=float4(normalize(c0*tangent.x+c1*tangent.y+c2*tangent.z),v.tangentSign.w);
+    out.world=world; out.uv=v.uvThicknessRoughness.xy; out.material=min(uint(v.positionMaterial.w),41u);
+    return out;
+}
 // MikkTSpace reconstruction and distance fade follow PSMain in m2_mesh.hlsl.
 float3 filmNormal(float3 geometric,float4 tangent,float2 sampleXY,float distance,uint material,bool front) {
     float3 n=normalize(front ? geometric : -geometric);
