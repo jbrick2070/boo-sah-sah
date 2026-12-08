@@ -11,16 +11,18 @@ from the requested sample time and seed on each dispatch; it does not carry
 particle state across frames.
 
 The test dispatches both 65,536 and 262,144 particles for each mode at three
-film times, with 0, 1, 8 and 16 substeps and three reveal weights. Every GPU
+film times using the original Family edition's cue-derived kernel seeds, with
+0, 1, 8 and 16 substeps and three test reveal weights. Every GPU
 particle is checked for finite state and valid age and ground bounds. For 513
 indices per dispatch, all eight fields are compared to a separately written
 scalar CPU transcription of the PTX equations, with a maximum permitted
 absolute error of 0.003. A repeated maximum-size dispatch must match all
 output bytes. This covers 196,992 CPU/GPU field comparisons in 48 dispatches.
 
-On the M6, the maximum observed CPU/GPU difference was 0.0000083 and the
+On the M6, the maximum observed CPU/GPU difference was 0.0000098 and the
 repeat was bit-identical. Six single 16-substep GPU dispatches measured a
-median of 0.089 ms for 65,536 particles and 0.332 ms for 262,144 particles.
+median of 0.090 ms for 65,536 particles and 0.332 ms for 262,144 particles;
+the six-run maximums were 0.091 ms and 1.975 ms respectively.
 These timings cover only the compute dispatch, not particle drawing, data
 transfer, full-scene frame time, or sustained thermal behavior.
 

@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include "cue_seed.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -11,6 +12,12 @@
 struct Particle { float px, py, pz, age, vx, vy, vz, kind; };
 struct Params { uint32_t count, seed; float time, reveal; uint32_t mode, substeps; };
 static_assert(sizeof(Particle) == 32 && sizeof(Params) == 24);
+
+uint32_t familyKernelSeed(uint32_t mode, float seconds) {
+    const size_t index = mode ? 4 : (seconds >= 45.f ? 1 : 0);
+    const char* scene = mode ? "particle_mutiny" : (index ? "mirror_intelligence" : "taipei_intro");
+    return static_cast<uint32_t>(boo::mixDeterministicSeed(266203u, scene, index)) ^ 0x243F6A88u;
+}
 
 // Independent scalar reference, transcribed from the original CUDA PTX's
 // seeded rain/pollen and mutiny modes and its 16-step curl-vortex loop.
@@ -100,7 +107,7 @@ int main(int argc, char** argv) {
             size_t timeIndex = 0;
             for (float time : mode ? times1 : times0) {
                 for (uint32_t substeps : steps) {
-                    const Params p{count,266203u,time,std::array<float,3>{0.f,0.6f,1.f}[timeIndex],mode,substeps};
+                    const Params p{count,familyKernelSeed(mode,time),time,std::array<float,3>{0.f,0.6f,1.f}[timeIndex],mode,substeps};
                     id<MTLCommandBuffer> command = [queue commandBuffer];
                     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
                     if (!command || !encoder) { std::fprintf(stderr, "Metal command creation failed\n"); return 1; }
@@ -143,7 +150,7 @@ int main(int argc, char** argv) {
         }
         const auto* last = static_cast<const Particle*>(output.contents);
         std::vector<Particle> snapshot(last, last + maximumCount);
-        const Params repeat{maximumCount,266203u,244.f,1.f,1u,16u};
+        const Params repeat{maximumCount,familyKernelSeed(1u,244.f),244.f,1.f,1u,16u};
         id<MTLCommandBuffer> repeated = [queue commandBuffer];
         id<MTLComputeCommandEncoder> repeatedEncoder = [repeated computeCommandEncoder];
         if (!repeated || !repeatedEncoder) { std::fprintf(stderr, "Repeat dispatch creation failed\n"); return 1; }
