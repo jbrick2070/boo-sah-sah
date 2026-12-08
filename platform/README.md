@@ -1,0 +1,39 @@
+# Native Mac port: current checkpoint
+
+This is an in-progress port based on Boo Sah Sah 2.4.2.0 (`b01f460`), not a
+complete Mac release. The separately preserved prototype remains the reference
+for the 60-second Taipei preview. The Mac preview incorporates the Windows
+handoff's 60 fps target, 1440p ceiling and technology panel; the Windows shared
+source is unchanged by this checkpoint.
+
+## What can be run
+
+- `cd platform/mac-taipei && bash build.sh` builds the native Taipei preview.
+  See its README for playback, profiling, and technology-report commands.
+- `bash platform/mac-film-core/run-tests.sh` checks the original seven-act cue
+  sheet, camera evaluation, and both six-minute procedural score editions. It
+  does not provide six-minute audiovisual playback.
+- `bash platform/mac-assets/verify.sh` checks original mesh and texture assets,
+  Metal texture storage and a limited GPU shader-read path.
+- `bash platform/mac-mesh-probe/run.sh /tmp/boo-orchid.png` draws the original
+  orchid mesh with a diagnostic material and the authored film camera. This is
+  not the finished scene renderer.
+
+On the M6, the Taipei preview's neural path and ray hit/miss probe passed.
+In a one-minute 2560×1440 presentation test, it averaged 59.95 fps with
+16.67 ms p95 presentation interval, two unpresented callbacks and three still
+pending at report. The full measurement and its limits are in the preview
+README. The Windows handoff checkout built successfully and 11 selected
+software regression cases passed, including an interactive-console WARP
+playback rerun. Six Windows UI and hardware cases remain untested.
+
+## Remaining release work
+
+The full film still needs its actual authored scene geometry, materials,
+animation, score playback and cue handling wired into the native renderer, then
+image and timing comparisons for all seven acts. Scene ray tracing, path
+tracing, particle simulation, Neural Engine director inference, the hardware
+codec round trip and a clean texture-sharing output need implementation and
+verification in the film. Probes and capability queries must remain clearly
+distinguished from effects active in a rendered scene. The remaining Windows
+UI and hardware regression checks must also pass before release.
