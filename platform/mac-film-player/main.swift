@@ -172,6 +172,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         switch route {
         case .neutralPlaceholder: background = "Background — Placeholder: neutral slate; the original scene background is awaiting port."
         case .taipeiPrototype: background = "Background — Prototype: Taipei raster scene; seven-act visual parity is incomplete."
+        case .dawnClearSky: background = "Dawn sky — Partial: original clear sky and sun; clouds, HDRI, and transparent windows await port."
         case .orbital: background = "Orbital scene — Selected: original screen-space station, Earth and stars; Windows image comparison pending."
         }
         let caustics = pipeline.usesNeuralCaustics

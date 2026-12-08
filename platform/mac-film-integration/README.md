@@ -9,8 +9,8 @@ This graph uses the film camera and original textured city and hero meshes.
 Outside the fallback intervals below, it still uses the existing procedural
 Taipei scene as the HDR background and linear ray-distance source. During the
 Shanghai river insert (`82 <= t < 90`), sanctuary act (`150 <= t < 195`),
-Shenzhen act (`245 <= t < 275`), and dawn
-transition (`335.5 <= t < 360`), it instead clears to a neutral slate placeholder
+Shenzhen act (`245 <= t < 275`), and the early dawn
+transition (`335.5 <= t < 338.5`), it instead clears to a neutral slate placeholder
 and a far distance of 1000 units. This avoids using unrelated Taipei geometry as an
 occluder for the available meshes. It is not the original scene background or an
 accurate replacement for missing environment geometry. The graph copies the
@@ -20,16 +20,27 @@ behind the procedural scene's ray distance, and writes surviving mesh distance
 to the copied target. Bloom and the film composite then consume the combined
 HDR and distance before producing the captured image.
 
+At `338.5 <= t < 360`, the graph uses the clear-dawn gradient, sun glow and
+disc from `skyImpl` in the original `m2_mesh.hlsl`, with the source sky
+distance of 3200. This partial background does not yet implement the original
+clouds, HDRI window blend, sanctuary shafts or atmospheric fog. Current opaque
+dawn geometry covers every background pixel in the 350s test capture; the
+window is not yet transparent, so the sky is verified behind the scene but is
+not visibly presented through the window at that time.
+
 The 295–301 second orbital insert uses a Metal translation of the original
 screen-space orbital shader, writes the source's 3200-unit distance, suppresses
 ordinary scene meshes and then uses the same bloom/composite graph. It has not
 yet been compared with a Windows reference capture.
 
 The verifier checks the route boundaries and reads back the actual background
-depth to verify the far clear across the fallback intervals and retained Taipei
+depth to verify the far clear across the fallback intervals, the 3200-unit dawn
+distance, and retained Taipei
 foreground depth at 48 seconds. It checks controlled near/far occlusion against the mesh
 shader at 48, 86, 175, 250 and 350 seconds, compares each final image with and
-without meshes, and repeats the 48-second capture. The requested image is from
+without meshes, and repeats the 48-second capture. The dawn shader is compared against six
+independently evaluated source-formula direction/time samples; a background-only
+capture verifies the route produces nonuniform pixels. The requested image is from
 250 seconds; `.orbital.png` contains the 298-second cutaway. `.microbial.png` and `.dawn.png` sidecars contain the 175- and
 350-second graph, and matching `-background.png` sidecars contain mesh-disabled
 reference captures. These are render-graph checks, not a Windows image comparison.
@@ -40,13 +51,13 @@ verifier checks its final-image change, interval boundary and fallback. Set
 `BOO_PROFILE_SHADOW=1` when running the verifier for a 1440p offscreen GPU
 comparison; this measures a single scene time, not presented playback.
 
-Outside those placeholder and orbital windows, the background remains the old 60-second
+Outside those placeholder, dawn-sky, and orbital windows, the background remains the old 60-second
 procedural Taipei slice, evaluated with a different camera; it is not the
 original seven-act scene. It also has
 its own procedural orchid, so the output can contain overlapping flowers and
 other mismatched geometry. The neutral fallback removes previously observed
 Taipei blocks from the 175-second sanctuary and a foreground obstruction from the
-350-second dawn mirror, but it also leaves the background visually incomplete.
+350-second dawn mirror, but the scene remains visually incomplete.
 The meshes use albedo, normal and ORMT inputs, the
 original isotropic direct-GGX body and a diagnostic light, not the complete
 original lighting model, transparent glass, or complete animations and scene ray tracing. Missing

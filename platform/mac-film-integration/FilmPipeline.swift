@@ -3,6 +3,7 @@ import Metal
 enum FilmBackgroundRoute: Equatable {
     case taipeiPrototype
     case neutralPlaceholder
+    case dawnClearSky
     case orbital
 }
 private struct OrbitalConstants { var time:Float; var aspect:Float; var height:UInt32; var flags:UInt32 }
@@ -11,6 +12,7 @@ private struct OrbitalConstants { var time:Float; var aspect:Float; var height:U
 // Taipei prototype geometry obscure the meshes that are present.
 func filmBackgroundRoute(at seconds: Float) -> FilmBackgroundRoute {
     if seconds >= 295 && seconds < 301 { return .orbital }
+    if seconds >= 338.5 && seconds < 360 { return .dawnClearSky }
     return ((seconds >= 82 && seconds < 90) || (seconds >= 150 && seconds < 195) ||
      (seconds >= 245 && seconds < 275) ||
      (seconds >= 335.5 && seconds < 360)) ? .neutralPlaceholder : .taipeiPrototype
@@ -54,6 +56,7 @@ final class TaipeiPipeline {
     private let sirenWeights: MTLBuffer?
     private let scenePipeline: MTLRenderPipelineState
     private let orbitalPipeline: MTLRenderPipelineState
+    private let dawnPipeline: MTLRenderPipelineState
     private let bloomDown: MTLRenderPipelineState
     private let bloomUp: MTLRenderPipelineState
     private let composite: MTLRenderPipelineState
@@ -135,6 +138,7 @@ final class TaipeiPipeline {
         }
         scenePipeline = try renderPipeline("PSRasterTaipeiScene", formats: [.rgba16Float, .r32Float])
         orbitalPipeline = try renderPipeline("PSOrbital", formats: [.rgba16Float, .r32Float])
+        dawnPipeline = try renderPipeline("PSDawnSky", formats: [.rgba16Float, .r32Float])
         bloomDown = try renderPipeline("PSBloomDownsample", formats: [.rgba16Float])
         bloomUp = try renderPipeline("PSBloomUpsample", formats: [.rgba16Float], additive: true)
         composite = try renderPipeline("PSCompositeCanvas", vertex: "VSCompositeCanvas", formats: [.bgra8Unorm])
@@ -185,6 +189,11 @@ final class TaipeiPipeline {
             var constants = OrbitalConstants(time:seconds, aspect:Float(width)/Float(height), height:UInt32(height), flags:0)
             orbital.setFragmentBytes(&constants,length:MemoryLayout<OrbitalConstants>.stride,index:0)
             drawFullscreen(orbital)
+        } else if route == .dawnClearSky {
+            scenePass.colorAttachments[1].loadAction = .dontCare
+            let sky = try renderEncoder(command, pass: scenePass, pipeline: dawnPipeline)
+            sceneWords.withUnsafeBytes { sky.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
+            drawFullscreen(sky)
         } else if route == .neutralPlaceholder {
             // Diagnostic neutral background, not a port of the original sky.
             // A far distance allows authored scene geometry to depth-test against

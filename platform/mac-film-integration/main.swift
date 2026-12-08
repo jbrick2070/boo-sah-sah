@@ -33,24 +33,25 @@ let routeChecks: [(Float, FilmBackgroundRoute)] = [
     (294.999, .taipeiPrototype), (295, .orbital),
     (300.999, .orbital), (301, .taipeiPrototype),
     (335.499, .taipeiPrototype), (335.5, .neutralPlaceholder),
-    (359.999, .neutralPlaceholder), (360, .taipeiPrototype),
+    (338.499, .neutralPlaceholder), (338.5, .dawnClearSky),
+    (359.999, .dawnClearSky), (360, .taipeiPrototype),
 ]
 for (seconds, expected) in routeChecks {
     guard filmBackgroundRoute(at: seconds) == expected else { throw PreviewError("Wrong background route at \(seconds)s") }
 }
-for seconds: Float in [86, 150, 175, 194.999, 250, 335.5, 350, 359.999] {
+for seconds: Float in [86, 150, 175, 194.999, 250, 335.5, 338.499] {
     let depth = try pipeline.backgroundDepthForVerification(seconds: seconds, width: width, height: height)
     guard depth.allSatisfy({ $0 == 1000 }) else { throw PreviewError("Placeholder depth is not uniformly far at \(seconds)s") }
 }
-for seconds: Float in [295, 298, 300.999] {
+for seconds: Float in [295, 298, 300.999, 338.5, 350, 359.999] {
     let depth = try pipeline.backgroundDepthForVerification(seconds: seconds, width: width, height: height)
-    guard depth.allSatisfy({ $0 == 3200 }) else { throw PreviewError("Orbital distance differs from the source shader at \(seconds)s") }
+    guard depth.allSatisfy({ $0 == 3200 }) else { throw PreviewError("Authored sky distance differs from the source shader at \(seconds)s") }
 }
 let taipeiDepth = try pipeline.backgroundDepthForVerification(seconds: 48, width: width, height: height)
 guard taipeiDepth.contains(where: { $0.isFinite && $0 > 0 && $0 < 999 }) else {
     throw PreviewError("Taipei scene did not retain a finite foreground occluder")
 }
-print("Background routes: placeholder intervals clear to far depth; Taipei retains scene depth; boundaries verified")
+print("Background routes: placeholder and authored-sky far depths, Taipei foreground depth, and route boundaries verified")
 // Exercise the exact mesh MRT shader with controlled distances. The main scene
 // comparison alone cannot establish that hidden fragments were rejected.
 func verifyMeshOcclusion() throws {
@@ -114,6 +115,8 @@ let (microbial,_)=try frame(175,true)
 let (microbialReference,_)=try frame(175,false)
 let (dawn,_)=try frame(350,true)
 let (dawnReference,_)=try frame(350,false)
+let (dawnStart,_)=try frame(338.5,false)
+let (dawnPreceding,_)=try frame(338.499,false)
 let (orbit,_)=try frame(298,true)
 let (orbitWithoutMesh,_)=try frame(298,false)
 let (orbitEarly,_)=try frame(295.1,true)
@@ -130,12 +133,14 @@ let (outsideBaseline,_) = try frame(82,true)
 guard outsideRayShadow == outsideBaseline else { throw PreviewError("Opt-in shadows changed a frame outside their supported interval") }
 guard withMesh == repeatFrame else { throw PreviewError("Repeat comparison failed") }
 guard orbit == orbitWithoutMesh else { throw PreviewError("Ordinary meshes were drawn during the orbital cutaway") }
-var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0, orbitChanged=0, rayShadowChanged=0
+var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0, orbitChanged=0, rayShadowChanged=0, dawnSkyChanged=0, dawnSkyVaried=0
 for i in stride(from:0,to:withMesh.count,by:4) {
     if withMesh[i] != withoutMesh[i] || withMesh[i+1] != withoutMesh[i+1] || withMesh[i+2] != withoutMesh[i+2] { changed += 1 }
     if shanghai[i] != shanghaiReference[i] || shanghai[i+1] != shanghaiReference[i+1] || shanghai[i+2] != shanghaiReference[i+2] { shanghaiChanged += 1 }
     if shenzhen[i] != shenzhenReference[i] || shenzhen[i+1] != shenzhenReference[i+1] || shenzhen[i+2] != shenzhenReference[i+2] { shenzhenChanged += 1 }
     if microbial[i] != microbialReference[i] || microbial[i+1] != microbialReference[i+1] || microbial[i+2] != microbialReference[i+2] { microbialChanged += 1 }
+    if dawnStart[i] != dawnPreceding[i] || dawnStart[i+1] != dawnPreceding[i+1] || dawnStart[i+2] != dawnPreceding[i+2] { dawnSkyChanged += 1 }
+    if dawnReference[i] != dawnReference[0] || dawnReference[i+1] != dawnReference[1] || dawnReference[i+2] != dawnReference[2] { dawnSkyVaried += 1 }
     if dawn[i] != dawnReference[i] || dawn[i+1] != dawnReference[i+1] || dawn[i+2] != dawnReference[i+2] { dawnChanged += 1 }
     if orbitEarly[i] != orbitLate[i] || orbitEarly[i+1] != orbitLate[i+1] || orbitEarly[i+2] != orbitLate[i+2] { orbitChanged += 1 }
     if withMesh[i] != withRayShadow[i] || withMesh[i+1] != withRayShadow[i+1] || withMesh[i+2] != withRayShadow[i+2] { rayShadowChanged += 1 }
@@ -144,6 +149,8 @@ guard changed > 100 else { throw PreviewError("Integrated mesh changed only \(ch
 guard shanghaiChanged > 100 else { throw PreviewError("Integrated Shanghai mesh changed only \(shanghaiChanged) pixels") }
 guard shenzhenChanged > 100 else { throw PreviewError("Integrated Shenzhen mesh changed only \(shenzhenChanged) pixels") }
 guard microbialChanged > 100 else { throw PreviewError("Integrated microbial scene changed only \(microbialChanged) pixels") }
+guard dawnSkyChanged > 1000 && dawnSkyVaried > 1000 else { throw PreviewError("Dawn sky background did not render varied output") }
+print("Dawn sky background: \(dawnSkyChanged) pixels differ from the preceding fallback; \(dawnSkyVaried) differ from the first pixel at 350s")
 guard dawnChanged > 100 else { throw PreviewError("Integrated dawn scene changed only \(dawnChanged) pixels") }
 guard orbitChanged > 1000 else { throw PreviewError("Orbital scene changed only \(orbitChanged) pixels across the cutaway") }
 guard rayShadowChanged > 100 else { throw PreviewError("Partial ray shadows changed only \(rayShadowChanged) final pixels") }
