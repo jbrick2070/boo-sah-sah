@@ -3,3 +3,5 @@
 #import "../mac-film-ray-shadow/FilmRayShadowRenderer.h"
 
 #import "../mac-film-particles/FilmParticleRenderer.h"
+
+#import "../mac-film-codec/CodecMailbox.h"

@@ -276,6 +276,8 @@ func save(_ bgra: [UInt8], to path: String) throws {
     guard let png=image.representation(using:.png,properties:[:]) else { throw PreviewError("Could not encode PNG") }
     try png.write(to:URL(fileURLWithPath:path))
 }
+try verifyFilmCodec(pipeline:pipeline,library:try pipeline.device.makeLibrary(URL:URL(fileURLWithPath:CommandLine.arguments[1])))
+if ProcessInfo.processInfo.environment["BOO_PROFILE_CODEC"] == "1" { try profileFilmCodec(pipeline:pipeline,library:try pipeline.device.makeLibrary(URL:URL(fileURLWithPath:CommandLine.arguments[1]))) }
 let path=CommandLine.arguments[3]
 try save(shenzhen,to:path)
 try save(microbial,to:path+".microbial.png")

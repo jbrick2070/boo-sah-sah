@@ -45,5 +45,11 @@ typedef NS_ENUM(NSInteger, CodecSubmitStatus) {
 // Returns NO on contention, wrong lease, or an already committed command buffer;
 // caller must retry. Caller MUST commit an accepted non-nil release buffer.
 - (BOOL)releaseFrame:(CodecFrame*)frame afterCommandBuffer:(nullable id<MTLCommandBuffer>)commandBuffer;
+// Register once, after encoding this lease's last use. No lock is taken on the
+// caller thread. The command buffer must be uncommitted and must be committed.
+// Only a currently leased frame from this mailbox may be passed; never release it twice.
+- (BOOL)releaseFrameOnCompletion:(CodecFrame*)frame commandBuffer:(id<MTLCommandBuffer>)commandBuffer;
+// Only for a frame never committed to GPU work; releases on the worker queue.
+- (void)discardUnusedFrame:(CodecFrame*)frame;
 @end
 NS_ASSUME_NONNULL_END

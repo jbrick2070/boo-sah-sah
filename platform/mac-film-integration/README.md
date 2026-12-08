@@ -116,3 +116,6 @@ not validated against the original transition design. The
 full film, actual playback, complete soundtrack behavior, HDR output and image
 quality parity remain unverified. A single-time 1440p offscreen measurement does
 not establish presented or full-film performance.
+
+
+The opt-in codec wrapper has an offscreen graph check in `verify.sh` (run it with `bash`). At 250 seconds its forced shader substitute changed 220,963 pixels, the 19% cue monitor changed 8,417 pixels within its rectangle and none outside, and the 245/275 second boundaries and seek invalidation passed. A hardware-decoded frame from the incomplete scene measured 32.33 dB RGB PSNR against the clean 640×360 output, including conversion to and from 720p. With `BOO_PROFILE_CODEC=1`, a paced 1440p 30-frame profile measured GPU p95 6.23 ms off, 6.59 ms shader fallback and 6.77 ms mailbox view. The latter used hardware for 20 frames and fallback for 10; this alternating path is a visible-quality risk and is off by default. These are single-scene offscreen results, not proof of full-film or onscreen frame rate.

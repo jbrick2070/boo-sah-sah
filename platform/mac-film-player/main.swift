@@ -21,6 +21,8 @@ final class PlayerView: MTKView {
 
 final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     let pipeline: TaipeiPipeline
+    let codecView: FilmCodecView?
+    let codecInitFailure: String?
     let audio: FilmAudioCoordinator
     let window: NSWindow
     let view: PlayerView
@@ -35,6 +37,9 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     var lastSubmittedFrame: UInt64 = 0
     var lastCompletedFrame: UInt64 = 0
     var lastCompletedParticleStatus: FilmParticleStatus = .pending
+    var lastCompletedCodecStatus: FilmCodecStatus = .off
+    var codecMode: FilmCodecMode = .off
+    var codecEpoch: UInt64 = 0
     var renderedFrames = 0
     var completedFrames = 0
     var presentedFrames = 0
@@ -56,6 +61,10 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         pipeline = try TaipeiPipeline(libraryURL: resources.appendingPathComponent("film.metallib"),
                                       useNeuralCaustics: true, assetRoot: URL(fileURLWithPath: assetRootPath, isDirectory: true),
                                       useRayShadow: rayShadowEnabled)
+        do {
+            let library=try pipeline.device.makeLibrary(URL:resources.appendingPathComponent("film.metallib"))
+            codecView=try FilmCodecView(device:pipeline.device,library:library); codecInitFailure=nil
+        } catch { codecView=nil; codecInitFailure=String(describing:error) }
         audio = try FilmAudioCoordinator(assetRoot: URL(fileURLWithPath: assetRootPath, isDirectory: true), offline: false)
         audio.outputVolume = muted ? 0 : 1
         self.verify = verify
@@ -127,8 +136,17 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             lastSubmittedFrame = clockFrame
             let submittedFrame = clockFrame
             let selectedRayShadow = pipeline.rayShadowSelected(at: Float(submittedFrame) / 48000)
-            try pipeline.encode(command, to: pass, seconds: Float(clockFrame) / 48000, filmSample:Int64(clamping:clockFrame))
+            let submittedCodecStatus: FilmCodecStatus
+            if let codecView {
+                submittedCodecStatus=try codecView.encode(command,destination:pass,filmFrame:Int64(clamping:clockFrame),mode:codecMode) { cleanPass in
+                    try pipeline.encode(command,to:cleanPass,seconds:Float(clockFrame)/48000,filmSample:Int64(clamping:clockFrame))
+                }
+            } else {
+                try pipeline.encode(command,to:pass,seconds:Float(clockFrame)/48000,filmSample:Int64(clamping:clockFrame))
+                submittedCodecStatus=codecMode == .off ? .off : .fallback(codecInitFailure ?? "Codec view unavailable; clean canvas displayed")
+            }
             let submittedParticleStatus = pipeline.particleStatus
+            let submittedCodecEpoch=codecEpoch
             command.addCompletedHandler { [weak self] result in
                 let elapsed = (result.gpuEndTime - result.gpuStartTime) * 1000
                 DispatchQueue.main.async {
@@ -136,6 +154,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
                     if result.status == .completed {
                         self.completedFrames += 1; self.lastCompletedFrame = submittedFrame
                         self.lastCompletedParticleStatus = submittedParticleStatus
+                        if submittedCodecEpoch == self.codecEpoch { self.lastCompletedCodecStatus=submittedCodecStatus }
                         if selectedRayShadow {
                             self.shadowCompletedFrames += 1; self.lastShadowCompletedFrame = submittedFrame
                             if self.verify && elapsed.isFinite && elapsed > 0 { self.shadowGpuTimes.append(elapsed) }
@@ -167,7 +186,26 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     @objc func nextSoundtrack(_ sender: Any?) { _ = audio.cycleForward(); audio.isMuted = false; refreshControls() }
     @objc func previousSoundtrack(_ sender: Any?) { _ = audio.cycleBackward(); audio.isMuted = false; refreshControls() }
     @objc func seekSlider(_ sender: NSSlider) { seek(seconds: sender.doubleValue) }
-    func seek(seconds: Double) { audio.seekFilm(toFrame: UInt64(max(0, min(359.999, seconds)) * 48000)) }
+    func seek(seconds: Double) {
+        codecEpoch &+= 1; codecView?.invalidate()
+        lastCompletedCodecStatus = codecMode == .off ? .off : .fallback("Waiting for a frame after seek")
+        audio.seekFilm(toFrame: UInt64(max(0, min(359.999, seconds)) * 48000))
+    }
+    func setCodecMode(_ mode:FilmCodecMode) {
+        codecEpoch &+= 1; codecView?.invalidate(); codecMode=mode
+        lastCompletedCodecStatus = mode == .off ? .off : .fallback("Waiting for a completed frame")
+        refreshControls()
+    }
+    @objc func toggleCodecFullscreen(_ sender:Any?) { setCodecMode(codecMode == .fullscreen ? .off : .fullscreen) }
+    @objc func toggleCodecMonitor(_ sender:Any?) { setCodecMode(codecMode == .monitor ? .off : .monitor) }
+    func codecLabel(_ value:FilmCodecStatus) -> String {
+        switch value {
+        case .off: return "Codec off"
+        case .waitingForCue: return "Codec cue monitor waiting for 4:05–4:35"
+        case .fallback: return codecView == nil ? "Codec unavailable · clean frame" : "Codec shader fallback"
+        case .hardware(_,let age): return "Codec hardware · \(age)-frame-old result"
+        }
+    }
     @objc func stepBack(_ sender: Any?) { seek(seconds: Double(clockFrame) / 48000 - 5) }
     @objc func stepForward(_ sender: Any?) { seek(seconds: Double(clockFrame) / 48000 + 5) }
     func refreshControls() {
@@ -182,7 +220,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
                 (clockAvailable ? (audio.isPaused ? "Paused" : "Playing · presentation time estimated") : "Waiting for audio timing")
             let track = selected == active ? soundtrackNames[active] : "Preparing \(soundtrackNames[selected])"
             let failures = audio.decoderFailures > 0 || audio.underrunFrames > 0 ? " · audio errors \(audio.decoderFailures), underrun frames \(audio.underrunFrames)" : ""
-            status.stringValue = "\(timing) · \(track)\(audio.isMuted ? " · muted" : "")\(failures)"
+            status.stringValue = "\(timing) · \(track)\(audio.isMuted ? " · muted" : "")\(failures) · \(codecLabel(lastCompletedCodecStatus))"
         }
     }
     @objc func showTechnologies(_ sender: Any?) {
@@ -228,6 +266,13 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             if case .unavailable(let reason) = pipeline.particleStatus { particles = "Particles — Fallback: \(reason)." }
             else { particles = "Particles — Configured: awaiting a GPU-completed frame." }
         }
+        let codec: String
+        switch lastCompletedCodecStatus {
+        case .off: codec="H.264 codec — Off: hardware probe passed separately; this view is disabled."
+        case .waitingForCue: codec="H.264 codec — Waiting: cue monitor runs only from 245 to 275 seconds."
+        case .fallback(let reason): codec="H.264 codec — Fallback: \(reason); \(codecView == nil ? "clean canvas" : "shader substitute") selected."
+        case .hardware(_,let age): codec="H.264 codec — GPU-completed: hardware encoder and decoder returned a \(age)-frame-old image; onscreen presentation remains unverified."
+        }
         alert.informativeText = [
             completedFrames > 0 ? "Metal graph — Probe passed: GPU command completion observed in this session." : "Metal graph — Configured: no GPU completion observed yet.",
             background,
@@ -236,7 +281,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             caustics,
             particles,
             "Neural Engine director — Unverified: Core ML model matches the CPU reference; ANE execution is not established.",
-            "H.264 hardware round trip — Probe passed: synthetic frames; not active in this player.",
+            codec,
             "Clean texture output — Probe passed: synthetic two-process handoff; not active in this player.",
             "MetalFX upscaling — Awaiting integration: not active in this graph.",
             "Mesh materials — Selected: experimental assets; lighting and geometry remain incomplete.",
@@ -257,6 +302,8 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         let muteItem = NSMenuItem(title: "Mute / Unmute", action: #selector(toggleMute(_:)), keyEquivalent: "m"); muteItem.keyEquivalentModifierMask = [.command, .shift]; muteItem.target = self; playback.addItem(muteItem)
         let next = NSMenuItem(title: "Next Soundtrack", action: #selector(nextSoundtrack(_:)), keyEquivalent: "z"); next.keyEquivalentModifierMask = []; next.target = self; playback.addItem(next)
         let previous = NSMenuItem(title: "Previous Soundtrack", action: #selector(previousSoundtrack(_:)), keyEquivalent: "Z"); previous.keyEquivalentModifierMask = [.shift]; previous.target = self; playback.addItem(previous)
+        let codecFull = NSMenuItem(title: "Codec Full-screen On / Off", action: #selector(toggleCodecFullscreen(_:)), keyEquivalent: "v"); codecFull.keyEquivalentModifierMask = []; codecFull.target=self; playback.addItem(codecFull)
+        let codecMonitor = NSMenuItem(title: "Codec Cue Monitor On / Off", action: #selector(toggleCodecMonitor(_:)), keyEquivalent: "v"); codecMonitor.keyEquivalentModifierMask = [.option]; codecMonitor.target=self; playback.addItem(codecMonitor)
         let back = NSMenuItem(title: "Back 5 seconds", action: #selector(stepBack(_:)), keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!)); back.keyEquivalentModifierMask = []; back.target = self; playback.addItem(back)
         let forward = NSMenuItem(title: "Forward 5 seconds", action: #selector(stepForward(_:)), keyEquivalent: String(UnicodeScalar(NSRightArrowFunctionKey)!)); forward.keyEquivalentModifierMask = []; forward.target = self; playback.addItem(forward)
         let technology = NSMenuItem(title: "Technologies", action: #selector(showTechnologies(_:)), keyEquivalent: "t"); technology.target = self; playback.addItem(technology)

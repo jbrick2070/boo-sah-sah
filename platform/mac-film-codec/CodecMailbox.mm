@@ -125,6 +125,23 @@ using Clock=std::chrono::steady_clock;
     [cb addCompletedHandler:^(id<MTLCommandBuffer>) { [self->_lock lock]; self->_frame=nil; self->_state=State::idle; [self->_lock unlock]; }];
     [_lock unlock]; return YES;
 }
+- (BOOL)releaseFrameOnCompletion:(CodecFrame*)frame commandBuffer:(id<MTLCommandBuffer>)cb {
+    if(!frame || !cb || cb.status!=MTLCommandBufferStatusNotEnqueued || cb.commandQueue.device!=_device) return NO;
+    [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
+        [self->_lock lock];
+        if(self->_state==State::leased && self->_frame==frame) { self->_frame=nil; self->_state=State::idle; }
+        [self->_lock unlock];
+    }];
+    return YES;
+}
+- (void)discardUnusedFrame:(CodecFrame*)frame {
+    if(!frame) return;
+    dispatch_async(_worker, ^{
+        [self->_lock lock];
+        if(self->_state==State::leased && self->_frame==frame) { self->_frame=nil; self->_state=State::idle; }
+        [self->_lock unlock];
+    });
+}
 #ifdef BOO_CODEC_VERIFY
 - (void)forceNextWorkerFailureForTest { _testFail.store(true); }
 #endif

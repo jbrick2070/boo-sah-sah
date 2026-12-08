@@ -44,7 +44,7 @@ int main(int argc,const char** argv) { @autoreleasepool {
     require(mseA>0 && mseB>mseA*4,@"output did not preserve submitted snapshot");
     id<MTLCommandBuffer> consume=[queue commandBuffer]; id<MTLBlitCommandEncoder> blit=[consume blitCommandEncoder];
     [blit copyFromTexture:frame.texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(1280,720,1) toTexture:held destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)]; [blit endEncoding];
-    require([box releaseFrame:frame afterCommandBuffer:consume],@"lease release registration");
+    require([box releaseFrameOnCompletion:frame commandBuffer:consume],@"lease release registration");
     require([box submitTexture:input commandBuffer:rejected sequence:2]==CodecSubmitBusy,@"slot reused before consumer completion");
     [consume commit]; [consume waitUntilCompleted];
     [held getBytes:changed.data() bytesPerRow:1280*4 fromRegion:MTLRegionMake2D(0,0,1280,720) mipmapLevel:0];

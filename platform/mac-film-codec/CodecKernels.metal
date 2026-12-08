@@ -57,3 +57,26 @@ kernel void resample(texture2d<float,access::sample> src [[texture(0)]],texture2
     constexpr sampler s(coord::normalized,address::clamp_to_edge,filter::linear);
     dst.write(src.sample(s,(float2(p)+0.5)/float2(dst.get_width(),dst.get_height())),p);
 }
+struct CodecPresentVertex { float4 position [[position]]; float2 uv; };
+vertex CodecPresentVertex codecPresentVertex(uint id [[vertex_id]]) {
+    float2 uv=float2(float((id<<1u)&2u),float(id&2u));
+    return {float4(uv*float2(2,-2)+float2(-1,1),0,1),uv};
+}
+struct CodecPresentConstants { uint mode; uint hardware; };
+fragment float4 codecPresentFragment(CodecPresentVertex in [[stage_in]],
+                                     texture2d<float> clean [[texture(0)]],
+                                     texture2d<float> effect [[texture(1)]],
+                                     constant CodecPresentConstants& params [[buffer(0)]]) {
+    constexpr sampler s(coord::normalized,address::clamp_to_edge,filter::linear);
+    if(params.mode==1) return float4(effect.sample(s,in.uv).rgb,1);
+    float2 size=float2(clean.get_width(),clean.get_height());
+    float2 px=in.uv*size, monitor=size*0.19;
+    float2 origin=float2(size.x-monitor.x-size.y*0.026,size.y*0.026);
+    float2 local=px-origin;
+    if(size.x>=640 && all(local>=0) && all(local<monitor)) {
+        float border=min(min(local.x,local.y),min(monitor.x-local.x,monitor.y-local.y));
+        if(border<max(1.0,size.y/750.0)) return params.hardware?float4(.12,.67,.56,1):float4(.19,.51,.66,1);
+        return float4(effect.sample(s,local/monitor).rgb,1);
+    }
+    return float4(clean.sample(s,in.uv).rgb,1);
+}
