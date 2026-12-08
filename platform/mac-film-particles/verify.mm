@@ -44,6 +44,14 @@ int main(int argc,const char* argv[]) { @autoreleasepool {
     if(!bad || [renderer encode:[queue commandBuffer] hdr:bad distance:bad sample:48*rate]!=FilmParticleEncodeFailed) {
         std::fprintf(stderr,"Invalid target did not report failure\n"); return 1;
     }
+    MTLTextureDescriptor* wrongUsageDesc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:4 height:4 mipmapped:NO];
+    wrongUsageDesc.usage=MTLTextureUsageShaderRead;
+    id<MTLTexture> wrongUsage=[device newTextureWithDescriptor:wrongUsageDesc];
+    MTLTextureDescriptor* validDepthDesc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR32Float width:4 height:4 mipmapped:NO];
+    validDepthDesc.usage=MTLTextureUsageShaderRead;id<MTLTexture> validDepth=[device newTextureWithDescriptor:validDepthDesc];
+    if(!wrongUsage || !validDepth || [renderer encode:[queue commandBuffer] hdr:wrongUsage distance:validDepth sample:48*rate]!=FilmParticleEncodeFailed) {
+        std::fprintf(stderr,"Non-renderable HDR did not report failure\n");return 1;
+    }
     macfilm::particles::SceneParams testScene{};
     testScene.eyeFov[3]=float(M_PI/2);testScene.rightAspect[0]=1;testScene.rightAspect[3]=1;
     testScene.upTime[1]=1;testScene.forwardReveal[2]=1;testScene.forwardReveal[3]=1;

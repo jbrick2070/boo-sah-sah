@@ -16,31 +16,43 @@ xcrun metal -c platform/mac-film-ray-shadow/FilmRayShadow.metal -o "$build/mesh.
 xcrun metal -std=metal4.0 -c platform/mac-shadow-mask/FilmShadowMask.metal -o "$build/shadow.air"
 xcrun metal -c platform/mac-film-orbital/orbital.metal -o "$build/orbital.air"
 xcrun metal -c platform/mac-film-dawn/DawnSky.metal -o "$build/dawn.air"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" -o "$build/film.metallib"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/orbital.air" "$build/dawn.air" -o "$build/no-shadow.metallib"
+xcrun metal -c platform/mac-film-particles/FilmParticles.metal -o "$build/particles.air"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/particles.air" -o "$build/film.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/orbital.air" "$build/dawn.air" "$build/particles.air" -o "$build/no-shadow.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" -o "$build/no-particles.metallib"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc platform/mac-film-dawn/verify.mm -framework Foundation -framework Metal -o "$build/verify-dawn"
 "$build/verify-dawn" "$build/film.metallib"
-for source in platform/mac-film-city/CityLayout.cpp platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \
+python3 platform/mac-film-core/translate-cues.py src/core/cues.cpp "$build/cues.cpp"
+python3 platform/mac-film-core/extract-support.py "$build/support.cpp"
+for source in "$build/cues.cpp" "$build/support.cpp" src/core/json.cpp platform/mac-film-city/CityLayout.cpp platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \
     platform/mac-taipei/caustics.cpp platform/mac-taipei/post.cpp src/render/m1_scene.cpp src/render/city_modules.cpp \
     src/render/bmesh.cpp src/render/btex.cpp src/core/baked_physics.cpp; do
     object="$build/$(basename "${source%.cpp}").o"
     xcrun clang++ -std=c++20 -O2 -ffp-contract=off -ffunction-sections -fdata-sections -Iinclude -Isrc/core -Isrc/render -Iplatform/mac-taipei -c "$source" -o "$object"
 done
+xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -Isrc/core -c platform/mac-film-particles/FilmParticleRenderer.mm -o "$build/FilmParticleRenderer.o"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-mesh/FilmMeshRenderer.mm -o "$build/FilmMeshRenderer.o"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-ray-shadow/FilmRayShadowRenderer.mm -o "$build/FilmRayShadowRenderer.o"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-shadow-mask/FilmShadowMask.mm -o "$build/FilmShadowMask.o"
 xcrun swiftc -O -import-objc-header platform/mac-film-integration/Bridging.h \
     platform/mac-film-integration/main.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-taipei/RayProbe.swift \
-    "$build/CityLayout.o" "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
+    "$build/cues.o" "$build/support.o" "$build/json.o" "$build/FilmParticleRenderer.o" "$build/CityLayout.o" "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
     "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/baked_physics.o" "$build/FilmMeshRenderer.o" "$build/FilmRayShadowRenderer.o" "$build/FilmShadowMask.o" \
     -lc++ -Xlinker -dead_strip -o "$build/verify"
 "$build/verify" "$build/film.metallib" assets "$output"
 "$build/verify" "$build/no-shadow.metallib" assets "$build/fallback.png" --verify-shadow-fallback
+"$build/verify" "$build/no-particles.metallib" assets "$build/no-particles.png" --verify-particle-fallback
 
 mkdir -p "$build/fallback-assets/textures"
 ln -s "$PWD/assets/meshes" "$build/fallback-assets/meshes"
 ln -s "$PWD/assets/physics" "$build/fallback-assets/physics"
+ln -s "$PWD/assets/cues" "$build/fallback-assets/cues"
 for texture in pbr_albedo_alpha.btex pbr_normal.btex pbr_ormt.btex; do
     ln -s "$PWD/assets/textures/$texture" "$build/fallback-assets/textures/$texture"
 done
 "$build/verify" "$build/film.metallib" "$build/fallback-assets" "$build/env-fallback.png" --verify-environment-fallback
+mkdir -p "$build/no-cues-assets"
+for folder in meshes physics textures; do
+    ln -s "$PWD/assets/$folder" "$build/no-cues-assets/$folder"
+done
+"$build/verify" "$build/film.metallib" "$build/no-cues-assets" "$build/no-cues.png" --verify-particle-fallback

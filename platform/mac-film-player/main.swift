@@ -34,6 +34,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     var clockAvailable = false
     var lastSubmittedFrame: UInt64 = 0
     var lastCompletedFrame: UInt64 = 0
+    var lastCompletedParticleStatus: FilmParticleStatus = .pending
     var renderedFrames = 0
     var completedFrames = 0
     var presentedFrames = 0
@@ -126,13 +127,15 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             lastSubmittedFrame = clockFrame
             let submittedFrame = clockFrame
             let selectedRayShadow = pipeline.rayShadowSelected(at: Float(submittedFrame) / 48000)
-            try pipeline.encode(command, to: pass, seconds: Float(clockFrame) / 48000)
+            try pipeline.encode(command, to: pass, seconds: Float(clockFrame) / 48000, filmSample:Int64(clamping:clockFrame))
+            let submittedParticleStatus = pipeline.particleStatus
             command.addCompletedHandler { [weak self] result in
                 let elapsed = (result.gpuEndTime - result.gpuStartTime) * 1000
                 DispatchQueue.main.async {
                     guard let self else { return }
                     if result.status == .completed {
                         self.completedFrames += 1; self.lastCompletedFrame = submittedFrame
+                        self.lastCompletedParticleStatus = submittedParticleStatus
                         if selectedRayShadow {
                             self.shadowCompletedFrames += 1; self.lastShadowCompletedFrame = submittedFrame
                             if self.verify && elapsed.isFinite && elapsed > 0 { self.shadowGpuTimes.append(elapsed) }
@@ -214,13 +217,24 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         } else {
             rayShadowStatus = "Partial ray shadows — Configured: selected only from 45–82 seconds; other geometry is excluded."
         }
+        let particles: String
+        switch lastCompletedParticleStatus {
+        case .drawn(let count):
+            particles = "Particles — GPU-completed at \(String(format:"%.2f",Double(lastCompletedFrame)/48000))s: \(count) Metal-simulated rain/motes; Windows CUDA parity remains unverified."
+        case .skipped(let reason): particles = "Particles — Inactive at \(String(format:"%.2f",Double(lastCompletedFrame)/48000))s: \(reason)."
+        case .unavailable(let reason): particles = "Particles — Fallback: \(reason)."
+        case .disabled: particles = "Particles — Inactive: particle pass is disabled."
+        case .pending:
+            if case .unavailable(let reason) = pipeline.particleStatus { particles = "Particles — Fallback: \(reason)." }
+            else { particles = "Particles — Configured: awaiting a GPU-completed frame." }
+        }
         alert.informativeText = [
             completedFrames > 0 ? "Metal graph — Probe passed: GPU command completion observed in this session." : "Metal graph — Configured: no GPU completion observed yet.",
             background,
             rayShadowStatus,
             "Path tracing — Awaiting port: not active in this player.",
             caustics,
-            "Particles — Awaiting integration: a separate Metal simulation probe passed.",
+            particles,
             "Neural Engine director — Unverified: Core ML model matches the CPU reference; ANE execution is not established.",
             "H.264 hardware round trip — Probe passed: synthetic frames; not active in this player.",
             "Clean texture output — Probe passed: synthetic two-process handoff; not active in this player.",

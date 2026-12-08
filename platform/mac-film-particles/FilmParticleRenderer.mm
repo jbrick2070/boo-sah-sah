@@ -32,7 +32,8 @@ namespace { NSError* fail(NSString* message) { return [NSError errorWithDomain:@
 - (FilmParticleEncodeResult)encode:(id<MTLCommandBuffer>)command hdr:(id<MTLTexture>)hdr distance:(id<MTLTexture>)distance sample:(int64_t)sample {
     _lastParticleCount=0;
     if (!hdr || !distance || hdr.pixelFormat!=MTLPixelFormatRGBA16Float || distance.pixelFormat!=MTLPixelFormatR32Float ||
-        hdr.width!=distance.width || hdr.height!=distance.height) return FilmParticleEncodeFailed;
+        hdr.width!=distance.width || hdr.height!=distance.height ||
+        !(hdr.usage&MTLTextureUsageRenderTarget) || !(distance.usage&MTLTextureUsageShaderRead)) return FilmParticleEncodeFailed;
     const auto frame=macfilm::particles::evaluate(_cues,sample,(uint32_t)hdr.width,(uint32_t)hdr.height);
     if (!frame.drawable) return FilmParticleEncodeSkipped;
     id<MTLComputeCommandEncoder> compute=[command computeCommandEncoder]; if(!compute) return FilmParticleEncodeFailed;

@@ -1,8 +1,8 @@
 # Experimental full-film particles
 
 `bash platform/mac-film-particles/verify.sh` builds and tests an isolated Metal
-particle layer. It does not change the verified Taipei preview or the film
-player. All build products are temporary. Set `BOO_PARTICLE_PROFILE=1` for an
+particle layer. It is integrated into the experimental film player and does
+not change the verified Taipei preview. All build products are temporary. Set `BOO_PARTICLE_PROFILE=1` for an
 offscreen 1440p timing sample.
 
 The component reads and validates the original `assets/cues/film_360s.json`
@@ -32,8 +32,12 @@ draw before bloom/composite. It currently reuses a private particle buffer;
 call it only from one serial Metal command queue. Its cue loader uses the
 existing temporary macOS adaptation of the shared cue parser in the verifier;
 a player integration must link that adaptation and the shared camera/city
-helpers. It is not wired into the graph yet. Its result distinguishes a drawn frame,
-a skipped interval and a resource/setup failure for technology status.
+helpers. The experimental graph calls it after partial shadows and before bloom. When
+partial-shadow HDR is shader-only, the graph copies it into the original HDR
+render target before the additive draw. Its result distinguishes a drawn frame,
+a skipped interval and a resource/setup failure for technology status. The
+player reports the status of its latest GPU-completed frame; actual onscreen
+presentation remains unverified in the locked Mac session.
 
 The test checks cue seeds and transitions at exact sample boundaries, normal
 and mutiny budgets, excluded intervals, the source rain billboard and energy

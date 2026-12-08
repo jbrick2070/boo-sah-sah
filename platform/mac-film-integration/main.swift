@@ -19,6 +19,22 @@ if CommandLine.arguments.count == 5 && CommandLine.arguments[4] == "--verify-sha
     print("Partial ray shadows: missing kernel reports fallback and baseline graph renders")
     exit(0)
 }
+if CommandLine.arguments.contains("--verify-particle-fallback") {
+    let fallback=try TaipeiPipeline(libraryURL:URL(fileURLWithPath:CommandLine.arguments[1]),useNeuralCaustics:false,
+                                    assetRoot:URL(fileURLWithPath:CommandLine.arguments[2]))
+    let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
+    d.storageMode = .shared; d.usage = .renderTarget
+    guard let active=fallback.device.makeTexture(descriptor:d),let disabled=fallback.device.makeTexture(descriptor:d) else { throw PreviewError("Particle fallback output allocation failed") }
+    _ = try fallback.renderAndWait(to:active,seconds:48)
+    guard case .unavailable(let reason)=fallback.particleStatus, !reason.isEmpty else { throw PreviewError("Particle failure was not reported") }
+    _ = try fallback.renderAndWait(to:disabled,seconds:48,showParticles:false)
+    var a=[UInt8](repeating:0,count:320*180*4), b=a
+    a.withUnsafeMutableBytes { active.getBytes($0.baseAddress!,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0) }
+    b.withUnsafeMutableBytes { disabled.getBytes($0.baseAddress!,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0) }
+    guard a==b else { throw PreviewError("Particle fallback changed the baseline graph") }
+    print("Particle fallback: missing shader or cue reported; baseline graph rendered unchanged")
+    exit(0)
+}
 if CommandLine.arguments.contains("--verify-environment-fallback") {
     let fallback=try TaipeiPipeline(libraryURL:URL(fileURLWithPath:CommandLine.arguments[1]),useNeuralCaustics:false,
                                     assetRoot:URL(fileURLWithPath:CommandLine.arguments[2]))
@@ -148,18 +164,43 @@ func verifyMeshOcclusion() throws {
     }
 }
 try verifyMeshOcclusion()
-func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline, _ glass: Bool = true, _ clouds: Bool = true) throws -> ([UInt8], Double) {
+func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline, _ glass: Bool = true, _ clouds: Bool = true, _ particles: Bool = true) throws -> ([UInt8], Double) {
     let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
     d.storageMode = .shared
     d.usage = .renderTarget
     guard let texture=renderer.device.makeTexture(descriptor:d) else { throw PreviewError("No output texture") }
-    let ms=try renderer.renderAndWait(to:texture, seconds:seconds, showMesh:mesh, showDawnGlass:glass, showDawnClouds:clouds)
+    let ms=try renderer.renderAndWait(to:texture, seconds:seconds, showMesh:mesh, showDawnGlass:glass, showDawnClouds:clouds, showParticles:particles)
     var bytes=[UInt8](repeating:0,count:width*height*4)
     bytes.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow:width*4, from:MTLRegionMake2D(0,0,width,height), mipmapLevel:0) }
     return (bytes,ms)
 }
+// Verify the original sample-level cue/scene boundaries through the actual
+// encoder, including Shenzhen's explicitly skipped rotor-wash interval.
+let particleBoundaryCases:[(Int64,Bool,Int)] = [
+    (0,true,65536), (45*48000-1,true,65536), (45*48000,true,65536),
+    (82*48000-1,true,65536), (82*48000,false,0), (90*48000-1,false,0), (90*48000,true,65536),
+    (100*48000,true,65536), (150*48000,true,65536), (195*48000-1,true,65536), (195*48000,true,102400),
+    (245*48000-1,true,102400), (245*48000,false,0), (275*48000-1,false,0), (275*48000,true,65536),
+    (295*48000-1,true,65536), (295*48000,false,0), (301*48000-1,false,0), (301*48000,true,65536),
+    (338*48000,true,65536), (360*48000,false,0),
+]
+let particleTargetDesc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
+particleTargetDesc.storageMode = .private; particleTargetDesc.usage = .renderTarget
+guard let particleTarget=pipeline.device.makeTexture(descriptor:particleTargetDesc) else { throw PreviewError("Particle boundary target allocation failed") }
+for (sample,expectedDraw,count) in particleBoundaryCases {
+    _ = try pipeline.renderAndWait(to:particleTarget,seconds:Float(Double(sample)/48000),filmSample:sample)
+    switch pipeline.particleStatus {
+    case .drawn(let actual) where expectedDraw && actual==count: break
+    case .skipped where !expectedDraw: break
+    default: throw PreviewError("Particle route/count mismatch at sample \(sample): \(pipeline.particleStatus)")
+    }
+}
+print("Particle scene/cue boundaries: \(particleBoundaryCases.count) exact samples and source budgets verified")
 let (withMesh, ms)=try frame(48,true)
 let (repeatFrame,_)=try frame(48,true)
+let (withoutParticles,_)=try frame(48,true,pipeline,true,true,false)
+let (mutinyWithParticles,_)=try frame(220,true)
+let (mutinyWithoutParticles,_)=try frame(220,true,pipeline,true,true,false)
 let (withoutMesh,_)=try frame(48,false)
 let (shanghai,_)=try frame(86,true)
 let (shanghaiReference,_)=try frame(86,false)
@@ -186,17 +227,21 @@ guard !shadowPipeline.rayShadowSelected(at: 44.999), shadowPipeline.rayShadowSel
     throw PreviewError("Partial shadow interval boundaries are wrong")
 }
 let (withRayShadow,_) = try frame(48,true,shadowPipeline)
+let (shadowWithoutParticles,_) = try frame(48,true,shadowPipeline,true,true,false)
 let (outsideRayShadow,_) = try frame(82,true,shadowPipeline)
 let (outsideBaseline,_) = try frame(82,true)
 guard outsideRayShadow == outsideBaseline else { throw PreviewError("Opt-in shadows changed a frame outside their supported interval") }
 guard withMesh == repeatFrame else { throw PreviewError("Repeat comparison failed") }
 guard orbit == orbitWithoutMesh else { throw PreviewError("Ordinary meshes were drawn during the orbital cutaway") }
-var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0, orbitChanged=0, rayShadowChanged=0, dawnSkyChanged=0, dawnSkyVaried=0, glassChanged=0, cloudBackgroundChanged=0, cloudFrameChanged=0
+var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0, orbitChanged=0, rayShadowChanged=0, dawnSkyChanged=0, dawnSkyVaried=0, glassChanged=0, cloudBackgroundChanged=0, cloudFrameChanged=0, particleChanged=0, mutinyParticleChanged=0, shadowParticleChanged=0
 for i in stride(from:0,to:withMesh.count,by:4) {
     if withMesh[i] != withoutMesh[i] || withMesh[i+1] != withoutMesh[i+1] || withMesh[i+2] != withoutMesh[i+2] { changed += 1 }
     if shanghai[i] != shanghaiReference[i] || shanghai[i+1] != shanghaiReference[i+1] || shanghai[i+2] != shanghaiReference[i+2] { shanghaiChanged += 1 }
     if shenzhen[i] != shenzhenReference[i] || shenzhen[i+1] != shenzhenReference[i+1] || shenzhen[i+2] != shenzhenReference[i+2] { shenzhenChanged += 1 }
     if microbial[i] != microbialReference[i] || microbial[i+1] != microbialReference[i+1] || microbial[i+2] != microbialReference[i+2] { microbialChanged += 1 }
+    if withMesh[i] != withoutParticles[i] || withMesh[i+1] != withoutParticles[i+1] || withMesh[i+2] != withoutParticles[i+2] { particleChanged += 1 }
+    if mutinyWithParticles[i] != mutinyWithoutParticles[i] || mutinyWithParticles[i+1] != mutinyWithoutParticles[i+1] || mutinyWithParticles[i+2] != mutinyWithoutParticles[i+2] { mutinyParticleChanged += 1 }
+    if withRayShadow[i] != shadowWithoutParticles[i] || withRayShadow[i+1] != shadowWithoutParticles[i+1] || withRayShadow[i+2] != shadowWithoutParticles[i+2] { shadowParticleChanged += 1 }
     if dawnReference[i] != dawnReferenceNoClouds[i] || dawnReference[i+1] != dawnReferenceNoClouds[i+1] || dawnReference[i+2] != dawnReferenceNoClouds[i+2] { cloudBackgroundChanged += 1 }
     if dawn[i] != dawnNoClouds[i] || dawn[i+1] != dawnNoClouds[i+1] || dawn[i+2] != dawnNoClouds[i+2] { cloudFrameChanged += 1 }
     if dawn[i] != dawnOpaque[i] || dawn[i+1] != dawnOpaque[i+1] || dawn[i+2] != dawnOpaque[i+2] { glassChanged += 1 }
@@ -206,6 +251,8 @@ for i in stride(from:0,to:withMesh.count,by:4) {
     if orbitEarly[i] != orbitLate[i] || orbitEarly[i+1] != orbitLate[i+1] || orbitEarly[i+2] != orbitLate[i+2] { orbitChanged += 1 }
     if withMesh[i] != withRayShadow[i] || withMesh[i+1] != withRayShadow[i+1] || withMesh[i+2] != withRayShadow[i+2] { rayShadowChanged += 1 }
 }
+print("Particles: \(particleChanged) final pixels at 48s, \(mutinyParticleChanged) at 220s, \(shadowParticleChanged) with partial shadows")
+guard particleChanged>100 && mutinyParticleChanged>100 && shadowParticleChanged>100 else { throw PreviewError("Particles did not affect the full graph") }
 guard changed > 100 else { throw PreviewError("Integrated mesh changed only \(changed) pixels") }
 guard shanghaiChanged > 100 else { throw PreviewError("Integrated Shanghai mesh changed only \(shanghaiChanged) pixels") }
 guard shenzhenChanged > 100 else { throw PreviewError("Integrated Shenzhen mesh changed only \(shenzhenChanged) pixels") }
@@ -260,5 +307,21 @@ if ProcessInfo.processInfo.environment["BOO_PROFILE_DAWN"] == "1" {
         for _ in 0..<3 { _ = try pipeline.renderAndWait(to:output,seconds:350,showDawnGlass:glass,showDawnClouds:clouds) }
         let timings=try (0..<30).map { _ in try pipeline.renderAndWait(to:output,seconds:350,showDawnGlass:glass,showDawnClouds:clouds) }.sorted()
         print(String(format:"1440p dawn %@ 30 serial full-graph GPU frames: median %.2f ms, p95 %.2f ms, max %.2f ms",name,timings[15],timings[28],timings[29]))
+    }
+}
+if ProcessInfo.processInfo.environment["BOO_PROFILE_PARTICLES"] == "1" {
+    let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:2560,height:1440,mipmapped:false)
+    d.storageMode = .private; d.usage = .renderTarget
+    guard let output=pipeline.device.makeTexture(descriptor:d) else { throw PreviewError("Could not allocate particle 1440p profile output") }
+    for (seconds,enabled) in [(Float(48),false),(Float(48),true),(Float(220),false),(Float(220),true),(Float(350),true)] {
+        for _ in 0..<3 { _ = try pipeline.renderAndWait(to:output,seconds:seconds,showParticles:enabled) }
+        var gpu=[Double](),wall=[Double]()
+        for _ in 0..<30 {
+            let begin=DispatchTime.now().uptimeNanoseconds
+            gpu.append(try pipeline.renderAndWait(to:output,seconds:seconds,showParticles:enabled))
+            wall.append(Double(DispatchTime.now().uptimeNanoseconds-begin)/1_000_000)
+        }
+        gpu.sort(); wall.sort()
+        print(String(format:"1440p full graph %.0fs particles %@: GPU median %.2f p95 %.2f ms, serial wall p95 %.2f ms",seconds,enabled ? "on" : "off",gpu[15],gpu[28],wall[28]))
     }
 }

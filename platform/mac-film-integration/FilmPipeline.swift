@@ -6,6 +6,20 @@ enum FilmBackgroundRoute: Equatable {
     case dawnClearSky
     case orbital
 }
+enum FilmParticleStatus: Equatable {
+    case pending
+    case drawn(Int)
+    case skipped(String)
+    case unavailable(String)
+    case disabled
+}
+private func particleSkipReason(_ sample: Int64) -> String {
+    if sample < 0 || sample >= 360 * 48000 { return "outside the film" }
+    if sample >= 82 * 48000 && sample < 90 * 48000 { return "Shanghai insert" }
+    if sample >= 245 * 48000 && sample < 275 * 48000 { return "Shenzhen rotor wash awaits port" }
+    if sample >= 295 * 48000 && sample < 301 * 48000 { return "orbital cutaway" }
+    return "source cue excludes particles"
+}
 private struct OrbitalConstants { var time:Float; var aspect:Float; var height:UInt32; var flags:UInt32 }
 
 // Where an authored scene/background is not yet ported, do not let unrelated
@@ -62,6 +76,9 @@ final class TaipeiPipeline {
     private let composite: MTLRenderPipelineState
     private let mesh: FilmMeshRenderer
     private let partialRayShadow: FilmRayShadowRenderer?
+    private var particleRenderer: FilmParticleRenderer?
+    private var particleFailure: String?
+    private(set) var particleStatus: FilmParticleStatus = .pending
     let rayShadowUnavailableReason: String?
     private let tensorField: MTLTexture
     private let linearClamp: MTLSamplerState
@@ -84,6 +101,14 @@ final class TaipeiPipeline {
         self.library = library
         mesh = try FilmMeshRenderer(device: device, library: library, assetRoot: assetRoot,
                                     colorFormat: .rgba16Float, sceneOcclusion: true)
+        do {
+            particleRenderer = try FilmParticleRenderer(device:device,library:library,
+                cueSheet:assetRoot.appendingPathComponent("cues/film_360s.json"))
+            particleFailure = nil
+        } catch {
+            particleRenderer = nil
+            particleFailure = String(describing:error)
+        }
         if useRayShadow {
             do {
                 partialRayShadow = try FilmRayShadowRenderer(device: device, queue: queue, library: library, assetRoot: assetRoot)
@@ -172,7 +197,7 @@ final class TaipeiPipeline {
         self.environmentSampler = environmentSampler
     }
 
-    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true) throws {
+    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil) throws {
         guard let destination = output.colorAttachments[0].texture else {
             throw PreviewError("The Taipei render needs an output texture.")
         }
@@ -288,6 +313,35 @@ final class TaipeiPipeline {
             sceneHDR = try partialRayShadow.encode(command, sceneHDR: targets.hdr,
                                                     sceneDistance: finalDistance, seconds: seconds)
         }
+        if !showMesh || !showParticles {
+            particleStatus = .disabled
+        } else if let particleRenderer {
+            let sample = filmSample ?? Int64((Double(seconds) * 48000).rounded(.down))
+            // The partial shadow output is shader-only. Copy it back into the
+            // existing render-target HDR before the additive particle pass.
+            var hdrReady = true
+            if !sceneHDR.usage.contains(.renderTarget) {
+                if let copy=command.makeBlitCommandEncoder() {
+                    copy.copy(from:sceneHDR,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(),
+                              sourceSize:MTLSize(width:width,height:height,depth:1),to:targets.hdr,
+                              destinationSlice:0,destinationLevel:0,destinationOrigin:MTLOrigin())
+                    copy.endEncoding(); sceneHDR=targets.hdr
+                } else { hdrReady=false }
+            }
+            let result: FilmParticleEncodeResult = hdrReady
+                ? particleRenderer.encode(command,hdr:sceneHDR,distance:finalDistance,sample:sample) : .failed
+            switch result {
+            case .drawn:
+                particleStatus = .drawn(Int(particleRenderer.lastParticleCount))
+            case .skipped:
+                particleStatus = .skipped(particleSkipReason(sample))
+            default:
+                let reason="Metal particle pass could not be encoded"
+                particleStatus = .unavailable(reason); particleFailure=reason; self.particleRenderer=nil
+            }
+        } else {
+            particleStatus = .unavailable(particleFailure ?? "Particle renderer is unavailable")
+        }
         var postWords = [UInt32](repeating: 0, count: Int(TaipeiPostWordCount))
         var source = sceneHDR
         for (level, target) in targets.bloom.enumerated() {
@@ -322,11 +376,11 @@ final class TaipeiPipeline {
         partialRayShadow?.supportsSeconds(seconds) ?? false
     }
 
-    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true) throws -> Double {
+    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil) throws -> Double {
         guard let command = queue.makeCommandBuffer() else {
             throw PreviewError("Could not create the Metal command buffer.")
         }
-        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass, showDawnClouds:showDawnClouds)
+        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass, showDawnClouds:showDawnClouds, showParticles:showParticles, filmSample:filmSample)
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else {
