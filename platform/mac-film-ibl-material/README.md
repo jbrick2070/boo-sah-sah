@@ -14,9 +14,9 @@ Inputs deliberately include the **already evaluated** base color, metalness,
 AO, normal, stage trim, source sky-knot values and grade, night amount, time
 ramps, and optional bathroom GI. The current film mesh shader does not yet
 produce the original values. In particular the original normal and material
-textures' full filtering, procedural material finishes and wetness, sky-knot
-selection and interpolation, indoor classification, contact AO and the actual
-traced bathroom GI are not ported here. Nor does this include glass, direct or
+textures' full filtering, procedural material finishes and wetness, indoor
+classification, contact AO and the actual traced bathroom GI are not ported
+here. Nor does this include glass, direct or
 specular lighting, emissive, the source post-lighting effects, or full-scene
 path irradiance. The diffuse-IBL output must enter the source shading at its
 original location; adding it onto the present simplified film HDR would double
@@ -33,3 +33,18 @@ half-float environment texture. Temporary build products are removed on exit.
 An M6 run passed 4,096 fixtures with maximum absolute error 0.001955 and RMS
 error 0.000096 across RGB irradiance, material response, diffuse and f0.
 This check does not compare Direct3D sampler output or the actual film renderer.
+
+`FilmSky.metal` separately ports the source's ambient sky tables, sun direction,
+opening-dusk timing, interactive sun override, sky-knot selection and grading,
+and city-night ramp. Its outputs are suitable inputs to the outdoor IBL
+calculation above, but the two experiments are not yet connected to each other
+or to a scene. The caller must supply the actual film time, daylight, act,
+show flags and override state/direction.
+
+Run `bash platform/mac-film-ibl-material/verify_sky.sh` to compare Metal output
+against independent scalar calculations whose table data is parsed directly
+from the original HLSL. One M6 run passed 7,200 cases (2,400 with a sun
+override and 433 opening-dusk cases), with maximum vector error 0.00000012.
+Two cases fell on opposite sides of a table knot due to transcendental rounding;
+their interpolated values agreed. This checks the diffuse ambient inputs, not
+the procedural sky visible to the camera or source-film image parity.
