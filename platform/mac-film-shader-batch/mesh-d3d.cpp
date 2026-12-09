@@ -68,7 +68,8 @@ D3D12_RESOURCE_DESC texture(DXGI_FORMAT fmt, UINT w, UINT h, UINT a, UINT m,
 int main(int argc, char **argv) {
     try {
         must(argc == 2 || argc == 3, "mesh-d3d <original-texture-directory> [cut]");
-        bool cut = argc == 3 && std::string(argv[2]) == "cut";
+        bool cut = argc == 3 && std::string(argv[2]) == "cut",
+             facade = argc == 3 && std::string(argv[2]) == "facade";
         fs::path assets = argv[1];
         ComPtr<IDXGIFactory4> factory;
         ComPtr<ID3D12Device> dev;
@@ -162,7 +163,9 @@ int main(int argc, char **argv) {
         ck(dev->CreateRootSignature(0, root->GetBufferPointer(), root->GetBufferSize(),
                                     IID_PPV_ARGS(&signature)),
            "root");
-        auto vs = read(cut ? "../vs.cso" : "vs.cso"), ps = read(cut ? "../cut.cso" : "ps.cso");
+        auto vs = read((cut || facade) ? "../vs.cso" : "vs.cso"), ps = read(facade ? "../facade.cso"
+                                                                            : cut  ? "../cut.cso"
+                                                                                   : "ps.cso");
         D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
         pd.pRootSignature = signature.Get();
         pd.VS = {vs.data(), vs.size()};
@@ -186,10 +189,10 @@ int main(int argc, char **argv) {
         ComPtr<ID3D12PipelineState> pipeline;
         ck(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pipeline)), "PSO");
         ComPtr<ID3D12PipelineState> prepass, cutColor;
-        if (cut) {
+        if (cut || facade) {
             auto pre = pd;
             auto code = read("../depth-cut.cso");
-            pre.PS = {code.data(), code.size()};
+            pre.PS = facade ? D3D12_SHADER_BYTECODE{} : D3D12_SHADER_BYTECODE{code.data(), code.size()};
             pre.NumRenderTargets = 0;
             for (auto &fmt : pre.RTVFormats)
                 fmt = DXGI_FORMAT_UNKNOWN;
@@ -339,7 +342,7 @@ int main(int argc, char **argv) {
                 cmd->DrawInstanced(word(counts, n), 1, 0, 0);
             }
         };
-        if (cut) {
+        if (cut || facade) {
             cmd->OMSetRenderTargets(0, nullptr, FALSE, &dh);
             cmd->SetPipelineState(prepass.Get());
             drawAll();
@@ -349,9 +352,14 @@ int main(int argc, char **argv) {
         drawAll();
         std::vector<R> reads;
         std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> layouts;
-        for (UINT i : {0u, 1u, 7u, 8u}) {
-            if (i == 8 && !cut)
-                continue;
+        std::vector<UINT> readSlots = {0u, 1u, 7u};
+        if (cut || facade)
+            readSlots.push_back(8);
+        if (facade)
+            for (UINT j = 2; j <= 6; j++)
+                readSlots.push_back(j);
+        for (UINT i : readSlots) {
+
             auto readTarget = i == 8 ? dt : outs[i];
             transition(readTarget,
                        i == 8 ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET,
@@ -382,13 +390,19 @@ int main(int argc, char **argv) {
         must(WaitForSingleObject(event, 30000) == WAIT_OBJECT_0, "timeout");
         CloseHandle(event);
         ck(dev->GetDeviceRemovedReason(), "completed draw");
-        const char *filenames[] = {"d3d.rgba16f", "d3d-distance.r32f", "d3d-dof.r32f", "d3d-depth.d32f"};
-        for (int i = 0; i < (cut ? 4 : 3); i++) {
+        const char *filenames[] = {"d3d.rgba16f",     "d3d-distance.r32f", "d3d-dof.r32f",
+                                   "d3d-depth.d32f",  "d3d-target2.bin",   "d3d-target3.bin",
+                                   "d3d-target4.bin", "d3d-target5.bin",   "d3d-target6.bin"};
+        for (size_t i = 0; i < readSlots.size(); i++) {
             uint8_t *start;
             ck(reads[i]->Map(0, nullptr, (void **)&start), "readback");
             std::ofstream out(filenames[i], std::ios::binary);
             for (UINT y = 0; y < H; y++)
-                out.write((char *)start + y * layouts[i].Footprint.RowPitch, W * (i == 0 ? 8 : 4));
+                out.write(
+                    (char *)start + y * layouts[i].Footprint.RowPitch,
+                    W * (readSlots[i] == 5
+                             ? 16
+                             : (readSlots[i] == 1 || readSlots[i] == 7 || readSlots[i] == 8 ? 4 : 8)));
             must(bool(out), "save");
             reads[i]->Unmap(0, nullptr);
         }

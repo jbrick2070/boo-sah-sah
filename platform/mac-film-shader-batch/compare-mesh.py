@@ -10,7 +10,7 @@ def values(name,fmt,n):
     return v
 def stats(d):
     d.sort();return {'mean':statistics.mean(d),'p99':d[int(len(d)*.99)],'max':d[-1]}
-cut='--cutout' in sys.argv[2:]
+cut='--cutout' in sys.argv[2:];facade='--facade' in sys.argv[2:]
 n=320*180
 md=values('orchid-distance.r32f','f',n);wd=values('d3d-distance.r32f','f',n)
 require(wd==values('d3d-dof.r32f','f',n),'D3D12 depth and depth-of-field differ')
@@ -32,6 +32,39 @@ if cut:
     require(same,'No matching cutout surfaces')
     result['same_surface_fraction']=len(same)/len(mask)
     result['same_surface_rgb']=stats([abs(mc[3*i+k]-wc[4*i+k]) for i in same for k in range(3)])
+if facade:
+    metalZ=values('metal-depth.d32f','f',n);d3dZ=values('d3d-depth.d32f','f',n)
+    for depth,distance in [(metalZ,md),(d3dZ,wd)]:
+        require(all(0<=z<=1 and ((z<1)==(d>0)) for z,d in zip(depth,distance)),'Facade depth and shaded mask differ')
+    result['covered_hardware_depth']=stats([abs(metalZ[i]-d3dZ[i]) for i in mask])
+    for slot in range(2,7):
+        fmt='I' if slot==5 else 'e'
+        ma=values(f'metal-target{slot}.bin',fmt,n*4);wa=values(f'd3d-target{slot}.bin',fmt,n*4)
+        errors=[abs(ma[i*4+k]-wa[i*4+k]) for i in mask for k in range(4)]
+        result[f'target{slot}_max_difference']=max(errors)
+        if slot==2:
+            # A subpixel shared edge can resolve to either adjacent original primitive.
+            # Classify using the authored constant roughness, verify each differing texel
+            # is a material or silhouette boundary on both backends, and keep the global max.
+            def material(v,i): return round(v[i*4+3],2)
+            same=[i for i in mask if material(ma,i)==material(wa,i)]
+            seams=[i for i in mask if material(ma,i)!=material(wa,i)]
+            for v,depth in [(ma,md),(wa,wd)]:
+                require({material(v,i) for i in mask}=={.14,.34},'Missing facade display or bezel')
+                for i in seams:
+                    x,y=i%320,i//320
+                    neighbors=[yy*320+xx for yy in range(max(0,y-1),min(180,y+2)) for xx in range(max(0,x-1),min(320,x+2))]
+                    labels={material(v,j) if depth[j]>0 else 'background' for j in neighbors}
+                    require(len(labels)>1,'Material disagreement inside an uninterrupted facade surface')
+            matching_max=max(abs(ma[i*4+k]-wa[i*4+k]) for i in same for k in range(4))
+            result['display_bezel_disagreements']=len(seams)
+            result['normal_roughness_max_same_material']=matching_max
+            require(len(seams)<=8 and matching_max<.003,'Facade material area or within-material normals differ')
+        elif slot==5:
+            sentinel=struct.unpack('<I',struct.pack('<f',600000))[0]
+            require(all(ma[i*4:i*4+4]==[0,0,0,sentinel] and wa[i*4:i*4+4]==[0,0,0,sentinel] for i in mask),'Wrong emissive packed sentinel')
+        else:
+            require(all(ma[i*4+k]==0 and wa[i*4+k]==0 for i in mask for k in range(4)),'Unexpected radiance or motion')
 (p/'mesh-comparison.json').write_text(json.dumps(result,indent=2)+'\n')
 print(json.dumps(result,indent=2))
 # Limited to this fixed packet and the tested 320x180 camera.
@@ -52,4 +85,4 @@ def pixel(x,y):
     i=y*320+x%320
     if x < 320: return bytes(mapped(mc[i*3+c]) for c in range(3)) if md[i]>0 else b'\x17\x17\x17'
     return bytes(mapped(wc[i*4+c]) for c in range(3)) if wd[i]>0 else b'\x17\x17\x17'
-writer.write_png(p/('cutout-m6-left-d3d-right.png' if cut else 'orchid-m6-left-d3d-right.png'),640,180,[b''.join(pixel(x,y) for x in range(640)) for y in range(180)])
+writer.write_png(p/('cutout-m6-left-d3d-right.png' if cut else 'facade-m6-left-d3d-right.png' if facade else 'orchid-m6-left-d3d-right.png'),640,180,[b''.join(pixel(x,y) for x in range(640)) for y in range(180)])

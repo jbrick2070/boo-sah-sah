@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #include <simd/simd.h>
 #include "boo/bmesh.hpp"
+#include "boo/city_modules.hpp"
 #include "boo/btex.hpp"
 #include "../mac-film-mesh/FilmCamera.hpp"
 #include "../mac-scene-evaluator/ScenePackets.hpp"
@@ -131,10 +132,16 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         try {
             need(argc == 3 || argc == 4, "mesh-fixture <assets> <build> [29|36]");
-            const unsigned cutMat = argc == 4 ? std::stoul(argv[3]) : 0;
+            const std::string mode = argc == 4 ? argv[3] : "orchid";
+            const bool facade = mode.starts_with("facade");
+            const unsigned kit = facade ? std::stoul(mode.substr(6)) : 0;
+            need(kit <= 2, "Invalid facade kit");
+            const unsigned cutMat = argc == 4 && !facade ? std::stoul(mode) : 0;
             need(!cutMat || cutMat == 29 || cutMat == 36, "Unknown cutout material");
             fs::path assets = argv[1], build = argv[2],
-                     outdir = cutMat ? build / ("cut" + std::to_string(cutMat)) : build;
+                     outdir = facade   ? build / mode
+                              : cutMat ? build / ("cut" + std::to_string(cutMat))
+                                       : build;
             fs::create_directories(outdir);
             auto dev = MTLCreateSystemDefaultDevice();
             auto queue = [dev newCommandQueue];
@@ -182,7 +189,8 @@ int main(int argc, char **argv) {
             auto catalog = boo::scene::Catalog::load(assets, why);
             need(catalog.has_value(), why.c_str());
             boo::FrameContext frame{};
-            frame.samplePosition = (cutMat ? 175LL : 105LL) * 48000;
+            const int64_t times[] = {85, 250, 280};
+            frame.samplePosition = (facade ? times[kit] : cutMat ? 175 : 105) * 48000;
             frame.motionScale = 1;
             const auto camera = macfilm::filmCamera(frame.samplePosition);
             Scene scene{};
@@ -201,6 +209,16 @@ int main(int argc, char **argv) {
             set3(scene.forward, f);
             set3(scene.right, r);
             set3(scene.up, u);
+            pd.fragmentFunction = nil;
+            auto solidDepthPSO = [dev newRenderPipelineStateWithDescriptor:pd error:&error];
+            need(solidDepthPSO, error.localizedDescription.UTF8String);
+            for (int i = 0; i < 8; i++)
+                pd.colorAttachments[i].pixelFormat =
+                    (i == 1 || i == 7) ? MTLPixelFormatR32Float
+                                       : (i == 5 ? MTLPixelFormatRGBA32Uint : MTLPixelFormatRGBA16Float);
+            pd.fragmentFunction = [lib newFunctionWithName:@"PSMediaFacade"];
+            auto facadePSO = [dev newRenderPipelineStateWithDescriptor:pd error:&error];
+            need(facadePSO, error.localizedDescription.UTF8String);
             std::vector<Instance> inst;
             std::vector<uint32_t> offsets;
             boo::scene::Evaluation eval;
@@ -208,51 +226,110 @@ int main(int argc, char **argv) {
                 throw std::runtime_error(why);
             const boo::Bmesh *original = nullptr;
             boo::Bmesh cutMesh;
-            for (const auto &p : eval.packets) {
-                if (cutMat) {
-                    if (p.kit != 5 || p.part != 224 || p.material != cutMat || p.actor != 0)
-                        continue;
-                    need(!original && p.cutout, "Ambiguous cutout packet");
-                    auto &source = catalog->meshes().at(p.mesh).data;
-                    auto sub = source.submeshes.at(p.submesh);
-                    cutMesh.vertices.assign(source.vertices.begin() + sub.firstVertex,
-                                            source.vertices.begin() + sub.firstVertex + sub.vertexCount);
-                    for (unsigned j = 0; j < sub.indexCount; j++)
-                        cutMesh.indices.push_back(source.indices[sub.firstIndex + j] - sub.firstVertex);
-                    sub.firstVertex = sub.firstIndex = 0;
-                    cutMesh.submeshes.push_back(sub);
-                    original = &cutMesh;
-                    auto a = instance(p);
-                    a.meshId = 0;
+            if (facade) {
+                const char *name[] = {"shanghai_trestle.bmesh", "shenzhen_evtol.bmesh",
+                                      "taipei_101_hero.bmesh"};
+                boo::Bmesh authored;
+                if (!boo::loadBmesh(assets / "meshes" / name[kit], authored, &why))
+                    throw std::runtime_error(why);
+                auto mounts = boo::buildCityMediaFacades(kit, authored);
+                need(!mounts.empty(), "Original facade mount lookup failed");
+                auto &mount = mounts.front();
+                cutMesh = std::move(mount.mesh);
+                original = &cutMesh;
+                auto state =
+                    boo::evaluateMediaFacadeState(boo::ShowVisualMode::FullFilm360s, kit, scene.time,
+                                                  false, true, false, false, 0, frame.qualityPreset, {});
+                need(state.active && state.mode == kit, "Original facade story cue is inactive");
+                uint32_t seed = uint32_t(state.mode) << 24 | uint32_t(state.fade01) << 16 |
+                                uint32_t(mount.aspectByte) << 8 | mount.phaseSeed;
+                float scale = kit == 2 ? .08f : 1.f, ox = kit == 2 ? 18.5f : 0.f,
+                      oz = kit == 2 ? 60.f : 0.f;
+                Float3 facing{};
+                Float3 center{};
+                size_t count = 0;
+                for (auto &sub : cutMesh.submeshes) {
+                    boo::scene::Packet pp{};
+                    pp.world = std::array<float, 12>{scale, 0, 0, ox, 0, scale, 0, 0, 0, 0, scale, oz};
+                    pp.material = sub.material;
+                    pp.part = sub.part;
+                    pp.submesh = inst.size();
+                    need(sub.part == 142, "Unexpected facade part");
+                    auto a = instance(pp);
+                    a.seed = seed;
                     inst.push_back(a);
-                    offsets.push_back(0);
-                    // A controlled close view isolates the selected leaf material and fills the fixture.
-                    Float3 lo = {1e8f, 1e8f, 1e8f}, hi = -lo;
-                    for (auto &v : cutMesh.vertices) {
-                        auto w = worldPoint(a, v.positionMaterial);
-                        lo = simd_min(lo, w);
-                        hi = simd_max(hi, w);
-                    }
-                    auto center = (lo + hi) * .5f;
-                    auto eye =
-                        center + simd_normalize(Float3{.35f, .6f, -1.f}) * simd_length(hi - lo) * 1.1f;
-                    f = simd_normalize(center - eye);
-                    r = simd_normalize(simd_cross(Float3{0, 1, 0}, f));
-                    u = simd_cross(f, r);
-                    set3(scene.eye, eye);
-                    set3(scene.forward, f);
-                    set3(scene.up, u);
-                    set3(scene.right, r);
-                    scene.fov = .62f;
-                } else if (p.kit == 3 && p.actor == 0) {
-                    auto &source = catalog->meshes().at(p.mesh);
-                    need(source.name == "glass_orchid_hero" && p.submesh == inst.size(),
-                         "Unexpected orchid packet order");
-                    original = &source.data;
-                    inst.push_back(instance(p));
-                    offsets.push_back(p.firstIndex);
+                    offsets.push_back(sub.firstIndex);
+                    if (sub.material == 2)
+                        for (unsigned j = 0; j < sub.vertexCount; j++) {
+                            auto &v = cutMesh.vertices[sub.firstVertex + j];
+                            center += worldPoint(a, v.positionMaterial);
+                            facing += xyz(v.normalPart);
+                            count++;
+                        }
                 }
-            }
+                need(count >= 4, "Missing original media display face");
+                center /= float(count);
+                facing = simd_normalize(facing);
+                auto eye = center + facing * (mount.radius * scale * 1.9f) +
+                           Float3{1.3f * mount.radius * scale, .85f * mount.radius * scale, 0};
+                f = simd_normalize(center - eye);
+                r = simd_normalize(simd_cross(Float3{0, 1, 0}, f));
+                u = simd_cross(f, r);
+                set3(scene.eye, eye);
+                set3(scene.forward, f);
+                set3(scene.up, u);
+                set3(scene.right, r);
+                scene.fov = .60f;
+                scene.flags = 1u << 31;
+            } else
+                for (const auto &p : eval.packets) {
+                    if (cutMat) {
+                        if (p.kit != 5 || p.part != 224 || p.material != cutMat || p.actor != 0)
+                            continue;
+                        need(!original && p.cutout, "Ambiguous cutout packet");
+                        auto &source = catalog->meshes().at(p.mesh).data;
+                        auto sub = source.submeshes.at(p.submesh);
+                        cutMesh.vertices.assign(source.vertices.begin() + sub.firstVertex,
+                                                source.vertices.begin() + sub.firstVertex +
+                                                    sub.vertexCount);
+                        for (unsigned j = 0; j < sub.indexCount; j++)
+                            cutMesh.indices.push_back(source.indices[sub.firstIndex + j] -
+                                                      sub.firstVertex);
+                        sub.firstVertex = sub.firstIndex = 0;
+                        cutMesh.submeshes.push_back(sub);
+                        original = &cutMesh;
+                        auto a = instance(p);
+                        a.meshId = 0;
+                        inst.push_back(a);
+                        offsets.push_back(0);
+                        // A controlled close view isolates the selected leaf material and fills the
+                        // fixture.
+                        Float3 lo = {1e8f, 1e8f, 1e8f}, hi = -lo;
+                        for (auto &v : cutMesh.vertices) {
+                            auto w = worldPoint(a, v.positionMaterial);
+                            lo = simd_min(lo, w);
+                            hi = simd_max(hi, w);
+                        }
+                        auto center = (lo + hi) * .5f;
+                        auto eye = center +
+                                   simd_normalize(Float3{.35f, .6f, -1.f}) * simd_length(hi - lo) * 1.1f;
+                        f = simd_normalize(center - eye);
+                        r = simd_normalize(simd_cross(Float3{0, 1, 0}, f));
+                        u = simd_cross(f, r);
+                        set3(scene.eye, eye);
+                        set3(scene.forward, f);
+                        set3(scene.up, u);
+                        set3(scene.right, r);
+                        scene.fov = .62f;
+                    } else if (p.kit == 3 && p.actor == 0) {
+                        auto &source = catalog->meshes().at(p.mesh);
+                        need(source.name == "glass_orchid_hero" && p.submesh == inst.size(),
+                             "Unexpected orchid packet order");
+                        original = &source.data;
+                        inst.push_back(instance(p));
+                        offsets.push_back(p.firstIndex);
+                    }
+                }
             need(original && inst.size() == original->submeshes.size(),
                  "Incomplete selected packet set");
             const auto &mesh = *original;
@@ -316,7 +393,7 @@ int main(int argc, char **argv) {
             auto render = [&](unsigned aov, bool materialControl, bool skip,
                               bool cutout = false) -> Result {
                 Scene sc = scene;
-                sc.flags = aov << 8;
+                sc.flags = (aov << 8) | (facade && !materialControl ? (1u << 31) : 0);
                 auto col = tex(dev, MTLPixelFormatRGBA16Float), dist = tex(dev, MTLPixelFormatR32Float),
                      dof = tex(dev, MTLPixelFormatR32Float),
                      depth = tex(dev, MTLPixelFormatDepth32Float, true);
@@ -330,6 +407,15 @@ int main(int argc, char **argv) {
                     a.storeAction = MTLStoreActionStore;
                     a.clearColor = MTLClearColorMake(-1, -1, -1, -1);
                 }
+                id<MTLTexture> aux[7] = {};
+                if (facade)
+                    for (int j = 2; j <= 6; j++) {
+                        aux[j] = tex(dev, j == 5 ? MTLPixelFormatRGBA32Uint : MTLPixelFormatRGBA16Float);
+                        auto a = pass.colorAttachments[j];
+                        a.texture = aux[j];
+                        a.loadAction = MTLLoadActionClear;
+                        a.storeAction = MTLStoreActionStore;
+                    }
                 pass.depthAttachment.texture = depth;
                 pass.depthAttachment.loadAction = MTLLoadActionClear;
                 pass.depthAttachment.storeAction = MTLStoreActionDontCare;
@@ -348,36 +434,41 @@ int main(int argc, char **argv) {
                               vertexCount:mesh.submeshes[i].indexCount];
                     }
                 };
-                if (cutout) {
+                if (cutout || facade) {
                     auto pre = [MTLRenderPassDescriptor renderPassDescriptor];
                     pre.depthAttachment.texture = depth;
                     pre.depthAttachment.loadAction = MTLLoadActionClear;
                     pre.depthAttachment.storeAction = MTLStoreActionStore;
                     pre.depthAttachment.clearDepth = 1;
                     auto e = [cmd renderCommandEncoderWithDescriptor:pre];
-                    [e setRenderPipelineState:depthPSO];
+                    [e setRenderPipelineState:facade ? solidDepthPSO : depthPSO];
                     [e setDepthStencilState:depthState];
                     [e setCullMode:MTLCullModeNone];
                     [e setFrontFacingWinding:MTLWindingClockwise];
                     [e setVertexBytes:&sc length:sizeof sc atIndex:slot(@"VSMain", @"Scene", @"buffer")];
-                    NSString *frag = @"PSDepthCutout";
-                    [e setFragmentBytes:&sc length:sizeof sc atIndex:slot(frag, @"Scene", @"buffer")];
                     for (NSString *n in vb)
                         [e setVertexBuffer:vb[n] offset:0 atIndex:slot(@"VSMain", n, @"buffer")];
-                    [e setFragmentTexture:textures[@"gAlbedoAlphaTex"]
-                                  atIndex:slot(frag, @"gAlbedoAlphaTex", @"texture")];
-                    for (NSString *n in samplers)
-                        if (bindings[frag][n])
-                            [e setFragmentSamplerState:samplers[n] atIndex:slot(frag, n, @"sampler")];
+                    NSString *frag = @"PSDepthCutout";
+                    if (!facade) {
+                        [e setFragmentBytes:&sc
+                                     length:sizeof sc
+                                    atIndex:slot(frag, @"Scene", @"buffer")];
+                        [e setFragmentTexture:textures[@"gAlbedoAlphaTex"]
+                                      atIndex:slot(frag, @"gAlbedoAlphaTex", @"texture")];
+                        for (NSString *n in samplers)
+                            if (bindings[frag][n])
+                                [e setFragmentSamplerState:samplers[n]
+                                                   atIndex:slot(frag, n, @"sampler")];
+                    }
                     drawParts(e, frag);
                     [e endEncoding];
                     pass.depthAttachment.loadAction = MTLLoadActionLoad;
                     pass.depthAttachment.storeAction = MTLStoreActionStore;
                 }
-                NSString *frag = cutout ? @"PSCutout" : @"PSMain";
+                NSString *frag = facade ? @"PSMediaFacade" : cutout ? @"PSCutout" : @"PSMain";
                 auto enc = [cmd renderCommandEncoderWithDescriptor:pass];
-                [enc setRenderPipelineState:cutout ? cutPSO : pso];
-                [enc setDepthStencilState:cutout ? equalState : depthState];
+                [enc setRenderPipelineState:facade ? facadePSO : cutout ? cutPSO : pso];
+                [enc setDepthStencilState:(facade || cutout) ? equalState : depthState];
                 [enc setCullMode:MTLCullModeNone];
                 // Windows uses clockwise front faces. Keep the diagnostic two-sided to include the whole
                 // orchid.
@@ -387,12 +478,15 @@ int main(int argc, char **argv) {
                 for (NSString *n in vb)
                     [enc setVertexBuffer:vb[n] offset:0 atIndex:slot(@"VSMain", n, @"buffer")];
                 for (NSString *n in fb)
-                    [enc setFragmentBuffer:fb[n] offset:0 atIndex:slot(frag, n, @"buffer")];
+                    if (bindings[frag][n])
+                        [enc setFragmentBuffer:fb[n] offset:0 atIndex:slot(frag, n, @"buffer")];
                 for (NSString *n in textures)
-                    [enc setFragmentTexture:textures[n] atIndex:slot(frag, n, @"texture")];
+                    if (bindings[frag][n])
+                        [enc setFragmentTexture:textures[n] atIndex:slot(frag, n, @"texture")];
                 for (NSString *n in samplers)
-                    [enc setFragmentSamplerState:samplers[n] atIndex:slot(frag, n, @"sampler")];
-                if (materialControl) {
+                    if (bindings[frag][n])
+                        [enc setFragmentSamplerState:samplers[n] atIndex:slot(frag, n, @"sampler")];
+                if (materialControl && !facade) {
                     auto altered = inst;
                     for (auto &x : altered)
                         x.material = 1;
@@ -404,7 +498,7 @@ int main(int argc, char **argv) {
                 drawParts(enc, frag);
                 [enc endEncoding];
                 id<MTLBuffer> actualDepth = nil;
-                if (cutout) {
+                if (cutout || facade) {
                     actualDepth = [dev newBufferWithLength:W * H * 4
                                                    options:MTLResourceStorageModeShared];
                     auto blit = [cmd blitCommandEncoder];
@@ -445,9 +539,36 @@ int main(int argc, char **argv) {
                         result.rgb[3 * i + k] = v;
                     }
                 }
+                if (facade && !materialControl)
+                    for (int j = 2; j <= 6; j++) {
+                        size_t bpp = j == 5 ? 16 : 8;
+                        std::vector<uint8_t> raw(W * H * bpp);
+                        [aux[j] getBytes:raw.data() bytesPerRow:W * bpp fromRegion:region mipmapLevel:0];
+                        save(outdir / ("metal-target" + std::to_string(j) + ".bin"), raw.data(),
+                             raw.size());
+                    }
                 return result;
             };
-            if (cutMat) {
+            if (facade) {
+                auto on = render(0, false, false), off = render(0, true, false);
+                need(on.dist == off.dist && on.visible > 100, "Facade coverage or control mismatch");
+                unsigned changed = 0;
+                for (unsigned i = 0; i < W * H; i++) {
+                    need((on.deviceDepth[i] < 1) == (on.dist[i] > 0), "Facade depth prepass mismatch");
+                    if (on.dist[i] > 0) {
+                        float delta = 0;
+                        for (int k = 0; k < 3; k++)
+                            delta += std::abs(on.rgb[3 * i + k] - off.rgb[3 * i + k]);
+                        changed += delta > .02f;
+                    }
+                }
+                printf("Facade %u: %zu pixels, %u change with source emission enabled.\n", kit,
+                       on.visible, changed);
+                need(changed > 100, "Original LED emission inactive");
+                save(outdir / "orchid-beauty.rgb32f", on.rgb.data(), on.rgb.size());
+                save(outdir / "orchid-distance.r32f", on.dist.data(), on.dist.size());
+                save(outdir / "metal-depth.d32f", on.deviceDepth.data(), on.deviceDepth.size());
+            } else if (cutMat) {
                 auto uncut = render(0, false, false), cut = render(0, false, false, true);
                 size_t erased = 0, retained = 0;
                 for (unsigned i = 0; i < W * H; i++) {

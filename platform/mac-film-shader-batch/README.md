@@ -55,6 +55,22 @@ Six mask pixels differed on the Calathea and 24 on the fern. At a small number o
 ![Calathea draw on M6 and D3D12](evidence/cut29-m6-left-d3d-right.png)
 ![Fern draw on M6 and D3D12](evidence/cut36-m6-left-d3d-right.png)
 
-The glass-refraction and media-façade shaders create the intended Metal pipeline states. Their pixel outputs are still outstanding. The façade needs all eight color targets, including the unsigned-integer attachment at index 5. Next compare glass and façade batches with the correct copied scene textures and pass order, then put verified raster paths behind an experimental graph switch. Ray queries, GPU neural work and vendor runtime services need separate verification. This diagnostic does not measure playback performance.
+## Story-synced media façades
 
-The compact stage-specific resource map comes from the generated Metal source. The manifest supports multiple variants of a shared HLSL entry using unique names and preprocessor defines. Treat any new input or output layout as an explicit ABI change. Generated shader binaries are temporary. Only the small comparison image and metrics are checked in.
+The same comparison now draws an original display and bezel for each city using the source `buildCityMediaFacades` constructor. It uses the first CRC-validated mount from each authored city BMESH, the original city-to-world placement, and the seed fields for cue mode, fade, aspect and phase. The comparison uses close oblique diagnostic cameras to make both materials measurable. A solid depth prepass precedes the source `PSMediaFacade` color pass with depth equal and writes disabled. The default raster mode has eight color attachments, including unsigned-integer attachment 5. The test separately reads hardware depth and all eight outputs.
+
+| City and source cue | Covered pixels, both GPUs | Pixels changed when enabling emission on M6 | Mean / maximum covered linear HDR RGB error |
+| --- | ---: | ---: | ---: |
+| [Shanghai, 85s](evidence/facade0-comparison.json) | 23,338 | 20,570 | 0.0000101 / 0.000488 |
+| [Shenzhen, 250s](evidence/facade1-comparison.json) | 22,964 | 19,520 | 0.0000128 / 0.000977 |
+| [Taipei, 280s](evidence/facade2-comparison.json) | 24,779 | 20,276 | 0.0000143 / 0.00654 |
+
+Coverage masks matched exactly for all three. The diffuse and specular auxiliary targets, packed emissive sentinel, and zero world motion matched exactly on common pixels. The maximum normal/roughness difference for matching materials was 0.000488. At one Taipei silhouette pixel the RTX chose bezel and the M6 chose display. The maximum raw normal difference there was 1.080, recorded in the full metrics. The comparison checks any material disagreement against its local material or silhouette boundary and retains its contribution to the unfiltered RGB and distance results. It does not assume the classification is identical everywhere.
+
+[Shanghai images](evidence/facade0-m6-left-d3d-right.png) · [Shenzhen images](evidence/facade1-m6-left-d3d-right.png) · [Taipei images](evidence/facade2-m6-left-d3d-right.png). M6 is on the left and D3D12 on the right. The existing player and its normal cameras are unchanged. These checks cover the ordinary raster cue modes with neutral audio. They do not measure playback performance, establish the full scene's occlusion, or validate ray-reconstruction auxiliary values.
+
+## Remaining family
+
+The glass-refraction shader creates its Metal pipeline state. Its pixel test still needs actual opaque HDR/depth copies followed by a glass draw with the original ordering and fallback behavior. Ray queries, GPU neural work and vendor runtime services also need separate verification.
+
+The compact stage-specific resource map comes from the generated Metal source. The manifest supports multiple variants of a shared HLSL entry using unique names and preprocessor defines. Treat any new input or output layout as an explicit ABI change. Generated shader binaries are temporary. Only diagnostic comparison images and metrics are checked in.

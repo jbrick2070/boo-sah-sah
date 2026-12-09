@@ -1,0 +1,28 @@
+{
+  "metal_pixels": 23338,
+  "d3d_pixels": 23338,
+  "common_pixels": 23338,
+  "coverage_disagreement": 0,
+  "linear_hdr_rgb": {
+    "mean": 1.0074181016893719e-05,
+    "p99": 0.000244140625,
+    "max": 0.00048828125
+  },
+  "distance": {
+    "mean": 5.177354759499411e-06,
+    "p99": 1.52587890625e-05,
+    "max": 2.288818359375e-05
+  },
+  "covered_hardware_depth": {
+    "mean": 2.2564360124714036e-08,
+    "p99": 5.960464477539063e-08,
+    "max": 1.1920928955078125e-07
+  },
+  "target2_max_difference": 0.00048828125,
+  "display_bezel_disagreements": 0,
+  "normal_roughness_max_same_material": 0.00048828125,
+  "target3_max_difference": 0.0,
+  "target4_max_difference": 0.0,
+  "target5_max_difference": 0,
+  "target6_max_difference": 0.0
+}
