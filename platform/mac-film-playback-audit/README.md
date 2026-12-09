@@ -43,7 +43,7 @@ the temporary audit app's executable. It
 uses muted output by default, opens its own normal window, and closes that
 window and stops its audio on completion. A timeout or interruption terminates
 only the child process it started. `--audible` explicitly enables this test
-player's audio output; the harness never changes system volume. A full run is
+player's audio output; the harness never changes system volume. `--first-presentation-gate` explicitly selects the experimental opening-frame gate; every zero timestamp still fails the audit. A full run is
 uninterrupted and can take about six minutes plus setup and drain time. Closing,
 obscuring or interacting with its window may make the check fail. No existing
 player window is searched for, closed or replaced.

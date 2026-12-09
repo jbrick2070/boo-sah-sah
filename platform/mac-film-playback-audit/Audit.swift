@@ -74,6 +74,7 @@ final class PlaybackAudit {
         let (_,id,rate)=device()
         metadata=["os":ProcessInfo.processInfo.operatingSystemVersionString,"gpu":p.pipeline.device.name,"audio_device_id":Int(id),"audio_nominal_rate":rate,
                   "muted":p.audio.isMuted || p.audio.outputVolume == 0,"screen_maximum_fps":p.window.screen?.maximumFramesPerSecond ?? 0,
+                  "first_presentation_gate_requested":p.firstPresentationGateEnabled,
                   "offline_audio_reference_passed":ProcessInfo.processInfo.environment["BOO_AUDIT_OFFLINE_AUDIO_PASSED"] == "1",
                   "source_requested":!(ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"] ?? "").isEmpty,
                   "director_requested":ProcessInfo.processInfo.environment["BOO_AUDIT_DIRECTOR"] == "1",

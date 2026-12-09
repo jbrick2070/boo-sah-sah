@@ -25,6 +25,7 @@ def main():
  r=sub.add_parser('run',help='open only the separate audit player and save a new report directory')
  r.add_argument('mode',choices=['full','controls']);r.add_argument('output',type=pathlib.Path)
  r.add_argument('--audible',action='store_true',help='use this test player audio output instead of its muted default')
+ r.add_argument('--first-presentation-gate',action='store_true',help='opt into holding startup until a positive presentation callback')
  r.add_argument('--source-dir',type=pathlib.Path,help='verified original raster shader directory')
  r.add_argument('--facades',action='store_true');r.add_argument('--lights',action='store_true');r.add_argument('--city-motion',action='store_true');r.add_argument('--director',action='store_true')
  r.add_argument('--ray-dir',type=pathlib.Path,help='verified partial ray shader directory; implies source live-scene director')
@@ -84,6 +85,7 @@ def main():
    for key in list(runtime):
     if key.startswith(('BOO_','DYLD_')):del runtime[key]
    runtime.update(BOO_PLAYBACK_AUDIT_MODE=a.mode,BOO_PLAYBACK_AUDIT_TRACE=str(output/'trace.json'),BOO_AUDIT_OFFLINE_AUDIO_PASSED='1')
+   if a.first_presentation_gate:runtime['BOO_FIRST_PRESENT_GATE']='1'
    if source:runtime.update(BOO_ORIGINAL_OPAQUE_DIR=str(a.source_dir.expanduser().resolve()),BOO_ORIGINAL_CITY='1',BOO_ORIGINAL_GLASS='1')
    if a.facades:runtime['BOO_ORIGINAL_FACADES']='1'
    if a.lights:runtime['BOO_ORIGINAL_PRACTICAL_LIGHTS']='1'
@@ -91,7 +93,7 @@ def main():
    if a.director or a.ray_dir:runtime.update(BOO_ORIGINAL_LIVE_SCENE='1',BOO_AUDIT_DIRECTOR='1')
    if rays:runtime.update(BOO_ORIGINAL_RAY_DIR=str(a.ray_dir.expanduser().resolve()),BOO_ALLOW_PARTIAL_RAY_SCENE='1')
    if a.path_level:runtime['BOO_ORIGINAL_PATH_LEVEL']=str(a.path_level)
-   provenance['mode']=a.mode;provenance['muted']=not a.audible;provenance['feature_flags']={k:v for k,v in runtime.items() if k.startswith('BOO_ORIGINAL_') or k in ('BOO_ALLOW_PARTIAL_RAY_SCENE','BOO_AUDIT_DIRECTOR')}
+   provenance['mode']=a.mode;provenance['muted']=not a.audible;provenance['feature_flags']={k:v for k,v in runtime.items() if k.startswith('BOO_ORIGINAL_') or k in ('BOO_ALLOW_PARTIAL_RAY_SCENE','BOO_AUDIT_DIRECTOR','BOO_FIRST_PRESENT_GATE')}
    (output/'provenance.json').write_text(json.dumps(provenance,indent=2)+'\n')
    print('Starting only the isolated audit player; its window will close automatically.',flush=True)
    args=[str(binary)]+([] if a.audible else ['--muted']);deadline=time.monotonic()+(410 if a.mode=='full' else 65)

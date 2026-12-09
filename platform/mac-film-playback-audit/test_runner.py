@@ -10,6 +10,12 @@ class Guard(unittest.TestCase):
    with unittest.mock.patch('sys.argv',['run.py','run','controls',str(target)]),unittest.mock.patch.object(runner,'command',return_value='revision'),unittest.mock.patch.object(runner,'status',return_value=' M platform/file'),unittest.mock.patch.object(runner.subprocess,'Popen') as launch:
     with self.assertRaisesRegex(RuntimeError,'committed and clean'):runner.main()
     launch.assert_not_called();self.assertFalse(target.exists())
+ def test_gated_audit_still_refuses_dirty_source(self):
+  with tempfile.TemporaryDirectory() as temp:
+   target=pathlib.Path(temp)/'report'
+   with unittest.mock.patch('sys.argv',['run.py','run','controls',str(target),'--first-presentation-gate']),unittest.mock.patch.object(runner,'command',return_value='revision'),unittest.mock.patch.object(runner,'status',return_value=' M platform/file'),unittest.mock.patch.object(runner.subprocess,'Popen') as launch:
+    with self.assertRaisesRegex(RuntimeError,'committed and clean'):runner.main()
+    launch.assert_not_called();self.assertFalse(target.exists())
  def test_existing_report_is_not_replaced(self):
   with tempfile.TemporaryDirectory() as temp:
    target=pathlib.Path(temp)/'report';target.mkdir();(target/'sentinel').write_text('keep')

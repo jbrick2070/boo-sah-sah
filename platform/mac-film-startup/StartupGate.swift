@@ -1,11 +1,12 @@
 import Foundation
 
-// An isolated policy, not connected to the player. Every drawable remains in
-// the audit; this only protects the first film sample and user pause intent.
+// Every drawable remains in the audit; this only protects the first film
+// sample and the user's pause/seek intent before the first presentation.
 struct StartupGate {
     enum State { case waiting, released, cancelled }
     private(set) var state: State = .waiting
     private(set) var wantsPlayback = true
+    private var deferredFrame: UInt64?
 
     // During startup callers keep the film clock paused and output silent.
     // Once released, the owner routes future play/pause normally.
@@ -21,5 +22,15 @@ struct StartupGate {
         state = .released
         return true
     }
-    mutating func cancel() { if state == .waiting { state = .cancelled } }
+    // Returns true when the caller must defer the seek; latest request wins.
+    mutating func deferSeek(_ frame: UInt64) -> Bool {
+        guard state == .waiting else { return false }
+        deferredFrame=frame;return true
+    }
+    mutating func takeDeferredSeek() -> UInt64? {
+        guard state == .released else { return nil }
+        defer { deferredFrame=nil }
+        return deferredFrame
+    }
+    mutating func cancel() { deferredFrame=nil;state = .cancelled }
 }

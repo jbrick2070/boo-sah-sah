@@ -68,6 +68,11 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     let soundtrack = NSPopUpButton()
     var soundtrackNames = ["Procedural RTX Synth Score", "1. Neon Orchid", "2. Acid Lotus", "3. Velvet Cipher", "4. Glass Dragon"]
     var clockFrame: UInt64 = 0
+    // Experimental opt-in: hold the soundtrack until an actual opening-frame
+    // presentation. Every drawable still goes through the normal audit hooks.
+    let firstPresentationGateEnabled = ProcessInfo.processInfo.environment["BOO_FIRST_PRESENT_GATE"] == "1"
+    var firstPresentationGate = StartupGate()
+    var firstPresentationAudioStarted = false
     // Repeated controls must advance from the latest requested seek, even if
     // the audio presentation callback has not acknowledged it yet.
     var navigationSeek = NavigationSeekState()
@@ -188,7 +193,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     }
 
     func start() throws {
-        try audio.start()
+        if !firstPresentationGateEnabled { try audio.start(); firstPresentationAudioStarted=true }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         reportTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in self?.refreshControls() }
@@ -290,10 +295,22 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
                 }
             }
             drawable.addPresentedHandler { [weak self] presented in
-                guard presented.presentedTime > 0 else { return }
+                let presentedTime=presented.presentedTime
+                guard presentedTime.isFinite && presentedTime > 0 else { return }
                 DispatchQueue.main.async {
-                    self?.presentedFrames += 1
-                    if selectedRayShadow { self?.shadowPresentedFrames += 1 }
+                    guard let self else { return }
+                    if self.firstDrawError != nil { self.firstPresentationGate.cancel() }
+                    if self.firstPresentationGateEnabled && self.firstPresentationGate.observePresentedTime(presentedTime) {
+                        if submittedFrame != 0 || self.audio.filmFrame != 0 || self.audio.trackFrame != 0 {
+                            self.failFirstPresentationStartup("Opening frame or soundtrack advanced before the first presentation")
+                        } else {
+                            if let frame=self.firstPresentationGate.takeDeferredSeek() { self.seek(frame:frame) }
+                            if self.firstPresentationGate.wantsPlayback { self.startAudioAfterFirstPresentation() }
+                            else { self.audio.isPaused=true;self.refreshControls() }
+                        }
+                    }
+                    self.presentedFrames += 1
+                    if selectedRayShadow { self.shadowPresentedFrames += 1 }
                 }
             }
             command.present(drawable); command.commit(); renderedFrames += 1
@@ -308,9 +325,24 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         }
     }
     @objc func togglePause(_ sender: Any?) {
+        if firstPresentationGateEnabled && firstPresentationGate.state == .cancelled { return }
+        if firstPresentationGateEnabled && firstPresentationGate.state == .waiting {
+            firstPresentationGate.toggleBeforePresentation();audio.isPaused = !firstPresentationGate.wantsPlayback;refreshControls();return
+        }
+        if firstPresentationGateEnabled && firstPresentationGate.state == .released && !firstPresentationAudioStarted {
+            startAudioAfterFirstPresentation();refreshControls();return
+        }
         if audio.filmEnded { seek(seconds:0); audio.isPaused=false }
         else { audio.isPaused.toggle() }
         refreshControls()
+    }
+    func failFirstPresentationStartup(_ reason:String) {
+        firstPresentationGate.cancel();firstDrawError=reason;view.isPaused=true;status.stringValue="Playback stopped: \(reason)"
+    }
+    func startAudioAfterFirstPresentation() {
+        guard firstPresentationGate.state == .released && !firstPresentationAudioStarted else { return }
+        do { audio.isPaused=false;try audio.start();firstPresentationAudioStarted=true }
+        catch { failFirstPresentationStartup("Audio could not start: \(error)") }
     }
     @objc func toggleLoop(_ sender: Any?) { audio.isLooping.toggle(); refreshControls() }
     @objc func toggleCaptions(_ sender: Any?) { captionsEnabled.toggle(); updateCaption();refreshControls() }
@@ -355,6 +387,8 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         seek(frame: UInt64(max(0, min(360, seconds)) * 48000))
     }
     func seek(frame: UInt64) {
+        if firstPresentationGateEnabled && firstPresentationGate.state == .cancelled { return }
+        if firstPresentationGateEnabled && firstPresentationGate.deferSeek(frame) { return }
         codecEpoch &+= 1; codecView?.invalidate()
         syphon.invalidateForSeek()
 #if BOO_ORIGINAL_RAY_OVERLAY
@@ -364,6 +398,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         let frame=min(frame,navigation.sheet.duration - 1)
         let sequence=audio.requestFilmSeek(toFrame: frame)
         navigationSeek.requested(frame:frame,timeline:sequence)
+        if firstPresentationGateEnabled && !firstPresentationAudioStarted { clockFrame=frame;refreshControls() }
         directorPilot?.beginSeek(sequence); liveScenePilot?.beginSeek(sequence); lastDirectorResult=FilmDirectorPilotResult(); lastLiveScene=FilmLiveSceneResult()
     }
     func setCodecMode(_ mode:FilmCodecMode) {
@@ -413,7 +448,8 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         let seconds = Int(clockFrame / 48000)
         time.stringValue = String(format: "%d:%02d / 6:00", seconds / 60, seconds % 60)
         slider.doubleValue = Double(clockFrame) / 48000
-        play.title = audio.filmEnded ? "Play Again" : (audio.isPaused ? "Play" : "Pause")
+        let userPaused = firstPresentationGateEnabled && firstPresentationGate.state == .waiting ? !firstPresentationGate.wantsPlayback : audio.isPaused
+        play.title = audio.filmEnded ? "Play Again" : (userPaused ? "Play" : "Pause")
         let selected = Int(audio.selectedSlot), active = Int(audio.activeSlot)
         let customName=audio.customTrackName ?? ((selected == 5 && active != 5) ? "Custom soundtrack" : nil)
         if let customName=customName {
@@ -423,8 +459,10 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         } else if soundtrackNames.count>5 { soundtrackNames.removeLast();soundtrack.removeItem(at:5) }
         if selected < soundtrack.numberOfItems { soundtrack.selectItem(at: selected) }
         if firstDrawError == nil {
-            let timing = audio.presentationTimingInvalid ? "Audio timing unavailable; restart after an output change" :
-                (clockAvailable ? (audio.filmEnded ? "Ended · Play Again" : (audio.isPaused ? "Paused" : "Playing · presentation time estimated")) : "Waiting for audio timing")
+            let timing = firstPresentationGateEnabled && firstPresentationGate.state == .waiting ? "Waiting for first presented frame" :
+                (firstPresentationGateEnabled && !firstPresentationAudioStarted && audio.isPaused ? "Paused · waiting to start audio" :
+                (audio.presentationTimingInvalid ? "Audio timing unavailable; restart after an output change" :
+                (clockAvailable ? (audio.filmEnded ? "Ended · Play Again" : (audio.isPaused ? "Paused" : "Playing · presentation time estimated")) : "Waiting for audio timing")))
             let track = selected == active ? (active < soundtrackNames.count ? soundtrackNames[active] : "Custom soundtrack") : "Preparing \(selected < soundtrackNames.count ? soundtrackNames[selected] : "soundtrack")"
             let failures = audio.decoderFailures > 0 || audio.underrunFrames > 0 ? " · audio errors \(audio.decoderFailures), underrun frames \(audio.underrunFrames)" : ""
             let volume=Int((audio.outputVolume * 100).rounded())
@@ -720,7 +758,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         }
     }
 }
-extension FilmPlayer: NSWindowDelegate { func windowWillClose(_ notification: Notification) { syphon.setEnabled(false); audio.stop() } }
+extension FilmPlayer: NSWindowDelegate { func windowWillClose(_ notification: Notification) { firstPresentationGate.cancel();syphon.setEnabled(false); audio.stop() } }
 extension NSLayoutConstraint { func withPriority(_ value: NSLayoutConstraint.Priority) -> NSLayoutConstraint { priority = value; return self } }
 
 // Handle the ray verification flag before any window or audio output is created,

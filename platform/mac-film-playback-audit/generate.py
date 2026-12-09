@@ -17,7 +17,7 @@ once('            command.addCompletedHandler { [weak self] result in','''      
 once('            drawable.addPresentedHandler { [weak self] presented in','''            drawable.addPresentedHandler { drawable in PlaybackAudit.shared.presented(id:auditID,time:drawable.presentedTime) }
             drawable.addPresentedHandler { [weak self] presented in''')
 once('} catch {\n    fputs("Film player failed:', '} catch {\n    PlaybackAudit.shared.startupFailed(String(describing:error))\n    fputs("Film player failed:')
-once('func windowWillClose(_ notification: Notification) { syphon.setEnabled(false); audio.stop() }','func windowWillClose(_ notification: Notification) { PlaybackAudit.shared.closed(self); syphon.setEnabled(false); audio.stop() }')
+once('func windowWillClose(_ notification: Notification) { firstPresentationGate.cancel();syphon.setEnabled(false); audio.stop() }','func windowWillClose(_ notification: Notification) { firstPresentationGate.cancel();PlaybackAudit.shared.closed(self); syphon.setEnabled(false); audio.stop() }')
 once('    if !CommandLine.arguments.contains("--verify") && !CommandLine.arguments.contains("--verify-audio") {', '    if ProcessInfo.processInfo.environment["BOO_PLAYBACK_AUDIT_TRACE"] == nil && !CommandLine.arguments.contains("--verify") && !CommandLine.arguments.contains("--verify-audio") {')
 out.write_text(source+'\n'+(here/'Scenario.swift').read_text()+'\n'+(here/'Audit.swift').read_text())
 print('PASS generated instrumented player source with all required hooks')
