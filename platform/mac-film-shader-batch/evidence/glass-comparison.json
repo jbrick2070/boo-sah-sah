@@ -1,0 +1,34 @@
+{
+  "metal_glass": 3252,
+  "d3d_glass": 3252,
+  "coverage_disagreement": 0,
+  "common_glass": 3252,
+  "common_over_opaque": 57,
+  "native_snapshot_rgb": {
+    "mean": 2.4531991230556835e-06,
+    "p99": 6.103515625e-05,
+    "max": 0.003265380859375
+  },
+  "native_final_rgb": {
+    "mean": 0.0001430472373571392,
+    "p99": 0.0008544921875,
+    "max": 0.00537109375
+  },
+  "identical_snapshot_rgb": {
+    "mean": 0.0001423684433377537,
+    "p99": 0.0008544921875,
+    "max": 0.00537109375
+  },
+  "rejected_snapshot_rgb": {
+    "mean": 0.0002761784514817804,
+    "p99": 0.00244140625,
+    "max": 0.009765625
+  },
+  "distance": {
+    "mean": 1.8717178119504584e-06,
+    "p99": 3.6716461181640625e-05,
+    "max": 0.000362396240234375
+  },
+  "metal_rejection_changed": 3091,
+  "d3d_rejection_changed": 3088
+}

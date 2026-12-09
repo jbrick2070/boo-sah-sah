@@ -70,6 +70,9 @@ int main(int argc, char **argv) {
         must(argc == 2 || argc == 3, "mesh-d3d <original-texture-directory> [cut]");
         bool cut = argc == 3 && std::string(argv[2]) == "cut",
              facade = argc == 3 && std::string(argv[2]) == "facade";
+        const std::string mode = argc == 3 ? argv[2] : "opaque";
+        bool glass = mode.starts_with("glass"), replay = mode == "glass-fixed",
+             reject = mode == "glass-reject";
         fs::path assets = argv[1];
         ComPtr<IDXGIFactory4> factory;
         ComPtr<ID3D12Device> dev;
@@ -163,9 +166,11 @@ int main(int argc, char **argv) {
         ck(dev->CreateRootSignature(0, root->GetBufferPointer(), root->GetBufferSize(),
                                     IID_PPV_ARGS(&signature)),
            "root");
-        auto vs = read((cut || facade) ? "../vs.cso" : "vs.cso"), ps = read(facade ? "../facade.cso"
-                                                                            : cut  ? "../cut.cso"
-                                                                                   : "ps.cso");
+        auto vs = read((cut || facade || glass) ? "../vs.cso" : "vs.cso"),
+             ps = read(facade  ? "../facade.cso"
+                       : cut   ? "../cut.cso"
+                       : glass ? "../ps.cso"
+                               : "ps.cso");
         D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
         pd.pRootSignature = signature.Get();
         pd.VS = {vs.data(), vs.size()};
@@ -189,10 +194,11 @@ int main(int argc, char **argv) {
         ComPtr<ID3D12PipelineState> pipeline;
         ck(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pipeline)), "PSO");
         ComPtr<ID3D12PipelineState> prepass, cutColor;
-        if (cut || facade) {
+        if (cut || facade || glass) {
             auto pre = pd;
             auto code = read("../depth-cut.cso");
-            pre.PS = facade ? D3D12_SHADER_BYTECODE{} : D3D12_SHADER_BYTECODE{code.data(), code.size()};
+            pre.PS = (facade || glass) ? D3D12_SHADER_BYTECODE{}
+                                       : D3D12_SHADER_BYTECODE{code.data(), code.size()};
             pre.NumRenderTargets = 0;
             for (auto &fmt : pre.RTVFormats)
                 fmt = DXGI_FORMAT_UNKNOWN;
@@ -202,6 +208,19 @@ int main(int argc, char **argv) {
             col.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
             ck(dev->CreateGraphicsPipelineState(&col, IID_PPV_ARGS(&cutColor)),
                "depth-equal cutout PSO");
+        }
+        ComPtr<ID3D12PipelineState> skyPipe, glassPipe;
+        if (glass) {
+            auto skyVS = read("../sky-vs.cso"), skyPS = read("../sky-ps.cso"), gl = read("../glass.cso");
+            auto sky = pd;
+            sky.VS = {skyVS.data(), skyVS.size()};
+            sky.PS = {skyPS.data(), skyPS.size()};
+            sky.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+            ck(dev->CreateGraphicsPipelineState(&sky, IID_PPV_ARGS(&skyPipe)), "sky");
+            auto g = pd;
+            g.PS = {gl.data(), gl.size()};
+            g.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
+            ck(dev->CreateGraphicsPipelineState(&g, IID_PPV_ARGS(&glassPipe)), "glass");
         }
         auto upload = [&](const Bytes &data) {
             auto r =
@@ -238,7 +257,14 @@ int main(int argc, char **argv) {
             UINT w = 1, h = 1, a = 1, m = 1;
             DXGI_FORMAT fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
             size_t off = 0;
-            if (name) {
+            if (glass && (n == 13 || n == 14)) {
+                w = W;
+                h = H;
+                fmt = n == 13 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R32_FLOAT;
+                disk = read(n == 13 ? "snapshot.rgba16f" : "snapshot.r32f");
+                if (reject && n == 14)
+                    std::fill(disk.begin(), disk.end(), 0);
+            } else if (name) {
                 disk = read(assets / name);
                 must(disk.size() > 64 && memcmp(disk.data(), "BTEX001", 7) == 0, "Invalid source BTEX");
                 fmt = (DXGI_FORMAT)word(disk, 4);
@@ -302,6 +328,22 @@ int main(int argc, char **argv) {
             texSRV(locs[i], names[i], D3D12_SRV_DIMENSION_TEXTURE2DARRAY);
         texSRV(17, "ms_ggx_lut.btex", D3D12_SRV_DIMENSION_TEXTURE2D);
         texSRV(18, "local_probes.btex", D3D12_SRV_DIMENSION_TEXTURECUBEARRAY);
+        R snap[2];
+        if (glass)
+            for (UINT j = 0; j < 2; j++) {
+                auto td = texture(pd.RTVFormats[j], W, H, 1, 1);
+                snap[j] = resource(td, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+                if (replay || reject) {
+                    texSRV(13 + j, nullptr, D3D12_SRV_DIMENSION_TEXTURE2D);
+                } else {
+                    D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+                    sd.Format = td.Format;
+                    sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                    sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                    sd.Texture2D.MipLevels = 1;
+                    dev->CreateShaderResourceView(snap[j].Get(), &sd, handle(srv, 13 + j));
+                }
+            }
         R outs[8];
         D3D12_CPU_DESCRIPTOR_HANDLE c[8];
         float clear[] = {-1, -1, -1, -1};
@@ -332,8 +374,13 @@ int main(int argc, char **argv) {
         auto scene = read("orchid-scene.bin"), counts = read("orchid-counts.bin");
         must(scene.size() == 160 && counts.size() % 4 == 0, "packet size");
         cmd->SetGraphicsRoot32BitConstants(0, 40, scene.data(), 0);
-        auto drawAll = [&]() {
+        auto instanceBytes = read("orchid-instances.bin");
+        auto drawAll = [&](bool refractive = false) {
             for (UINT n = 0; n < counts.size() / 4; n++) {
+                auto m = word(instanceBytes, 28 * n + 25);
+                bool g = m == 3 || m == 4 || m == 18 || m == 35 || m == 40;
+                if (glass && g != refractive)
+                    continue;
                 struct {
                     float kit[4];
                     UINT base;
@@ -342,7 +389,7 @@ int main(int argc, char **argv) {
                 cmd->DrawInstanced(word(counts, n), 1, 0, 0);
             }
         };
-        if (cut || facade) {
+        if (cut || facade || glass) {
             cmd->OMSetRenderTargets(0, nullptr, FALSE, &dh);
             cmd->SetPipelineState(prepass.Get());
             drawAll();
@@ -350,19 +397,40 @@ int main(int argc, char **argv) {
             cmd->SetPipelineState(cutColor.Get());
         }
         drawAll();
+        if (glass) {
+            cmd->SetPipelineState(skyPipe.Get());
+            cmd->DrawInstanced(3, 1, 0, 0);
+            for (UINT j = 0; j < 2; j++) {
+                transition(outs[j], D3D12_RESOURCE_STATE_RENDER_TARGET,
+                           D3D12_RESOURCE_STATE_COPY_SOURCE);
+                cmd->CopyResource(snap[j].Get(), outs[j].Get());
+                transition(outs[j], D3D12_RESOURCE_STATE_COPY_SOURCE,
+                           D3D12_RESOURCE_STATE_RENDER_TARGET);
+                transition(snap[j], D3D12_RESOURCE_STATE_COPY_DEST,
+                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            }
+            cmd->SetPipelineState(glassPipe.Get());
+            drawAll(true);
+        }
         std::vector<R> reads;
         std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> layouts;
         std::vector<UINT> readSlots = {0u, 1u, 7u};
-        if (cut || facade)
+        if (cut || facade || glass)
             readSlots.push_back(8);
         if (facade)
             for (UINT j = 2; j <= 6; j++)
                 readSlots.push_back(j);
+        if (glass) {
+            readSlots.push_back(9);
+            readSlots.push_back(10);
+        }
         for (UINT i : readSlots) {
 
-            auto readTarget = i == 8 ? dt : outs[i];
+            auto readTarget = i >= 9 ? snap[i - 9] : i == 8 ? dt : outs[i];
             transition(readTarget,
-                       i == 8 ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET,
+                       i >= 9   ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                       : i == 8 ? D3D12_RESOURCE_STATE_DEPTH_WRITE
+                                : D3D12_RESOURCE_STATE_RENDER_TARGET,
                        D3D12_RESOURCE_STATE_COPY_SOURCE);
             auto desc = readTarget->GetDesc();
             D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;
@@ -390,19 +458,25 @@ int main(int argc, char **argv) {
         must(WaitForSingleObject(event, 30000) == WAIT_OBJECT_0, "timeout");
         CloseHandle(event);
         ck(dev->GetDeviceRemovedReason(), "completed draw");
-        const char *filenames[] = {"d3d.rgba16f",     "d3d-distance.r32f", "d3d-dof.r32f",
-                                   "d3d-depth.d32f",  "d3d-target2.bin",   "d3d-target3.bin",
-                                   "d3d-target4.bin", "d3d-target5.bin",   "d3d-target6.bin"};
+        const char *filenames[] = {"d3d.rgba16f",      "d3d-distance.r32f", "d3d-target2.bin",
+                                   "d3d-target3.bin",  "d3d-target4.bin",   "d3d-target5.bin",
+                                   "d3d-target6.bin",  "d3d-dof.r32f",      "d3d-depth.d32f",
+                                   "d3d-base.rgba16f", "d3d-base.r32f"};
         for (size_t i = 0; i < readSlots.size(); i++) {
             uint8_t *start;
             ck(reads[i]->Map(0, nullptr, (void **)&start), "readback");
-            std::ofstream out(filenames[i], std::ios::binary);
+            std::ofstream out(std::string(replay   ? "fixed-"
+                                          : reject ? "reject-"
+                                                   : "") +
+                                  filenames[readSlots[i]],
+                              std::ios::binary);
             for (UINT y = 0; y < H; y++)
-                out.write(
-                    (char *)start + y * layouts[i].Footprint.RowPitch,
-                    W * (readSlots[i] == 5
-                             ? 16
-                             : (readSlots[i] == 1 || readSlots[i] == 7 || readSlots[i] == 8 ? 4 : 8)));
+                out.write((char *)start + y * layouts[i].Footprint.RowPitch,
+                          W * (readSlots[i] == 5 ? 16
+                                                 : (readSlots[i] == 1 || readSlots[i] == 7 ||
+                                                            readSlots[i] == 8 || readSlots[i] == 10
+                                                        ? 4
+                                                        : 8)));
             must(bool(out), "save");
             reads[i]->Unmap(0, nullptr);
         }

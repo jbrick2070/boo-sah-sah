@@ -133,15 +133,16 @@ int main(int argc, char **argv) {
         try {
             need(argc == 3 || argc == 4, "mesh-fixture <assets> <build> [29|36]");
             const std::string mode = argc == 4 ? argv[3] : "orchid";
-            const bool facade = mode.starts_with("facade");
+            const bool facade = mode.starts_with("facade"), pane = mode == "pane",
+                       glass = mode == "glass" || pane;
             const unsigned kit = facade ? std::stoul(mode.substr(6)) : 0;
             need(kit <= 2, "Invalid facade kit");
-            const unsigned cutMat = argc == 4 && !facade ? std::stoul(mode) : 0;
+            const unsigned cutMat = argc == 4 && !facade && !glass ? std::stoul(mode) : 0;
             need(!cutMat || cutMat == 29 || cutMat == 36, "Unknown cutout material");
             fs::path assets = argv[1], build = argv[2],
-                     outdir = facade   ? build / mode
-                              : cutMat ? build / ("cut" + std::to_string(cutMat))
-                                       : build;
+                     outdir = (facade || glass) ? build / mode
+                              : cutMat          ? build / ("cut" + std::to_string(cutMat))
+                                                : build;
             fs::create_directories(outdir);
             auto dev = MTLCreateSystemDefaultDevice();
             auto queue = [dev newCommandQueue];
@@ -190,7 +191,7 @@ int main(int argc, char **argv) {
             need(catalog.has_value(), why.c_str());
             boo::FrameContext frame{};
             const int64_t times[] = {85, 250, 280};
-            frame.samplePosition = (facade ? times[kit] : cutMat ? 175 : 105) * 48000;
+            frame.samplePosition = (facade ? times[kit] : cutMat ? 175 : pane ? 350 : 105) * 48000;
             frame.motionScale = 1;
             const auto camera = macfilm::filmCamera(frame.samplePosition);
             Scene scene{};
@@ -219,6 +220,18 @@ int main(int argc, char **argv) {
             pd.fragmentFunction = [lib newFunctionWithName:@"PSMediaFacade"];
             auto facadePSO = [dev newRenderPipelineStateWithDescriptor:pd error:&error];
             need(facadePSO, error.localizedDescription.UTF8String);
+            for (int j = 2; j <= 6; j++)
+                pd.colorAttachments[j].pixelFormat = MTLPixelFormatInvalid;
+            pd.fragmentFunction = [lib newFunctionWithName:@"PSGlass"];
+            auto glassPSO = [dev newRenderPipelineStateWithDescriptor:pd error:&error];
+            need(glassPSO, error.localizedDescription.UTF8String);
+            pd.vertexFunction = [lib newFunctionWithName:@"VSSky"];
+            pd.fragmentFunction = [lib newFunctionWithName:@"PSSky"];
+            auto skyPSO = [dev newRenderPipelineStateWithDescriptor:pd error:&error];
+            need(skyPSO, error.localizedDescription.UTF8String);
+            dd.depthCompareFunction = MTLCompareFunctionLessEqual;
+            dd.depthWriteEnabled = NO;
+            auto skyState = [dev newDepthStencilStateWithDescriptor:dd];
             std::vector<Instance> inst;
             std::vector<uint32_t> offsets;
             boo::scene::Evaluation eval;
@@ -226,7 +239,64 @@ int main(int argc, char **argv) {
                 throw std::runtime_error(why);
             const boo::Bmesh *original = nullptr;
             boo::Bmesh cutMesh;
-            if (facade) {
+            if (pane) {
+                // Isolate only the original dawn window assembly, including its opaque frame.
+                // Keep the source draw order, material IDs and transforms; omit foliage and other
+                // actors.
+                float largest = 0;
+                Float3 center{}, normal{};
+                float radius = 1;
+                for (const auto &pkt : eval.packets)
+                    if (pkt.kit == 6 && pkt.part == 237 && pkt.material != 36 && pkt.actor == 0) {
+                        const auto &source = catalog->meshes().at(pkt.mesh).data;
+                        auto sub = source.submeshes[pkt.submesh];
+                        auto a = instance(pkt);
+                        a.meshId = inst.size();
+                        auto start = (unsigned)cutMesh.vertices.size(),
+                             ib = (unsigned)cutMesh.indices.size();
+                        for (unsigned j = 0; j < sub.vertexCount; j++)
+                            cutMesh.vertices.push_back(source.vertices[sub.firstVertex + j]);
+                        for (unsigned j = 0; j < sub.indexCount; j++)
+                            cutMesh.indices.push_back(source.indices[sub.firstIndex + j] -
+                                                      sub.firstVertex + start);
+                        sub.firstIndex = ib;
+                        sub.firstVertex = start;
+                        cutMesh.submeshes.push_back(sub);
+                        inst.push_back(a);
+                        offsets.push_back(ib);
+                        if (pkt.material == 40)
+                            for (unsigned j = 0; j < sub.indexCount; j += 3) {
+                                auto &va = cutMesh.vertices[cutMesh.indices[ib + j]];
+                                auto p = worldPoint(a, va.positionMaterial),
+                                     b = worldPoint(
+                                         a,
+                                         cutMesh.vertices[cutMesh.indices[ib + j + 1]].positionMaterial),
+                                     c = worldPoint(
+                                         a,
+                                         cutMesh.vertices[cutMesh.indices[ib + j + 2]].positionMaterial);
+                                auto cross = simd_cross(b - p, c - p);
+                                float area = simd_length(cross);
+                                if (area > largest) {
+                                    largest = area;
+                                    center = (p + b + c) / 3.f;
+                                    normal = simd_normalize(cross);
+                                    radius = std::max(simd_length(b - p), simd_length(c - p));
+                                }
+                            }
+                    }
+                need(largest > 0, "Original morning window missing");
+                original = &cutMesh;
+                auto eye = center + normal * (radius * .6f);
+                f = simd_normalize(center - eye);
+                auto axis = std::abs(f.y) > .9f ? Float3{0, 0, 1} : Float3{0, 1, 0};
+                r = simd_normalize(simd_cross(axis, f));
+                u = simd_cross(f, r);
+                set3(scene.eye, eye);
+                set3(scene.forward, f);
+                set3(scene.up, u);
+                set3(scene.right, r);
+                scene.fov = .85f;
+            } else if (facade) {
                 const char *name[] = {"shanghai_trestle.bmesh", "shenzhen_evtol.bmesh",
                                       "taipei_101_hero.bmesh"};
                 boo::Bmesh authored;
@@ -425,6 +495,10 @@ int main(int argc, char **argv) {
                     if (skip)
                         return;
                     for (unsigned i = 0; i < mesh.submeshes.size(); i++) {
+                        auto m = inst[i].material;
+                        bool isGlass = m == 3 || m == 4 || m == 18 || m == 35 || m == 40;
+                        if (glass && isGlass != [frag isEqual:@"PSGlass"])
+                            continue;
                         Draw d{{18.5, 0, 60, .08}, i};
                         [e setVertexBytes:&d length:20 atIndex:slot(@"VSMain", @"Draw", @"buffer")];
                         if (bindings[frag][@"Draw"])
@@ -434,14 +508,14 @@ int main(int argc, char **argv) {
                               vertexCount:mesh.submeshes[i].indexCount];
                     }
                 };
-                if (cutout || facade) {
+                if (cutout || facade || glass) {
                     auto pre = [MTLRenderPassDescriptor renderPassDescriptor];
                     pre.depthAttachment.texture = depth;
                     pre.depthAttachment.loadAction = MTLLoadActionClear;
                     pre.depthAttachment.storeAction = MTLStoreActionStore;
                     pre.depthAttachment.clearDepth = 1;
                     auto e = [cmd renderCommandEncoderWithDescriptor:pre];
-                    [e setRenderPipelineState:facade ? solidDepthPSO : depthPSO];
+                    [e setRenderPipelineState:(facade || glass) ? solidDepthPSO : depthPSO];
                     [e setDepthStencilState:depthState];
                     [e setCullMode:MTLCullModeNone];
                     [e setFrontFacingWinding:MTLWindingClockwise];
@@ -449,7 +523,7 @@ int main(int argc, char **argv) {
                     for (NSString *n in vb)
                         [e setVertexBuffer:vb[n] offset:0 atIndex:slot(@"VSMain", n, @"buffer")];
                     NSString *frag = @"PSDepthCutout";
-                    if (!facade) {
+                    if (!facade && !glass) {
                         [e setFragmentBytes:&sc
                                      length:sizeof sc
                                     atIndex:slot(frag, @"Scene", @"buffer")];
@@ -468,7 +542,7 @@ int main(int argc, char **argv) {
                 NSString *frag = facade ? @"PSMediaFacade" : cutout ? @"PSCutout" : @"PSMain";
                 auto enc = [cmd renderCommandEncoderWithDescriptor:pass];
                 [enc setRenderPipelineState:facade ? facadePSO : cutout ? cutPSO : pso];
-                [enc setDepthStencilState:(facade || cutout) ? equalState : depthState];
+                [enc setDepthStencilState:(facade || cutout || glass) ? equalState : depthState];
                 [enc setCullMode:MTLCullModeNone];
                 // Windows uses clockwise front faces. Keep the diagnostic two-sided to include the whole
                 // orchid.
@@ -486,7 +560,7 @@ int main(int argc, char **argv) {
                 for (NSString *n in samplers)
                     if (bindings[frag][n])
                         [enc setFragmentSamplerState:samplers[n] atIndex:slot(frag, n, @"sampler")];
-                if (materialControl && !facade) {
+                if (materialControl && !facade && !glass) {
                     auto altered = inst;
                     for (auto &x : altered)
                         x.material = 1;
@@ -496,9 +570,79 @@ int main(int argc, char **argv) {
                                  atIndex:slot(@"VSMain", @"sceneInstances", @"buffer")];
                 }
                 drawParts(enc, frag);
+                if (glass) {
+                    [enc setRenderPipelineState:skyPSO];
+                    [enc setDepthStencilState:skyState];
+                    [enc setCullMode:MTLCullModeNone];
+                    NSString *fs = @"PSSky";
+                    [enc setFragmentBytes:&sc length:sizeof sc atIndex:slot(fs, @"Scene", @"buffer")];
+                    for (NSString *n in textures)
+                        if (bindings[fs][n])
+                            [enc setFragmentTexture:textures[n] atIndex:slot(fs, n, @"texture")];
+                    for (NSString *n in samplers)
+                        if (bindings[fs][n])
+                            [enc setFragmentSamplerState:samplers[n] atIndex:slot(fs, n, @"sampler")];
+                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                }
                 [enc endEncoding];
+                id<MTLTexture> snapColor = nil, snapDist = nil;
+                if (glass) {
+                    auto snap = [&](MTLPixelFormat fmt) {
+                        auto t = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:fmt
+                                                                                    width:W
+                                                                                   height:H
+                                                                                mipmapped:NO];
+                        t.storageMode = MTLStorageModeShared;
+                        t.usage = MTLTextureUsageShaderRead;
+                        return [dev newTextureWithDescriptor:t];
+                    };
+                    snapColor = snap(MTLPixelFormatRGBA16Float);
+                    snapDist = snap(MTLPixelFormatR32Float);
+                    auto cp = [cmd blitCommandEncoder];
+                    [cp copyFromTexture:col toTexture:snapColor];
+                    [cp copyFromTexture:dist toTexture:snapDist];
+                    [cp endEncoding];
+                    for (int j : {0, 1, 7})
+                        pass.colorAttachments[j].loadAction = MTLLoadActionLoad;
+                    pass.depthAttachment.loadAction = MTLLoadActionLoad;
+                    pass.depthAttachment.storeAction = MTLStoreActionStore;
+                    // Negative control: force original depth-rejection path with a near distance
+                    // texture.
+                    id<MTLTexture> observed = snapDist;
+                    if (materialControl) {
+                        observed = snap(MTLPixelFormatR32Float);
+                        std::vector<float> near(W * H, 0);
+                        [observed replaceRegion:MTLRegionMake2D(0, 0, W, H)
+                                    mipmapLevel:0
+                                      withBytes:near.data()
+                                    bytesPerRow:W * 4];
+                    }
+                    auto g = [cmd renderCommandEncoderWithDescriptor:pass];
+                    [g setRenderPipelineState:glassPSO];
+                    [g setDepthStencilState:depthState];
+                    [g setCullMode:MTLCullModeBack];
+                    [g setFrontFacingWinding:MTLWindingClockwise];
+                    NSString *fs = @"PSGlass";
+                    [g setVertexBytes:&sc length:sizeof sc atIndex:slot(@"VSMain", @"Scene", @"buffer")];
+                    [g setFragmentBytes:&sc length:sizeof sc atIndex:slot(fs, @"Scene", @"buffer")];
+                    for (NSString *n in vb)
+                        [g setVertexBuffer:vb[n] offset:0 atIndex:slot(@"VSMain", n, @"buffer")];
+                    for (NSString *n in fb)
+                        if (bindings[fs][n])
+                            [g setFragmentBuffer:fb[n] offset:0 atIndex:slot(fs, n, @"buffer")];
+                    for (NSString *n in textures)
+                        if (bindings[fs][n])
+                            [g setFragmentTexture:textures[n] atIndex:slot(fs, n, @"texture")];
+                    for (NSString *n in samplers)
+                        if (bindings[fs][n])
+                            [g setFragmentSamplerState:samplers[n] atIndex:slot(fs, n, @"sampler")];
+                    [g setFragmentTexture:snapColor atIndex:slot(fs, @"gSceneColorCopy", @"texture")];
+                    [g setFragmentTexture:observed atIndex:slot(fs, @"gSceneDepthCopy", @"texture")];
+                    drawParts(g, fs);
+                    [g endEncoding];
+                }
                 id<MTLBuffer> actualDepth = nil;
-                if (cutout || facade) {
+                if (cutout || facade || glass) {
                     actualDepth = [dev newBufferWithLength:W * H * 4
                                                    options:MTLResourceStorageModeShared];
                     auto blit = [cmd blitCommandEncoder];
@@ -531,13 +675,46 @@ int main(int argc, char **argv) {
                 [dof getBytes:df.data() bytesPerRow:W * 4 fromRegion:region mipmapLevel:0];
                 [col getBytes:color.data() bytesPerRow:W * 8 fromRegion:region mipmapLevel:0];
                 for (int i = 0; i < W * H; i++) {
-                    need(result.dist[i] == df[i], "Opaque and DoF distance differ");
+                    if (!pane)
+                        need(result.dist[i] == df[i], "Opaque and DoF distance differ");
                     result.visible += result.dist[i] > 0;
                     for (int k = 0; k < 3; k++) {
                         auto v = float(color[4 * i + k]);
                         need(std::isfinite(v), "Nonfinite mesh color");
                         result.rgb[3 * i + k] = v;
                     }
+                }
+                if (pane && materialControl)
+                    save(outdir / "reject-dof.r32f", df.data(), df.size());
+                if (glass && !materialControl) {
+                    std::vector<_Float16> src(W * H * 4);
+                    std::vector<float> d(W * H);
+                    [snapColor getBytes:src.data() bytesPerRow:W * 8 fromRegion:region mipmapLevel:0];
+                    [snapDist getBytes:d.data() bytesPerRow:W * 4 fromRegion:region mipmapLevel:0];
+                    save(outdir / "snapshot.rgba16f", src.data(), src.size());
+                    save(outdir / "snapshot.r32f", d.data(), d.size());
+                    save(outdir / "metal-dof.r32f", df.data(), df.size());
+                    size_t fronts = 0, overOpaque = 0, focusedBehind = 0;
+                    for (unsigned i = 0; i < W * H; i++) {
+                        need(d[i] > 0 && result.dist[i] <= d[i] + .001f,
+                             "Glass occlusion/depth invalid");
+                        if (result.dist[i] < d[i] - .001f) {
+                            fronts++;
+                            overOpaque += d[i] < 3199;
+                            if (pane) {
+                                need(df[i] == d[i], "Flat pane lost copied focal distance");
+                                focusedBehind += df[i] > result.dist[i];
+                            }
+                        } else if (result.dist[i] == d[i])
+                            for (unsigned k = 0; k < 3; k++)
+                                need(result.rgb[i * 3 + k] == float(src[i * 4 + k]),
+                                     "Untouched scene changed");
+                    }
+                    printf("Glass depth in front at %zu pixels, including %zu over original opaque "
+                           "geometry.\n",
+                           fronts, overOpaque);
+                    need(fronts >= 100 && (pane ? focusedBehind == fronts : overOpaque >= 5),
+                         "Missing refractive coverage");
                 }
                 if (facade && !materialControl)
                     for (int j = 2; j <= 6; j++) {
@@ -549,7 +726,24 @@ int main(int argc, char **argv) {
                     }
                 return result;
             };
-            if (facade) {
+            if (glass) {
+                auto on = render(0, false, false), reject = render(0, true, false);
+                need(on.dist == reject.dist, "Snapshot rejection changed glass geometry");
+                size_t changed = 0;
+                for (unsigned i = 0; i < W * H; i++) {
+                    float delta = 0;
+                    for (unsigned k = 0; k < 3; k++)
+                        delta += std::abs(on.rgb[3 * i + k] - reject.rgb[3 * i + k]);
+                    changed += delta > .005f;
+                }
+                printf("Glass: %zu visible pixels change under foreground-rejection control.\n",
+                       changed);
+                need(changed >= 25, "Glass is not using the opaque snapshot");
+                save(outdir / "orchid-beauty.rgb32f", on.rgb.data(), on.rgb.size());
+                save(outdir / "orchid-distance.r32f", on.dist.data(), on.dist.size());
+                save(outdir / "metal-depth.d32f", on.deviceDepth.data(), on.deviceDepth.size());
+                save(outdir / "reject.rgb32f", reject.rgb.data(), reject.rgb.size());
+            } else if (facade) {
                 auto on = render(0, false, false), off = render(0, true, false);
                 need(on.dist == off.dist && on.visible > 100, "Facade coverage or control mismatch");
                 unsigned changed = 0;

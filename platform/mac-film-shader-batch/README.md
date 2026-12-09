@@ -39,7 +39,7 @@ Both backends returned identical scene and depth-of-field distance within each i
 
 ![Original orchid rendered with Metal on the left and D3D12 on the right](evidence/orchid-m6-left-d3d-right.png)
 
-This verifies one original mesh through the shared raster family. Both fixtures use two-sided draws, neutral tensor input, neutral sampler LOD bias and the ordinary opaque shader across all eleven submeshes, including glass-class materials. Production glass refraction, separate transparency ordering, scene lighting and dynamic neural inputs still need verification. This capture does not establish full-scene parity or sustained performance.
+This verifies one original mesh through the shared raster family. Both fixtures use two-sided draws, neutral tensor input, neutral sampler LOD bias and the ordinary opaque shader across all eleven submeshes, including glass-class materials. The separate glass fixture below verifies raster refraction on selected geometry. Full scene lighting, glass interaction throughout the film and dynamic neural inputs still need verification. This capture does not establish full-scene parity or sustained performance.
 
 ## Variants and the next batch
 
@@ -69,8 +69,26 @@ Coverage masks matched exactly for all three. The diffuse and specular auxiliary
 
 [Shanghai images](evidence/facade0-m6-left-d3d-right.png) · [Shenzhen images](evidence/facade1-m6-left-d3d-right.png) · [Taipei images](evidence/facade2-m6-left-d3d-right.png). M6 is on the left and D3D12 on the right. The existing player and its normal cameras are unchanged. These checks cover the ordinary raster cue modes with neutral audio. They do not measure playback performance, establish the full scene's occlusion, or validate ray-reconstruction auxiliary values.
 
-## Remaining family
+## Raster glass and transparent focus
 
-The glass-refraction shader creates its Metal pipeline state. Its pixel test still needs actual opaque HDR/depth copies followed by a glass draw with the original ordering and fallback behavior. Ray queries, GPU neural work and vendor runtime services also need separate verification.
+The glass fixture runs the original `PSGlass` in two cases. The first uses the hero orchid's curved glass (materials 3 and 4) at the authored 105-second camera. The second uses flat window material 40 and the matching opaque window frame from dawn part 237 at 350 seconds. The pane uses a close diagnostic camera directed along the normal of a source triangle so the pane covers enough pixels to measure. Foliage, other actors, and the rest of the full city or room are excluded.
+
+Both native GPU paths encode the same sequence.
+
+1. Separate materials 3, 4, 18, 35, and 40 from the ordinary opaque list, preserving draw order. Submit the solid depth prepass and the opaque color pass with a depth-equal test.
+2. Draw the original full sky at far depth without writing hardware depth. Copy the complete pre-glass RGBA16F color and R32F linear scene distance into separate snapshot textures.
+3. Draw the original curved or flat glass batches against the preserved D32 attachment, with back-face culling, a less-or-equal depth comparison, and depth writes enabled. The measured cases use the full-frame copy and share one snapshot across all glass batches.
+4. Replay the exact Mac snapshot bytes on D3D12 as a separate comparison. A rejection control on both devices replaces the sampled distance with zero while retaining the same HDR input. This forces the original shader to reject a foreground sample.
+
+| Case | Glass-covered pixels on each GPU | Over original opaque geometry | Mean / max RGB error with native snapshots | Mean / max RGB error with identical snapshots |
+| --- | ---: | ---: | ---: | ---: |
+| [Curved orchid](evidence/glass-comparison.json) | 3,252 | 57 | 0.000143 / 0.00537 | 0.000142 / 0.00537 |
+| [Flat dawn window](evidence/pane-comparison.json) | 46,080 | 180 | 0.0000189 / 0.00781 | 0.000000099 / 0.00391 |
+
+Geometry coverage matched exactly for both cases. On every one of the 46,080 flat-pane pixels, depth of field used the copied background distance on both native paths. The identical-snapshot D3D12 replay also used the supplied background distance at those pixels. With the invalid near-distance control, both GPUs used the pane surface for focus. The control changed visible color on 3,091 M6 / 3,088 D3D12 orchid pixels, and 10,920 / 11,038 window pixels under the stated threshold. The test also checks that pixels with unmodified geometry retain their original opaque/sky RGB exactly.
+
+[Curved glass comparison](evidence/glass-snapshot-m6-d3d.png) · [Flat pane comparison](evidence/pane-snapshot-m6-d3d.png). Each strip shows the pre-glass M6 scene, the M6 result, and the native D3D12 result with the same diagnostic tone map.
+
+The measurements cover these cases and ordinary raster quality. They do not exercise all glass material IDs, the two-sided Shanghai part 184, the cropped-copy optimization, overlapping glass across the complete scene, or ray-traced transmission. The isolated fixtures do not change the player or measure presentation performance.
 
 The compact stage-specific resource map comes from the generated Metal source. The manifest supports multiple variants of a shared HLSL entry using unique names and preprocessor defines. Treat any new input or output layout as an explicit ABI change. Generated shader binaries are temporary. Only diagnostic comparison images and metrics are checked in.
