@@ -1,0 +1,18 @@
+{
+  "input-1440-154-original.jpg": {
+    "sha256": "0f5ba9cefa207ecff9a143a131fec184ca42997c0801da9e26b12d3eff431e67",
+    "stored": "input-1440-154-original.jpg"
+  },
+  "input-1440-154-variant.jpg": {
+    "sha256": "0f5ba9cefa207ecff9a143a131fec184ca42997c0801da9e26b12d3eff431e67",
+    "stored": "input-1440-154-original.jpg"
+  },
+  "input-1440-250-original.jpg": {
+    "sha256": "ddb46f3ec18160a04369804e3d3809ef05cbe1c4e0ff03c7717f0068e812a311",
+    "stored": "input-1440-250-original.jpg"
+  },
+  "input-1440-250-variant.jpg": {
+    "sha256": "ddb46f3ec18160a04369804e3d3809ef05cbe1c4e0ff03c7717f0068e812a311",
+    "stored": "input-1440-250-original.jpg"
+  }
+}

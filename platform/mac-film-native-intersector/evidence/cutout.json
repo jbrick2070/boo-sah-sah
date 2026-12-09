@@ -1,0 +1,78 @@
+[
+  {
+    "case": "cut29",
+    "mask": 1,
+    "rays": 2304,
+    "CSShadow": {
+      "originalHits": 332,
+      "nativeHits": 332,
+      "differentFloats": 0,
+      "maxAbsolute": 0.0,
+      "bitExact": true
+    },
+    "CSAmbient": {
+      "originalHits": 340,
+      "nativeHits": 340,
+      "differentFloats": 0,
+      "maxAbsolute": 0.0,
+      "bitExact": true
+    }
+  },
+  {
+    "case": "cut29",
+    "mask": 2,
+    "rays": 2304,
+    "CSShadow": {
+      "originalHits": 0,
+      "nativeHits": 0,
+      "differentFloats": 0,
+      "maxAbsolute": 0.0,
+      "bitExact": true
+    },
+    "CSAmbient": {
+      "originalHits": 0,
+      "nativeHits": 0,
+      "differentFloats": 0,
+      "maxAbsolute": 0.0,
+      "bitExact": true
+    }
+  },
+  {
+    "case": "cut36",
+    "mask": 1,
+    "rays": 2304,
+    "CSShadow": {
+      "originalHits": 94,
+      "nativeHits": 94,
+      "differentFloats": 0,
+      "maxAbsolute": 0.0,
+      "bitExact": true
+    },
+    "CSAmbient": {
+      "originalHits": 132,
+      "nativeHits": 132,
+      "differentFloats": 0,
+      "maxAbsolute": 0.0,
+      "bitExact": true
+    }
+  },
+  {
+    "case": "cut36",
+    "mask": 2,
+    "rays": 2304,
+    "CSShadow": {
+      "originalHits": 0,
+      "nativeHits": 0,
+      "differentFloats": 0,
+      "maxAbsolute": 0.0,
+      "bitExact": true
+    },
+    "CSAmbient": {
+      "originalHits": 0,
+      "nativeHits": 0,
+      "differentFloats": 0,
+      "maxAbsolute": 0.0,
+      "bitExact": true
+    }
+  }
+]

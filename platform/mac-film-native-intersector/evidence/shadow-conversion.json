@@ -1,0 +1,12 @@
+{
+  "sourceSites": {
+    "alpha": 26,
+    "all": 8,
+    "opaque-only": 1
+  },
+  "selected": 17,
+  "mode": "shadow",
+  "sourceSHA256": "69d3a632445c4074ec54f454fb13393a1b0ce97b19695323ebec37b2af285c57",
+  "metalSHA256": "c2e2fc016db488db41d6c0d97d451e609a2e808fb474537f6e06fe7dacc5190a",
+  "librarySHA256": "ac4bad9e30e4ade85d33515bc3d447f8cadfdbd755908edb0c12d4f61a6724e1"
+}

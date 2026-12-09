@@ -1,0 +1,24 @@
+{
+  "checkout": "b023cde2e31462100177c88f47787d5afdc6dda9",
+  "macOS": [
+    "ProductName:\t\tmacOS",
+    "ProductVersion:\t\t27.2.1",
+    "BuildVersion:\t\t26B131"
+  ],
+  "xcode": [
+    "Xcode 27.2",
+    "Build version 27B52"
+  ],
+  "sha256": {
+    "ray/PSRay.metallib": "9b490597338a913bf5571779f55e8a6bdb46925186f53ad44ec9d8828521968f",
+    "ray/slots.json": "9a57b804cd048ef131d979d35703adac0c66595aeb2546dbd17bb5a860ba3c59",
+    "raster/raster.metallib": "6f9963ef960ae735678797d09d57415cd2b69018bb19f76e557c2aaa099a48e8",
+    "raster/metal-bindings.json": "ed8f2f4a30e9883dbc58c610864d569459fba3771abde96c1cd9732803a81ef4",
+    "resolve/history.metallib": "e9a796ab0ad03e0debe138a24c0819f4632da78ea3b29f494b18e527b83208ed",
+    "resolve/bindings.json": "410353f01999b3d703741dc08e5b0dfa82e7da16ebef7a08067a8a3a67e6e14a",
+    "platform/mac-director-probe/madame_n_director.mlmodel": "c7a5594099c4e801e69dcbcaf3583d9e2ca7390b1ccb7322dac5aa5bf37acecb",
+    "platform/mac-film-integration/FilmPipeline.swift": "15d48b99b5f1ae95fcca88286f323fab4f25ca3d12e736c17750c2dcbd88ab3d",
+    "platform/mac-film-quality-sweep/main.swift": "eb7f46bc342e5938ad062d7ef836aedab61ceaebd4d42fc50aa40d5d739a979d",
+    "assets/cues/film_360s.json": "7f5a6d0d3921a3c3dd74383aa29b8c30392ad17985cb36d462912ab1cd14552f"
+  }
+}

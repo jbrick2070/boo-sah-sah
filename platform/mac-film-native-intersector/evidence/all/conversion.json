@@ -1,0 +1,12 @@
+{
+  "sourceSHA256": "69d3a632445c4074ec54f454fb13393a1b0ce97b19695323ebec37b2af285c57",
+  "metalSHA256": "83766f6d2967b77c3e523063aedc4257d47af24cb451e2f532e248beada3dc73",
+  "librarySHA256": "c4a425c133aadf373f3efc54cd1266df7a36509cca9bb3f7e8bf73f5f19d148f",
+  "sourceSites": {
+    "alpha": 26,
+    "all": 8,
+    "opaque-only": 1
+  },
+  "selected": 35,
+  "mode": "all"
+}
