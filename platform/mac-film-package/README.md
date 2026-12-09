@@ -1,0 +1,77 @@
+# Experimental self-contained Mac package
+
+This local packaging workflow assembles the current experimental player into an
+app that can be moved independently of the checkout. It is not a completed
+six-minute Mac release: the renderer, visual parity, playback and performance
+still require the checks listed in the player documentation. The build is
+ad-hoc signed for this Mac; it is not Developer ID signed or notarized and is
+not a publishing or Steam workflow.
+
+The development build still uses `asset-root.txt` and the checkout. A packaged
+app instead prefers `Contents/Resources/assets`, and the director and audio use
+the same resolved directory. `assets.txt` lists the 23 original runtime files:
+four FLACs, the full-film cue sheet, eight BMESH meshes, three baked physics
+files and seven source texture arrays. The compiled Metal library, Core ML
+model, Syphon framework and its license are also bundled. Each copied asset's
+size and SHA-256 are recorded in `asset-manifest.json`. This excludes unused
+MP3 duplicates, Windows binaries, source shaders, localization files, and
+other development assets. Review the whitelist when a renderer gains a new
+runtime dependency.
+
+From the repository root, choose an output app path that does not exist:
+
+```sh
+python3 platform/mac-film-package/package.py "/path/to/Boo Sah Sah Experimental.app"
+```
+
+To include an already verified original source-shader build, supply the folder
+containing `raster.metallib` and `metal-bindings.json`:
+
+```sh
+python3 platform/mac-film-package/package.py "/path/to/Boo Sah Sah Experimental.app" \
+  --source-shaders "/path/to/verified-shader-build"
+```
+
+The original shader overlay stays off by default. For a package containing
+those two files, `BOO_USE_BUNDLED_ORIGINAL=1` selects that bundled directory;
+`BOO_ORIGINAL_CITY=1` and `BOO_ORIGINAL_GLASS=1` separately opt in to their
+existing experimental passes. An explicit `BOO_ORIGINAL_OPAQUE_DIR` still
+wins. The supplied library must come from the separately verified source shader
+workflow: packaging checks its copied hashes and whether the renderer can
+initialize and encode it, but does not establish the library's source
+provenance or whole-film parity.
+
+Before building, the workflow validates inputs, refuses existing output paths,
+and requires free space equal to twice the asset size plus a 768 MiB reserve.
+Use `--estimate` with the intended output path to check this without building.
+All build intermediates live in a private temporary directory beside the output
+and are removed on normal success or failure. After a temporary app is built,
+assets are copied and hashed, nested and app signatures are verified, and the
+app is moved before testing from `/` with a clean environment. The final app
+name is reserved with exclusive directory creation; it never replaces an
+existing app. An interrupted process may leave its private temporary directory
+or an empty reserved app directory for manual removal.
+
+After assembly, this independent check verifies the file list, original asset
+and optional shader digests, and ad-hoc code signature. `--render` also runs
+the headless smoke test; `--source` tests the optional bundled original shader
+path and implies `--render`.
+
+```sh
+python3 platform/mac-film-package/verify-bundle.py "/path/to/Boo Sah Sah Experimental.app" --render
+python3 platform/mac-film-package/verify-bundle.py "/path/to/Boo Sah Sah Experimental.app" --source
+python3 platform/mac-film-package/verify-preflight.py
+```
+
+On December 8, 2026, the M6 produced a 365 MiB test package, with the optional
+source shader pair, and successfully rechecked it after a second relocation.
+The test opened all four FLAC headers, rendered one offline audio block,
+initialized the bundled Core ML model, and completed offscreen frames at 30,
+86, 105, 175, 250, 300 and 350 seconds. In the opt-in source run, the original
+opaque/city passes encoded at 105, 250 and 350 seconds, and the original glass
+pass encoded at 105 and 350 seconds. Hash and signature checks passed; changing
+a bundled cue was rejected and restoring it restored the signature. The
+no-overwrite, missing shader and low-space checks passed before any build ran.
+No window or speaker output was used, and the temporary test app was removed.
+These checks do not establish audible playback, presentation, full-film image
+quality, complete technology coverage, sustained frame rate or release readiness.

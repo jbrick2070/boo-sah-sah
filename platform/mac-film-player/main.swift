@@ -7,6 +7,32 @@ struct PreviewError: Error, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }
 }
+// A portable bundle uses its own assets. Development builds retain the
+// checkout path written by build.sh until a bundle is explicitly assembled.
+func filmAssetRoot(resources: URL) throws -> URL {
+    let bundled=resources.appendingPathComponent("assets",isDirectory:true)
+    var directory: ObjCBool = false
+    if FileManager.default.fileExists(atPath:bundled.path,isDirectory:&directory) {
+        guard directory.boolValue else {throw PreviewError("Bundled assets are not a directory.")}
+        return bundled
+    }
+    let path=try String(contentsOf:resources.appendingPathComponent("asset-root.txt"),encoding:.utf8).trimmingCharacters(in:.whitespacesAndNewlines)
+    guard !path.isEmpty, path.hasPrefix("/") else {throw PreviewError("The development asset path is invalid; rebuild the player.")}
+    return URL(fileURLWithPath:path,isDirectory:true)
+}
+
+// Optional verified source-shader builds can travel with the app; the default
+// remains the established experimental renderer unless explicitly selected.
+func configureBundledOriginalShaders(resources: URL) throws {
+    let env=ProcessInfo.processInfo.environment
+    guard env["BOO_USE_BUNDLED_ORIGINAL"] == "1", (env["BOO_ORIGINAL_OPAQUE_DIR"] ?? "").isEmpty else {return}
+    let directory=resources.appendingPathComponent("original-shaders",isDirectory:true)
+    for name in ["raster.metallib","metal-bindings.json"] {
+        guard FileManager.default.fileExists(atPath:directory.appendingPathComponent(name).path) else {throw PreviewError("Bundled original shaders are unavailable: \(name)")}
+    }
+    setenv("BOO_ORIGINAL_OPAQUE_DIR",directory.path,1)
+}
+
 final class PlayerView: MTKView {
     override func layout() { super.layout(); resizeDrawable() }
     override func viewDidChangeBackingProperties() { super.viewDidChangeBackingProperties(); resizeDrawable() }
@@ -21,6 +47,7 @@ final class PlayerView: MTKView {
 
 final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     let pipeline: TaipeiPipeline
+    let assetRoot: URL
     let codecView: FilmCodecView?
     let codecInitFailure: String?
     let syphon: FilmSyphonOutput
@@ -66,17 +93,18 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
 
     init(muted: Bool, verify: Bool, verifyAudio: Bool, rayShadowEnabled: Bool) throws {
         guard let resources = Bundle.main.resourceURL else { throw PreviewError("Resources unavailable") }
-        let assetRootPath = try String(contentsOf: resources.appendingPathComponent("asset-root.txt"), encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !assetRootPath.isEmpty else { throw PreviewError("The experimental asset path is empty; rebuild the player.") }
+        let root = try filmAssetRoot(resources:resources)
+        try configureBundledOriginalShaders(resources:resources)
+        assetRoot = root
         pipeline = try TaipeiPipeline(libraryURL: resources.appendingPathComponent("film.metallib"),
-                                      useNeuralCaustics: true, assetRoot: URL(fileURLWithPath: assetRootPath, isDirectory: true),
+                                      useNeuralCaustics: true, assetRoot: root,
                                       useRayShadow: rayShadowEnabled)
         syphon = FilmSyphonOutput(device: pipeline.device)
         do {
             let library=try pipeline.device.makeLibrary(URL:resources.appendingPathComponent("film.metallib"))
             codecView=try FilmCodecView(device:pipeline.device,library:library); codecInitFailure=nil
         } catch { codecView=nil; codecInitFailure=String(describing:error) }
-        audio = try FilmAudioCoordinator(assetRoot: URL(fileURLWithPath: assetRootPath, isDirectory: true), offline: false)
+        audio = try FilmAudioCoordinator(assetRoot: root, offline: false)
         audio.outputVolume = muted ? 0 : 1
         self.verify = verify
         self.verifyAudio = verifyAudio
@@ -252,8 +280,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             do {
                 if (sourceLiveRequested && liveScenePilot == nil) || (!sourceLiveRequested && directorPilot == nil) {
                     guard let resources=Bundle.main.resourceURL else { throw PreviewError("Resources unavailable") }
-                    let assetPath=try String(contentsOf:resources.appendingPathComponent("asset-root.txt"),encoding:.utf8).trimmingCharacters(in:.whitespacesAndNewlines)
-                    let cue=URL(fileURLWithPath:assetPath).appendingPathComponent("cues/film_360s.json").path
+                    let cue=assetRoot.appendingPathComponent("cues/film_360s.json").path
                     let model=resources.appendingPathComponent("madame_n_director.mlmodelc").path
                     if sourceLiveRequested { liveScenePilot=try FilmLiveScene(cuePath:cue,modelPath:model) }
                     else { directorPilot=try FilmDirectorPilot(cuePath:cue,modelPath:model) }
@@ -533,6 +560,45 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
 }
 extension FilmPlayer: NSWindowDelegate { func windowWillClose(_ notification: Notification) { syphon.setEnabled(false); audio.stop() } }
 extension NSLayoutConstraint { func withPriority(_ value: NSLayoutConstraint.Priority) -> NSLayoutConstraint { priority = value; return self } }
+
+// Runs only when requested by the local packaging verifier; creates no window,
+// uses the bundled model and assets, and renders offscreen without audio output.
+if CommandLine.arguments == [CommandLine.arguments[0], "--verify-bundle"] {
+    do {
+        guard let resources=Bundle.main.resourceURL else {throw PreviewError("Bundle resources unavailable")}
+        let root=try filmAssetRoot(resources:resources)
+        try configureBundledOriginalShaders(resources:resources)
+        let sourceRequested=ProcessInfo.processInfo.environment["BOO_USE_BUNDLED_ORIGINAL"] == "1"
+        guard root.standardizedFileURL == resources.appendingPathComponent("assets",isDirectory:true).standardizedFileURL else {throw PreviewError("Verification requires bundled assets")}
+        let graph=try TaipeiPipeline(libraryURL:resources.appendingPathComponent("film.metallib"),useNeuralCaustics:true,assetRoot:root)
+        if sourceRequested && !graph.originalOpaqueStatus.hasPrefix("Configured") {throw PreviewError("Bundled source shaders unavailable: \(graph.originalOpaqueStatus)")}
+        let audio=try FilmAudioCoordinator(assetRoot:root,offline:true)
+        try audio.start()
+        guard let format=AVAudioFormat(standardFormatWithSampleRate:48000,channels:2),let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:512) else {throw PreviewError("Could not allocate offline audio buffer")}
+        var audioError: NSError?
+        let audioStatus=audio.renderOffline(512,to:buffer,error:&audioError)
+        guard audioStatus == .success else {throw PreviewError("Offline audio render failed: \(String(describing:audioError))") }
+        audio.stop()
+        let director=try FilmDirectorPilot(cuePath:root.appendingPathComponent("cues/film_360s.json").path,modelPath:resources.appendingPathComponent("madame_n_director.mlmodelc").path)
+        let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
+        desc.storageMode = .shared;desc.usage = .renderTarget
+        guard let texture=graph.device.makeTexture(descriptor:desc) else {throw PreviewError("Could not allocate smoke-test frame")}
+        for seconds: Float in [30,86,105,175,250,300,350] {
+            _ = try graph.renderAndWait(to:texture,seconds:seconds,filmSample:Int64(seconds*48000))
+            if sourceRequested && [Float(105),250,350].contains(seconds) {
+                guard graph.originalOpaqueStatus.hasPrefix("Encoded"), graph.originalCityStatus.hasPrefix("Encoded") else {throw PreviewError("Bundled source scene failed at \(seconds)s: \(graph.originalOpaqueStatus); \(graph.originalCityStatus)")}
+                if seconds != 250 && !graph.originalGlassStatus.hasPrefix("Encoded") {throw PreviewError("Bundled source glass failed at \(seconds)s: \(graph.originalGlassStatus)")}
+            }
+            var bytes=[UInt8](repeating:0,count:320*180*4)
+            texture.getBytes(&bytes,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+            guard stride(from:4,to:bytes.count,by:4).contains(where:{bytes[$0] != bytes[0] || bytes[$0+1] != bytes[1] || bytes[$0+2] != bytes[2]}) else {throw PreviewError("Blank smoke-test frame at \(seconds)s")}
+            print("Bundled smoke frame \(seconds)s GPU-completed")
+        }
+        withExtendedLifetime(director) {}
+        print("PASS bundled assets, four FLAC headers, offline audio, Core ML model and seven offscreen frames; \(sourceRequested ? "source opaque/city/glass encoded; " : "")playback and parity not established")
+        exit(0)
+    } catch {fputs("BUNDLE VERIFY FAIL: \(error)\n",stderr);exit(1)}
+}
 
 do {
     let app = NSApplication.shared
