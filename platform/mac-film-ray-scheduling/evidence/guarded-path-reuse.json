@@ -1,0 +1,586 @@
+{
+  "device": "Apple M6 Mac mini",
+  "provenance": {
+    "checkout": "08f5c858b963b45d91a08a427ee441133457c567",
+    "macOS": [
+      "ProductName:\t\tmacOS",
+      "ProductVersion:\t\t27.2.1",
+      "BuildVersion:\t\t26B131"
+    ],
+    "xcode": [
+      "Xcode 27.2",
+      "Build version 27B52"
+    ],
+    "sha256": {
+      "ray/PSRay.metallib": "9b490597338a913bf5571779f55e8a6bdb46925186f53ad44ec9d8828521968f",
+      "ray/slots.json": "9a57b804cd048ef131d979d35703adac0c66595aeb2546dbd17bb5a860ba3c59",
+      "raster/raster.metallib": "6f9963ef960ae735678797d09d57415cd2b69018bb19f76e557c2aaa099a48e8",
+      "raster/metal-bindings.json": "ed8f2f4a30e9883dbc58c610864d569459fba3771abde96c1cd9732803a81ef4",
+      "resolve/history.metallib": "e9a796ab0ad03e0debe138a24c0819f4632da78ea3b29f494b18e527b83208ed",
+      "resolve/bindings.json": "410353f01999b3d703741dc08e5b0dfa82e7da16ebef7a08067a8a3a67e6e14a",
+      "platform/mac-director-probe/madame_n_director.mlmodel": "c7a5594099c4e801e69dcbcaf3583d9e2ca7390b1ccb7322dac5aa5bf37acecb",
+      "platform/mac-film-integration/FilmPipeline.swift": "2c7424a7111816eed5dae3f07e40c98faecfe88e6f5a212cf155f1e7db52ea8f",
+      "platform/mac-film-quality-sweep/main.swift": "390fd56214c123db5614ec34c5a4acc8c8f5c31bb17471533e523b45c92c6d62",
+      "assets/cues/film_360s.json": "7f5a6d0d3921a3c3dd74383aa29b8c30392ad17985cb36d462912ab1cd14552f"
+    }
+  },
+  "shader": {
+    "originalMSL": "69d3a632445c4074ec54f454fb13393a1b0ce97b19695323ebec37b2af285c57",
+    "captureMSL": "0b269b981cbf1776129b89131ff1e781197ff2f950cbb25684985c6df24ab345",
+    "captureMetallib": "fcee0a32a8c7a7fd8df398700d9a505bc01b91dd192b58a2117f661b5d62ba61"
+  },
+  "method": "Headless same-frame comparison, four alternating-order pairs per shot, after warming each variant. Shared exact TLAS, High four-path marker and source spatial resolve required. API validation tested separately from timing.",
+  "localChanges": "Metal draw uniform layout and optional guarded reuse fixture in this report\u2019s commit and its parent.",
+  "cases": [
+    {
+      "width": 640,
+      "height": 360,
+      "seconds": 154,
+      "filmSample": 7392000,
+      "referenceHash": "SHA256 digest: e623131d79edfe378642f692c6f17680b15ce521eda6064418b80670daf18c35",
+      "originalMedianMS": 29.085,
+      "reuseMedianMS": 30.866,
+      "pairedMedianDeltaMS": 1.643,
+      "allFinalBytesMatch": true,
+      "pairs": [
+        {
+          "original": {
+            "imageHash": "SHA256 digest: e623131d79edfe378642f692c6f17680b15ce521eda6064418b80670daf18c35",
+            "changedFinalBytes": 0,
+            "commandMS": 29.09,
+            "rayFragmentMS": 23.814,
+            "stageMS": {
+              "original.ray": 25.628
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: e623131d79edfe378642f692c6f17680b15ce521eda6064418b80670daf18c35",
+            "changedFinalBytes": 0,
+            "commandMS": 31.81,
+            "rayFragmentMS": 20.104,
+            "stageMS": {
+              "replay.clear": 0.294,
+              "replay.receivers": 3.918,
+              "replay.paths": 4.421,
+              "original.ray": 27.784
+            },
+            "counts": {
+              "ambiguousPixels": 48,
+              "fallbackFragments": 96,
+              "reused": 154082,
+              "uniqueReceivers": 154082
+            }
+          }
+        },
+        {
+          "original": {
+            "imageHash": "SHA256 digest: e623131d79edfe378642f692c6f17680b15ce521eda6064418b80670daf18c35",
+            "changedFinalBytes": 0,
+            "commandMS": 29.08,
+            "rayFragmentMS": 24.04,
+            "stageMS": {
+              "original.ray": 25.811
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: e623131d79edfe378642f692c6f17680b15ce521eda6064418b80670daf18c35",
+            "changedFinalBytes": 0,
+            "commandMS": 29.646,
+            "rayFragmentMS": 17.761,
+            "stageMS": {
+              "replay.clear": 0.299,
+              "replay.receivers": 3.805,
+              "replay.paths": 4.637,
+              "original.ray": 25.485
+            },
+            "counts": {
+              "ambiguousPixels": 48,
+              "fallbackFragments": 96,
+              "reused": 154082,
+              "uniqueReceivers": 154082
+            }
+          }
+        },
+        {
+          "original": {
+            "imageHash": "SHA256 digest: e623131d79edfe378642f692c6f17680b15ce521eda6064418b80670daf18c35",
+            "changedFinalBytes": 0,
+            "commandMS": 31.156,
+            "rayFragmentMS": 26.363,
+            "stageMS": {
+              "original.ray": 27.848
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: e623131d79edfe378642f692c6f17680b15ce521eda6064418b80670daf18c35",
+            "changedFinalBytes": 0,
+            "commandMS": 30.236,
+            "rayFragmentMS": 18.581,
+            "stageMS": {
+              "replay.clear": 0.315,
+              "replay.receivers": 3.624,
+              "replay.paths": 4.61,
+              "original.ray": 25.927
+            },
+            "counts": {
+              "ambiguousPixels": 48,
+              "fallbackFragments": 96,
+              "reused": 154082,
+              "uniqueReceivers": 154082
+            }
+          }
+        },
+        {
+          "original": {
+            "imageHash": "SHA256 digest: e623131d79edfe378642f692c6f17680b15ce521eda6064418b80670daf18c35",
+            "changedFinalBytes": 0,
+            "commandMS": 28.332,
+            "rayFragmentMS": 23.586,
+            "stageMS": {
+              "original.ray": 25.121
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: e623131d79edfe378642f692c6f17680b15ce521eda6064418b80670daf18c35",
+            "changedFinalBytes": 0,
+            "commandMS": 31.496,
+            "rayFragmentMS": 19.946,
+            "stageMS": {
+              "replay.clear": 0.214,
+              "replay.receivers": 3.839,
+              "replay.paths": 4.378,
+              "original.ray": 27.546
+            },
+            "counts": {
+              "ambiguousPixels": 48,
+              "fallbackFragments": 96,
+              "reused": 154082,
+              "uniqueReceivers": 154082
+            }
+          }
+        }
+      ]
+    },
+    {
+      "width": 640,
+      "height": 360,
+      "seconds": 250,
+      "filmSample": 12000000,
+      "referenceHash": "SHA256 digest: 53747beefb3d6662a209eaae67c9ce9cbaa79a2d492cbde3421727d6364e59bc",
+      "originalMedianMS": 19.622,
+      "reuseMedianMS": 21.433,
+      "pairedMedianDeltaMS": 1.968,
+      "allFinalBytesMatch": true,
+      "pairs": [
+        {
+          "original": {
+            "imageHash": "SHA256 digest: 53747beefb3d6662a209eaae67c9ce9cbaa79a2d492cbde3421727d6364e59bc",
+            "changedFinalBytes": 0,
+            "commandMS": 19.65,
+            "rayFragmentMS": 16.106,
+            "stageMS": {
+              "original.ray": 17.602
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: 53747beefb3d6662a209eaae67c9ce9cbaa79a2d492cbde3421727d6364e59bc",
+            "changedFinalBytes": 0,
+            "commandMS": 20.833,
+            "rayFragmentMS": 13.083,
+            "stageMS": {
+              "replay.clear": 0.335,
+              "replay.receivers": 2.988,
+              "replay.paths": 2.783,
+              "original.ray": 18.388
+            },
+            "counts": {
+              "ambiguousPixels": 139,
+              "fallbackFragments": 279,
+              "reused": 144752,
+              "uniqueReceivers": 144752
+            }
+          }
+        },
+        {
+          "original": {
+            "imageHash": "SHA256 digest: 53747beefb3d6662a209eaae67c9ce9cbaa79a2d492cbde3421727d6364e59bc",
+            "changedFinalBytes": 0,
+            "commandMS": 19.204,
+            "rayFragmentMS": 15.808,
+            "stageMS": {
+              "original.ray": 16.947
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: 53747beefb3d6662a209eaae67c9ce9cbaa79a2d492cbde3421727d6364e59bc",
+            "changedFinalBytes": 0,
+            "commandMS": 21.639,
+            "rayFragmentMS": 13.927,
+            "stageMS": {
+              "replay.clear": 0.337,
+              "replay.receivers": 2.931,
+              "replay.paths": 2.788,
+              "original.ray": 19.271
+            },
+            "counts": {
+              "ambiguousPixels": 139,
+              "fallbackFragments": 279,
+              "reused": 144752,
+              "uniqueReceivers": 144752
+            }
+          }
+        },
+        {
+          "original": {
+            "imageHash": "SHA256 digest: 53747beefb3d6662a209eaae67c9ce9cbaa79a2d492cbde3421727d6364e59bc",
+            "changedFinalBytes": 0,
+            "commandMS": 20.175,
+            "rayFragmentMS": 16.858,
+            "stageMS": {
+              "original.ray": 18.372
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: 53747beefb3d6662a209eaae67c9ce9cbaa79a2d492cbde3421727d6364e59bc",
+            "changedFinalBytes": 0,
+            "commandMS": 22.479,
+            "rayFragmentMS": 14.713,
+            "stageMS": {
+              "replay.clear": 0.449,
+              "replay.receivers": 2.853,
+              "replay.paths": 2.774,
+              "original.ray": 19.991
+            },
+            "counts": {
+              "ambiguousPixels": 139,
+              "fallbackFragments": 279,
+              "reused": 144752,
+              "uniqueReceivers": 144752
+            }
+          }
+        },
+        {
+          "original": {
+            "imageHash": "SHA256 digest: 53747beefb3d6662a209eaae67c9ce9cbaa79a2d492cbde3421727d6364e59bc",
+            "changedFinalBytes": 0,
+            "commandMS": 19.595,
+            "rayFragmentMS": 16.02,
+            "stageMS": {
+              "original.ray": 17.701
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: 53747beefb3d6662a209eaae67c9ce9cbaa79a2d492cbde3421727d6364e59bc",
+            "changedFinalBytes": 0,
+            "commandMS": 21.227,
+            "rayFragmentMS": 13.417,
+            "stageMS": {
+              "replay.clear": 0.352,
+              "replay.receivers": 3.022,
+              "replay.paths": 2.809,
+              "original.ray": 19.051
+            },
+            "counts": {
+              "ambiguousPixels": 139,
+              "fallbackFragments": 279,
+              "reused": 144752,
+              "uniqueReceivers": 144752
+            }
+          }
+        }
+      ]
+    },
+    {
+      "width": 2560,
+      "height": 1440,
+      "seconds": 154,
+      "filmSample": 7392000,
+      "referenceHash": "SHA256 digest: e6bdcf5a7b22fcde1a5b825a127dca914a319b688165ef33c2ac090d630173f3",
+      "originalMedianMS": 185.195,
+      "reuseMedianMS": 201.267,
+      "pairedMedianDeltaMS": 16.352,
+      "allFinalBytesMatch": true,
+      "pairs": [
+        {
+          "original": {
+            "imageHash": "SHA256 digest: e6bdcf5a7b22fcde1a5b825a127dca914a319b688165ef33c2ac090d630173f3",
+            "changedFinalBytes": 0,
+            "commandMS": 187.302,
+            "rayFragmentMS": 162.149,
+            "stageMS": {
+              "original.ray": 169.761
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: e6bdcf5a7b22fcde1a5b825a127dca914a319b688165ef33c2ac090d630173f3",
+            "changedFinalBytes": 0,
+            "commandMS": 202.118,
+            "rayFragmentMS": 100.782,
+            "stageMS": {
+              "replay.clear": 0.891,
+              "replay.receivers": 16.884,
+              "replay.paths": 64.236,
+              "original.ray": 180.181
+            },
+            "counts": {
+              "ambiguousPixels": 696,
+              "fallbackFragments": 1399,
+              "reused": 2470952,
+              "uniqueReceivers": 2470952
+            }
+          }
+        },
+        {
+          "original": {
+            "imageHash": "SHA256 digest: e6bdcf5a7b22fcde1a5b825a127dca914a319b688165ef33c2ac090d630173f3",
+            "changedFinalBytes": 0,
+            "commandMS": 182.323,
+            "rayFragmentMS": 149.184,
+            "stageMS": {
+              "original.ray": 161.171
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: e6bdcf5a7b22fcde1a5b825a127dca914a319b688165ef33c2ac090d630173f3",
+            "changedFinalBytes": 0,
+            "commandMS": 201.559,
+            "rayFragmentMS": 100.566,
+            "stageMS": {
+              "replay.clear": 0.573,
+              "replay.receivers": 16.521,
+              "replay.paths": 64.379,
+              "original.ray": 179.926
+            },
+            "counts": {
+              "ambiguousPixels": 696,
+              "fallbackFragments": 1399,
+              "reused": 2470952,
+              "uniqueReceivers": 2470952
+            }
+          }
+        },
+        {
+          "original": {
+            "imageHash": "SHA256 digest: e6bdcf5a7b22fcde1a5b825a127dca914a319b688165ef33c2ac090d630173f3",
+            "changedFinalBytes": 0,
+            "commandMS": 183.087,
+            "rayFragmentMS": 150.069,
+            "stageMS": {
+              "original.ray": 162.144
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: e6bdcf5a7b22fcde1a5b825a127dca914a319b688165ef33c2ac090d630173f3",
+            "changedFinalBytes": 0,
+            "commandMS": 200.975,
+            "rayFragmentMS": 99.619,
+            "stageMS": {
+              "replay.clear": 0.944,
+              "replay.receivers": 17.256,
+              "replay.paths": 64.357,
+              "original.ray": 179.735
+            },
+            "counts": {
+              "ambiguousPixels": 696,
+              "fallbackFragments": 1399,
+              "reused": 2470952,
+              "uniqueReceivers": 2470952
+            }
+          }
+        },
+        {
+          "original": {
+            "imageHash": "SHA256 digest: e6bdcf5a7b22fcde1a5b825a127dca914a319b688165ef33c2ac090d630173f3",
+            "changedFinalBytes": 0,
+            "commandMS": 188.2,
+            "rayFragmentMS": 163.179,
+            "stageMS": {
+              "original.ray": 170.803
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: e6bdcf5a7b22fcde1a5b825a127dca914a319b688165ef33c2ac090d630173f3",
+            "changedFinalBytes": 0,
+            "commandMS": 199.652,
+            "rayFragmentMS": 98.227,
+            "stageMS": {
+              "replay.clear": 0.836,
+              "replay.receivers": 17.152,
+              "replay.paths": 64.372,
+              "original.ray": 178.192
+            },
+            "counts": {
+              "ambiguousPixels": 696,
+              "fallbackFragments": 1399,
+              "reused": 2470952,
+              "uniqueReceivers": 2470952
+            }
+          }
+        }
+      ]
+    },
+    {
+      "width": 2560,
+      "height": 1440,
+      "seconds": 250,
+      "filmSample": 12000000,
+      "referenceHash": "SHA256 digest: 2da4c698bb33d9e8a632dc1bd139988ff616a87d70383742e3f93626b139846c",
+      "originalMedianMS": 134.718,
+      "reuseMedianMS": 139.792,
+      "pairedMedianDeltaMS": 5.032,
+      "allFinalBytesMatch": true,
+      "pairs": [
+        {
+          "original": {
+            "imageHash": "SHA256 digest: 2da4c698bb33d9e8a632dc1bd139988ff616a87d70383742e3f93626b139846c",
+            "changedFinalBytes": 0,
+            "commandMS": 134.368,
+            "rayFragmentMS": 108.943,
+            "stageMS": {
+              "original.ray": 117.459
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: 2da4c698bb33d9e8a632dc1bd139988ff616a87d70383742e3f93626b139846c",
+            "changedFinalBytes": 0,
+            "commandMS": 139.484,
+            "rayFragmentMS": 65.17,
+            "stageMS": {
+              "replay.clear": 0.675,
+              "replay.receivers": 12.503,
+              "replay.paths": 41.54,
+              "original.ray": 117.785
+            },
+            "counts": {
+              "ambiguousPixels": 2150,
+              "fallbackFragments": 4316,
+              "reused": 2316391,
+              "uniqueReceivers": 2316391
+            }
+          }
+        },
+        {
+          "original": {
+            "imageHash": "SHA256 digest: 2da4c698bb33d9e8a632dc1bd139988ff616a87d70383742e3f93626b139846c",
+            "changedFinalBytes": 0,
+            "commandMS": 135.151,
+            "rayFragmentMS": 109.669,
+            "stageMS": {
+              "original.ray": 118.156
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: 2da4c698bb33d9e8a632dc1bd139988ff616a87d70383742e3f93626b139846c",
+            "changedFinalBytes": 0,
+            "commandMS": 140.1,
+            "rayFragmentMS": 65.96,
+            "stageMS": {
+              "replay.clear": 0.642,
+              "replay.receivers": 12.452,
+              "replay.paths": 41.479,
+              "original.ray": 118.434
+            },
+            "counts": {
+              "ambiguousPixels": 2150,
+              "fallbackFragments": 4316,
+              "reused": 2316391,
+              "uniqueReceivers": 2316391
+            }
+          }
+        },
+        {
+          "original": {
+            "imageHash": "SHA256 digest: 2da4c698bb33d9e8a632dc1bd139988ff616a87d70383742e3f93626b139846c",
+            "changedFinalBytes": 0,
+            "commandMS": 133.883,
+            "rayFragmentMS": 108.43,
+            "stageMS": {
+              "original.ray": 117.071
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: 2da4c698bb33d9e8a632dc1bd139988ff616a87d70383742e3f93626b139846c",
+            "changedFinalBytes": 0,
+            "commandMS": 135.665,
+            "rayFragmentMS": 61.902,
+            "stageMS": {
+              "replay.clear": 0.629,
+              "replay.receivers": 12.331,
+              "replay.paths": 41.136,
+              "original.ray": 113.967
+            },
+            "counts": {
+              "ambiguousPixels": 2150,
+              "fallbackFragments": 4316,
+              "reused": 2316391,
+              "uniqueReceivers": 2316391
+            }
+          }
+        },
+        {
+          "original": {
+            "imageHash": "SHA256 digest: 2da4c698bb33d9e8a632dc1bd139988ff616a87d70383742e3f93626b139846c",
+            "changedFinalBytes": 0,
+            "commandMS": 135.068,
+            "rayFragmentMS": 109.57,
+            "stageMS": {
+              "original.ray": 118.083
+            }
+          },
+          "reuse": {
+            "imageHash": "SHA256 digest: 2da4c698bb33d9e8a632dc1bd139988ff616a87d70383742e3f93626b139846c",
+            "changedFinalBytes": 0,
+            "commandMS": 146.697,
+            "rayFragmentMS": 64.401,
+            "stageMS": {
+              "replay.clear": 2.992,
+              "replay.receivers": 21.118,
+              "replay.paths": 41.419,
+              "original.ray": 125.775
+            },
+            "counts": {
+              "ambiguousPixels": 2150,
+              "fallbackFragments": 4316,
+              "reused": 2316391,
+              "uniqueReceivers": 2316391
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "metalAPIValidation": [
+    {
+      "width": 640,
+      "height": 360,
+      "seconds": 154,
+      "pairCount": 4,
+      "referenceHash": "SHA256 digest: e623131d79edfe378642f692c6f17680b15ce521eda6064418b80670daf18c35",
+      "allFinalBytesMatch": true
+    },
+    {
+      "width": 640,
+      "height": 360,
+      "seconds": 250,
+      "pairCount": 4,
+      "referenceHash": "SHA256 digest: 53747beefb3d6662a209eaae67c9ce9cbaa79a2d492cbde3421727d6364e59bc",
+      "allFinalBytesMatch": true
+    },
+    {
+      "width": 2560,
+      "height": 1440,
+      "seconds": 154,
+      "pairCount": 4,
+      "referenceHash": "SHA256 digest: f3b8533f51282d5229783273468317a0a1168f721e29be14af50928089235f65",
+      "allFinalBytesMatch": true
+    },
+    {
+      "width": 2560,
+      "height": 1440,
+      "seconds": 250,
+      "pairCount": 4,
+      "referenceHash": "SHA256 digest: 2da4c698bb33d9e8a632dc1bd139988ff616a87d70383742e3f93626b139846c",
+      "allFinalBytesMatch": true
+    }
+  ]
+}

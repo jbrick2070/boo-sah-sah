@@ -35,16 +35,38 @@ struct RayOverlay::Impl {'''),
     ('    why=p_->splitPSO?"":', '''    if (const char* path = getenv("BOO_PATH_REPLAY_LIBRARY"); path && p_->splitPSO) {
         auto library = [p_->device newLibraryWithURL:[NSURL fileURLWithPath:@(path)] error:&error];
         MTLRenderPipelineDescriptor* capture = [pd copy];
-        capture.fragmentFunction = [library newFunctionWithName:@"PSMain"];
-        if (capture.fragmentFunction) p_->replay.capture = [p_->device newRenderPipelineStateWithDescriptor:capture error:&error];
+        p_->replay.reuse = getenv("BOO_PATH_REUSE") != nullptr;
+        if (p_->replay.reuse) {
+            auto specialize = [&](bool collecting) -> id<MTLRenderPipelineState> {
+                auto values = [MTLFunctionConstantValues new];
+                [values setConstantValue:&collecting type:MTLDataTypeBool atIndex:0];
+                MTLRenderPipelineDescriptor* desc = [pd copy];
+                desc.fragmentFunction = [library newFunctionWithName:@"PSMain" constantValues:values error:&error];
+                if (!desc.fragmentFunction) return nil;
+                if (collecting) {
+                    for (unsigned slot : {0u, 2u, 3u, 4u, 5u})
+                        desc.colorAttachments[slot].writeMask = MTLColorWriteMaskNone;
+                }
+                return [p_->device newRenderPipelineStateWithDescriptor:desc error:&error];
+            };
+            p_->replay.collect = specialize(true);
+            p_->replay.consume = specialize(false);
+        } else {
+            capture.fragmentFunction = [library newFunctionWithName:@"PSMain"];
+            if (capture.fragmentFunction) p_->replay.capture = [p_->device newRenderPipelineStateWithDescriptor:capture error:&error];
+        }
         auto compute = [&](NSString *name) -> id<MTLComputePipelineState> {
             auto function = [library newFunctionWithName:name];
             return function ? [p_->device newComputePipelineStateWithFunction:function error:&error] : nil;
         };
         p_->replay.perPixel = compute(@"replayFourPathsPerPixel");
-        p_->replay.perPath = compute(@"replayOnePathPerThread");
-        p_->replay.combine = compute(@"combineDiffusePaths");
-        if (!p_->replay.capture || !p_->replay.perPixel || !p_->replay.perPath || !p_->replay.combine) {
+        if (!p_->replay.reuse) {
+            p_->replay.perPath = compute(@"replayOnePathPerThread");
+            p_->replay.combine = compute(@"combineDiffusePaths");
+        }
+        const bool ready = p_->replay.reuse ? (p_->replay.collect && p_->replay.consume) :
+            (p_->replay.capture && p_->replay.perPath && p_->replay.combine);
+        if (!ready || !p_->replay.perPixel) {
             p_->splitPSO = nil;
         }
     }
@@ -52,25 +74,41 @@ struct RayOverlay::Impl {'''),
     ('        auto en = BooProfRender(cb,pass,@"original.ray");', '''        std::optional<ReplayBuffers> capture;
         const char* replayOutput = getenv("BOO_PATH_REPLAY_OUTPUT");
         if (replayOutput && split && sampling.level == 3 && scene.interFlags == 0x01099010u) {
-            ok(p_->replay.capture, "Missing private scheduling pipelines");
-            capture.emplace(p_->device, size_t(scene.width) * scene.height);
+            capture.emplace(p_->device, size_t(scene.width) * scene.height, p_->replay.reuse);
             auto clear = BooProfBlit(cb,@"replay.clear");
             ok(clear, "No path scheduling clear encoder");
             [clear fillBuffer:capture->claims range:NSMakeRange(0,capture->claims.length) value:0];
+            if (capture->counts) [clear fillBuffer:capture->counts range:NSMakeRange(0,capture->counts.length) value:0];
             [clear endEncoding];
         }
-        auto en = BooProfRender(cb,pass,@"original.ray");'''),
+        auto draw = [&](MTLRenderPassDescriptor *descriptor, id<MTLRenderPipelineState> state, NSString *stage) {
+        auto en = BooProfRender(cb,descriptor,stage);'''),
     ('[en setRenderPipelineState:split ? p_->splitPSO : p_->pso];',
-     '[en setRenderPipelineState:capture ? p_->replay.capture : split ? p_->splitPSO : p_->pso];'),
+     '[en setRenderPipelineState:state];'),
     ('        [en setFragmentBuffer:material.cityLightCells offset:0 atIndex:9];',
      '''        [en setFragmentBuffer:material.cityLightCells offset:0 atIndex:9];
         if (capture) {
             [en setFragmentBuffer:capture->receivers offset:0 atIndex:10];
             [en setFragmentBuffer:capture->claims offset:0 atIndex:11];
-            [en setFragmentBuffer:capture->reference offset:0 atIndex:12];
+            [en setFragmentBuffer:(p_->replay.reuse ? capture->perPixel : capture->reference) offset:0 atIndex:12];
+            if (p_->replay.reuse) [en setFragmentBuffer:capture->counts offset:0 atIndex:13];
         }'''),
-    ('        return {true, s.authoredOpaque.size()', '''        if (capture) encodeReplay(cb,p_->replay,*capture,s,scene,textures,samplers,@(replayOutput));
-        return {true, s.authoredOpaque.size()''')
+    ('        [en endEncoding];', '''        [en endEncoding];
+        };
+        if (capture && p_->replay.reuse) {
+            MTLRenderPassDescriptor *collect = [pass copy];
+            for (unsigned slot : {0u, 2u, 3u, 4u, 5u}) {
+                collect.colorAttachments[slot].loadAction = MTLLoadActionDontCare;
+                collect.colorAttachments[slot].storeAction = MTLStoreActionDontCare;
+            }
+            draw(collect,p_->replay.collect,@"replay.receivers");
+            encodeReplay(cb,p_->replay,*capture,s,scene,textures,samplers,@(replayOutput));
+            draw(pass,p_->replay.consume,@"original.ray");
+            reportReuse(cb,*capture,@(replayOutput));
+        } else {
+            draw(pass,capture ? p_->replay.capture : split ? p_->splitPSO : p_->pso,@"original.ray");
+            if (capture) encodeReplay(cb,p_->replay,*capture,s,scene,textures,samplers,@(replayOutput));
+        }''')
 ])
 
 

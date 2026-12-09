@@ -11,10 +11,10 @@ func compareSchedules(width: Int, height: Int) throws {
     pass.colorAttachments[0].loadAction = .dontCare
     pass.colorAttachments[0].storeAction = .store
 
-    func draw(_ live: FilmLiveSceneResult, captureAt stem: String? = nil) throws -> Int {
+    func draw(_ live: FilmLiveSceneResult, measureAt stem: String? = nil, replay: Bool = false) throws -> Int {
         guard let command = graph.queue.makeCommandBuffer() else { throw PreviewError("No ray scheduling command") }
         if let stem {
-            setenv("BOO_PATH_REPLAY_OUTPUT", dest.appendingPathComponent(stem + "-replay.json").path, 1)
+            if replay { setenv("BOO_PATH_REPLAY_OUTPUT", dest.appendingPathComponent(stem + "-replay.json").path, 1) }
             BooProfBegin(command, dest.appendingPathComponent(stem + "-timings.json").path)
         }
         defer { unsetenv("BOO_PATH_REPLAY_OUTPUT") }
@@ -72,7 +72,43 @@ func compareSchedules(width: Int, height: Int) throws {
             }
             let reference = pixels()
             let stem = "\(height)-\(seconds)"
-            guard try draw(live, captureAt: stem) == 1, graph.sourceSpatialEncoded, !graph.originalRayStatus.contains("exact current TLAS") else {
+            if getenv("BOO_PATH_REUSE") != nil {
+                _ = try draw(live, measureAt: stem + "-warm", replay: true)
+                for index in 0..<4 {
+                    var reports = [String: Any]()
+                    for reuse in index.isMultiple(of: 2) ? [false, true] : [true, false] {
+                        let name = reuse ? "reuse" : "original"
+                        let trial = "\(stem)-\(index)-\(name)"
+                        guard try draw(live, measureAt: trial, replay: reuse) == 1,
+                              graph.sourceSpatialEncoded, !graph.originalRayStatus.contains("exact current TLAS") else {
+                            throw PreviewError("Path reuse test lost the High path marker or shared TLAS")
+                        }
+                        let image = pixels()
+                        var receipt = [String: Any]()
+                        if reuse {
+                            let stats = try Data(contentsOf: dest.appendingPathComponent(trial + "-replay.json"))
+                            guard let counters = try JSONSerialization.jsonObject(with: stats) as? [String: Any],
+                                  (counters["reused"] as? Int ?? 0) > 0 else {
+                                throw PreviewError("No guarded path reuse")
+                            }
+                            receipt = counters
+                        }
+                        let timings = try Data(contentsOf: dest.appendingPathComponent(trial + "-timings.json"))
+                        reports[name] = [
+                            "imageHash": SHA256.hash(data: image).description,
+                            "changedFinalBytes": zip(reference, image).filter { $0 != $1 }.count,
+                            "counts": receipt,
+                            "timings": try JSONSerialization.jsonObject(with: timings)
+                        ]
+                    }
+                    try log(["width": width, "height": height, "seconds": seconds, "filmSample": live.frame,
+                             "pair": index, "referenceHash": SHA256.hash(data: reference).description, "reports": reports])
+                }
+                print("Path reuse \(width)x\(height) at \(seconds)s: four matched pairs")
+                fflush(stdout)
+                return
+            }
+            guard try draw(live, measureAt: stem, replay: true) == 1, graph.sourceSpatialEncoded, !graph.originalRayStatus.contains("exact current TLAS") else {
                 throw PreviewError("Path scheduling test lost the High path marker or shared TLAS")
             }
             let captured = pixels()

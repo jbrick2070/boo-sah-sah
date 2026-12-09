@@ -1,7 +1,8 @@
 // Included only in the private headless ray scheduling comparison.
 namespace {
 struct ReplayPipelines {
-    id<MTLRenderPipelineState> capture;
+    id<MTLRenderPipelineState> capture, collect, consume;
+    bool reuse = false;
     id<MTLComputePipelineState> perPixel, perPath, combine;
 };
 
@@ -12,12 +13,18 @@ struct ReplayValue {
 static_assert(sizeof(ReplayValue) == 20);
 
 struct ReplayBuffers {
-    id<MTLBuffer> receivers, claims, reference, perPixel, paths, combined;
+    id<MTLBuffer> receivers, claims, reference, perPixel, paths, combined, counts;
     size_t pixels = 0;
 
-    ReplayBuffers(id<MTLDevice> device, size_t count) : pixels(count) {
+    ReplayBuffers(id<MTLDevice> device, size_t count, bool reuse) : pixels(count) {
         receivers = [device newBufferWithLength:count * 48 options:MTLResourceStorageModePrivate];
         claims = [device newBufferWithLength:count * sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        if (reuse) {
+            counts = [device newBufferWithLength:count * sizeof(uint32_t) options:MTLResourceStorageModeShared];
+            perPixel = [device newBufferWithLength:count * sizeof(ReplayValue) options:MTLResourceStorageModePrivate];
+            ok(receivers && claims && perPixel && counts, "Could not allocate path reuse buffers");
+            return;
+        }
         reference = [device newBufferWithLength:count * sizeof(ReplayValue) options:MTLResourceStorageModeShared];
         perPixel = [device newBufferWithLength:count * sizeof(ReplayValue) options:MTLResourceStorageModeShared];
         paths = [device newBufferWithLength:count * 4 * sizeof(ReplayValue) options:MTLResourceStorageModePrivate];
@@ -76,6 +83,10 @@ void encodeReplay(id<MTLCommandBuffer> command, const ReplayPipelines &pipelines
         [encoder dispatchThreads:MTLSizeMake(threads, 1, 1) threadsPerThreadgroup:group];
         [encoder endEncoding];
     };
+    if (pipelines.reuse) {
+        encode(@"replay.paths", pipelines.perPixel, true, capture.pixels, capture.perPixel);
+        return;
+    }
     for (unsigned attempt = 0; attempt < 3; ++attempt) {
         if (attempt % 2 == 0) encode(@"replay.perPixel", pipelines.perPixel, true, capture.pixels, capture.perPixel);
         encode(@"replay.perPath", pipelines.perPath, true, capture.pixels * 4, capture.paths);
@@ -93,6 +104,27 @@ void encodeReplay(id<MTLCommandBuffer> command, const ReplayPipelines &pipelines
             return replayDifferences(claims, expected, static_cast<const ReplayValue*>(buffer.contents), pixels);
         };
         NSDictionary* result = @{@"pixels": @(pixels), @"perPixel": diff(serial), @"perPath": diff(parallel)};
+        [[NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingPrettyPrinted error:nil]
+            writeToFile:output atomically:YES];
+    }];
+}
+
+void reportReuse(id<MTLCommandBuffer> command, const ReplayBuffers &capture, NSString *output) {
+    id<MTLBuffer> claims = capture.claims, counts = capture.counts;
+    const size_t pixels = capture.pixels;
+    [command addCompletedHandler:^(id<MTLCommandBuffer> done) {
+        if (done.status != MTLCommandBufferStatusCompleted) return;
+        const auto *values = static_cast<const uint32_t*>(counts.contents);
+        const auto *claim = static_cast<const uint32_t*>(claims.contents);
+        size_t unique = 0, ambiguous = 0, reused = 0, fallback = 0;
+        for (size_t i = 0; i < pixels; ++i) {
+            unique += claim[i] == 1;
+            ambiguous += claim[i] > 1;
+            reused += values[i] >> 16u;
+            fallback += values[i] & 0xffffu;
+        }
+        NSDictionary* result = @{@"uniqueReceivers": @(unique), @"ambiguousPixels": @(ambiguous),
+                                 @"reused": @(reused), @"fallbackFragments": @(fallback)};
         [[NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingPrettyPrinted error:nil]
             writeToFile:output atomically:YES];
     }];
