@@ -1,0 +1,11 @@
+Apple M6, 320x180 offscreen, 48 kHz film timeline. No window or speaker.
+PASS relocated original ray shader at 105s. 39719/57600 RGB pixels changed. GPU completed the command containing the original ray draw at sample 5040000, timeline 1. Authored opaque surfaces only. Scene geometry is partial. Presentation is unverified.
+PASS seek and missing-live frames used raster fallback.
+PASS at 250s. Source practical lights active, ray fallback reported and all 57600 raster pixels unchanged.
+PASS signature and 23 original asset digests; 2 source and 2 ray shader files
+Expected rejection of tampered library — BUNDLE AUDIT FAILED: Bundled file digest differs: PSRay.metallib
+Expected rejection — BUNDLED RAY VERIFY FAIL: original ray overlay was omitted from this build.
+Expected rejection — BUNDLED RAY VERIFY FAIL: Ray test requires bundled original, live-scene and partial-ray opt-ins
+PASS ray status success, failure, seek, stale and superseded commands, configuration and fallback
+PASS missing payload, explicit opt-in, local bundle resolution and external override
+Feature-off package: signature and 23 original asset digests verified, 0 source and 0 ray files. Seven default frames GPU-completed.

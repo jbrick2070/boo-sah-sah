@@ -78,17 +78,23 @@ for source in "$build/cues.cpp" "$build/support.cpp" src/core/json.cpp platform/
     object="$build/$(basename "${source%.cpp}").o"
     xcrun clang++ -std=c++20 -O2 -ffp-contract=off -ffunction-sections -fdata-sections -Iinclude -Isrc/core -Isrc/render -Iplatform/mac-taipei -c "$source" -o "$object"
 done
+source platform/mac-film-ray-overlay/optional-build.sh
+ray_player_sources=()
+if [[ "${BOO_BUILD_ORIGINAL_RAYS:-0}" == 1 ]]; then
+    ray_player_sources=(platform/mac-film-ray-player/RayPlayerStatus.swift platform/mac-film-ray-player/RayBundleCheck.swift)
+fi
 for source in platform/mac-film-city-cache/MetalCityBuffers.mm platform/mac-film-city-cache/ExactCityController.mm platform/mac-film-original-graph/OriginalOpaqueRenderer.mm platform/mac-film-rotor-wash/RotorWashRenderer.mm platform/mac-film-codec/FilmCodec.mm platform/mac-film-codec/CodecMailbox.mm platform/mac-film-particles/FilmParticleRenderer.mm platform/mac-film-mesh/FilmMeshRenderer.mm platform/mac-film-audio/ManualSoundtrack.mm platform/mac-film-audio/FilmAudioCoordinator.mm \
     platform/mac-film-ray-shadow/FilmRayShadowRenderer.mm platform/mac-shadow-mask/FilmShadowMask.mm platform/mac-film-director/Director.mm platform/mac-film-director/FilmDirectorPilot.mm platform/mac-film-live-scene/FilmLiveScene.mm platform/mac-film-shared-camera/FilmSharedCamera.mm; do
     object="$build/$(basename "${source%.mm}").o"
     if [[ "$source" == platform/mac-film-original-graph/OriginalOpaqueRenderer.mm || "$source" == platform/mac-film-city-cache/*.mm ]]; then
-        xcrun clang++ -std=c++20 -O2 -ffp-contract=off -fobjc-arc -Iinclude -Isrc/core -c "$source" -o "$object"
+        xcrun clang++ -std=c++20 -O2 -ffp-contract=off -fobjc-arc ${ray_cpp_flags[@]+"${ray_cpp_flags[@]}"} -Iinclude -Isrc/core -c "$source" -o "$object"
     else
         xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -Isrc/core -c "$source" -o "$object"
     fi
 done
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -F"$frameworks" -c platform/mac-syphon-graph/Publisher.mm -o "$build/Publisher.o"
-xcrun swiftc -O -import-objc-header platform/mac-film-player/Bridging.h \
+xcrun swiftc -O ${ray_swift_flags[@]+"${ray_swift_flags[@]}"} -import-objc-header platform/mac-film-player/Bridging.h \
+    ${ray_player_sources[@]+"${ray_player_sources[@]}"} ${ray_objects[@]+"${ray_objects[@]}"} \
     platform/mac-film-player/main.swift platform/mac-film-player/SyphonOutput.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-film-tensor/FilmTensorCue.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-taipei/RayProbe.swift \
     "$build/cues.o" "$build/support.o" "$build/json.o" "$build/RotorWashRenderer.o" "$build/FilmParticleRenderer.o" "$build/CityLayout.o" "$build/ScenePackets.o" "$build/CityPacking.o" "$build/CityCache.o" "$build/MetalCityBuffers.o" "$build/ExactCityController.o" "$build/OriginalOpaqueRenderer.o" "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
     "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/baked_physics.o" "$build/engine.o" "$build/audio_reactive.o" "$build/FilmSceneConstants.o" "$build/LiveControls.o" "$build/LiveScene.o" "$build/FilmLiveScene.o" "$build/FilmSharedCamera.o" "$build/FilmMeshRenderer.o" "$build/ManualSoundtrack.o" "$build/FilmAudioCoordinator.o" "$build/FilmRayShadowRenderer.o" "$build/FilmShadowMask.o" "$build/FilmCodec.o" "$build/CodecMailbox.o" "$build/Publisher.o" "$build/scripted_director.o" "$build/FilmDirectorAdapter.o" "$build/Director.o" "$build/FilmDirectorPilot.o" \

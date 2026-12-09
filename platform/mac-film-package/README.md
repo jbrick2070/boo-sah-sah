@@ -75,3 +75,17 @@ no-overwrite, missing shader and low-space checks passed before any build ran.
 No window or speaker output was used, and the temporary test app was removed.
 These checks do not establish audible playback, presentation, full-film image
 quality, complete technology coverage, sustained frame rate or release readiness.
+
+### Optional original ray shader
+
+Supply both previously verified build directories to include the original opaque ray shader in a new experimental app.
+
+```sh
+python3 platform/mac-film-package/package.py "/path/to/Boo Sah Sah Rays.app" \
+  --source-shaders "/path/to/raster-work/build" --ray-shaders "/path/to/ray-work/out"
+python3 platform/mac-film-package/verify-bundle.py "/path/to/Boo Sah Sah Rays.app" --rays
+```
+
+This adds the native ray support objects and copies only `PSRay.metallib` and `slots.json` into `Contents/Resources/original-ray-shaders`. The packager checks the 22 required bindings, copies and hashes both files, then requires an actual GPU-completed draw on the packaging Mac. A build with no `--ray-shaders` leaves the ray objects out, even if the calling shell enabled them. The payload must come from the [verified ray conversion](../mac-film-ray-query/). Matching digests verify the copy and do not authenticate its shader source.
+
+At runtime select `BOO_USE_BUNDLED_ORIGINAL=1`, `BOO_ALLOW_PARTIAL_RAY_SCENE=1` and `BOO_ORIGINAL_LIVE_SCENE=1`, then enable the director in Playback. An explicit `BOO_ORIGINAL_RAY_DIR` wins over the bundled location. The default remains off. The Technologies window distinguishes the original shader from the separate partial shadow pass. See the [player ray status and coverage notes](../mac-film-ray-player/) for the fallback and timing limits.

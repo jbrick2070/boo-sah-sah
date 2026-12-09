@@ -26,6 +26,18 @@ class Preflight(unittest.TestCase):
    with unittest.mock.patch('sys.argv',['package.py',str(target),'--source-shaders',str(missing)]),unittest.mock.patch.object(package,'run') as build:
     with self.assertRaisesRegex(SystemExit,'Missing source shader'):package.main()
     build.assert_not_called();self.assertFalse(target.exists())
+ def test_ray_requires_raster_and_reflection(self):
+  import json
+  with tempfile.TemporaryDirectory() as directory:
+   base=pathlib.Path(directory);target=base/'New.app';ray=base/'ray';ray.mkdir()
+   with unittest.mock.patch('sys.argv',['package.py',str(target),'--ray-shaders',str(ray)]),unittest.mock.patch.object(package,'run') as build:
+    with self.assertRaisesRegex(SystemExit,'requires --source-shaders'):package.main()
+    build.assert_not_called()
+   with self.assertRaisesRegex(ValueError,'Missing'):package.ray_payload.validate(ray)
+   (ray/'PSRay.metallib').write_bytes(b'MTLBfake');(ray/'slots.json').write_text(json.dumps({'PSRay':{'scene':['buffer',6]}}))
+   with self.assertRaisesRegex(ValueError,'ABI'):package.ray_payload.validate(ray)
+   (ray/'PSRay.metallib').write_bytes(b'bad!')
+   with self.assertRaisesRegex(ValueError,'header'):package.ray_payload.validate(ray)
  def test_low_space_stops_before_build(self):
   with tempfile.TemporaryDirectory() as directory:
    target=pathlib.Path(directory)/'New.app'

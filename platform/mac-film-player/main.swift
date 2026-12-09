@@ -25,6 +25,9 @@ func filmAssetRoot(resources: URL) throws -> URL {
 // remains the established experimental renderer unless explicitly selected.
 func configureBundledOriginalShaders(resources: URL) throws {
     let env=ProcessInfo.processInfo.environment
+#if BOO_ORIGINAL_RAY_OVERLAY
+    configureBundledRayShaders(resources, env:env)
+#endif
     guard env["BOO_USE_BUNDLED_ORIGINAL"] == "1", (env["BOO_ORIGINAL_OPAQUE_DIR"] ?? "").isEmpty else {return}
     let directory=resources.appendingPathComponent("original-shaders",isDirectory:true)
     for name in ["raster.metallib","metal-bindings.json"] {
@@ -61,6 +64,9 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     let soundtrack = NSPopUpButton()
     let soundtrackNames = ["Procedural RTX Synth Score", "1. Neon Orchid", "2. Acid Lotus", "3. Velvet Cipher", "4. Glass Dragon"]
     var clockFrame: UInt64 = 0
+#if BOO_ORIGINAL_RAY_OVERLAY
+    var rayPlayerStatus = RayPlayerStatus()
+#endif
     var clockTimeline: UInt64 = 0
     var clockAvailable = false
     var directorPilot: FilmDirectorPilot?
@@ -228,10 +234,19 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             if let cleanTexture { syphon.publish(cleanTexture,on:command) }
             let submittedParticleStatus = pipeline.particleStatus
             let submittedCodecEpoch=codecEpoch
+#if BOO_ORIGINAL_RAY_OVERLAY
+            let rayTimeline: UInt64? = clockAvailable ? clockTimeline : nil
+            let rayToken = rayPlayerStatus.submit(sample:submittedFrame,timeline:rayTimeline,encoded:pipeline.originalRayEncoded,
+                detail:"Raster fallback. \(pipeline.originalRayStatus)")
+#endif
             command.addCompletedHandler { [weak self] result in
                 let elapsed = (result.gpuEndTime - result.gpuStartTime) * 1000
                 DispatchQueue.main.async {
                     guard let self else { return }
+#if BOO_ORIGINAL_RAY_OVERLAY
+                    self.rayPlayerStatus.finish(rayToken,
+                        error:result.status == .completed ? nil : (result.error?.localizedDescription ?? "Metal command failed"))
+#endif
                     if result.status == .completed {
                         self.completedFrames += 1; self.lastCompletedFrame = submittedFrame
                         self.lastCompletedParticleStatus = submittedParticleStatus
@@ -253,6 +268,10 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             }
             command.present(drawable); command.commit(); renderedFrames += 1
         } catch {
+#if BOO_ORIGINAL_RAY_OVERLAY
+            rayPlayerStatus.reset()
+            _ = rayPlayerStatus.submit(sample:lastSubmittedFrame,timeline:nil,encoded:false,detail:"Frame was not submitted. \(error)")
+#endif
             firstDrawError = String(describing: error)
             self.view.isPaused = true
             status.stringValue = "Rendering stopped: \(error)"
@@ -275,6 +294,9 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     func seek(seconds: Double) {
         codecEpoch &+= 1; codecView?.invalidate()
         syphon.invalidateForSeek()
+#if BOO_ORIGINAL_RAY_OVERLAY
+        rayPlayerStatus.reset()
+#endif
         lastCompletedCodecStatus = codecMode == .off ? .off : .fallback("Waiting for a frame after seek")
         let sequence=audio.requestFilmSeek(toFrame: UInt64(max(0, min(359.999, seconds)) * 48000))
         directorPilot?.beginSeek(sequence); liveScenePilot?.beginSeek(sequence); lastDirectorResult=FilmDirectorPilotResult(); lastLiveScene=FilmLiveSceneResult()
@@ -400,10 +422,17 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         case .fallback(let reason): codec="H.264 codec — Fallback: \(reason); \(codecView == nil ? "clean canvas" : "shader substitute") selected."
         case .hardware(_,let age): codec="H.264 codec — GPU-completed: hardware encoder and decoder returned a \(age)-frame-old image; onscreen presentation remains unverified."
         }
+#if BOO_ORIGINAL_RAY_OVERLAY
+        let sourceRay = sourceRayConfiguration(ProcessInfo.processInfo.environment,directorEnabled:directorEnabled,
+                                               graphStatus:pipeline.originalRayStatus) ?? rayPlayerStatus.description
+#else
+        let sourceRay = "Unavailable in this build. The original ray renderer was omitted."
+#endif
         alert.informativeText = [
             completedFrames > 0 ? "Metal graph — Probe passed: GPU command completion observed in this session." : "Metal graph — Configured: no GPU completion observed yet.",
             background,
             rayShadowStatus,
+            "Original ray shader — \(sourceRay)",
             "Path tracing — Awaiting port: not active in this player.",
             caustics,
             particles,
@@ -575,6 +604,21 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
 }
 extension FilmPlayer: NSWindowDelegate { func windowWillClose(_ notification: Notification) { syphon.setEnabled(false); audio.stop() } }
 extension NSLayoutConstraint { func withPriority(_ value: NSLayoutConstraint.Priority) -> NSLayoutConstraint { priority = value; return self } }
+
+// Handle the ray verification flag before any window or audio output is created,
+// including when a caller requests it from a feature-off build.
+if CommandLine.arguments == [CommandLine.arguments[0], "--verify-bundled-rays"] {
+#if BOO_ORIGINAL_RAY_OVERLAY
+    do {
+        guard let resources = Bundle.main.resourceURL else { throw PreviewError("Bundle resources unavailable") }
+        try configureBundledOriginalShaders(resources:resources)
+        try verifyBundledRayPlayer(resources:resources,assets:filmAssetRoot(resources:resources))
+        exit(0)
+    } catch { fputs("BUNDLED RAY VERIFY FAIL: \(error)\n",stderr); exit(1) }
+#else
+    fputs("BUNDLED RAY VERIFY FAIL: original ray overlay was omitted from this build.\n",stderr); exit(1)
+#endif
+}
 
 // Runs only when requested by the local packaging verifier; creates no window,
 // uses the bundled model and assets, and renders offscreen without audio output.
