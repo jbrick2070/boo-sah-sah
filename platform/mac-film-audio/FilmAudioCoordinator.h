@@ -1,4 +1,5 @@
 #import <AVFoundation/AVFoundation.h>
+#import "FilmAudioBands.h"
 
 NS_ASSUME_NONNULL_BEGIN
 // Standalone experiment. All control and status calls belong to one thread.
@@ -25,6 +26,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)seekFilmToFrame:(uint64_t)frame;
 - (BOOL)seekTrackToFrame:(uint64_t)frame;
 - (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame;
+// Snapshot belongs to the latest rendered source block, ahead of presentation.
+- (BOOL)copyBandSnapshot:(FilmAudioBandSnapshot*)snapshot;
 - (AVAudioEngineManualRenderingStatus)renderOffline:(AVAudioFrameCount)frames toBuffer:(AVAudioPCMBuffer*)buffer error:(NSError**)error;
 @end
 NS_ASSUME_NONNULL_END

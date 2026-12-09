@@ -51,6 +51,7 @@ namespace { constexpr uint64_t kFilmFrames=360ull*48000; }
 }
 - (BOOL)seekTrackToFrame:(uint64_t)frame { return [_audio seekTrackToFrame:frame]; }
 - (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame { return [_audio estimatePresentedFilmFrame:frame]; }
+- (BOOL)copyBandSnapshot:(FilmAudioBandSnapshot*)snapshot { return [_audio copyBandSnapshot:snapshot]; }
 - (AVAudioEngineManualRenderingStatus)renderOffline:(AVAudioFrameCount)n toBuffer:(AVAudioPCMBuffer*)buffer error:(NSError**)error { return [_audio renderOffline:n toBuffer:buffer error:error]; }
 #ifdef BOO_AUDIO_VERIFY
 - (void)simulateConfigurationChangeForTest { [(id)_audio simulateConfigurationChangeForTest]; }

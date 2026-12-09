@@ -61,6 +61,49 @@ The coordinator is connected to the experimental film player, which remains an i
 
 The coordinator's presentation map uses the callback's host timestamp and the source node's reported maximum downstream latency in the same manner as `FilmAudio` below. It invalidates the estimate on engine-configuration or default-output notifications, returns unavailable while stopped, stale, offline, or when route tracking cannot be registered, and requires stop/start to re-enable it. This is a conservative software estimate rather than measured audible presentation. Route changes not represented by those notifications and device/acoustic latency remain limitations. Apple API references are listed below.
 
+## Experimental source-block audio bands
+
+`FilmAudioCoordinator.copyBandSnapshot:` exposes the latest completed source
+callback's RMS, low, mid and high values plus its film-frame start, source host
+timestamp when available, frame count and monotonically increasing sequence.
+This is an optional input for the film director; **the player and director are
+not wired to it yet**. The source block is generally ahead of the presentation
+estimate and is not synchronized to audible output. It may straddle a film
+loop or seek boundary. There is no stale-age cutoff, so a caller must also
+check the coordinator's presentation/device state and decide when to fall back.
+
+The callback analyzes the pre-volume mixed voices with the Windows source's
+180 Hz and 2.4 kHz one-pole filters and the same per-band RMS scales. Unpaused
+analysis is independent of mute and output volume; a paused block follows the
+pause gain ramp. FLAC samples use the original `.336` per-channel music
+weight. The procedural synth is independently rendered by the Mac mixer at a
+0.14 trim, which is reversed for analysis. That matches the shared source
+synth in the sampled steady-state test, but exact Windows parity is **not**
+established for overlapping synth/track transitions, separate hall/reverb
+states, decoder delays or unusual clipped values. The current coordinator
+supports the four bundled FLACs and procedural score, not external tracks.
+
+One callback thread writes snapshots using lock-free atomic fields and a
+sequence counter. Readers make at most three attempts and never block the audio
+callback. The method returns `NO` when stopped, before the first valid block
+after start, during an underrun/initial buffering block, or if a coherent read
+cannot be obtained; it leaves the output unchanged in those cases. A stalled
+engine can otherwise leave the last valid snapshot readable until stopped.
+No allocations, audio decoding, logging or inference occur in the added band
+analysis. The callback's CPU cost and long-term behavior under full renderer
+load are not yet measured.
+
+Run `./platform/mac-film-audio/verify_bands.sh` for offline checks. On this M6,
+192 blocks from the original shared synth at eight film positions in both
+editions matched its own Windows-source `outBands` with maximum absolute error
+`2.98023224e-08`; 32 mixed FLAC blocks across all four tracks and a steady synth
+section matched independent offline PCM references. An additional 64 FLAC
+blocks matched the original shared Windows-source band's output exactly. The test also exercises
+coherent concurrent snapshots and mute, pause and stop behavior. Existing
+offline manual soundtrack and coordinator regressions pass. These checks do
+not use the active output device, measure acoustic latency, establish all
+crossfade/underrun behavior or prove full-film audio parity.
+
 ## Presentation estimate
 
 For each rendered source segment, the callback records its logical timeline start, 48 kHz frame count, pause state, and the valid HAL host timestamp for that segment. The reader finds the segment covering `mach_absolute_time() - outputPresentationLatency`, then advances from that segment's timeline start by the elapsed host ticks converted to 48 kHz frames; paused segments hold their position and wrap segments restart at frame zero. `outputPresentationLatency` is Apple's reported **maximum downstream render-pipeline latency**, read after engine start. It is not a measured device or acoustic delay. The model assumes the source callback timestamp can be paired with that latency; it has not been validated against physical loopback and should be treated as an estimate. Seeks and loop transitions use the synth's crossfade, so there is no single exact audible position during the overlap.

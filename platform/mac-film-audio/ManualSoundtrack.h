@@ -1,4 +1,5 @@
 #import <AVFoundation/AVFoundation.h>
+#import "FilmAudioBands.h"
 
 NS_ASSUME_NONNULL_BEGIN
 // Experimental isolated manual-switch mixer. Not connected to the film player.
@@ -32,6 +33,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)seekFilmToFrame:(uint64_t)frame;
 - (void)seekFilmToFrame:(uint64_t)frame rephaseSynth:(BOOL)rephase;
 - (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame;
+// Latest completed source block; returns NO during startup, underruns or stop.
+- (BOOL)copyBandSnapshot:(FilmAudioBandSnapshot*)snapshot;
 - (AVAudioEngineManualRenderingStatus)renderOffline:(AVAudioFrameCount)frames toBuffer:(AVAudioPCMBuffer*)buffer error:(NSError**)error;
 @end
 NS_ASSUME_NONNULL_END

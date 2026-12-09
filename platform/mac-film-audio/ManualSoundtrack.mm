@@ -2,6 +2,7 @@
 #import <CoreAudio/CoreAudio.h>
 #include "PresentationClock.hpp"
 #include "SoundtrackCrossfade.hpp"
+#include "BandSnapshot.hpp"
 #include "boo/audio.hpp"
 #include <algorithm>
 #include <array>
@@ -31,6 +32,9 @@ struct Mixer {
     std::array<std::array<float,kChunk*2>,2> temp{};
     std::atomic<bool> stopping{false};
     std::atomic<bool> paused{false}, muted{false};
+    std::atomic<float> masterVolume{1.f};
+    macsoundtrack::BandAnalyzer analyzer;
+    macsoundtrack::BandSnapshotStore bands;
     PresentationClock clock;
     std::atomic<uint64_t> filmSeek{UINT64_MAX}, filmHead{0};
     std::thread worker;
@@ -139,9 +143,13 @@ struct Mixer {
         if(!output || output->mNumberBuffers!=2 || !output->mBuffers[0].mData || !output->mBuffers[1].mData ||
            output->mBuffers[0].mDataByteSize<count*sizeof(float) || output->mBuffers[1].mDataByteSize<count*sizeof(float)) return kAudio_ParamError;
         float* left=static_cast<float*>(output->mBuffers[0].mData), *right=static_cast<float*>(output->mBuffers[1].mData);
+        const uint64_t host=timestamp && (timestamp->mFlags&kAudioTimeStampHostTimeValid) ? timestamp->mHostTime : 0;
+        analyzer.begin();
         if(!initialized) {
             if(streams[0].ready.load(std::memory_order_acquire)!=streams[0].request.load(std::memory_order_acquire)) {
-                std::fill_n(left,count,0.f); std::fill_n(right,count,0.f); return noErr;
+                std::fill_n(left,count,0.f); std::fill_n(right,count,0.f);
+                for(uint32_t i=0;i<count;++i) analyzer.add(0.f);
+                analyzer.publish(bands,filmHead.load(std::memory_order_relaxed),host,false); return noErr;
             }
             initialized=true;
         }
@@ -189,7 +197,9 @@ struct Mixer {
                 if(completedCommand) appliedCommand.store(completedCommand>>32,std::memory_order_release);
             }
             if(isPaused && gain==0.f && rampFrame>=576) {
-                std::fill_n(left+offset,count-offset,0.f); std::fill_n(right+offset,count-offset,0.f); return noErr;
+                std::fill_n(left+offset,count-offset,0.f); std::fill_n(right+offset,count-offset,0.f);
+                for(uint32_t i=offset;i<count;++i) analyzer.add(0.f);
+                analyzer.publish(bands,blockFilmStart,host,true); return noErr;
             }
             uint32_t n=std::min<uint32_t>(kChunk,count-offset);
             if(fading) n=std::min<uint32_t>(n,macsoundtrack::kCrossfadeSamples-fadeFrame);
@@ -202,15 +212,30 @@ struct Mixer {
             auto available=[&](int v) { return voiceSlot[v]==0 || streams[v].written.load(std::memory_order_acquire)-streams[v].read.load(std::memory_order_relaxed)>=n; };
             if(!available(active) || (fading && !available(target))) {
                 std::fill_n(left+offset,count-offset,0.f); std::fill_n(right+offset,count-offset,0.f);
+                for(uint32_t i=offset;i<count;++i) analyzer.add(0.f);
+                analyzer.publish(bands,blockFilmStart,host,false);
                 underruns.fetch_add(count-offset); return noErr;
             }
             if(!fillVoice(active,n) || (fading && !fillVoice(target,n))) {
                 std::fill_n(left+offset,count-offset,0.f); std::fill_n(right+offset,count-offset,0.f);
+                for(uint32_t i=offset;i<count;++i) analyzer.add(0.f);
+                analyzer.publish(bands,blockFilmStart,host,false);
                 underruns.fetch_add(count-offset); return noErr;
             }
             for(uint32_t i=0;i<n;++i) {
                 float in=fading?macsoundtrack::incomingGain(fadeFrame+i):0.f;
                 if(rampFrame<576) { float u=float(++rampFrame)/576.f; float s=.5f*(1.f-std::cos(float(macsoundtrack::kPi)*u)); gain=rampStart+(rampTarget-rampStart)*s; }
+                // Windows analyzes the hall-processed synth before its 0.14
+                // output trim and music at .336 per channel, before volume.
+                // The Mac synth is independently rendered, so reversing its
+                // trim is approximate during overlapping synth transitions.
+                auto sourceMono=[&](int voice) {
+                    const float sum=temp[voice][2*i]+temp[voice][2*i+1];
+                    return voiceSlot[voice] ? .336f*sum : (.5f/.14f)*sum;
+                };
+                float mono=sourceMono(active)*(1.f-in)+(fading?sourceMono(target)*in:0.f);
+                if(isPaused) mono*=masterVolume.load(std::memory_order_relaxed)>1e-5f ? gain : 0.f;
+                analyzer.add(mono);
                 left[offset+i]=std::clamp((temp[active][2*i]*(1.f-in)+(fading?temp[target][2*i]*in:0.f))*gain,-1.f,1.f);
                 right[offset+i]=std::clamp((temp[active][2*i+1]*(1.f-in)+(fading?temp[target][2*i+1]*in:0.f))*gain,-1.f,1.f);
             }
@@ -228,6 +253,7 @@ struct Mixer {
             publishedFrame.store(position[fading?target:active],std::memory_order_release);
             offset+=n;
         }
+        analyzer.publish(bands,blockFilmStart,host,true);
         return noErr;
     }
 };
@@ -238,6 +264,7 @@ struct Mixer {
     AVAudioSourceNode* _source;
     Mixer* _mixer;
     BOOL _offline;
+    uint64_t _startBandSequence;
     uint32_t _commandSequence;
     BOOL _routeTrackingAvailable;
     id _configurationObserver;
@@ -288,6 +315,7 @@ struct Mixer {
     [_engine stop]; delete _mixer;
 }
 - (BOOL)start:(NSError**)error {
+    _startBandSequence=_mixer->bands.sequence();
     auto& clock=_mixer->clock; clock.invalid.store(true); uint64_t generation=clock.epoch.fetch_add(1)+1;
     [_engine prepare]; if(![_engine startAndReturnError:error]) return NO;
     if(!_offline && _routeTrackingAvailable && clock.ticksPerSecond>0) {
@@ -338,8 +366,14 @@ struct Mixer {
 - (BOOL)presentationTimingInvalid { return !_offline && _mixer->clock.invalid.load(); }
 - (NSTimeInterval)reportedOutputPresentationLatency { auto& c=_mixer->clock; return c.ticksPerSecond>0?c.latency.load()/c.ticksPerSecond:0; }
 - (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame { return frame && !_offline && _engine.isRunning && _mixer->clock.estimate(mach_absolute_time(),*frame); }
+- (BOOL)copyBandSnapshot:(FilmAudioBandSnapshot*)snapshot {
+    return snapshot && _engine.isRunning && _mixer->bands.read(*snapshot,_startBandSequence);
+}
 - (float)outputVolume { return _engine.mainMixerNode.outputVolume; }
-- (void)setOutputVolume:(float)value { _engine.mainMixerNode.outputVolume=std::isfinite(value)?std::clamp(value,0.f,1.f):0.f; }
+- (void)setOutputVolume:(float)value {
+    const float clamped=std::isfinite(value)?std::clamp(value,0.f,1.f):0.f;
+    _mixer->masterVolume.store(clamped,std::memory_order_relaxed); _engine.mainMixerNode.outputVolume=clamped;
+}
 - (AVAudioEngineManualRenderingStatus)renderOffline:(AVAudioFrameCount)frames toBuffer:(AVAudioPCMBuffer*)buffer error:(NSError**)error {
     if(!_offline) return AVAudioEngineManualRenderingStatusError;
     return [_engine renderOffline:frames toBuffer:buffer error:error];
