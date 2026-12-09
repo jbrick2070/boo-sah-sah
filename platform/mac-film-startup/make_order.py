@@ -9,12 +9,16 @@ def once(a,b):
  s=s.replace(a,b,1)
 once('import AppKit','import AppKit\nimport QuartzCore')
 once('    let startupMode = ProcessInfo.processInfo.environment["BOO_STARTUP_MODE"] ?? "gate"', '''    let orderMode = ProcessInfo.processInfo.environment["BOO_ORDER_MODE"] ?? "baseline"
+    var orderWaitsForWindow: Bool { ["ready", "combined", "transaction-ready"].contains(orderMode) }
+    var orderSerializesOpening: Bool { ["serial", "combined", "transaction", "transaction-ready"].contains(orderMode) }
+    var orderUsesTransaction: Bool { ["transaction", "transaction-ready"].contains(orderMode) }
     var orderInFlight = false
     var orderDisplayLink: CADisplayLink?
     var orderTicks = 0
     var orderLastSize = CGSize.zero
     let startupMode = ProcessInfo.processInfo.environment["BOO_STARTUP_MODE"] ?? "gate"''')
-once('        view.delegate = self', '''        if orderMode == "ready" || orderMode == "combined" { view.isPaused = true }
+once('        view.delegate = self', '''        if orderWaitsForWindow { view.isPaused = true }
+        view.presentsWithTransaction = orderUsesTransaction
         view.delegate = self''')
 once('    func start() throws {', '''    @objc func orderDisplayTick(_ link: CADisplayLink) {
         let size = view.drawableSize
@@ -31,17 +35,27 @@ once('    func start() throws {', '''    @objc func orderDisplayTick(_ link: CAD
 once('        window.makeKeyAndOrderFront(nil)', '''        if orderMode == "animation" { window.animationBehavior = .none }
         window.makeKeyAndOrderFront(nil)''')
 once('        NSApp.activate(ignoringOtherApps: true)', '''        NSApp.activate(ignoringOtherApps: true)
-        if orderMode == "ready" || orderMode == "combined" {
+        if orderWaitsForWindow {
             let link = window.displayLink(target:self, selector:#selector(orderDisplayTick(_:)))
             orderDisplayLink = link; link.add(to:.main, forMode:.common)
         }''')
 once('    func draw(in view: MTKView) {', '''    func draw(in view: MTKView) {
-        if (orderMode == "serial" || orderMode == "combined") && firstPresentationGate.state == .waiting && orderInFlight { return }''')
-once('            command.present(drawable); command.commit(); renderedFrames += 1', '''            if (orderMode == "serial" || orderMode == "combined") && firstPresentationGate.state == .waiting {
+        if orderSerializesOpening && firstPresentationGate.state == .waiting && orderInFlight { return }''')
+once('            command.present(drawable); command.commit(); renderedFrames += 1', '''            if orderSerializesOpening && firstPresentationGate.state == .waiting {
                 orderInFlight = true
                 drawable.addPresentedHandler { [weak self] _ in DispatchQueue.main.async { self?.orderInFlight = false } }
             }
-            command.present(drawable); command.commit(); renderedFrames += 1''')
+            if view.presentsWithTransaction {
+                command.commit()
+                command.waitUntilScheduled()
+                drawable.present()
+            } else {
+                command.present(drawable)
+                command.commit()
+            }
+            renderedFrames += 1''')
+once('                        PlaybackAudit.shared.gateEvent("gate_first_presented",self,presentedTime,submittedFrame)', '''                        self.view.presentsWithTransaction = false
+                        PlaybackAudit.shared.gateEvent("gate_first_presented",self,presentedTime,submittedFrame)''')
 once('        firstPresentationGate.cancel();view.isPaused=true;PlaybackAudit.shared.gateEvent("gate_window_closed",self,0,0)', '''        orderDisplayLink?.invalidate();orderDisplayLink=nil
         firstPresentationGate.cancel();view.isPaused=true;PlaybackAudit.shared.gateEvent("gate_window_closed",self,0,0)''')
 pathlib.Path(sys.argv[2]).write_text(s)

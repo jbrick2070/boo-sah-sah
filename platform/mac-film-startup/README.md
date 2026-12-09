@@ -53,3 +53,17 @@ output-device recovery, or visual quality. In particular, this gate intentionall
 waits while no frame can be presented, so a hidden or disconnected display can
 prevent playback from starting. Those behaviors must be reviewed before changing
 the default.
+
+[The present-ordering probe](evidence/2026-12-08-presentation-order.md)
+also supports comparing the usual presentation path with an opening-only Core
+Animation transaction. To run three interleaved trials of each treatment,
+including a transaction variant that first waits for the visible window:
+
+```sh
+python3 platform/mac-film-startup/order_probe.py --run compare-transactions
+```
+
+This uses a temporary muted player and retains all submitted drawable
+callbacks. The [locked-display attempt](evidence/2026-12-08-locked-display.md)
+provides no transaction result. The runner skips launches when the Mac
+explicitly reports a locked screen.

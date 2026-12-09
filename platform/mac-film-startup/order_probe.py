@@ -4,13 +4,27 @@ import hashlib,json,os,pathlib,plistlib,subprocess,sys,tempfile
 sys.dont_write_bytecode=True
 import probe
 
+def screen_is_reported_locked():
+ # This is a diagnostic signal from this Mac, not proof a drawable can present.
+ try:
+  root = subprocess.run(['/usr/sbin/ioreg', '-n', 'Root', '-d', '1'],
+                        capture_output=True, text=True, timeout=4, check=True)
+ except (OSError, subprocess.SubprocessError):
+  return False
+ return '"CGSSessionScreenIsLocked"=Yes' in root.stdout
+
 def main():
- modes=['baseline','serial','ready','combined','animation']
+ modes=['baseline','serial','ready','combined','animation','transaction','transaction-ready']
  args=sys.argv[1:]
- if not args or args[0]!='--run' or len(args)>2 or (len(args)==2 and args[1] not in modes):
-  print('Opens a separate muted diagnostic player and uses the GPU; pass --run [scenario] only when other GPU tests are idle.')
+ if not args or args[0]!='--run' or len(args)>2 or (len(args)==2 and args[1] not in modes+['compare-transactions']):
+  print('Opens a separate muted diagnostic player and uses the GPU; pass --run [scenario|compare-transactions] only when other GPU tests are idle.')
   return 0 if not sys.argv[1:] else 2
  selected=([m for m in modes for _ in range(2)] if len(args)==1 else [args[1]])
+ comparisons=['baseline','transaction','transaction-ready']
+ if args[1:] == ['compare-transactions']:selected=comparisons*3
+ if screen_is_reported_locked():
+  print('BLOCKED: the Mac reports a locked screen; no diagnostic window was opened.', file=sys.stderr)
+  return 3
  root=pathlib.Path(__file__).resolve().parents[2];here=pathlib.Path(__file__).resolve().parent
  out=pathlib.Path(tempfile.mkdtemp(prefix='boo-startup-order-',dir='/tmp'));print('EVIDENCE',out,flush=True)
  with tempfile.TemporaryDirectory(prefix='boo-first-present-build-') as name:
@@ -32,6 +46,9 @@ def main():
   if result.returncode:print((out/'build.log').read_text()[-6000:],file=sys.stderr);raise RuntimeError('isolated player build failed')
   passed=True
   for i,label in enumerate(selected):
+   if screen_is_reported_locked():
+    print('BLOCKED: the Mac reports a locked screen; stopped before the next window.', file=sys.stderr)
+    return 3
    trace=out/f'trace-{i}-{label}.json';envrun=env.copy();envrun.update(BOO_PLAYBACK_AUDIT_MODE='controls',BOO_PLAYBACK_AUDIT_TRACE=str(trace),BOO_AUDIT_OFFLINE_AUDIO_PASSED='0',BOO_STARTUP_MODE='gate',BOO_ORDER_MODE=label,BOO_FIRST_PRESENT_GATE='1')
    print('RUN',i,label,flush=True)
    with (out/f'player-{i}-{label}.log').open('w') as log: code=probe.run_child(str(app/'Contents/MacOS/FilmPlayer'),envrun,log)
@@ -57,9 +74,11 @@ def main():
     if label in ('gate-seek','gate-pause-seek'):
      pending=[e for e in events if e['name']=='gate_deferred_seek']
      if len(pending)!=1 or pending[0]['frame']!=150*48000 or not any(f.get('film_frame',0)>=150*48000 for f in frames):bad.append('pre-start seek was not deferred and applied')
-   if label in ('ready','combined') and len([e for e in events if e['name']=='order_ready'])!=1:bad.append('visible display readiness not observed')
+   if label in ('ready','combined','transaction-ready') and len([e for e in events if e['name']=='order_ready'])!=1:bad.append('visible display readiness not observed')
    if not frames:bad.append('no drawables')
-   print('RESULT',label,'frames',len(frames),'waiting',len(waiting),'zero_timestamp_ids',zeros,'reason',data['finish']['reason'],'problems',bad,flush=True)
+   print('RESULT',label,'frames',len(frames),'waiting',len(waiting),
+         'zero_timestamp_count',len(zeros),'first_zero_timestamp_ids',zeros[:8],
+         'reason',data['finish']['reason'],'problems',bad,flush=True)
    (out/f'assessment-{i}.json').write_text(json.dumps({'scenario':label,'strict_zero_timestamp_failure':bool(zeros),'frames':len(frames),'zero_timestamp_ids':zeros,'problems':bad,'strict_audit':'NOT RUN; zero callbacks remain failures'},indent=2)+'\n')
    if bad:passed=False
   print('PROTOCOL', 'VALID' if passed else 'INVALID','all zero timestamps retained; strict release audit NOT RUN',flush=True)

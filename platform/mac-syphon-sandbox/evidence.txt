@@ -37,3 +37,11 @@ password was used. Paths:
 The final matrix reproduced the same four results after the cleanup/reporting
 change. The script reports its container rather than claiming to have removed
 protected system-managed metadata.
+
+2026-12-08 23:19 PST rerun on the M6 mini at fa1ceca, macOS build 26B131.
+The unsandboxed control delivered all 9,216 BGRA bytes correctly. The
+sandboxed sender again failed initialization with either receiver. The
+sandboxed receiver discovered the unsandboxed sender and again received
+no matching frame. Sentinel access was denied in every sandboxed process.
+These are the existing ad-hoc framework probes, not an App Store-signed
+app or OBS interoperability test. No player window was opened.
