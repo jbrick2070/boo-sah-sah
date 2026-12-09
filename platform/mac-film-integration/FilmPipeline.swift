@@ -167,6 +167,7 @@ final class TaipeiPipeline {
     private(set) var originalFacadeStatus = "Off"
     private let originalFacadeRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_FACADES"] == "1"
     private(set) var originalOpaqueStatus = "Off: using the current experimental mesh renderer"
+    private(set) var originalTaipeiDepthReplaced = false
     private(set) var originalLiveStatus = "Inactive: no valid live input"
     private let originalCityRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_CITY"] == "1"
     private let originalCityCacheRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_CITY_CACHE"] == "1"
@@ -360,6 +361,11 @@ final class TaipeiPipeline {
         sampler.tAddressMode = .clampToEdge
         guard let environmentSampler = device.makeSamplerState(descriptor:sampler) else { throw PreviewError("Could not create environment sampler.") }
         self.environmentSampler = environmentSampler
+#if BOO_ORIGINAL_RAY_OVERLAY
+        if originalRayPass != nil, let renderer = originalOpaque, let vertices = mesh.taipeiDepthVertices() {
+            renderer.certifyTaipeiDepth(fallbackVertices: vertices)
+        }
+#endif
     }
 
     func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, filmTimeline: UInt64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil) throws {
@@ -565,7 +571,9 @@ final class TaipeiPipeline {
            shared != nil {
             eligibleLive=live
         }
+        originalTaipeiDepthReplaced = false
 #if BOO_ORIGINAL_RAY_OVERLAY
+        var replaceTaipeiDepth = false
         originalRayEncoded = false; originalPathEvidence=nil; sourceSpatialEncoded=false
         originalRayCityStatus = originalRayCityRequested ? "Inactive: source city ray inputs unavailable" : "Off"
         var resolveMode:SourceRayFilter?
@@ -584,13 +592,16 @@ final class TaipeiPipeline {
                         resolveMode=mode
                     } catch { sourceResolveStatus="Fully lit ray fallback. "+String(describing:error) }
                 }
-                _ = ray.primeCurrentSample(UInt64(frame), timeline:sequence, live:&live, camera:&camera, allowPartial:true)
+                let ready = ray.primeCurrentSample(UInt64(frame), timeline:sequence, live:&live, camera:&camera, allowPartial:true)
+                replaceTaipeiDepth = ready && route != .shanghaiSky && (originalOpaque?.canReplaceTaipeiDepth(atSeconds: seconds) ?? false)
                 originalRayStatus = ray.status
             } else {
                 sourceResolve?.invalidate();ray.invalidate()
                 originalRayStatus = "Ray fallback: no validated source scene and camera"
             }
         }
+#else
+        let replaceTaipeiDepth = false
 #endif
         let replaceTaipeiPool = showMesh && mesh.taipeiPoolReplaceable && useOriginalDiagnostic && originalDistance != nil && route != .orbital && route != .shanghaiSky && (originalOpaque?.canReplaceTaipeiPool(atSeconds:seconds) ?? false)
         var focusDistance: MTLTexture?
@@ -632,7 +643,7 @@ final class TaipeiPipeline {
             meshPass.depthAttachment.storeAction = (useGlass || useOriginalDiagnostic) ? .store : .dontCare
             guard let base = command.makeRenderCommandEncoder(descriptor:meshPass) else { throw PreviewError("Could not start the film mesh pass.") }
             mesh.encode(base, seconds: seconds, aspect: Float(width)/Float(height), materialOptions:7,
-                        sceneOptions:431 | (useDawnWindow ? 1024 : 0) | (useOrchidGlass ? 4096 : 0) | (useExtended ? 32768 : 0) | (replaceTaipeiPool ? 131072 : 0), sceneDistance:targets.distance)
+                        sceneOptions:431 | (useDawnWindow ? 1024 : 0) | (useOrchidGlass ? 4096 : 0) | (useExtended ? 32768 : 0) | (replaceTaipeiPool ? 131072 : 0) | (replaceTaipeiDepth ? 524288 : 0), sceneDistance:targets.distance)
             base.endEncoding()
             if useOriginalDiagnostic, let originalOpaque {
                 if originalDistance == nil {
@@ -684,16 +695,23 @@ final class TaipeiPipeline {
                             try originalOpaque.encode(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor)
                         }
                         if replaceTaipeiPool && (originalOpaque.opaqueTaipeiPoolPacketCount != 1 || failSourcePoolForTesting) { throw PreviewError("Source pool draw failed validation") }
+                        if replaceTaipeiDepth && originalOpaque.opaqueTaipeiDepthDrawCount != 1 {
+                            throw PreviewError("Exact Taipei depth replacement draw failed validation")
+                        }
+                        originalTaipeiDepthReplaced = replaceTaipeiDepth
                         sourceOpaqueEncoded = true
-                        originalOpaqueStatus="Encoded: \(originalOpaque.opaquePacketCount) source opaque packets\(replaceTaipeiPool ? "; reflecting pool replaced" : ""); wetness-v2 \(originalOpaque.sourceWetnessActive ? "active" : "off"); practical lights \(originalOpaque.sourcePracticalActive ? "active" : originalOpaque.sourcePracticalStatus); \(originalOpaque.skippedGlassCount) glass and \(originalOpaque.skippedCutoutCount) cutout packets excluded from opaque; \(originalOpaque.unresolvedCount) unresolved"
+                        let replacements = (replaceTaipeiPool ? "; reflecting pool replaced" : "") +
+                            (originalTaipeiDepthReplaced ? "; certified Taipei duplicate replaced" : "")
+                        originalOpaqueStatus="Encoded: \(originalOpaque.opaquePacketCount) source opaque packets\(replacements); wetness-v2 \(originalOpaque.sourceWetnessActive ? "active" : "off"); practical lights \(originalOpaque.sourcePracticalActive ? "active" : originalOpaque.sourcePracticalStatus); \(originalOpaque.skippedGlassCount) glass and \(originalOpaque.skippedCutoutCount) cutout packets excluded from opaque; \(originalOpaque.unresolvedCount) unresolved"
                     } catch {
-                        if replaceTaipeiPool {
+                        if replaceTaipeiPool || replaceTaipeiDepth {
                             encoder.endEncoding()
                             try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,
                                 showDawnClouds:showDawnClouds,showParticles:showParticles,filmSample:filmSample,filmTimeline:filmTimeline,
                                 showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,showShenzhenSky:showShenzhenSky,
                                 showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:nil,allowExtended:false,allowSourceGlass:false,allowSourceOpaque:false)
-                            originalOpaqueStatus="Fallback: source pool draw failed; complete fallback frame restored (\(error))"
+                            let failedDraw = replaceTaipeiDepth ? "source depth draw" : "source pool draw"
+                            originalOpaqueStatus="Fallback: \(failedDraw) failed; complete fallback frame restored (\(error))"
                             return
                         }
                         originalOpaqueStatus="Fallback: original opaque overlay failed (\(error)); using current renderer"

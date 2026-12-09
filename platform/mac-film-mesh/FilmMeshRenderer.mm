@@ -60,7 +60,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     id<MTLSamplerState> _sampler, _environmentSampler;
     id<MTLBuffer> _vertices, _indices, _cathedralVertices, _cathedralIndices, _taipeiVertices, _taipeiIndices, _basinVertices, _basinIndices, _shenzhenVertices, _shenzhenIndices, _shanghaiVertices, _shanghaiIndices, _policeVertices, _policeIndices, _microbialVertices, _microbialIndices, _dawnVertices, _dawnIndices;
     id<MTLTexture> _albedo, _normal, _ormt, _environment;
-    BOOL _taipeiPoolReplaceable;
+    BOOL _taipeiPoolReplaceable, _knownTaipeiHero;
     NSUInteger _indexCount, _cathedralIndexCount, _taipeiIndexCount, _basinIndexCount, _replacedGroundSubmeshCount, _shenzhenIndexCount, _shanghaiIndexCount, _policeIndexCount, _microbialIndexCount, _dawnIndexCount;
     std::vector<boo::BmeshSubmesh> _cathedralSubmeshes, _taipeiSubmeshes, _shenzhenSubmeshes, _policeSubmeshes, _microbialSubmeshes, _dawnSubmeshes, _orchidSubmeshes;
     boo::BakedPhysics _irisPhysics, _parcelPhysics;
@@ -100,7 +100,8 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     boo::Bmesh taipei=std::move(_city->taipei);
     // Match the Windows replacement of the legacy rectangular ground with
     // surveyed relief for this specific version of the original Taipei kit.
-    if (taipei.sourcePayloadCrc==0x252bd557u) {
+    _knownTaipeiHero = taipei.sourcePayloadCrc == macfilm::kTaipeiHeroPayloadCrc;
+    if (_knownTaipeiHero) {
         boo::Bmesh basin;
         if (!boo::loadBmesh(base / "meshes/taipei_basin_relief.bmesh",basin,&why) || basin.submeshes.size()!=1 ||
             basin.submeshes[0].part!=6 || basin.submeshes[0].material!=19) {
@@ -115,7 +116,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     _taipeiVertices=[device newBufferWithBytes:taipei.vertices.data() length:taipei.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
     _taipeiIndices=[device newBufferWithBytes:taipei.indices.data() length:taipei.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     _taipeiIndexCount=taipei.indices.size();
-    _taipeiPoolReplaceable=taipei.sourcePayloadCrc==0x252bd557u && std::count_if(taipei.submeshes.begin(),taipei.submeshes.end(),[](const auto& part){return part.part==1 && part.material==7 && part.indexCount>0;})==1;
+    _taipeiPoolReplaceable=_knownTaipeiHero && std::count_if(taipei.submeshes.begin(),taipei.submeshes.end(),[](const auto& part){return part.part==1 && part.material==7 && part.indexCount>0;})==1;
     _taipeiSubmeshes=std::move(taipei.submeshes);
     boo::Bmesh shenzhen=std::move(_city->shenzhen);
     _shenzhenVertices=[device newBufferWithBytes:shenzhen.vertices.data() length:shenzhen.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
@@ -220,6 +221,21 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 - (NSUInteger)cathedralTriangleCount { return _cathedralIndexCount/3; }
 - (NSUInteger)taipeiTriangleCount { return (_taipeiIndexCount+_basinIndexCount)/3; }
 - (BOOL)taipeiPoolReplaceable { return _taipeiPoolReplaceable; }
+- (NSData *)taipeiDepthVertices {
+    if (!_knownTaipeiHero) return nil;
+    const auto* sub = macfilm::taipeiDepthSubmesh(_taipeiSubmeshes);
+    if (!sub || uint64_t(sub->firstIndex) + sub->indexCount > _taipeiIndices.length / sizeof(uint32_t)) return nil;
+    const auto* vertices = static_cast<const boo::BmeshVertex*>(_taipeiVertices.contents);
+    const auto* indices = static_cast<const uint32_t*>(_taipeiIndices.contents);
+    if (!vertices || !indices) return nil;
+    NSMutableData *ordered = [NSMutableData dataWithCapacity:size_t(sub->indexCount) * sizeof(boo::BmeshVertex)];
+    for (size_t i = 0; i < sub->indexCount; ++i) {
+        const auto vertex = indices[size_t(sub->firstIndex) + i];
+        if (vertex >= _taipeiVertices.length / sizeof(boo::BmeshVertex)) return nil;
+        [ordered appendBytes:&vertices[vertex] length:sizeof(boo::BmeshVertex)];
+    }
+    return ordered;
+}
 - (NSUInteger)surveyedBasinTriangleCount { return _basinIndexCount/3; }
 - (NSUInteger)replacedGroundSubmeshCount { return _replacedGroundSubmeshCount; }
 - (NSUInteger)shenzhenTriangleCount { return _shenzhenIndexCount/3; }
@@ -296,6 +312,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
         [encoder setVertexBuffer:_taipeiVertices offset:0 atIndex:0];
         for (const auto& part : _taipeiSubmeshes) {
             if ((sceneOptions&131072u) && part.part==1 && part.material==7) continue;
+            if ((sceneOptions&524288u) && part.part==macfilm::kTaipeiDepthPart && part.material==macfilm::kTaipeiDepthMaterial) continue;
             if (!macfilm::taipeiPartActive(part.part,seconds)) continue;
             [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32
                                indexBuffer:_taipeiIndices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];

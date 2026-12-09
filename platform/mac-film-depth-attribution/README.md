@@ -27,7 +27,8 @@ The [M6 comparison at 360p and 1440p](evidence/2026-12-09-part7-replacement/READ
 exercised the certificate, the actual fallback and source passes, and
 recovery after an injected source failure. It recovered source ray coverage
 on one confirmed duplicate and preserved coverage elsewhere in the sampled
-frames. Production still uses the existing fallback.
+frames. The [shared graph now uses its cached geometry check](evidence/2026-12-09-part7-production/README.md)
+when an exact source-ray sample is ready.
 
 ```sh
 BOO_PART7_RESOLUTION=1440 bash platform/mac-film-depth-attribution/run-replacement.sh \

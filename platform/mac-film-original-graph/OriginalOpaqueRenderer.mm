@@ -4,6 +4,7 @@
 // Resource loading and shader ABI follow mac-film-shader-batch/mesh-fixture.mm.
 #import "OriginalOpaqueRenderer.h"
 #include <initializer_list>
+#include <cstddef>
 #include <cstring>
 #include "../mac-film-shared-camera/CameraInterop.hpp"
 #import "../mac-film-original-glass/OriginalGlassPass.inc"
@@ -176,7 +177,8 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     NSDictionary *_bindings, *_textures, *_samplers;
     NSArray<id<MTLBuffer>> *_vertices, *_indices, *_firstIndices;
     id<MTLBuffer> _dummy, _counter;
-    NSUInteger _opaquePacketCount, _skippedGlassCount, _skippedCutoutCount, _unresolvedCount, _opaqueTaipeiPoolPacketCount;
+    NSUInteger _opaquePacketCount, _skippedGlassCount, _skippedCutoutCount, _unresolvedCount, _opaqueTaipeiPoolPacketCount, _opaqueTaipeiDepthDrawCount;
+    std::optional<std::pair<uint32_t,uint32_t>> _certifiedTaipeiDepthDraw;
     NSUInteger _cityPacketCount, _cityBatchCount, _citySkippedGlassCount, _citySkippedCutoutCount;
     std::shared_ptr<const boo::scene::Catalog> _catalog;
     macfilm::lights::MetalLights _practicalLights;
@@ -261,6 +263,31 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 }
 - (NSUInteger)opaquePacketCount { return _opaquePacketCount; }
 - (NSUInteger)opaqueTaipeiPoolPacketCount { return _opaqueTaipeiPoolPacketCount; }
+- (NSUInteger)opaqueTaipeiDepthDrawCount { return _opaqueTaipeiDepthDrawCount; }
+- (void)certifyTaipeiDepthWithFallbackVertices:(NSData *)vertices {
+    _certifiedTaipeiDepthDraw.reset();
+    const auto* expected = static_cast<const std::byte*>(vertices.bytes);
+    for (size_t meshIndex = 0; meshIndex < _catalog->meshes().size(); ++meshIndex) {
+        const auto& mesh = _catalog->meshes()[meshIndex];
+        if (mesh.name != "taipei_101_hero" || mesh.data.sourcePayloadCrc != macfilm::kTaipeiHeroPayloadCrc) continue;
+        const auto* sub = macfilm::taipeiDepthSubmesh(mesh.data.submeshes);
+        if (!sub || meshIndex >= _vertices.count || meshIndex >= _indices.count || meshIndex >= _firstIndices.count ||
+            uint64_t(sub->firstIndex) + sub->indexCount > mesh.data.indices.size() ||
+            vertices.length != size_t(sub->indexCount) * sizeof(boo::BmeshVertex) || !expected) return;
+        for (size_t j = 0; j < sub->indexCount; ++j) {
+            const auto index = mesh.data.indices[size_t(sub->firstIndex) + j];
+            if (index >= mesh.data.vertices.size() ||
+                std::memcmp(&mesh.data.vertices[index], expected + j * sizeof(boo::BmeshVertex), sizeof(boo::BmeshVertex))) return;
+        }
+        _certifiedTaipeiDepthDraw.emplace(uint32_t(meshIndex), uint32_t(sub - mesh.data.submeshes.data()));
+        return;
+    }
+}
+- (BOOL)canReplaceTaipeiDepthAtSeconds:(float)seconds {
+    return _certifiedTaipeiDepthDraw.has_value() && [OriginalOpaqueRenderer supportsSeconds:seconds] &&
+        macfilm::taipeiPartActive(macfilm::kTaipeiDepthPart, seconds) &&
+        boo::scene::sourceFullFilmPartActive(2, macfilm::kTaipeiDepthPart, seconds);
+}
 - (BOOL)canReplaceTaipeiPoolAtSeconds:(float)seconds {
     if(![OriginalOpaqueRenderer supportsSeconds:seconds] || !macfilm::taipeiPartActive(1,seconds) ||
        !boo::scene::sourceFullFilmPartActive(2,1,seconds)) return NO;
@@ -527,7 +554,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 }
 - (BOOL)encodeImpl:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height diagnostic:(BOOL)diagnostic glass:(BOOL)glass extended:(BOOL)extended dawn:(BOOL)dawn colorCopy:(id<MTLTexture>)colorCopy distanceCopy:(id<MTLTexture>)distanceCopy tensorField:(id<MTLTexture>)field error:(NSError **)error {
     try {
-        if(!glass){_opaquePacketCount=_skippedGlassCount=_skippedCutoutCount=_unresolvedCount=_opaqueTaipeiPoolPacketCount=0;_sourceWetnessActive=NO;_sourcePracticalActive=NO;_lastOpaqueSceneValid=NO;}
+        if(!glass){_opaquePacketCount=_skippedGlassCount=_skippedCutoutCount=_unresolvedCount=_opaqueTaipeiPoolPacketCount=_opaqueTaipeiDepthDrawCount=0;_sourceWetnessActive=NO;_sourcePracticalActive=NO;_lastOpaqueSceneValid=NO;}
         if(field)need(field.device==_device && field.textureType==MTLTextureType2D && field.sampleCount==1 && (field.usage&MTLTextureUsageShaderRead),"Invalid original tensor texture");
         if(glass && !extended)need(dawn ? seconds>=335.5f&&seconds<360.f : seconds>=90.f&&seconds<245.f,"Original glass outside supported cue");
         need(width && height && (diagnostic ? seconds>=104 && seconds<106 : [OriginalOpaqueRenderer supportsSeconds:seconds]),"Original opaque overlay outside supported cue");
@@ -602,6 +629,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         if(glass){[encoder setFragmentTexture:colorCopy atIndex:[self slot:fs name:@"gSceneColorCopy" kind:@"texture"]];
             [encoder setFragmentTexture:distanceCopy atIndex:[self slot:fs name:@"gSceneDepthCopy" kind:@"texture"]];}
         const auto kit=macfilm::taipeiPlacement(seconds);
+        NSUInteger taipeiDepthDraws = 0;
         for(uint32_t i=0;i<draws.size();++i) {
             const auto& p=*draws[i];
             if(extended)[encoder setCullMode:p.kit==0 && p.part==184 ? MTLCullModeNone : MTLCullModeBack];
@@ -612,7 +640,19 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
             [encoder setVertexBytes:&d length:sizeof(d) atIndex:[self slot:@"VSMain" name:@"Draw" kind:@"buffer"]];
             [encoder setFragmentBytes:&d length:sizeof(d) atIndex:[self slot:fs name:@"Draw" kind:@"buffer"]];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:p.indexCount];
+            if (!glass && !diagnostic && _certifiedTaipeiDepthDraw && p.kit == 2 && p.part == macfilm::kTaipeiDepthPart) {
+                ++taipeiDepthDraws;
+                if (_certifiedTaipeiDepthDraw != std::pair{p.mesh, p.submesh} || !p.world ||
+                    p.material != macfilm::kTaipeiDepthMaterial) continue;
+                const auto& sub = _catalog->meshes().at(p.mesh).data.submeshes.at(p.submesh);
+                const float position[]{kit.x, kit.y, kit.z};
+                float fallbackRows[12];
+                boo::writeModelTransform(fallbackRows, position, 0, 0, 0, kit.scale);
+                if (sub.indexCount == p.indexCount && sub.firstIndex == p.firstIndex &&
+                    std::equal(fallbackRows, fallbackRows + 12, p.world->begin())) ++_opaqueTaipeiDepthDrawCount;
+            }
         }
+        if (!glass && taipeiDepthDraws != 1) _opaqueTaipeiDepthDrawCount = 0;
         if(glass)_originalGlassPacketCount=draws.size();
         else if(!diagnostic){_lastOpaqueScene=scene;_lastMotionFrame=frame;_lastMotionCamera=camera;_lastOpaqueSeconds=seconds;_lastOpaqueWidth=width;_lastOpaqueHeight=height;_lastOpaqueSceneValid=YES;}
         return YES;

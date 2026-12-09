@@ -1,9 +1,24 @@
 #pragma once
 #include "CathedralScene.hpp"
+#include "boo/bmesh.hpp"
 #include <cstdint>
+#include <span>
 
 namespace macfilm {
 struct TaipeiPlacement { float x,y,z,scale; };
+inline constexpr uint32_t kTaipeiDepthPart = 7;
+inline constexpr uint32_t kTaipeiDepthMaterial = 1;
+inline constexpr uint32_t kTaipeiHeroPayloadCrc = 0x252bd557u;
+
+inline const boo::BmeshSubmesh* taipeiDepthSubmesh(std::span<const boo::BmeshSubmesh> submeshes) noexcept {
+    const boo::BmeshSubmesh* found = nullptr;
+    for (const auto& submesh : submeshes) {
+        if (submesh.part != kTaipeiDepthPart) continue;
+        if (found || submesh.material != kTaipeiDepthMaterial || !submesh.indexCount) return nullptr;
+        found = &submesh;
+    }
+    return found;
+}
 // Original authored static Taipei-kit parts 0..8; generated scene parts have
 // separate rules and are not yet included in this component.
 inline bool taipeiPartActive(uint32_t part,float t) noexcept {

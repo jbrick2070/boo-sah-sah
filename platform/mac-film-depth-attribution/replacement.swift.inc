@@ -26,7 +26,8 @@ func render(_ pipeline: TaipeiPipeline, frame: UInt64, timeline: UInt64,
             moodOverride: FilmDirectorMood? = nil, neutralIris: Bool = false)
     throws -> (color: Data, depth: Data, coverage: Data?, status: String, marker: Int) {
     pipeline.comparePart7 = candidate
-    pipeline.corruptPart7 = corrupt
+    if corrupt { pipeline.certifyPart7ForTesting(corrupt: true) }
+    defer { if corrupt { pipeline.certifyPart7ForTesting(corrupt: false) } }
     pipeline.failPart7 = fail
     pipeline.useNeutralIrisForTesting = neutralIris
     let mood = moodOverride ?? live.map { FilmDirectorMood(lightTension: $0.lightTension, bloom: $0.bloom, spectralShift: $0.spectralShift) }

@@ -24,7 +24,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic,readonly) NSString* cityCacheStatus;
 - (void)invalidateCityCache;
 - (BOOL)encodeCityCached:(id<MTLRenderCommandEncoder>)encoder command:(id<MTLCommandBuffer>)command seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)live sharedCamera:(const FilmSharedCameraSnapshot*)camera error:(NSError **)error;
-@property(nonatomic,readonly) NSUInteger opaquePacketCount, skippedGlassCount, skippedCutoutCount, unresolvedCount, opaqueTaipeiPoolPacketCount;
+@property(nonatomic,readonly) NSUInteger opaquePacketCount, skippedGlassCount, skippedCutoutCount, unresolvedCount, opaqueTaipeiPoolPacketCount, opaqueTaipeiDepthDrawCount;
+// Compares the loaded vertex streams once. The renderer retains only the matching draw identity.
+- (void)certifyTaipeiDepthWithFallbackVertices:(NSData *)vertices NS_SWIFT_NAME(certifyTaipeiDepth(fallbackVertices:));
+- (BOOL)canReplaceTaipeiDepthAtSeconds:(float)seconds;
 // Graph opt-in: Windows wetness-v2 shader branch on non-Lite source draws.
 // Direct diagnostic fixtures default to NO to preserve their recorded inputs.
 @property(nonatomic) BOOL sourceWetnessEnabled;
