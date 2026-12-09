@@ -33,10 +33,13 @@ NS_ASSUME_NONNULL_BEGIN
 // 512 = disable generated city modules, 1024 = defer dawn material-40 window,
 // 2048 = hide the parcel case, winch line and dock; 4096 = defer orchid glass,
 // 16384 = hide planter orchids in the opaque diagnostic pass,
-// 32768 = omit only the preflighted extended refractive assembly for this cue.
+// 32768 = omit only the preflighted extended refractive assembly for this cue,
+// 131072 = omit Taipei part 1 material 7 after source pool validation.
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect
  materialOptions:(uint32_t)options sceneOptions:(uint32_t)sceneOptions sceneDistance:(id<MTLTexture> _Nullable)sceneDistance;
 @property(nonatomic, readonly) BOOL orchidGlassAvailable;
+// True only for the known Taipei mesh with one reflecting-pool submesh.
+@property(nonatomic, readonly) BOOL taipeiPoolReplaceable;
 - (void)encodeOrchidGlass:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect
                sceneColor:(id<MTLTexture>)color sceneDistance:(id<MTLTexture>)distance;
 // Call after opaque meshes and sky with snapshots of their HDR and distance.

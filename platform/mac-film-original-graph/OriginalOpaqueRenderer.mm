@@ -164,7 +164,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     NSDictionary *_bindings, *_textures, *_samplers;
     NSArray<id<MTLBuffer>> *_vertices, *_indices, *_firstIndices;
     id<MTLBuffer> _dummy, _counter;
-    NSUInteger _opaquePacketCount, _skippedGlassCount, _skippedCutoutCount, _unresolvedCount;
+    NSUInteger _opaquePacketCount, _skippedGlassCount, _skippedCutoutCount, _unresolvedCount, _opaqueTaipeiPoolPacketCount;
     NSUInteger _cityPacketCount, _cityBatchCount, _citySkippedGlassCount, _citySkippedCutoutCount;
     std::shared_ptr<const boo::scene::Catalog> _catalog;
     std::unique_ptr<macfilm::citycache::ExactCityController> _cityCache;
@@ -183,6 +183,18 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 - (NSUInteger)citySkippedGlassCount {return _citySkippedGlassCount;}
 - (NSUInteger)citySkippedCutoutCount {return _citySkippedCutoutCount;}
 - (NSUInteger)opaquePacketCount { return _opaquePacketCount; }
+- (NSUInteger)opaqueTaipeiPoolPacketCount { return _opaqueTaipeiPoolPacketCount; }
+- (BOOL)canReplaceTaipeiPoolAtSeconds:(float)seconds {
+    if(![OriginalOpaqueRenderer supportsSeconds:seconds] || !macfilm::taipeiPartActive(1,seconds) ||
+       !boo::scene::sourceFullFilmPartActive(2,1,seconds)) return NO;
+    for(size_t i=0;i<_catalog->meshes().size();++i) {
+        const auto& mesh=_catalog->meshes()[i];
+        if(mesh.name!="taipei_101_hero" || mesh.data.sourcePayloadCrc!=0x252bd557u) continue;
+        const auto count=std::count_if(mesh.data.submeshes.begin(),mesh.data.submeshes.end(),[](const auto& p){ return p.part==1 && p.material==7 && p.indexCount>0; });
+        return count==1 && i<_vertices.count && i<_indices.count && i<_firstIndices.count;
+    }
+    return NO;
+}
 - (NSUInteger)skippedGlassCount { return _skippedGlassCount; }
 - (NSUInteger)skippedCutoutCount { return _skippedCutoutCount; }
 - (NSUInteger)unresolvedCount { return _unresolvedCount; }
@@ -396,7 +408,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 }
 - (BOOL)encodeImpl:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height diagnostic:(BOOL)diagnostic glass:(BOOL)glass extended:(BOOL)extended dawn:(BOOL)dawn colorCopy:(id<MTLTexture>)colorCopy distanceCopy:(id<MTLTexture>)distanceCopy tensorField:(id<MTLTexture>)field error:(NSError **)error {
     try {
-        if(!glass)_opaquePacketCount=_skippedGlassCount=_skippedCutoutCount=_unresolvedCount=0;
+        if(!glass)_opaquePacketCount=_skippedGlassCount=_skippedCutoutCount=_unresolvedCount=_opaqueTaipeiPoolPacketCount=0;
         if(field)need(field.device==_device && field.textureType==MTLTextureType2D && field.sampleCount==1 && (field.usage&MTLTextureUsageShaderRead),"Invalid original tensor texture");
         if(glass && !extended)need(dawn ? seconds>=335.5f&&seconds<360.f : seconds>=90.f&&seconds<245.f,"Original glass outside supported cue");
         need(width && height && (diagnostic ? seconds>=104 && seconds<106 : [OriginalOpaqueRenderer supportsSeconds:seconds]),"Original opaque overlay outside supported cue");
@@ -432,7 +444,9 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
                 if(!std::isfinite(det) || std::abs(det)<1e-12f) { ++_unresolvedCount; continue; }
             }
             need(p.mesh<_vertices.count && (extended || p.submesh<_catalog->meshes().at(p.mesh).data.submeshes.size()),"Original packet range invalid");
-            if(!extended)instances.push_back(instance(p)); draws.push_back(&p);
+            if(!extended)instances.push_back(instance(p));
+            if(!glass && !diagnostic && p.kit==2 && p.part==1 && p.material==7 && _catalog->meshes().at(p.mesh).name=="taipei_101_hero") ++_opaqueTaipeiPoolPacketCount;
+            draws.push_back(&p);
         }
         if(diagnostic) need(instances.size()==11,"Incomplete original orchid packets");
         if(glass)need(!draws.empty(),"No supported glass packets");else _opaquePacketCount=instances.size();

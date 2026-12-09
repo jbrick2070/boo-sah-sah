@@ -13,6 +13,9 @@ if CommandLine.arguments.contains("--verify-original-live") {
           let model=ProcessInfo.processInfo.environment["BOO_DIRECTOR_MODEL"] else { throw PreviewError("Live source graph needs shader and director model") }
     unsetenv("BOO_ORIGINAL_CITY");unsetenv("BOO_ORIGINAL_GLASS");unsetenv("BOO_ORIGINAL_GLASS_EXTENDED")
     let graph=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    setenv("BOO_ORIGINAL_OPAQUE_DIR","/nonexistent-boo-shaders",1)
+    let pureFallback=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    setenv("BOO_ORIGINAL_OPAQUE_DIR",shader,1)
     let director=try FilmLiveScene(cuePath:assets.appendingPathComponent("cues/film_360s.json").path,modelPath:model)
     let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
     desc.storageMode = .shared;desc.usage = .renderTarget
@@ -46,6 +49,14 @@ if CommandLine.arguments.contains("--verify-original-live") {
         let replay=try render(Float(time),live,Int64(frame),sequence)
         guard replay==actual else {throw PreviewError("Shared-camera frame was not deterministic at \(time)s")}
         if time==105 {
+            _ = try pureFallback.renderAndWait(to:target,seconds:105,showParticles:true,filmSample:Int64(frame))
+            let purePixels=pixels()
+            graph.failSourcePoolForTesting=true
+            let poolRestored=try render(Float(time),live,Int64(frame),sequence)
+            graph.failSourcePoolForTesting=false
+            guard graph.originalOpaqueStatus.contains("complete fallback frame restored"),poolRestored==purePixels else {throw PreviewError("Live pool failure did not restore neutral fallback frame")}
+            let poolRecovered=try render(Float(time),live,Int64(frame),sequence)
+            guard graph.originalOpaqueStatus.contains("reflecting pool replaced"),poolRecovered==actual else {throw PreviewError("Live pool did not recover after failure")}
             graph.failSharedCameraForTesting=true
             let recovered=try render(Float(time),live,Int64(frame),sequence)
             graph.failSharedCameraForTesting=false
@@ -297,6 +308,15 @@ if CommandLine.arguments.contains("--verify-original-graph") {
         else { guard changed==0 else { throw PreviewError("Inactive overlay changed output at \(seconds)") } }
         differences.append("\(seconds):\(changed)")
         if seconds==105 {
+            guard active.originalOpaqueStatus.contains("reflecting pool replaced") else {throw PreviewError("Source pool replacement not selected")}
+            active.failSourcePoolForTesting=true
+            _ = try active.renderAndWait(to:target,seconds:seconds,showParticles:false)
+            active.failSourcePoolForTesting=false
+            var restored=[UInt8](repeating:0,count:base.count);target.getBytes(&restored,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+            guard active.originalOpaqueStatus.contains("complete fallback frame restored"),restored==base,active.orchidGlassActive else {throw PreviewError("Failed source pool draw did not restore normal frame and glass")}
+            _ = try active.renderAndWait(to:target,seconds:seconds,showParticles:false)
+            var recovered=[UInt8](repeating:0,count:base.count);target.getBytes(&recovered,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+            guard recovered==original,active.originalOpaqueStatus.contains("reflecting pool replaced") else {throw PreviewError("Source pool did not recover after failure")}
             _ = try fallback.renderAndWait(to:target,seconds:seconds,showParticles:false)
             var fallbackPixels=[UInt8](repeating:0,count:base.count); target.getBytes(&fallbackPixels,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
             guard base==fallbackPixels && normal.orchidGlassActive && fallback.orchidGlassActive else { throw PreviewError("Missing-shader fallback did not preserve normal graph and glass") }

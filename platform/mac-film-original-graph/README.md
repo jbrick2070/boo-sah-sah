@@ -3,7 +3,10 @@
 This is an **opt-in, incomplete source opaque overlay**, not the Mac film
 renderer. In the Shanghai insert (82–90s), sanctuary (90–245s), Shenzhen
 (245–275s) and dawn (335.5–360s) routes, the existing mesh pass runs first.
-The overlay then draws resolved, source-selected authored BMESH packets with
+For the validated Taipei reflecting-pool submesh, the fallback pool is omitted
+only after its matching source packet is available; an encode failure restarts
+the whole frame with the neutral fallback. The overlay then draws resolved,
+source-selected authored BMESH packets with
 original `VSMain`/`PSMain` into the same HDR, distance and depth targets. The
 existing scene snapshots and glass pass run afterward. Other intervals keep the
 existing renderer: the procedural Taipei background includes geometry that
@@ -12,7 +15,7 @@ default.
 
 Materials 3, 4, 18, 35 and 40, cutouts 29 and 36, missing/singular transforms,
 generated city modules and geometry absent from the source evaluator are left
-to the existing graph. Their current renderer is itself incomplete. Original
+to the existing graph. Their current renderer is itself incomplete. Other original
 packets and the old pass can overlap; shared depth reduces visible conflicts but
 does not establish matching occlusion or pass-order parity. The overlay uses the graph-provided tensor field when available, with zero
 as its fallback. Practical-light inputs remain zero and director inputs use
@@ -85,3 +88,5 @@ linear HDR RGB absolute error mean/p99/max was 0.000286/0.00281/0.02295 and
 scene-distance error was 0.00000235/0.0000353/0.00201. These D3D results do
 not compare the other authored meshes or the composed graph. No whole-film
 visual parity, onscreen presentation or performance claim follows.
+
+The [reflecting-pool comparison](evidence/reflecting-pool/README.md) records a seven-cue offscreen test and the remaining provenance limits.

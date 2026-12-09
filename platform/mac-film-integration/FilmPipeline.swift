@@ -115,6 +115,7 @@ final class TaipeiPipeline {
     private(set) var extendedGlassCopiedPixels = 0
     // Set only by the offscreen verifier. Exercises recovery after legacy geometry was omitted.
     var failExtendedGlassForTesting = false
+    var failSourcePoolForTesting = false
     var failSharedCameraForTesting = false
     var failSharedGlassForTesting = false
     var failSharedExtendedCameraForTesting = false
@@ -265,9 +266,9 @@ final class TaipeiPipeline {
     func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, filmTimeline: UInt64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil) throws {
         try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,showDawnClouds:showDawnClouds,
             showParticles:showParticles,filmSample:filmSample,filmTimeline:filmTimeline,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
-            showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:liveScene,allowExtended:true,allowSourceGlass:true)
+            showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:liveScene,allowExtended:true,allowSourceGlass:true,allowSourceOpaque:true)
     }
-    private func encodeFrame(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, filmTimeline: UInt64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil, allowExtended: Bool, allowSourceGlass: Bool) throws {
+    private func encodeFrame(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, filmTimeline: UInt64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil, allowExtended: Bool, allowSourceGlass: Bool, allowSourceOpaque: Bool) throws {
         guard let destination = output.colorAttachments[0].texture else {
             throw PreviewError("The Taipei render needs an output texture.")
         }
@@ -293,7 +294,7 @@ final class TaipeiPipeline {
                 try withUnsafePointer(to:&live) {
                     try sharedCameraGate.resolve($0,frame:UInt64(sample),timeline:timeline,width:UInt32(width),height:UInt32(height),out:&resolved)
                 }
-                if showMesh, originalOpaque != nil, originalDistance != nil, OriginalOpaqueRenderer.supportsSeconds(seconds), route != .orbital,
+                if showMesh, allowSourceOpaque, originalOpaque != nil, originalDistance != nil, OriginalOpaqueRenderer.supportsSeconds(seconds), route != .orbital,
                    !(partialRayShadow?.supportsSeconds(seconds) ?? false),
                    mesh.setSharedCamera(&resolved,seconds:seconds,width:UInt(width),height:UInt(height)) {
                     shared=resolved
@@ -375,7 +376,7 @@ final class TaipeiPipeline {
         orchidGlassActive = false
         // The same authored orchid is visible throughout the night-sky interval.
         // Keep the opaque path when the glass shader or snapshot is unavailable.
-        let useOriginalDiagnostic = originalOpaque != nil && OriginalOpaqueRenderer.supportsSeconds(seconds)
+        let useOriginalDiagnostic = allowSourceOpaque && originalOpaque != nil && OriginalOpaqueRenderer.supportsSeconds(seconds)
         var originalTensor: MTLTexture?
         originalTensorStatus = "Inactive: source overlay not selected"
         if showMesh && useOriginalDiagnostic {
@@ -437,6 +438,7 @@ final class TaipeiPipeline {
            shared != nil {
             eligibleLive=live
         }
+        let replaceTaipeiPool = showMesh && mesh.taipeiPoolReplaceable && useOriginalDiagnostic && originalDistance != nil && route != .orbital && route != .shanghaiSky && (originalOpaque?.canReplaceTaipeiPool(atSeconds:seconds) ?? false)
         var focusDistance: MTLTexture?
         originalGlassPackets = 0
         originalGlassStatus = !originalGlassRequested ? "Off" : originalOpaque == nil
@@ -466,7 +468,7 @@ final class TaipeiPipeline {
             meshPass.depthAttachment.storeAction = (useGlass || useOriginalDiagnostic) ? .store : .dontCare
             guard let base = command.makeRenderCommandEncoder(descriptor:meshPass) else { throw PreviewError("Could not start the film mesh pass.") }
             mesh.encode(base, seconds: seconds, aspect: Float(width)/Float(height), materialOptions:7,
-                        sceneOptions:431 | (useDawnWindow ? 1024 : 0) | (useOrchidGlass ? 4096 : 0) | (useExtended ? 32768 : 0), sceneDistance:targets.distance)
+                        sceneOptions:431 | (useDawnWindow ? 1024 : 0) | (useOrchidGlass ? 4096 : 0) | (useExtended ? 32768 : 0) | (replaceTaipeiPool ? 131072 : 0), sceneDistance:targets.distance)
             base.endEncoding()
             if useOriginalDiagnostic, let originalOpaque {
                 if originalDistance == nil {
@@ -503,7 +505,7 @@ final class TaipeiPipeline {
                                     try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,
                                         showDawnClouds:showDawnClouds,showParticles:showParticles,filmSample:filmSample,filmTimeline:filmTimeline,
                                         showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,showShenzhenSky:showShenzhenSky,
-                                        showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:nil,allowExtended:false,allowSourceGlass:false)
+                                        showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:nil,allowExtended:false,allowSourceGlass:false,allowSourceOpaque:allowSourceOpaque)
                                     originalLiveStatus="Fallback to neutral camera: \(reason)"
                                     return
                                 }
@@ -513,9 +515,21 @@ final class TaipeiPipeline {
                         } else {
                             try originalOpaque.encode(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor)
                         }
+                        if replaceTaipeiPool && (originalOpaque.opaqueTaipeiPoolPacketCount != 1 || failSourcePoolForTesting) { throw PreviewError("Source pool draw failed validation") }
                         sourceOpaqueEncoded = true
-                        originalOpaqueStatus="Encoded: \(originalOpaque.opaquePacketCount) source opaque packets; \(originalOpaque.skippedGlassCount) glass and \(originalOpaque.skippedCutoutCount) cutout packets excluded from opaque; \(originalOpaque.unresolvedCount) unresolved"
-                    } catch { originalOpaqueStatus="Fallback: original opaque overlay failed (\(error)); using current renderer" }
+                        originalOpaqueStatus="Encoded: \(originalOpaque.opaquePacketCount) source opaque packets\(replaceTaipeiPool ? "; reflecting pool replaced" : ""); \(originalOpaque.skippedGlassCount) glass and \(originalOpaque.skippedCutoutCount) cutout packets excluded from opaque; \(originalOpaque.unresolvedCount) unresolved"
+                    } catch {
+                        if replaceTaipeiPool {
+                            encoder.endEncoding()
+                            try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,
+                                showDawnClouds:showDawnClouds,showParticles:showParticles,filmSample:filmSample,filmTimeline:filmTimeline,
+                                showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,showShenzhenSky:showShenzhenSky,
+                                showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:nil,allowExtended:false,allowSourceGlass:false,allowSourceOpaque:false)
+                            originalOpaqueStatus="Fallback: source pool draw failed; complete fallback frame restored (\(error))"
+                            return
+                        }
+                        originalOpaqueStatus="Fallback: original opaque overlay failed (\(error)); using current renderer"
+                    }
                     if originalCityRequested && OriginalOpaqueRenderer.supportsCitySeconds(seconds) {
                         do {
                             if var live=eligibleLive, var snapshot=shared {
@@ -577,7 +591,7 @@ final class TaipeiPipeline {
                     // coincident surfaces and original-versus-legacy depth ties in original order.
                     try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,showDawnClouds:showDawnClouds,
                         showParticles:showParticles,filmSample:filmSample,filmTimeline:filmTimeline,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
-                        showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:liveScene,allowExtended:false,allowSourceGlass:allowSourceGlass)
+                        showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:liveScene,allowExtended:false,allowSourceGlass:allowSourceGlass,allowSourceOpaque:allowSourceOpaque)
                     extendedGlassStatus="Fallback after omission: restored prior frame (\(error.localizedDescription))"
                     return
                 }
@@ -604,7 +618,7 @@ final class TaipeiPipeline {
                     if shared != nil {
                         try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,showDawnClouds:showDawnClouds,
                             showParticles:showParticles,filmSample:filmSample,filmTimeline:filmTimeline,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
-                            showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:nil,allowExtended:false,allowSourceGlass:false)
+                            showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:nil,allowExtended:false,allowSourceGlass:false,allowSourceOpaque:allowSourceOpaque)
                         originalGlassStatus="Fallback to neutral glass after source failure: \(reason)"
                         originalLiveStatus="Fallback to neutral camera after source glass failure"
                         return
