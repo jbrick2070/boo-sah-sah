@@ -594,6 +594,13 @@ final class TaipeiPipeline {
         originalGlassPackets = 0
         originalGlassStatus = !originalGlassRequested ? "Off" : originalOpaque == nil
             ? "Fallback: original shader library unavailable" : "Inactive outside enabled orchid and dawn window passes"
+        // The orbital and mesh-disabled routes skip the entire opaque block.
+        // Clear previous-frame success, while preserving initialization errors if no renderer exists.
+        if originalOpaque != nil {
+            if !showMesh { originalOpaqueStatus = "Inactive: mesh rendering disabled" }
+            else if route == .orbital { originalOpaqueStatus = "Inactive: orbital cutaway uses its own background" }
+            else { originalOpaqueStatus = "Inactive: source opaque pass has not encoded this frame" }
+        }
         var sourceOpaqueEncoded = false
         originalCityMotionSolidPackets = 0
         originalCityMotionStatus = !originalCityMotionRequested ? "Off" : originalOpaque == nil ? "Fallback: source shader unavailable" : "Inactive: source opaque pass unavailable"

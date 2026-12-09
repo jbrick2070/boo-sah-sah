@@ -260,3 +260,18 @@ if let resolveDir=ProcessInfo.processInfo.environment["BOO_TEST_CITY_RESOLVE_DIR
     print("PASS source city rays plus spatial resolve: \(resolvedCity.originalRayCityStatus)")
 }
 print("PASS guarded graph seek, exact-frame publication, HDR presentation, missing-live fallback and backward seek")
+
+// Inactive routes must clear per-frame controls even immediately after a real source draw.
+let opaqueStatusGraph=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:true,assetRoot:assets)
+func verifyOpaqueStatus(_ seconds:Float,_ mesh:Bool,_ expected:String)throws {
+    _=try opaqueStatusGraph.renderAndWait(to:target,seconds:seconds,showMesh:mesh)
+    guard opaqueStatusGraph.originalOpaqueStatus.hasPrefix(expected) else {
+        throw PreviewError("Stale source opaque status: "+opaqueStatusGraph.originalOpaqueStatus)
+    }
+}
+try verifyOpaqueStatus(250,true,"Encoded:")
+try verifyOpaqueStatus(298,true,"Inactive: orbital")
+try verifyOpaqueStatus(250,true,"Encoded:")
+try verifyOpaqueStatus(250,false,"Inactive: mesh rendering disabled")
+try verifyOpaqueStatus(250,true,"Encoded:")
+print("PASS opaque status is current across orbital, disabled mesh and restored source draws")
