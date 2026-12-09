@@ -22,10 +22,13 @@ features.
   **ad-hoc signed experimental** app. Its previous seven offscreen screenshots
   and relocation checks are useful but do not establish audible six-minute
   playback, whole-film visual fidelity, display pacing, or release readiness.
-  A separately planned uncontended six-minute actual-player audit must supply
-  new evidence. The user-reported wall and orchid issues also require visual
-  review and fixes. Keep the verified prototype intact and do not reduce effects
-  to achieve performance or visual comparisons.
+  The [six-minute source-raster audit](../platform/mac-film-playback-audit/evidence/2026-12-08-source-prewarm.md)
+  reached the end at 59.990 observed fps and 1080p after glass prewarming.
+  Two opening callbacks had zero presentation timestamps, so the strict
+  audit failed. The run was muted and ray and path tracing were off. The
+  user-reported wall, orchid and flickering-texture issues still require
+  visual review and fixes. Preserve the verified prototype and full effects
+  during performance and visual testing.
 - The local player build uses `codesign --sign -`, bundles a pinned Syphon
   framework and compiles `metal4.0` stages. The experimental `Info.plist` has a
   temporary bundle ID, name, and build number, but no short version, minimum OS

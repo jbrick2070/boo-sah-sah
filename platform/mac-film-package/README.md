@@ -100,3 +100,14 @@ To include the [verified source spatial resolve](../mac-film-ray-resolve/), add 
 Select bundled spatial filtering by adding `BOO_USE_BUNDLED_RESOLVE=1` to the existing bundled-ray environment. This requires `BOO_USE_BUNDLED_ORIGINAL=1`, `BOO_ALLOW_PARTIAL_RAY_SCENE=1`, `BOO_ORIGINAL_LIVE_SCENE=1` and a live director, as ordinary source rays do. An explicit `BOO_ORIGINAL_RAY_RESOLVE_DIR` selects an external verified build instead. The player checks all three bundled resource digests against the package manifest before selecting its internal directory. An invalid resolve leaves fully lit original rays available. Existing geometry or timing guards can still require raster fallback.
 
 Run `python3 platform/mac-film-package/verify-bundle.py "/path/to/New.app" --resolve` to check the ad-hoc signature, digests and relocated shader output. The headless test exercises normal and High path modes, a seek, missing input, and damaged resolve files in a separate scratch directory. The player uses current-frame spatial filtering. Progressive sampling remains available only to an explicit frozen-frame graph caller. It is never enabled by this package option.
+
+The 2026-12-08 M6 headless recheck built the ad-hoc signed experimental app
+at `6ab3e98` with all three optional shader sets and 23 runtime assets.
+The packaged app passed its smoke tests after the packaging move and an
+independent second relocation. The original ray draw and High four-path GPU
+marker were observed on eligible opaque surfaces at 105 seconds. The
+bundled spatial resolve completed on the GPU. Missing or tampered resolve
+resources preserved the ray control image. Practical lights at 250 seconds
+kept the exact raster control when the ray overlay fell back. These checks
+cover relocatable resources and selected GPU paths at the tested samples.
+The temporary bundle was removed after the test.
