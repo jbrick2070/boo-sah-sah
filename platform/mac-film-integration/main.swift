@@ -65,13 +65,50 @@ if CommandLine.arguments.contains("--verify-original-live") {
     guard graph.originalLiveStatus.hasPrefix("Fallback"),corruptedOutput==baseline250 else {throw PreviewError("Corrupt Scene did not preserve neutral graph")}
     setenv("BOO_ORIGINAL_CITY","1",1);let city=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets);unsetenv("BOO_ORIGINAL_CITY")
     _ = try city.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),filmTimeline:3,liveScene:live250)
-    guard city.originalLiveStatus.hasPrefix("Fallback") else {throw PreviewError("Shared camera used with unsynchronized source city")}
+    guard city.originalLiveStatus.contains("validated camera"),city.originalCityStatus.hasPrefix("Encoded"),city.originalCityPackets>0 else {throw PreviewError("Shared source city did not encode: \(city.originalCityStatus)")}
     setenv("BOO_ORIGINAL_GLASS","1",1);let glass=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets);unsetenv("BOO_ORIGINAL_GLASS")
     _ = try glass.renderAndWait(to:target,seconds:105,showParticles:false,filmSample:105*48000)
     let glassBaseline=pixels()
     _ = try glass.renderAndWait(to:target,seconds:105,showParticles:false,filmSample:105*48000,filmTimeline:1,liveScene:live105)
-    guard glass.originalLiveStatus.hasPrefix("Fallback"),pixels()==glassBaseline else {throw PreviewError("Source glass conflict did not preserve neutral graph")}
-    print("PASS: shared camera across live source, sky, fallback mesh/glass, particles and rotor; stale sample, corrupt Scene, city/glass conflicts, seek and post-draw failure preserved fallback")
+    guard glass.originalLiveStatus.contains("validated camera"),glass.originalGlassStatus.hasPrefix("Encoded"),glass.originalGlassPackets>0,pixels() != glassBaseline else {throw PreviewError("Source glass did not use shared camera: \(glass.originalGlassStatus)")}
+    _ = try graph.renderAndWait(to:target,seconds:105,showParticles:false,filmSample:105*48000)
+    let legacyGlassBaseline=pixels()
+    glass.failSharedGlassForTesting=true
+    _ = try glass.renderAndWait(to:target,seconds:105,showParticles:false,filmSample:105*48000,filmTimeline:1,liveScene:live105)
+    glass.failSharedGlassForTesting=false
+    guard glass.originalGlassStatus.contains("Fallback to neutral glass"),pixels()==legacyGlassBaseline else {throw PreviewError("Source glass failure did not restore complete neutral frame")}
+    setenv("BOO_ORIGINAL_GLASS","1",1);setenv("BOO_ORIGINAL_GLASS_EXTENDED","1",1)
+    let extended=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    unsetenv("BOO_ORIGINAL_GLASS_EXTENDED")
+    let noExtended=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets);unsetenv("BOO_ORIGINAL_GLASS")
+    var sawCropped=false
+    for (time,sequence) in [(86,UInt64(5)),(250,UInt64(6)),(350,UInt64(7))] {
+        let f=UInt64(time*48000);director.beginSeek(sequence);bands.filmFrameStart=f;bands.timelineSequence=sequence;bands.hostTime=mach_absolute_time()
+        let live=update(f,sequence,bands)
+        guard live.valid.boolValue else {throw PreviewError("Extended live camera unavailable at \(time)s")}
+        extended.forceFullGlassCopyForTesting=false
+        _ = try extended.renderAndWait(to:target,seconds:Float(time),showParticles:false,filmSample:Int64(f),filmTimeline:sequence,liveScene:live)
+        let crop=pixels(),cropCount=extended.extendedGlassCopiedPixels
+        guard extended.originalLiveStatus.contains("validated camera"),extended.originalGlassStatus.hasPrefix("Encoded"),extended.originalGlassPackets>0 else {throw PreviewError("Shared extended glass failed at \(time)s: \(extended.originalGlassStatus), \(extended.extendedGlassStatus)")}
+        if cropCount<320*180 {sawCropped=true}
+        extended.forceFullGlassCopyForTesting=true
+        _ = try extended.renderAndWait(to:target,seconds:Float(time),showParticles:false,filmSample:Int64(f),filmTimeline:sequence,liveScene:live)
+        guard extended.extendedGlassCopiedPixels==320*180,pixels()==crop else {throw PreviewError("Cropped shared-camera glass differs from full snapshot at \(time)s")}
+        if time==250 {
+            _ = try noExtended.renderAndWait(to:target,seconds:Float(time),showParticles:false,filmSample:Int64(f),filmTimeline:sequence,liveScene:live)
+            let fallback=pixels();extended.forceFullGlassCopyForTesting=false;extended.failSharedExtendedCameraForTesting=true
+            _ = try extended.renderAndWait(to:target,seconds:Float(time),showParticles:false,filmSample:Int64(f),filmTimeline:sequence,liveScene:live)
+            extended.failSharedExtendedCameraForTesting=false
+            guard extended.extendedGlassStatus.contains("Fallback after omission"),pixels()==fallback else {throw PreviewError("Mismatched extended preflight did not restore coherent fallback")}
+            extended.failSharedExtendedIrisForTesting=true
+            _ = try extended.renderAndWait(to:target,seconds:Float(time),showParticles:false,filmSample:Int64(f),filmTimeline:sequence,liveScene:live)
+            extended.failSharedExtendedIrisForTesting=false
+            guard extended.extendedGlassStatus.contains("Fallback after omission"),pixels()==fallback else {throw PreviewError("Changed iris after preflight did not restore coherent fallback")}
+        }
+        print("Shared-camera extended glass \(time)s: copied \(cropCount) pixels; cropped/full images matched")
+    }
+    guard sawCropped else {throw PreviewError("No extended glass case exercised a cropped snapshot")}
+    print("PASS: shared camera across source city and glass, sky, fallback mesh/glass, particles and rotor; seek, corrupt input and post-draw failures preserved fallback")
     setenv("BOO_ORIGINAL_OPAQUE_DIR",shader,1);exit(0)
 }
 if CommandLine.arguments.contains("--verify-original-city") {

@@ -42,6 +42,39 @@ struct Scene {
     uint32_t accum, flags;
     float jitter[2], lamp[4];
 };
+static void validateLive(const FilmLiveSceneResult* live,const FilmSharedCameraSnapshot* shared,float seconds,NSUInteger width,NSUInteger height) {
+        need(live && live->valid && live->status==FilmLiveSceneReady,"Live source Scene is unavailable");
+        need(std::isfinite(seconds) && seconds>=0 && seconds<360 && live->frame<360ULL*48000 &&
+             std::abs(double(live->frame)/48000.0-double(seconds))<0.0001,"Invalid or mismatched live source time");
+        need(live->quality<=4 && live->effectsDetail<=2 && std::isfinite(live->motionScale) && live->motionScale>=0 && live->motionScale<=1,"Invalid live source options");
+        const auto neutralA=macfilm::filmCamera(static_cast<int64_t>(double(seconds)*48000));
+        const auto neutralB=macfilm::filmCamera(static_cast<int64_t>(seconds*48000));
+        auto same=[&](const boo::M1CameraState& c) {
+            for(int k=0;k<3;++k) if(live->camera.eye[k]!=c.eye[k] || live->camera.target[k]!=c.target[k] || live->camera.up[k]!=c.up[k])return false;
+            return live->camera.fovYRadians==c.fovYRadians && live->camera.reveal==c.revealOpen01 && live->camera.pulse==c.emissivePulse && live->camera.shotIndex==c.shotIndex;
+        };
+        if(shared) {
+            need(macfilm::shared::matches(shared,seconds,width,height) && shared->frame==live->frame && shared->timeline==live->timeline &&
+                 shared->reducedFlash==live->reducedFlash && shared->midnight==live->midnight && shared->motionScale==live->motionScale &&
+                 shared->irisAngle==live->irisAngle && shared->audioLow==live->low && shared->quality==live->quality && shared->effectsDetail==live->effectsDetail &&
+                 std::memcmp(&shared->camera,&live->camera,sizeof(live->camera))==0 &&
+                 std::memcmp(shared->originalScene.bytes,live->scene.bytes,sizeof(live->scene.bytes))==0,
+                 "Validated shared camera and live Scene disagree");
+        } else need(same(neutralA) && same(neutralB),"Live camera differs from the shared neutral graph camera");
+        Scene bytes{};static_assert(sizeof(bytes)==sizeof(live->scene.bytes));std::memcpy(&bytes,live->scene.bytes,sizeof(bytes));
+        need(bytes.width==width && bytes.height==height && bytes.fov==live->camera.fovYRadians && bytes.reveal==live->camera.reveal &&
+             std::memcmp(bytes.eye,live->camera.eye,sizeof(bytes.eye))==0,"Live Scene and viewport or camera disagree");
+        need((bytes.flags & ~((3u<<12u)|(1u<<14u)|(1u<<20u)|(1u<<21u)))==0,"Live Scene requests unsupported renderer resources");
+}
+static void applyLive(const FilmLiveSceneResult& live,boo::FrameContext& frame,boo::M1CameraState& camera) {
+    frame.samplePosition=static_cast<int64_t>(live.frame);frame.reducedFlash=live.reducedFlash;frame.motionScale=live.motionScale;
+    frame.edition=live.midnight?boo::Edition::Midnight:boo::Edition::Family;
+    frame.qualityPreset=static_cast<boo::QualityPresetId>(live.quality);frame.effectsDetail=live.effectsDetail;
+    frame.moodIrisAngle=live.irisAngle;frame.moodIntensity=live.lightTension;frame.moodPaletteAccent=live.spectralShift;
+    frame.moodBloomStrength=live.bloom;frame.moodCutAccent=live.cutAccent;
+    frame.audioReactive={live.low,live.mid,live.high,live.beat,live.level};
+    FilmSharedCameraSnapshot snapshot{};snapshot.camera=live.camera;camera=macfilm::shared::camera(snapshot);
+}
 struct Draw {
     float kit[4];
     uint32_t base;
@@ -133,8 +166,9 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     NSUInteger _opaquePacketCount, _skippedGlassCount, _skippedCutoutCount, _unresolvedCount;
     NSUInteger _cityPacketCount, _cityBatchCount, _citySkippedGlassCount, _citySkippedCutoutCount;
     std::optional<boo::scene::Catalog> _catalog;
-    FilmLiveSceneResult _liveScene;
-    bool _liveSceneValid;
+    FilmLiveSceneResult _liveScene, _extendedLiveScene;
+    bool _liveSceneValid, _extendedLiveValid;
+    BOOL _forceFullGlassCopyForTesting;
 }
 @end
 @implementation OriginalOpaqueRenderer
@@ -240,31 +274,22 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 }
 - (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)live sharedCamera:(const FilmSharedCameraSnapshot*)shared error:(NSError **)error {
     try {
-        need(live && live->valid && live->status==FilmLiveSceneReady,"Live source Scene is unavailable");
-        need(std::isfinite(seconds) && seconds>=0 && seconds<360 && live->frame<360ULL*48000 &&
-             std::abs(double(live->frame)/48000.0-double(seconds))<0.0001,"Invalid or mismatched live source time");
-        need(live->quality<=4 && live->effectsDetail<=2 && std::isfinite(live->motionScale) && live->motionScale>=0 && live->motionScale<=1,"Invalid live source options");
-        const auto neutralA=macfilm::filmCamera(static_cast<int64_t>(double(seconds)*48000));
-        const auto neutralB=macfilm::filmCamera(static_cast<int64_t>(seconds*48000));
-        auto same=[&](const boo::M1CameraState& c) {
-            for(int k=0;k<3;++k) if(live->camera.eye[k]!=c.eye[k] || live->camera.target[k]!=c.target[k] || live->camera.up[k]!=c.up[k])return false;
-            return live->camera.fovYRadians==c.fovYRadians && live->camera.reveal==c.revealOpen01 && live->camera.pulse==c.emissivePulse && live->camera.shotIndex==c.shotIndex;
-        };
-        if(shared) {
-            need(macfilm::shared::matches(shared,seconds,width,height) && shared->frame==live->frame && shared->timeline==live->timeline &&
-                 std::memcmp(&shared->camera,&live->camera,sizeof(live->camera))==0 &&
-                 std::memcmp(shared->originalScene.bytes,live->scene.bytes,sizeof(live->scene.bytes))==0,
-                 "Validated shared camera and live Scene disagree");
-        } else need(same(neutralA) && same(neutralB),"Live camera differs from the shared neutral graph camera");
-        Scene bytes{};static_assert(sizeof(bytes)==sizeof(live->scene.bytes));std::memcpy(&bytes,live->scene.bytes,sizeof(bytes));
-        need(bytes.width==width && bytes.height==height && bytes.fov==live->camera.fovYRadians && bytes.reveal==live->camera.reveal &&
-             std::memcmp(bytes.eye,live->camera.eye,sizeof(bytes.eye))==0,"Live Scene and viewport or camera disagree");
-        need((bytes.flags & ~((3u<<12u)|(1u<<14u)|(1u<<20u)|(1u<<21u)))==0,"Live Scene requests unsupported renderer resources");
+        validateLive(live,shared,seconds,width,height);
         _liveScene=*live;_liveSceneValid=true;
         const BOOL ok=[self encodeImpl:encoder seconds:seconds width:width height:height diagnostic:NO glass:NO extended:NO dawn:NO colorCopy:nil distanceCopy:nil tensorField:field error:error];
         _liveSceneValid=false;return ok;
     } catch(const std::exception& ex) {
         _liveSceneValid=false;if(error)*error=[NSError errorWithDomain:@"OriginalLiveScene" code:1 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}];return NO;
+    }
+}
+- (BOOL)encodeCity:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)live sharedCamera:(const FilmSharedCameraSnapshot*)camera error:(NSError **)error {
+    try {
+        need(camera,"Validated shared camera required");validateLive(live,camera,seconds,width,height);
+        _liveScene=*live;_liveSceneValid=true;
+        const BOOL ok=[self encodeCity:encoder seconds:seconds width:width height:height tensorField:field error:error];
+        _liveSceneValid=false;return ok;
+    } catch(const std::exception& ex) {
+        _liveSceneValid=false;if(error)*error=[NSError errorWithDomain:@"OriginalLiveCity" code:1 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}];return NO;
     }
 }
 - (BOOL)encodeCity:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(id<MTLTexture>)field error:(NSError **)error {
@@ -273,7 +298,9 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         need(width && height && [OriginalOpaqueRenderer supportsCitySeconds:seconds],"City overlay outside supported cue");
         if(field)need(field.device==_device && field.textureType==MTLTextureType2D && field.sampleCount==1 && (field.usage&MTLTextureUsageShaderRead),"Invalid city tensor texture");
         boo::FrameContext frame{};frame.samplePosition=int64_t(double(seconds)*48000);frame.motionScale=1;
-        auto camera=macfilm::filmCamera(frame.samplePosition);boo::scene::Evaluation eval;std::string why;
+        auto camera=macfilm::filmCamera(frame.samplePosition);
+        if(_liveSceneValid)applyLive(_liveScene,frame,camera);
+        boo::scene::Evaluation eval;std::string why;
         boo::scene::EvaluationOptions opts;opts.aspect=float(width)/height;
         const bool evaluated=boo::scene::evaluate(*_catalog,frame,camera,eval,why,opts);need(evaluated,why.c_str());
         macfilm::originalcity::Packed packed;const bool built=macfilm::originalcity::pack(*_catalog,eval,packed,why);need(built,why.c_str());
@@ -293,6 +320,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         float q=std::clamp((seconds-335.5f)/12.5f,0.f,1.f);scene.day=.84f*q*q*q*(q*(q*6.f-15.f)+10.f);
         auto f=simd_normalize(xyz(camera.target)-xyz(camera.eye));auto r=simd_normalize(simd_cross(xyz(camera.up),f));auto u=simd_cross(f,r);
         set3(scene.eye,xyz(camera.eye));set3(scene.forward,f);set3(scene.right,r);set3(scene.up,u);
+        if(_liveSceneValid){Scene actual{};std::memcpy(&actual,_liveScene.scene.bytes,sizeof(actual));need(actual.act==eval.activeKit,"Live city scene route mismatch");scene=actual;}
         [encoder setRenderPipelineState:_pipeline];[encoder setDepthStencilState:_depth];[encoder setCullMode:MTLCullModeNone];[encoder setFrontFacingWinding:MTLWindingClockwise];
         [encoder setVertexBytes:&scene length:sizeof(scene) atIndex:[self slot:@"VSMain" name:@"Scene" kind:@"buffer"]];
         [encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:[self slot:@"PSMain" name:@"Scene" kind:@"buffer"]];
@@ -336,6 +364,20 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 #include "../mac-film-original-glass/ExtendedRenderer.inc"
 - (id<MTLTexture>)encodeOriginalGlass:(id<MTLCommandBuffer>)command seconds:(float)seconds sceneHDR:(id<MTLTexture>)hdr
     sceneDistance:(id<MTLTexture>)distance hardwareDepth:(id<MTLTexture>)depth snapshotColor:(id<MTLTexture>)colorCopy
+    snapshotDistance:(id<MTLTexture>)distanceCopy dawnWindow:(BOOL)dawn tensorField:(id<MTLTexture>)field
+    liveScene:(const FilmLiveSceneResult*)live sharedCamera:(const FilmSharedCameraSnapshot*)camera error:(NSError **)error {
+    try {
+        need(hdr && camera,"Validated shared glass camera required");validateLive(live,camera,seconds,hdr.width,hdr.height);
+        _liveScene=*live;_liveSceneValid=true;
+        id<MTLTexture> result=[self encodeOriginalGlass:command seconds:seconds sceneHDR:hdr sceneDistance:distance hardwareDepth:depth
+            snapshotColor:colorCopy snapshotDistance:distanceCopy dawnWindow:dawn tensorField:field error:error];
+        _liveSceneValid=false;return result;
+    } catch(const std::exception& ex) {
+        _liveSceneValid=false;if(error)*error=[NSError errorWithDomain:@"OriginalLiveGlass" code:1 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}];return nil;
+    }
+}
+- (id<MTLTexture>)encodeOriginalGlass:(id<MTLCommandBuffer>)command seconds:(float)seconds sceneHDR:(id<MTLTexture>)hdr
+    sceneDistance:(id<MTLTexture>)distance hardwareDepth:(id<MTLTexture>)depth snapshotColor:(id<MTLTexture>)colorCopy
     snapshotDistance:(id<MTLTexture>)distanceCopy dawnWindow:(BOOL)dawn tensorField:(id<MTLTexture>)field error:(NSError **)error {
     _originalGlassPacketCount=0; _originalGlassCopiedPixels=hdr.width*hdr.height;
     if(![self prepareOriginalGlassWithError:error])return nil;
@@ -352,16 +394,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         need(width && height && (diagnostic ? seconds>=104 && seconds<106 : [OriginalOpaqueRenderer supportsSeconds:seconds]),"Original opaque overlay outside supported cue");
         boo::FrameContext frame{}; frame.samplePosition=int64_t(double(seconds)*48000); frame.motionScale=1;
         auto camera=macfilm::filmCamera(frame.samplePosition);
-        if(_liveSceneValid) {
-            frame.samplePosition=static_cast<int64_t>(_liveScene.frame);frame.reducedFlash=_liveScene.reducedFlash;frame.motionScale=_liveScene.motionScale;
-            frame.edition=_liveScene.midnight?boo::Edition::Midnight:boo::Edition::Family;
-            frame.qualityPreset=static_cast<boo::QualityPresetId>(_liveScene.quality);frame.effectsDetail=_liveScene.effectsDetail;
-            frame.moodIrisAngle=_liveScene.irisAngle;frame.moodIntensity=_liveScene.lightTension;frame.moodPaletteAccent=_liveScene.spectralShift;
-            frame.moodBloomStrength=_liveScene.bloom;frame.moodCutAccent=_liveScene.cutAccent;
-            frame.audioReactive={_liveScene.low,_liveScene.mid,_liveScene.high,_liveScene.beat,_liveScene.level};
-            for(int k=0;k<3;++k) { camera.eye[k]=_liveScene.camera.eye[k];camera.target[k]=_liveScene.camera.target[k];camera.up[k]=_liveScene.camera.up[k]; }
-            camera.fovYRadians=_liveScene.camera.fovYRadians;camera.revealOpen01=_liveScene.camera.reveal;camera.emissivePulse=_liveScene.camera.pulse;camera.shotIndex=_liveScene.camera.shotIndex;
-        }
+        if(_liveSceneValid) applyLive(_liveScene,frame,camera);
         boo::scene::Evaluation eval; std::string why;
         boo::scene::EvaluationOptions options; options.aspect=float(width)/height;
         if(extended){

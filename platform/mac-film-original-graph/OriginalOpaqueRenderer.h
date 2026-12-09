@@ -11,6 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic,readonly) NSUInteger cityPacketCount, cityBatchCount, citySkippedGlassCount, citySkippedCutoutCount;
 // Draws source city over the existing fallback city using its shared depth.
 - (BOOL)encodeCity:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field error:(NSError **)error;
+- (BOOL)encodeCity:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)live sharedCamera:(const FilmSharedCameraSnapshot*)camera error:(NSError **)error;
 @property(nonatomic,readonly) NSUInteger opaquePacketCount, skippedGlassCount, skippedCutoutCount, unresolvedCount;
 // Retains the original 105-second cross-device fixture only.
 - (BOOL)encodeOrchidDiagnostic:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height error:(NSError **)error;
@@ -27,13 +28,24 @@ NS_ASSUME_NONNULL_BEGIN
     sceneHDR:(id<MTLTexture>)hdr sceneDistance:(id<MTLTexture>)distance hardwareDepth:(id<MTLTexture>)depth
     snapshotColor:(id<MTLTexture>)colorCopy snapshotDistance:(id<MTLTexture>)distanceCopy
     dawnWindow:(BOOL)dawn tensorField:(nullable id<MTLTexture>)field error:(NSError **)error;
+- (nullable id<MTLTexture>)encodeOriginalGlass:(id<MTLCommandBuffer>)command seconds:(float)seconds
+    sceneHDR:(id<MTLTexture>)hdr sceneDistance:(id<MTLTexture>)distance hardwareDepth:(id<MTLTexture>)depth
+    snapshotColor:(id<MTLTexture>)colorCopy snapshotDistance:(id<MTLTexture>)distanceCopy dawnWindow:(BOOL)dawn
+    tensorField:(nullable id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)live sharedCamera:(const FilmSharedCameraSnapshot*)camera error:(NSError **)error;
 // Preflight must succeed for the exact frame and size before the legacy opaque draw is omitted.
 + (BOOL)supportsExtendedGlassSeconds:(float)seconds;
 - (BOOL)prepareExtendedGlass:(float)seconds width:(NSUInteger)width height:(NSUInteger)height error:(NSError **)error;
+- (BOOL)prepareExtendedGlass:(float)seconds width:(NSUInteger)width height:(NSUInteger)height liveScene:(const FilmLiveSceneResult*)live sharedCamera:(const FilmSharedCameraSnapshot*)camera error:(NSError **)error;
 @property(nonatomic,readonly) NSUInteger originalGlassCopiedPixels;
 - (nullable id<MTLTexture>)encodeExtendedGlass:(id<MTLCommandBuffer>)command seconds:(float)seconds
     sceneHDR:(id<MTLTexture>)hdr sceneDistance:(id<MTLTexture>)distance hardwareDepth:(id<MTLTexture>)depth
     snapshotColor:(id<MTLTexture>)colorCopy snapshotDistance:(id<MTLTexture>)distanceCopy
     tensorField:(nullable id<MTLTexture>)field error:(NSError **)error;
+- (nullable id<MTLTexture>)encodeExtendedGlass:(id<MTLCommandBuffer>)command seconds:(float)seconds
+    sceneHDR:(id<MTLTexture>)hdr sceneDistance:(id<MTLTexture>)distance hardwareDepth:(id<MTLTexture>)depth
+    snapshotColor:(id<MTLTexture>)colorCopy snapshotDistance:(id<MTLTexture>)distanceCopy
+    tensorField:(nullable id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)live sharedCamera:(const FilmSharedCameraSnapshot*)camera error:(NSError **)error;
+// Verification-only control for checking cropped snapshot safety.
+@property(nonatomic) BOOL forceFullGlassCopyForTesting;
 @end
 NS_ASSUME_NONNULL_END

@@ -2,15 +2,30 @@
 // its source resources. Only the procedural Shanghai cabin needs a separate mesh.
 + (BOOL)supportsExtendedGlassSeconds:(float)t { return macfilm::glass::at(t)!=macfilm::glass::Assembly::None; }
 - (NSUInteger)originalGlassCopiedPixels {return _originalGlassCopiedPixels;}
+- (BOOL)forceFullGlassCopyForTesting {return _forceFullGlassCopyForTesting;}
+- (void)setForceFullGlassCopyForTesting:(BOOL)value {_forceFullGlassCopyForTesting=value;}
+- (BOOL)prepareExtendedGlass:(float)seconds width:(NSUInteger)width height:(NSUInteger)height liveScene:(const FilmLiveSceneResult*)live sharedCamera:(const FilmSharedCameraSnapshot*)camera error:(NSError **)error {
+    try {
+        need(camera,"Validated shared glass camera required");validateLive(live,camera,seconds,width,height);
+        _liveScene=*live;_liveSceneValid=true;
+        const BOOL ok=[self prepareExtendedGlass:seconds width:width height:height error:error];
+        _liveSceneValid=false;return ok;
+    } catch(const std::exception& ex) {
+        _liveSceneValid=false;_extendedLiveValid=false;
+        if(error)*error=[NSError errorWithDomain:@"OriginalLiveGlassPreflight" code:1 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}];return NO;
+    }
+}
 - (BOOL)prepareExtendedGlass:(float)seconds width:(NSUInteger)width height:(NSUInteger)height error:(NSError **)error {
-    _extendedInstances=nil;_extendedPackets.clear();
+    _extendedInstances=nil;_extendedPackets.clear();_extendedLiveValid=false;
     if(![self prepareOriginalGlassWithError:error])return NO;
     try {
         using namespace macfilm::glass;
         const auto assembly=at(seconds);need(assembly!=Assembly::None && width && height,"Unsupported extended glass cue or size");
         boo::FrameContext frame{};frame.samplePosition=int64_t(double(seconds)*48000);frame.motionScale=1;
-        const auto camera=macfilm::filmCamera(frame.samplePosition);
+        auto camera=macfilm::filmCamera(frame.samplePosition);
+        if(_liveSceneValid)applyLive(_liveScene,frame,camera);
         if(assembly==Assembly::Police){
+            need(!_liveSceneValid || (!_liveScene.reducedFlash && _liveScene.motionScale==1.f),"Police glass motion variant not ported");
             const auto river=boo::shanghaiRiverSample(boo::ShowVisualMode::FullFilm360s,frame);
             need(river>=0,"Missing Shanghai river sample");_extendedRiver=true;_extendedSceneTime=float(double(river)/frame.sampleRate);_extendedAct=0;
             if(!_policeGlassMesh){
@@ -58,17 +73,41 @@
         if(assembly==Assembly::Crystal)need(instances.size()>selected,"Missing original dawn window");
         _extendedRect=bounds.rectangle(uint32_t(width),uint32_t(height));
         _extendedInstances=[_device newBufferWithBytes:instances.data() length:instances.size()*sizeof(Instance) options:MTLResourceStorageModeShared];
-        need(_extendedInstances,"Extended glass instance allocation failed");_extendedSeconds=seconds;_extendedWidth=width;_extendedHeight=height;return YES;
+        need(_extendedInstances,"Extended glass instance allocation failed");_extendedSeconds=seconds;_extendedWidth=width;_extendedHeight=height;
+        if(_liveSceneValid){_extendedLiveScene=_liveScene;_extendedLiveValid=true;}return YES;
     } catch(const std::exception& e){if(error)*error=[NSError errorWithDomain:@"OriginalGlassPreflight" code:1 userInfo:@{NSLocalizedDescriptionKey:@(e.what())}];return NO;}
+}
+- (id<MTLTexture>)encodeExtendedGlass:(id<MTLCommandBuffer>)command seconds:(float)seconds sceneHDR:(id<MTLTexture>)hdr
+    sceneDistance:(id<MTLTexture>)distance hardwareDepth:(id<MTLTexture>)depth snapshotColor:(id<MTLTexture>)colorCopy
+    snapshotDistance:(id<MTLTexture>)distanceCopy tensorField:(id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)live
+    sharedCamera:(const FilmSharedCameraSnapshot*)camera error:(NSError **)error {
+    try {
+        need(hdr && camera,"Validated shared glass camera required");validateLive(live,camera,seconds,hdr.width,hdr.height);
+        need(_extendedLiveValid && _extendedLiveScene.frame==live->frame && _extendedLiveScene.timeline==live->timeline &&
+             _extendedLiveScene.irisAngle==live->irisAngle && _extendedLiveScene.motionScale==live->motionScale &&
+             _extendedLiveScene.reducedFlash==live->reducedFlash && _extendedLiveScene.midnight==live->midnight &&
+             _extendedLiveScene.quality==live->quality && _extendedLiveScene.effectsDetail==live->effectsDetail &&
+             std::memcmp(&_extendedLiveScene.camera,&live->camera,sizeof(live->camera))==0 &&
+             std::memcmp(_extendedLiveScene.scene.bytes,live->scene.bytes,sizeof(live->scene.bytes))==0,
+             "Prepared glass camera or timeline changed");
+        _liveScene=*live;_liveSceneValid=true;
+        id<MTLTexture> result=[self encodeExtendedGlass:command seconds:seconds sceneHDR:hdr sceneDistance:distance hardwareDepth:depth
+            snapshotColor:colorCopy snapshotDistance:distanceCopy tensorField:field error:error];
+        _liveSceneValid=false;return result;
+    } catch(const std::exception& ex) {
+        _liveSceneValid=false;if(error)*error=[NSError errorWithDomain:@"OriginalLiveGlass" code:2 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}];return nil;
+    }
 }
 - (id<MTLTexture>)encodeExtendedGlass:(id<MTLCommandBuffer>)command seconds:(float)seconds sceneHDR:(id<MTLTexture>)hdr
     sceneDistance:(id<MTLTexture>)distance hardwareDepth:(id<MTLTexture>)depth snapshotColor:(id<MTLTexture>)colorCopy
     snapshotDistance:(id<MTLTexture>)distanceCopy tensorField:(id<MTLTexture>)field error:(NSError **)error {
     _originalGlassPacketCount=0;_originalGlassCopiedPixels=0;
-    if(!_extendedInstances || seconds!=_extendedSeconds || hdr.width!=_extendedWidth || hdr.height!=_extendedHeight){
+    if(!_extendedInstances || seconds!=_extendedSeconds || hdr.width!=_extendedWidth || hdr.height!=_extendedHeight || _extendedLiveValid!=_liveSceneValid){
         if(error)*error=[NSError errorWithDomain:@"OriginalGlassPreflight" code:2 userInfo:@{NSLocalizedDescriptionKey:@"Prepared glass does not match this frame"}];return nil;
     }
-    auto b=_extendedRect;auto result=[_glassPass encodeCommand:command sceneHDR:hdr sceneDistance:distance hardwareDepth:depth snapshotColor:colorCopy snapshotDistance:distanceCopy
+    auto b=_extendedRect;
+    if(_forceFullGlassCopyForTesting)b={0,0,uint32_t(hdr.width),uint32_t(hdr.height)};
+    auto result=[_glassPass encodeCommand:command sceneHDR:hdr sceneDistance:distance hardwareDepth:depth snapshotColor:colorCopy snapshotDistance:distanceCopy
         copyRegion:MTLRegionMake2D(b.left,b.top,b.right-b.left,b.bottom-b.top)
         draw:^BOOL(id<MTLRenderCommandEncoder> encoder,NSError** why){
             return [self encodeImpl:encoder seconds:seconds width:hdr.width height:hdr.height diagnostic:NO glass:YES extended:YES dawn:NO colorCopy:colorCopy distanceCopy:distanceCopy tensorField:field error:why];

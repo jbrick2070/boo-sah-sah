@@ -114,6 +114,10 @@ final class TaipeiPipeline {
     // Set only by the offscreen verifier. Exercises recovery after legacy geometry was omitted.
     var failExtendedGlassForTesting = false
     var failSharedCameraForTesting = false
+    var failSharedGlassForTesting = false
+    var failSharedExtendedCameraForTesting = false
+    var failSharedExtendedIrisForTesting = false
+    var forceFullGlassCopyForTesting = false
     private(set) var originalGlassStatus = "Off"
     private(set) var originalGlassPackets = 0
     private var originalDistance: MTLTexture?
@@ -259,9 +263,9 @@ final class TaipeiPipeline {
     func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, filmTimeline: UInt64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil) throws {
         try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,showDawnClouds:showDawnClouds,
             showParticles:showParticles,filmSample:filmSample,filmTimeline:filmTimeline,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
-            showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:liveScene,allowExtended:true)
+            showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:liveScene,allowExtended:true,allowSourceGlass:true)
     }
-    private func encodeFrame(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, filmTimeline: UInt64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil, allowExtended: Bool) throws {
+    private func encodeFrame(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, filmTimeline: UInt64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil, allowExtended: Bool, allowSourceGlass: Bool) throws {
         guard let destination = output.colorAttachments[0].texture else {
             throw PreviewError("The Taipei render needs an output texture.")
         }
@@ -288,7 +292,6 @@ final class TaipeiPipeline {
                     try sharedCameraGate.resolve($0,frame:UInt64(sample),timeline:timeline,width:UInt32(width),height:UInt32(height),out:&resolved)
                 }
                 if showMesh, originalOpaque != nil, originalDistance != nil, OriginalOpaqueRenderer.supportsSeconds(seconds), route != .orbital,
-                   !originalCityRequested, !originalGlassRequested, !extendedGlassRequested,
                    !(partialRayShadow?.supportsSeconds(seconds) ?? false),
                    mesh.setSharedCamera(&resolved,seconds:seconds,width:UInt(width),height:UInt(height)) {
                     shared=resolved
@@ -411,17 +414,23 @@ final class TaipeiPipeline {
         if wantExtended {
             if let renderer=originalOpaque, glassSnapshot != nil {
                 do {
-                    try renderer.prepareExtendedGlass(seconds,width:UInt(width),height:UInt(height))
+                    renderer.forceFullGlassCopyForTesting=forceFullGlassCopyForTesting
+                    if var live=liveScene, var camera=shared {
+                        try withUnsafePointer(to:&live) { livePtr in
+                            try withUnsafePointer(to:&camera) { cameraPtr in
+                                try renderer.prepareExtendedGlass(seconds,width:UInt(width),height:UInt(height),liveScene:livePtr,sharedCamera:cameraPtr)
+                            }
+                        }
+                    } else { try renderer.prepareExtendedGlass(seconds,width:UInt(width),height:UInt(height)) }
                     useExtended=true
                 } catch { extendedGlassStatus="Fallback before omission: \(error.localizedDescription)" }
             } else { extendedGlassStatus="Fallback before omission: shader library or snapshots unavailable" }
         }
         let legacyGlass = useDawnWindow || useOrchidGlass
         let useGlass = legacyGlass || useExtended
-        originalLiveStatus = liveScene == nil ? "Inactive: no valid live input" : "Fallback: source glass, city or camera alignment unavailable"
+        originalLiveStatus = liveScene == nil ? "Inactive: no valid live input" : "Fallback: live input or shared-camera alignment unavailable"
         var eligibleLive: FilmLiveSceneResult?
         if let live=liveScene, live.valid.boolValue, showMesh, useOriginalDiagnostic,
-           !originalGlassRequested, !extendedGlassRequested, !originalCityRequested,
            let sample=filmSample, sample>=0, live.frame==UInt64(sample), let timeline=filmTimeline, live.timeline==timeline,
            shared != nil {
             eligibleLive=live
@@ -479,7 +488,7 @@ final class TaipeiPipeline {
                                     }
                                 }
                                 if shared != nil && failSharedCameraForTesting { throw PreviewError("Injected failure after shifted source draw") }
-                                originalLiveStatus=shared == nil ? "Encoded: live source Scene shares the neutral graph camera; GPU completion not separately tracked" : "Encoded: source Scene, sky and fallback meshes use the validated camera; fallback glass and particles use it when active; GPU completion not separately tracked"
+                                originalLiveStatus=shared == nil ? "Encoded: live source Scene shares the neutral graph camera; GPU completion not separately tracked" : "Encoded: source Scene, sky and fallback meshes use the validated camera; city, glass and particles use it when active; GPU completion not separately tracked"
                             } catch {
                                 let reason=error.localizedDescription
                                 if shared != nil {
@@ -488,7 +497,7 @@ final class TaipeiPipeline {
                                     try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,
                                         showDawnClouds:showDawnClouds,showParticles:showParticles,filmSample:filmSample,filmTimeline:filmTimeline,
                                         showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,showShenzhenSky:showShenzhenSky,
-                                        showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:nil,allowExtended:false)
+                                        showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:nil,allowExtended:false,allowSourceGlass:false)
                                     originalLiveStatus="Fallback to neutral camera: \(reason)"
                                     return
                                 }
@@ -503,7 +512,15 @@ final class TaipeiPipeline {
                     } catch { originalOpaqueStatus="Fallback: original opaque overlay failed (\(error)); using current renderer" }
                     if originalCityRequested && OriginalOpaqueRenderer.supportsCitySeconds(seconds) {
                         do {
-                            try originalOpaque.encodeCity(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor)
+                            if var live=eligibleLive, var snapshot=shared {
+                                try withUnsafePointer(to:&live) { livePtr in
+                                    try withUnsafePointer(to:&snapshot) { cameraPtr in
+                                        try originalOpaque.encodeCity(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor,liveScene:livePtr,sharedCamera:cameraPtr)
+                                    }
+                                }
+                            } else {
+                                try originalOpaque.encodeCity(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor)
+                            }
                             originalCityPackets=Int(originalOpaque.cityPacketCount)
                             originalCityBatches=Int(originalOpaque.cityBatchCount)
                             originalCityStatus=originalCityPackets == 0 ? "Inactive: no selected opaque city packets" :
@@ -524,8 +541,19 @@ final class TaipeiPipeline {
             if useExtended {
                 do {
                     guard sourceOpaqueEncoded, let renderer=originalOpaque, let snapshot=glassSnapshot else { throw PreviewError("Source opaque pass unavailable") }
-                    focusDistance=try renderer.encodeExtendedGlass(command,seconds:seconds,sceneHDR:targets.hdr,sceneDistance:targets.meshDistance,
-                        hardwareDepth:targets.depth,snapshotColor:snapshot.color,snapshotDistance:snapshot.distance,tensorField:originalTensor)
+                    if var live=eligibleLive, var camera=shared {
+                        if failSharedExtendedCameraForTesting { camera.timeline &+= 1 }
+                        if failSharedExtendedIrisForTesting { live.irisAngle += 0.1; camera.irisAngle=live.irisAngle }
+                        focusDistance=try withUnsafePointer(to:&live) { livePtr in
+                            try withUnsafePointer(to:&camera) { cameraPtr in
+                                try renderer.encodeExtendedGlass(command,seconds:seconds,sceneHDR:targets.hdr,sceneDistance:targets.meshDistance,
+                                    hardwareDepth:targets.depth,snapshotColor:snapshot.color,snapshotDistance:snapshot.distance,tensorField:originalTensor,liveScene:livePtr,sharedCamera:cameraPtr)
+                            }
+                        }
+                    } else {
+                        focusDistance=try renderer.encodeExtendedGlass(command,seconds:seconds,sceneHDR:targets.hdr,sceneDistance:targets.meshDistance,
+                            hardwareDepth:targets.depth,snapshotColor:snapshot.color,snapshotDistance:snapshot.distance,tensorField:originalTensor)
+                    }
                     if failExtendedGlassForTesting { throw PreviewError("Injected failure after source draw") }
                     originalGlassPackets=Int(renderer.originalGlassPacketCount)
                     extendedGlassCopiedPixels=Int(renderer.originalGlassCopiedPixels)
@@ -538,21 +566,41 @@ final class TaipeiPipeline {
                     // coincident surfaces and original-versus-legacy depth ties in original order.
                     try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,showDawnClouds:showDawnClouds,
                         showParticles:showParticles,filmSample:filmSample,filmTimeline:filmTimeline,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
-                        showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:liveScene,allowExtended:false)
+                        showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:liveScene,allowExtended:false,allowSourceGlass:allowSourceGlass)
                     extendedGlassStatus="Fallback after omission: restored prior frame (\(error.localizedDescription))"
                     return
                 }
-            } else if originalGlassRequested && legacyGlass, sourceOpaqueEncoded, let renderer=originalOpaque, let snapshot=glassSnapshot {
+            } else if originalGlassRequested && allowSourceGlass && legacyGlass, sourceOpaqueEncoded, let renderer=originalOpaque, let snapshot=glassSnapshot {
                 do {
-                    focusDistance = try renderer.encodeOriginalGlass(command,seconds:seconds,sceneHDR:targets.hdr,
-                        sceneDistance:targets.meshDistance,hardwareDepth:targets.depth,snapshotColor:snapshot.color,
-                        snapshotDistance:snapshot.distance,dawnWindow:useDawnWindow,tensorField:originalTensor)
+                    if var live=eligibleLive, var camera=shared {
+                        focusDistance = try withUnsafePointer(to:&live) { livePtr in
+                            try withUnsafePointer(to:&camera) { cameraPtr in
+                                try renderer.encodeOriginalGlass(command,seconds:seconds,sceneHDR:targets.hdr,
+                                    sceneDistance:targets.meshDistance,hardwareDepth:targets.depth,snapshotColor:snapshot.color,
+                                    snapshotDistance:snapshot.distance,dawnWindow:useDawnWindow,tensorField:originalTensor,liveScene:livePtr,sharedCamera:cameraPtr)
+                            }
+                        }
+                    } else {
+                        focusDistance = try renderer.encodeOriginalGlass(command,seconds:seconds,sceneHDR:targets.hdr,
+                            sceneDistance:targets.meshDistance,hardwareDepth:targets.depth,snapshotColor:snapshot.color,
+                            snapshotDistance:snapshot.distance,dawnWindow:useDawnWindow,tensorField:originalTensor)
+                    }
+                    if shared != nil && failSharedGlassForTesting { throw PreviewError("Injected failure after shared source glass draw") }
                     originalGlassPackets = Int(renderer.originalGlassPacketCount)
                     originalGlassStatus = "Encoded \(originalGlassPackets) source glass packets (\(useDawnWindow ? "dawn window" : "orchid"))"
                 } catch {
-                    originalGlassStatus = "Fallback: source glass unavailable (\(error.localizedDescription))"
+                    let reason=error.localizedDescription
+                    if shared != nil {
+                        try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,showDawnClouds:showDawnClouds,
+                            showParticles:showParticles,filmSample:filmSample,filmTimeline:filmTimeline,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
+                            showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:nil,allowExtended:false,allowSourceGlass:false)
+                        originalGlassStatus="Fallback to neutral glass after source failure: \(reason)"
+                        originalLiveStatus="Fallback to neutral camera after source glass failure"
+                        return
+                    }
+                    originalGlassStatus = "Fallback: source glass unavailable (\(reason))"
                 }
-            } else if originalGlassRequested && legacyGlass && !sourceOpaqueEncoded {
+            } else if originalGlassRequested && allowSourceGlass && legacyGlass && !sourceOpaqueEncoded {
                 originalGlassStatus = "Fallback: original opaque pass unavailable"
             }
             if legacyGlass && focusDistance == nil, let snapshot=glassSnapshot {
