@@ -42,3 +42,27 @@ inactive cue, a corrupted certificate and an injected post-draw rollback.
 The per-part capture also splits the sanctuary into eight independently
 rendered parts. See [the 2:34 attribution and live iris alignment](evidence/2026-12-09-microbial-parts/README.md)
 for the dynamic vane fix and the remaining static geometry.
+
+## Windows reference for the flicker investigation
+
+The Windows 2.4.2.0 review identified two distinct temporal artifacts.
+Thin orchid geometry crossing integer depth probes caused autofocus to
+jump between near and far subjects. Grazing-angle rain ripples produced
+single-pixel specular sparkles. The fixes use 13 bilinear inverse-depth
+probes for focus and a projected pixel footprint to filter the rain.
+The Mac checkout retains the source rain filter and its translated
+composite vertex shader has all 13 bilinear probes. The full-film graph
+feeds the composite the current focus distance texture or scene distance
+texture. The accuracy and stability of those upstream textures still
+need checking in the affected Mac shots.
+[Windows visual review](../../docs/HARDWARE_VALIDATION_2026-11-13.md#3-visual-review--shader-fixes)
+
+The [Windows capture gate](../../tests/integration/film_capture_gate.hpp)
+compares samples 800 audio frames apart at 48 kHz, checks finite HDR in
+both, and separately requires a byte-identical repeat after seeking.
+Use the same separation on the Mac. Compare consecutive frames around
+the reported 2:34 and 3:17 wall transitions and the Windows focus and
+rain reference shots at 2:48 and 2:56. Inspect the depth, focus, HDR and
+final color for the same samples. Intentional camera motion, cue
+transitions and film grain need separate attribution before a
+frame-to-frame delta can identify texture flicker.

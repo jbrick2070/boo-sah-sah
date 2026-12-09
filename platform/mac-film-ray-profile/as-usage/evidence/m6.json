@@ -1,0 +1,2097 @@
+{
+  "device": "Apple M6 Mac mini",
+  "method": "Eight warm frames for each graph and eight moving paired frames at 60 Hz per scene. Alternating command order, default/default repeat and fresh same-command TLAS throughout measured draws. Nonidentical pairs also receive two shared-publication controls.",
+  "originalMetalLibraries": {
+    "checkout": "8f13d850f287b5163b06dca360681ec11a3767f2",
+    "macOS": [
+      "ProductName:\t\tmacOS",
+      "ProductVersion:\t\t27.2.1",
+      "BuildVersion:\t\t26B131"
+    ],
+    "xcode": [
+      "Xcode 27.2",
+      "Build version 27B52"
+    ],
+    "sha256": {
+      "ray/PSRay.metallib": "9b490597338a913bf5571779f55e8a6bdb46925186f53ad44ec9d8828521968f",
+      "ray/slots.json": "9a57b804cd048ef131d979d35703adac0c66595aeb2546dbd17bb5a860ba3c59",
+      "raster/raster.metallib": "6f9963ef960ae735678797d09d57415cd2b69018bb19f76e557c2aaa099a48e8",
+      "raster/metal-bindings.json": "ed8f2f4a30e9883dbc58c610864d569459fba3771abde96c1cd9732803a81ef4",
+      "resolve/history.metallib": "e9a796ab0ad03e0debe138a24c0819f4632da78ea3b29f494b18e527b83208ed",
+      "resolve/bindings.json": "410353f01999b3d703741dc08e5b0dfa82e7da16ebef7a08067a8a3a67e6e14a",
+      "platform/mac-director-probe/madame_n_director.mlmodel": "c7a5594099c4e801e69dcbcaf3583d9e2ca7390b1ccb7322dac5aa5bf37acecb",
+      "platform/mac-film-integration/FilmPipeline.swift": "2c7424a7111816eed5dae3f07e40c98faecfe88e6f5a212cf155f1e7db52ea8f",
+      "platform/mac-film-quality-sweep/main.swift": "9d7209e78a117780598f2c2037ffba057ab7b8f70b1e82367a925c284b542892",
+      "assets/cues/film_360s.json": "7f5a6d0d3921a3c3dd74383aa29b8c30392ad17985cb36d462912ab1cd14552f"
+    }
+  },
+  "fixture": {
+    "main.swift.inc": "1aa4072458dc8122f0ef6028ec9f30cc27a0350d03c52afa4e6890e6aef7c535",
+    "prepare.py": "bf779ba737485cef393061df37afce978c302c4d0079ccabceb7601fa7b8812d",
+    "run.sh": "2347e13d2424bb018eb4298f009a67aba9437c62a5911c919cf21ca5c6b720ab"
+  },
+  "timingRow": [
+    "wholeCommandMS",
+    "rayFragmentMS",
+    "currentTlasMS",
+    "logicalRayQueries",
+    "instances",
+    "opaqueDraws",
+    "referencedBlasBytes",
+    "cachedBlasBytes",
+    "tlasBytes",
+    "currentBuildBytes"
+  ],
+  "cases": [
+    {
+      "width": 640,
+      "height": 360,
+      "seconds": 154,
+      "defaultMedian": [
+        28.93,
+        23.947,
+        3.431
+      ],
+      "preferIntersectionMedian": [
+        29.447,
+        24.436,
+        3.454
+      ],
+      "pairedGraphDeltaMS": 0.224,
+      "exactPairs": 8,
+      "exactRepeats": 8,
+      "pairs": [
+        {
+          "sample": 7392000,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: b014f6cd0211ffb3b76cbc0bcf507fb2060c40c7031ca535f4965a40591536bd",
+            "SHA256 digest: b014f6cd0211ffb3b76cbc0bcf507fb2060c40c7031ca535f4965a40591536bd",
+            "SHA256 digest: b014f6cd0211ffb3b76cbc0bcf507fb2060c40c7031ca535f4965a40591536bd"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            27.72,
+            22.861,
+            3.416,
+            1270039,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ],
+          "preferIntersection": [
+            27.402,
+            22.389,
+            3.529,
+            1270039,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ],
+          "repeatedDefault": [
+            28.57,
+            23.647,
+            3.419,
+            1270039,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ]
+        },
+        {
+          "sample": 7392800,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: ef7533d22c623b845ab7090de0058952774c5816167f91b9a11bb860303a01a3",
+            "SHA256 digest: ef7533d22c623b845ab7090de0058952774c5816167f91b9a11bb860303a01a3",
+            "SHA256 digest: ef7533d22c623b845ab7090de0058952774c5816167f91b9a11bb860303a01a3"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            29.804,
+            24.837,
+            3.447,
+            1256574,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ],
+          "preferIntersection": [
+            29.634,
+            24.647,
+            3.479,
+            1256574,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ],
+          "repeatedDefault": [
+            29.733,
+            24.836,
+            3.405,
+            1256574,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ]
+        },
+        {
+          "sample": 7393600,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: f2e7e69e1d6998d939b99c6d8181afd389580f3e20ee411df1ffcadfa43eae43",
+            "SHA256 digest: f2e7e69e1d6998d939b99c6d8181afd389580f3e20ee411df1ffcadfa43eae43",
+            "SHA256 digest: f2e7e69e1d6998d939b99c6d8181afd389580f3e20ee411df1ffcadfa43eae43"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            31.061,
+            26.081,
+            3.415,
+            1270468,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ],
+          "preferIntersection": [
+            29.153,
+            24.166,
+            3.458,
+            1270468,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ],
+          "repeatedDefault": [
+            29.14,
+            24.103,
+            3.462,
+            1270468,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ]
+        },
+        {
+          "sample": 7394400,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: ff3fcd2d255301acb48af1ba32fe58b88ea9a8a1c27e30634d0bac1ee5b7d047",
+            "SHA256 digest: ff3fcd2d255301acb48af1ba32fe58b88ea9a8a1c27e30634d0bac1ee5b7d047",
+            "SHA256 digest: ff3fcd2d255301acb48af1ba32fe58b88ea9a8a1c27e30634d0bac1ee5b7d047"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            25.129,
+            20.178,
+            3.569,
+            1009257,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "preferIntersection": [
+            26.512,
+            21.812,
+            3.294,
+            1009257,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "repeatedDefault": [
+            24.473,
+            19.681,
+            3.376,
+            1009257,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ]
+        },
+        {
+          "sample": 7395200,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 981f1bc3fd464926911b3e1f5424f1c59ab941ba36edaf7672f34bab65a608ea",
+            "SHA256 digest: 981f1bc3fd464926911b3e1f5424f1c59ab941ba36edaf7672f34bab65a608ea",
+            "SHA256 digest: 981f1bc3fd464926911b3e1f5424f1c59ab941ba36edaf7672f34bab65a608ea"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            28.293,
+            23.409,
+            3.413,
+            1269077,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "preferIntersection": [
+            30.435,
+            25.564,
+            3.375,
+            1269077,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "repeatedDefault": [
+            29.076,
+            24.154,
+            3.441,
+            1269077,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ]
+        },
+        {
+          "sample": 7396000,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: a3c98129d27059a4591405f6116a313fb9da25ca5cc74216ec7a02c944d0c733",
+            "SHA256 digest: a3c98129d27059a4591405f6116a313fb9da25ca5cc74216ec7a02c944d0c733",
+            "SHA256 digest: a3c98129d27059a4591405f6116a313fb9da25ca5cc74216ec7a02c944d0c733"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            29.073,
+            24.134,
+            3.402,
+            1277852,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "preferIntersection": [
+            30.061,
+            25.205,
+            3.397,
+            1277852,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "repeatedDefault": [
+            29.086,
+            24.186,
+            3.363,
+            1277852,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ]
+        },
+        {
+          "sample": 7396800,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 626c63d6141d62751f8e28416bf8bcbdade483cc9f23974ee7d39da04c7234c1",
+            "SHA256 digest: 626c63d6141d62751f8e28416bf8bcbdade483cc9f23974ee7d39da04c7234c1",
+            "SHA256 digest: 626c63d6141d62751f8e28416bf8bcbdade483cc9f23974ee7d39da04c7234c1"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            30.976,
+            25.809,
+            3.484,
+            1279837,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "preferIntersection": [
+            30.952,
+            26.025,
+            3.45,
+            1279837,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "repeatedDefault": [
+            29.603,
+            24.554,
+            3.391,
+            1279837,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ]
+        },
+        {
+          "sample": 7397600,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 875b6cc42ee4283da2b020fd3acdbef0b34102f32ea8906d82ea05d1ec1e6fa2",
+            "SHA256 digest: 875b6cc42ee4283da2b020fd3acdbef0b34102f32ea8906d82ea05d1ec1e6fa2",
+            "SHA256 digest: 875b6cc42ee4283da2b020fd3acdbef0b34102f32ea8906d82ea05d1ec1e6fa2"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            28.787,
+            23.761,
+            3.48,
+            1284683,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "preferIntersection": [
+            29.259,
+            24.225,
+            3.561,
+            1284683,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "repeatedDefault": [
+            29.389,
+            24.179,
+            3.621,
+            1284683,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ]
+        }
+      ]
+    },
+    {
+      "width": 640,
+      "height": 360,
+      "seconds": 250,
+      "defaultMedian": [
+        19.36,
+        15.794,
+        1.265
+      ],
+      "preferIntersectionMedian": [
+        19.483,
+        16.032,
+        1.277
+      ],
+      "pairedGraphDeltaMS": 0.348,
+      "exactPairs": 7,
+      "exactRepeats": 8,
+      "pairs": [
+        {
+          "sample": 12000000,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 7b6cd178deb639d0556d62bb7a6901584dc9e329be07c3a54beead36a21ba189",
+            "SHA256 digest: 7b6cd178deb639d0556d62bb7a6901584dc9e329be07c3a54beead36a21ba189",
+            "SHA256 digest: 7b6cd178deb639d0556d62bb7a6901584dc9e329be07c3a54beead36a21ba189"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            19.314,
+            15.826,
+            1.293,
+            1159647,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            20.616,
+            17.178,
+            1.202,
+            1159647,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            20.089,
+            16.566,
+            1.409,
+            1159647,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        },
+        {
+          "sample": 12000800,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 74282629d6b91d1538a3d5b44abc72cbd54ff07a6a1f436b35d779e015b5ccb7",
+            "SHA256 digest: 74282629d6b91d1538a3d5b44abc72cbd54ff07a6a1f436b35d779e015b5ccb7",
+            "SHA256 digest: 74282629d6b91d1538a3d5b44abc72cbd54ff07a6a1f436b35d779e015b5ccb7"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            19.406,
+            15.72,
+            1.384,
+            1169868,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            20.633,
+            17.098,
+            1.292,
+            1169868,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            18.276,
+            14.794,
+            1.249,
+            1169868,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        },
+        {
+          "sample": 12001600,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 5a2e1bb9124e2ca90821d43a6670fb42a03e02507cbf8df9ae73cd7857434cd9",
+            "SHA256 digest: 5a2e1bb9124e2ca90821d43a6670fb42a03e02507cbf8df9ae73cd7857434cd9",
+            "SHA256 digest: 5a2e1bb9124e2ca90821d43a6670fb42a03e02507cbf8df9ae73cd7857434cd9"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            19.847,
+            16.513,
+            1.275,
+            1169146,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            19.107,
+            15.508,
+            1.274,
+            1169146,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            18.468,
+            15.02,
+            1.329,
+            1169146,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        },
+        {
+          "sample": 12002400,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: e62fe6a1abe185c24ca7b3734993fbbcd05bdbc5e748f04e8451d98d35ce01ec",
+            "SHA256 digest: e62fe6a1abe185c24ca7b3734993fbbcd05bdbc5e748f04e8451d98d35ce01ec",
+            "SHA256 digest: e62fe6a1abe185c24ca7b3734993fbbcd05bdbc5e748f04e8451d98d35ce01ec"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            19.553,
+            15.712,
+            1.507,
+            1173117,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            20.816,
+            17.292,
+            1.281,
+            1173117,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            18.517,
+            15.047,
+            1.285,
+            1173117,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        },
+        {
+          "sample": 12003200,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 78813f78d19d7db8779c247d89f2d25dbb4b92f9cb1f3d5030c9ede2b06e60fa",
+            "SHA256 digest: 78813f78d19d7db8779c247d89f2d25dbb4b92f9cb1f3d5030c9ede2b06e60fa",
+            "SHA256 digest: 78813f78d19d7db8779c247d89f2d25dbb4b92f9cb1f3d5030c9ede2b06e60fa"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            20.937,
+            17.487,
+            1.255,
+            1172206,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            19.589,
+            16.055,
+            1.251,
+            1172206,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            19.074,
+            15.607,
+            1.265,
+            1172206,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        },
+        {
+          "sample": 12004000,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 2,
+            "maxDifference": 1,
+            "sumDifference": 2
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {
+            "delta": {
+              "changedBytes": 0,
+              "maxDifference": 0,
+              "sumDifference": 0
+            },
+            "fromCurrent": {
+              "changedBytes": 2,
+              "maxDifference": 1,
+              "sumDifference": 2
+            },
+            "hashes": [
+              "SHA256 digest: 8fcf8a2156eeda85d53b96edd8d28dbfff817258ac2cba4c5f6145d593cde81c",
+              "SHA256 digest: 8fcf8a2156eeda85d53b96edd8d28dbfff817258ac2cba4c5f6145d593cde81c"
+            ],
+            "queries": [
+              1160874,
+              1160874
+            ]
+          },
+          "hashes": [
+            "SHA256 digest: fc48b5674eece6487d85926504f5268d98ba3f22f491aa162511e7ce980bea19",
+            "SHA256 digest: 8fcf8a2156eeda85d53b96edd8d28dbfff817258ac2cba4c5f6145d593cde81c",
+            "SHA256 digest: fc48b5674eece6487d85926504f5268d98ba3f22f491aa162511e7ce980bea19"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            19.092,
+            15.763,
+            1.237,
+            1160874,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            19.376,
+            16.01,
+            1.287,
+            1160874,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            19.139,
+            15.737,
+            1.276,
+            1160874,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        },
+        {
+          "sample": 12004800,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 9dfb82921d52f4444e691afee0d0fbb8398bd458fec0027d32b600fcc2fda619",
+            "SHA256 digest: 9dfb82921d52f4444e691afee0d0fbb8398bd458fec0027d32b600fcc2fda619",
+            "SHA256 digest: 9dfb82921d52f4444e691afee0d0fbb8398bd458fec0027d32b600fcc2fda619"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            19.167,
+            15.839,
+            1.144,
+            1166944,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            18.092,
+            14.741,
+            1.281,
+            1166944,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            19.344,
+            15.961,
+            1.262,
+            1166944,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        },
+        {
+          "sample": 12005600,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 2fb445014db623381b309ad5f22ecfc214065ba04c73c86145299f9f3b6ced03",
+            "SHA256 digest: 2fb445014db623381b309ad5f22ecfc214065ba04c73c86145299f9f3b6ced03",
+            "SHA256 digest: 2fb445014db623381b309ad5f22ecfc214065ba04c73c86145299f9f3b6ced03"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            18.72,
+            15.382,
+            1.243,
+            1160719,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            19.131,
+            15.691,
+            1.243,
+            1160719,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            19.459,
+            16.03,
+            1.245,
+            1160719,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        }
+      ]
+    },
+    {
+      "width": 2560,
+      "height": 1440,
+      "seconds": 154,
+      "defaultMedian": [
+        187.257,
+        161.945,
+        3.079
+      ],
+      "preferIntersectionMedian": [
+        185.86,
+        160.558,
+        3.076
+      ],
+      "pairedGraphDeltaMS": -1.696,
+      "exactPairs": 8,
+      "exactRepeats": 8,
+      "pairs": [
+        {
+          "sample": 7392000,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 2b318a350b9014e7c56bc17c38b116d65e3ac56a5a93fe858248e34e8093375c",
+            "SHA256 digest: 2b318a350b9014e7c56bc17c38b116d65e3ac56a5a93fe858248e34e8093375c",
+            "SHA256 digest: 2b318a350b9014e7c56bc17c38b116d65e3ac56a5a93fe858248e34e8093375c"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            190.099,
+            164.847,
+            3.043,
+            23972763,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ],
+          "preferIntersection": [
+            188.132,
+            162.733,
+            3.082,
+            23972763,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ],
+          "repeatedDefault": [
+            187.146,
+            161.77,
+            3.058,
+            23972763,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ]
+        },
+        {
+          "sample": 7392800,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 6ae536a5933b2604d79d7938dc8c022b10aabb974884d754eb52a5846c351cec",
+            "SHA256 digest: 6ae536a5933b2604d79d7938dc8c022b10aabb974884d754eb52a5846c351cec",
+            "SHA256 digest: 6ae536a5933b2604d79d7938dc8c022b10aabb974884d754eb52a5846c351cec"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            175.148,
+            150.127,
+            3.057,
+            23988962,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ],
+          "preferIntersection": [
+            173.723,
+            148.682,
+            3.006,
+            23988962,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ],
+          "repeatedDefault": [
+            174.718,
+            149.448,
+            3.058,
+            23988962,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ]
+        },
+        {
+          "sample": 7393600,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 6c7b655af191ef326e8e7c758d3525e0c814b5593f71b5daaa3d32133de3087e",
+            "SHA256 digest: 6c7b655af191ef326e8e7c758d3525e0c814b5593f71b5daaa3d32133de3087e",
+            "SHA256 digest: 6c7b655af191ef326e8e7c758d3525e0c814b5593f71b5daaa3d32133de3087e"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            186.913,
+            161.675,
+            3.071,
+            24030250,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ],
+          "preferIntersection": [
+            188.073,
+            162.543,
+            3.07,
+            24030250,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ],
+          "repeatedDefault": [
+            191.022,
+            165.735,
+            3.054,
+            24030250,
+            6053,
+            126,
+            42079424,
+            42079424,
+            1310272,
+            2535044
+          ]
+        },
+        {
+          "sample": 7394400,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: f3d2abfe993e9341f7ffed077fedffd95ff5885b49379959a7f12102138b5b47",
+            "SHA256 digest: f3d2abfe993e9341f7ffed077fedffd95ff5885b49379959a7f12102138b5b47",
+            "SHA256 digest: f3d2abfe993e9341f7ffed077fedffd95ff5885b49379959a7f12102138b5b47"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            190.361,
+            165.042,
+            3.087,
+            23903391,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "preferIntersection": [
+            186.746,
+            161.34,
+            3.082,
+            23903391,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "repeatedDefault": [
+            189.658,
+            164.246,
+            3.079,
+            23903391,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ]
+        },
+        {
+          "sample": 7395200,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 6b8c6510b3d3e4ff936bd7d0083582ea7c5756ed8d8d04354057c91925a849b5",
+            "SHA256 digest: 6b8c6510b3d3e4ff936bd7d0083582ea7c5756ed8d8d04354057c91925a849b5",
+            "SHA256 digest: 6b8c6510b3d3e4ff936bd7d0083582ea7c5756ed8d8d04354057c91925a849b5"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            190.217,
+            164.881,
+            3.112,
+            23985394,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "preferIntersection": [
+            184.973,
+            159.775,
+            3.093,
+            23985394,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "repeatedDefault": [
+            186.416,
+            160.925,
+            2.974,
+            23985394,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ]
+        },
+        {
+          "sample": 7396000,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: c7872bc84de607ec4b742ec82081228a8c435ef28863ea73381a9c967f8c55c4",
+            "SHA256 digest: c7872bc84de607ec4b742ec82081228a8c435ef28863ea73381a9c967f8c55c4",
+            "SHA256 digest: c7872bc84de607ec4b742ec82081228a8c435ef28863ea73381a9c967f8c55c4"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            187.6,
+            162.214,
+            3.078,
+            23947399,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "preferIntersection": [
+            179.458,
+            154.245,
+            3.001,
+            23947399,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "repeatedDefault": [
+            189.134,
+            163.829,
+            3.127,
+            23947399,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ]
+        },
+        {
+          "sample": 7396800,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: d6eee698be42a4b0bdc4283b8996cd3c486afda3fff1e127ae9b19bb75c056af",
+            "SHA256 digest: d6eee698be42a4b0bdc4283b8996cd3c486afda3fff1e127ae9b19bb75c056af",
+            "SHA256 digest: d6eee698be42a4b0bdc4283b8996cd3c486afda3fff1e127ae9b19bb75c056af"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            186.169,
+            160.829,
+            3.119,
+            23900229,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "preferIntersection": [
+            190.035,
+            164.783,
+            3.024,
+            23900229,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "repeatedDefault": [
+            189.476,
+            164.341,
+            3.062,
+            23900229,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ]
+        },
+        {
+          "sample": 7397600,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 6ffa22f19dc8c7433be132e8b37d9ea063a4a7293918b696cec7e6f1dc87b429",
+            "SHA256 digest: 6ffa22f19dc8c7433be132e8b37d9ea063a4a7293918b696cec7e6f1dc87b429",
+            "SHA256 digest: 6ffa22f19dc8c7433be132e8b37d9ea063a4a7293918b696cec7e6f1dc87b429"
+          ],
+          "glass": "Encoded 21 source glass packets (orchid)",
+          "particles": "drawn(65536)",
+          "default": [
+            163.742,
+            140.231,
+            3.081,
+            18844724,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "preferIntersection": [
+            164.321,
+            140.195,
+            3.322,
+            18844724,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ],
+          "repeatedDefault": [
+            164.165,
+            140.479,
+            3.057,
+            18844724,
+            6050,
+            126,
+            42079424,
+            42079424,
+            1309568,
+            2533736
+          ]
+        }
+      ]
+    },
+    {
+      "width": 2560,
+      "height": 1440,
+      "seconds": 250,
+      "defaultMedian": [
+        133.305,
+        107.821,
+        1.222
+      ],
+      "preferIntersectionMedian": [
+        133.328,
+        107.704,
+        1.22
+      ],
+      "pairedGraphDeltaMS": 0.209,
+      "exactPairs": 4,
+      "exactRepeats": 6,
+      "pairs": [
+        {
+          "sample": 12000000,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 453a508677a1b818377ae45560b4c5a29dfd0d928b906040999f0ce579e79bec",
+            "SHA256 digest: 453a508677a1b818377ae45560b4c5a29dfd0d928b906040999f0ce579e79bec",
+            "SHA256 digest: 453a508677a1b818377ae45560b4c5a29dfd0d928b906040999f0ce579e79bec"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            129.28,
+            103.975,
+            1.325,
+            20103689,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            129.823,
+            104.347,
+            1.105,
+            20103689,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            129.247,
+            104.036,
+            1.234,
+            20103689,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        },
+        {
+          "sample": 12000800,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: 1af8198a15d6c9ee44b14f23d898441d98da1b1d3d5ca435323cd3546ee48b5b",
+            "SHA256 digest: 1af8198a15d6c9ee44b14f23d898441d98da1b1d3d5ca435323cd3546ee48b5b",
+            "SHA256 digest: 1af8198a15d6c9ee44b14f23d898441d98da1b1d3d5ca435323cd3546ee48b5b"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            135.967,
+            110.504,
+            1.143,
+            20041805,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            133.84,
+            108.39,
+            1.222,
+            20041805,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            135.663,
+            110.168,
+            1.187,
+            20041805,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        },
+        {
+          "sample": 12001600,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 26,
+            "maxDifference": 1,
+            "sumDifference": 26
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {
+            "delta": {
+              "changedBytes": 0,
+              "maxDifference": 0,
+              "sumDifference": 0
+            },
+            "fromCurrent": {
+              "changedBytes": 0,
+              "maxDifference": 0,
+              "sumDifference": 0
+            },
+            "hashes": [
+              "SHA256 digest: 87f3648e0b26d421ef490b09a87fb73c3acc5900f71662d6541296acbaf440be",
+              "SHA256 digest: 87f3648e0b26d421ef490b09a87fb73c3acc5900f71662d6541296acbaf440be"
+            ],
+            "queries": [
+              20056056,
+              20056056
+            ]
+          },
+          "hashes": [
+            "SHA256 digest: 87f3648e0b26d421ef490b09a87fb73c3acc5900f71662d6541296acbaf440be",
+            "SHA256 digest: f0ca5c1ba44d87c0aa43df1b89a7d954f949d8f6b063708a8a606717fe7439be",
+            "SHA256 digest: 87f3648e0b26d421ef490b09a87fb73c3acc5900f71662d6541296acbaf440be"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            135.02,
+            109.317,
+            1.252,
+            20056056,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            135.642,
+            110.137,
+            1.217,
+            20056056,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            136.665,
+            110.851,
+            1.211,
+            20056056,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        },
+        {
+          "sample": 12002400,
+          "repeatExact": false,
+          "policyDelta": {
+            "changedBytes": 8,
+            "maxDifference": 1,
+            "sumDifference": 8
+          },
+          "rebuiltDelta": {
+            "changedBytes": 8,
+            "maxDifference": 1,
+            "sumDifference": 8
+          },
+          "published": {
+            "delta": {
+              "changedBytes": 0,
+              "maxDifference": 0,
+              "sumDifference": 0
+            },
+            "fromCurrent": {
+              "changedBytes": 8,
+              "maxDifference": 1,
+              "sumDifference": 8
+            },
+            "hashes": [
+              "SHA256 digest: 34efabbc6db09b2b4b29e0b0e8355b6d43334edbb87dd6f8f6441ee0a6a8565d",
+              "SHA256 digest: 34efabbc6db09b2b4b29e0b0e8355b6d43334edbb87dd6f8f6441ee0a6a8565d"
+            ],
+            "queries": [
+              20027572,
+              20027572
+            ]
+          },
+          "hashes": [
+            "SHA256 digest: 7a7445d6722f31938f33fd15b56f3f663a20b9928cdfa29e44dd364aff1186ee",
+            "SHA256 digest: 34efabbc6db09b2b4b29e0b0e8355b6d43334edbb87dd6f8f6441ee0a6a8565d",
+            "SHA256 digest: 34efabbc6db09b2b4b29e0b0e8355b6d43334edbb87dd6f8f6441ee0a6a8565d"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            132.292,
+            106.741,
+            1.113,
+            20027572,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            132.167,
+            106.762,
+            1.316,
+            20027572,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            133.643,
+            108.212,
+            1.253,
+            20027572,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        },
+        {
+          "sample": 12003200,
+          "repeatExact": false,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 27,
+            "maxDifference": 1,
+            "sumDifference": 27
+          },
+          "published": {
+            "delta": {
+              "changedBytes": 0,
+              "maxDifference": 0,
+              "sumDifference": 0
+            },
+            "fromCurrent": {
+              "changedBytes": 0,
+              "maxDifference": 0,
+              "sumDifference": 0
+            },
+            "hashes": [
+              "SHA256 digest: 64d60b3d9061096f6b9dc1d226dfac2aa1c148d645ae1f8b9d70f671850a57a3",
+              "SHA256 digest: 64d60b3d9061096f6b9dc1d226dfac2aa1c148d645ae1f8b9d70f671850a57a3"
+            ],
+            "queries": [
+              20012964,
+              20012964
+            ]
+          },
+          "hashes": [
+            "SHA256 digest: 64d60b3d9061096f6b9dc1d226dfac2aa1c148d645ae1f8b9d70f671850a57a3",
+            "SHA256 digest: 64d60b3d9061096f6b9dc1d226dfac2aa1c148d645ae1f8b9d70f671850a57a3",
+            "SHA256 digest: 7f81a76ff3f65ec3d77353688db810d6758b6846120d4378f300374b176be350"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            132.667,
+            106.993,
+            1.202,
+            20012964,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            135.55,
+            109.99,
+            1.204,
+            20012964,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            134.725,
+            109.199,
+            1.244,
+            20012964,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        },
+        {
+          "sample": 12004000,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 17,
+            "maxDifference": 1,
+            "sumDifference": 17
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {
+            "delta": {
+              "changedBytes": 0,
+              "maxDifference": 0,
+              "sumDifference": 0
+            },
+            "fromCurrent": {
+              "changedBytes": 0,
+              "maxDifference": 0,
+              "sumDifference": 0
+            },
+            "hashes": [
+              "SHA256 digest: 061fadd8393e7a127d956e5d9fb4ab65056d4443ee420ae5dbe07ce29ea84c67",
+              "SHA256 digest: 061fadd8393e7a127d956e5d9fb4ab65056d4443ee420ae5dbe07ce29ea84c67"
+            ],
+            "queries": [
+              20036143,
+              20036143
+            ]
+          },
+          "hashes": [
+            "SHA256 digest: 061fadd8393e7a127d956e5d9fb4ab65056d4443ee420ae5dbe07ce29ea84c67",
+            "SHA256 digest: 6e4f76cae0cfe70020e92b5d2c720ce40f9c1ea0ce2eb8bda98fe26fc09ca465",
+            "SHA256 digest: 061fadd8393e7a127d956e5d9fb4ab65056d4443ee420ae5dbe07ce29ea84c67"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            132.924,
+            107.405,
+            1.264,
+            20036143,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            132.565,
+            107.019,
+            1.133,
+            20036143,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            133.988,
+            108.591,
+            1.291,
+            20036143,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        },
+        {
+          "sample": 12004800,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 82,
+            "maxDifference": 32,
+            "sumDifference": 285
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {
+            "delta": {
+              "changedBytes": 0,
+              "maxDifference": 0,
+              "sumDifference": 0
+            },
+            "fromCurrent": {
+              "changedBytes": 0,
+              "maxDifference": 0,
+              "sumDifference": 0
+            },
+            "hashes": [
+              "SHA256 digest: 8201b0751f73db5ea9a7e27c87c97f66f4a3cab0ee6b3e6fc70706f56e185af4",
+              "SHA256 digest: 8201b0751f73db5ea9a7e27c87c97f66f4a3cab0ee6b3e6fc70706f56e185af4"
+            ],
+            "queries": [
+              20004413,
+              20004413
+            ]
+          },
+          "hashes": [
+            "SHA256 digest: 8201b0751f73db5ea9a7e27c87c97f66f4a3cab0ee6b3e6fc70706f56e185af4",
+            "SHA256 digest: ea4f0fffc9115724f20dcdefe2660d97c68c1447d094a5f68da070ee4c7bdb94",
+            "SHA256 digest: 8201b0751f73db5ea9a7e27c87c97f66f4a3cab0ee6b3e6fc70706f56e185af4"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            134.51,
+            108.953,
+            1.21,
+            20004413,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            132.816,
+            107.009,
+            1.224,
+            20004413,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            134.378,
+            108.816,
+            1.225,
+            20004413,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        },
+        {
+          "sample": 12005600,
+          "repeatExact": true,
+          "policyDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "rebuiltDelta": {
+            "changedBytes": 0,
+            "maxDifference": 0,
+            "sumDifference": 0
+          },
+          "published": {},
+          "hashes": [
+            "SHA256 digest: e11902f8a63f3d1610050e2cc4214766237d2b4899063c88c73f163ec2f25cb5",
+            "SHA256 digest: e11902f8a63f3d1610050e2cc4214766237d2b4899063c88c73f163ec2f25cb5",
+            "SHA256 digest: e11902f8a63f3d1610050e2cc4214766237d2b4899063c88c73f163ec2f25cb5"
+          ],
+          "glass": "Encoded 1 source glass packets",
+          "particles": "rotorWash",
+          "default": [
+            133.685,
+            108.237,
+            1.234,
+            20052830,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "preferIntersection": [
+            135.106,
+            109.089,
+            1.238,
+            20052830,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ],
+          "repeatedDefault": [
+            129.239,
+            103.904,
+            1.248,
+            20052830,
+            1730,
+            96,
+            8016320,
+            50095744,
+            374848,
+            721512
+          ]
+        }
+      ]
+    }
+  ]
+}
