@@ -28,3 +28,13 @@ source equations. Cases cover material and part boundaries, UV detail, bath,
 legacy/v2 wetness, protected surfaces and dusk. An M6 run measured maximum
 absolute component error 0.00000036 and RMS 0.00000001. This is a formula and
 fixture comparison, not an actual frame or Windows/Direct3D comparison.
+
+`FilmSkyFinish.metal` separately ports `citySkyFinish`: the aircraft/transport,
+banner, blimp, night-heron and bird material overrides, including the flag
+that tells the normal calculation to reset its tangent-space sample. Run
+`bash platform/mac-film-material-finish/verify_sky_finish.sh` to compare Metal
+output with an independently structured scalar reference across all 42
+material IDs and part IDs 0–250. One M6 run passed 10,542 combinations, including
+808 normal resets, with zero observed float difference. It is not yet attached
+to the separate normal/IBL experiment or the player; original geometry and
+other lighting and material behavior are still required.
