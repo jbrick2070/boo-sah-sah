@@ -1,0 +1,91 @@
+{
+  "meta": {
+    "height": 360,
+    "tensorHeight": 180,
+    "geometryCount": 1056,
+    "frame": 7392000,
+    "width": 640,
+    "tensorWidth": 320,
+    "tensorFormat": 115,
+    "instances": 6053,
+    "draws": 219,
+    "authoredDraws": 126,
+    "flags": 17403920
+  },
+  "mode": "native D3D prepass diagnostic",
+  "coverage": {
+    "total": 230400,
+    "metal": 121042,
+    "d3d": 173821,
+    "common": 121042,
+    "metal_only": 0,
+    "d3d_only": 52779
+  },
+  "comparison": "Only common covered pixels; scene contains original ray opaque and city draw subset, not whole-film parity.",
+  "targets": {
+    "0": {
+      "finite_abs_difference": {
+        "samples": 484168,
+        "mean_abs": 0.00012031342075954447,
+        "p50_abs": 0.0,
+        "p95_abs": 0.00048828125,
+        "p99_abs": 0.0009765625,
+        "max_abs": 1.953125
+      },
+      "nonfinite_pairs": 0
+    },
+    "2": {
+      "finite_abs_difference": {
+        "samples": 484168,
+        "mean_abs": 0.000556885460077563,
+        "p50_abs": 1.1444091796875e-05,
+        "p95_abs": 0.00244140625,
+        "p99_abs": 0.005859375,
+        "max_abs": 1.43896484375
+      },
+      "nonfinite_pairs": 0
+    },
+    "3": {
+      "finite_abs_difference": {
+        "samples": 484168,
+        "mean_abs": 0.009956674049024342,
+        "p50_abs": 0.0,
+        "p95_abs": 0.00018310546875,
+        "p99_abs": 0.0006103515625,
+        "max_abs": 357.140625
+      },
+      "nonfinite_pairs": 0
+    },
+    "4": {
+      "finite_abs_difference": {
+        "samples": 484168,
+        "mean_abs": 0.07347341572087467,
+        "p50_abs": 6.103515625e-05,
+        "p95_abs": 0.01171875,
+        "p99_abs": 0.200408935546875,
+        "max_abs": 165.578125
+      },
+      "nonfinite_pairs": 0
+    },
+    "5": {
+      "packed_halves_abs_difference": {
+        "samples": 726252,
+        "mean_abs": 0.0005175941802483848,
+        "p50_abs": 6.103515625e-05,
+        "p95_abs": 0.0029296875,
+        "p99_abs": 0.005859375,
+        "max_abs": 0.6236801147460938
+      },
+      "view_depth_abs_difference": {
+        "samples": 121042,
+        "mean_abs": 1.2859830388160721e-05,
+        "p50_abs": 9.5367431640625e-07,
+        "p95_abs": 2.288818359375e-05,
+        "p99_abs": 0.000148773193359375,
+        "max_abs": 0.13241147994995117
+      },
+      "protection_flag_mismatches": 0,
+      "nonfinite_half_pairs": 0
+    }
+  }
+}
