@@ -67,3 +67,7 @@ This uses a temporary muted player and retains all submitted drawable
 callbacks. The [locked-display attempt](evidence/2026-12-08-locked-display.md)
 provides no transaction result. The runner skips launches when the Mac
 explicitly reports a locked screen.
+
+The [visible-display retest](evidence/2026-12-09-transaction-retest.md)
+completed all nine trials. Every treatment still produced initial
+zero timestamps.

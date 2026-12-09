@@ -1,0 +1,134 @@
+{
+  "head": "2d90b18a4ba34169e2f3505c92400398dcf2cc77",
+  "generated_swift_sha256": "2a355f0b2913a75426b55a5c32618c7e634398c5586b9dd635def501b8853d45",
+  "working_tree": [
+    " M CMakeLists.txt",
+    " M src/render/trilogy_renderer.cpp",
+    "?? include/boo/baked_cloth.hpp",
+    "?? platform/mac-film-cloth/Probe.metal",
+    "?? platform/mac-film-cloth/extract-reference.py",
+    "?? platform/mac-film-cloth/verify-metal.mm",
+    "?? platform/mac-film-cloth/verify.cpp",
+    "?? platform/mac-film-cloth/verify.sh",
+    "?? src/render/baked_cloth.cpp"
+  ],
+  "trials": [
+    {
+      "index": 0,
+      "trace_sha256": "fac9887917c2615bf3517d1764d8b5b359aab1218329e5dad72012be44f3bc52",
+      "scenario": "baseline",
+      "strict_zero_timestamp_failure": true,
+      "frames": 130,
+      "zero_timestamp_ids": [
+        0,
+        1
+      ],
+      "problems": [],
+      "strict_audit": "NOT RUN; zero callbacks remain failures"
+    },
+    {
+      "index": 1,
+      "trace_sha256": "d67836693bf4c64c46fa327cf17761270fd378e981d71e89bb2286f2a88b384c",
+      "scenario": "transaction",
+      "strict_zero_timestamp_failure": true,
+      "frames": 138,
+      "zero_timestamp_ids": [
+        0,
+        1,
+        2
+      ],
+      "problems": [],
+      "strict_audit": "NOT RUN; zero callbacks remain failures"
+    },
+    {
+      "index": 2,
+      "trace_sha256": "19d583ab8e96e6a4cf1714aad9713c2160552664b6c296855ddb2579d2bfc39b",
+      "scenario": "transaction-ready",
+      "strict_zero_timestamp_failure": true,
+      "frames": 138,
+      "zero_timestamp_ids": [
+        0,
+        1
+      ],
+      "problems": [],
+      "strict_audit": "NOT RUN; zero callbacks remain failures"
+    },
+    {
+      "index": 3,
+      "trace_sha256": "53ee2eeccfd1df11326ef820874e03543db215fee25bd873e390849e281d4fe5",
+      "scenario": "baseline",
+      "strict_zero_timestamp_failure": true,
+      "frames": 130,
+      "zero_timestamp_ids": [
+        0,
+        1
+      ],
+      "problems": [],
+      "strict_audit": "NOT RUN; zero callbacks remain failures"
+    },
+    {
+      "index": 4,
+      "trace_sha256": "88e7a166a6840f56f87c1248bf65a5fd09b3c7d501021d83fd9abd0bb870661b",
+      "scenario": "transaction",
+      "strict_zero_timestamp_failure": true,
+      "frames": 139,
+      "zero_timestamp_ids": [
+        0,
+        1
+      ],
+      "problems": [],
+      "strict_audit": "NOT RUN; zero callbacks remain failures"
+    },
+    {
+      "index": 5,
+      "trace_sha256": "7c606232faca4495048ec0414d1f8f843967d78d58cf29bd8183dcc4c8a80652",
+      "scenario": "transaction-ready",
+      "strict_zero_timestamp_failure": true,
+      "frames": 138,
+      "zero_timestamp_ids": [
+        0,
+        1
+      ],
+      "problems": [],
+      "strict_audit": "NOT RUN; zero callbacks remain failures"
+    },
+    {
+      "index": 6,
+      "trace_sha256": "7af880e540805c1b078441e14b38cffd919841ec5a7a895530a7de6b2f2d5479",
+      "scenario": "baseline",
+      "strict_zero_timestamp_failure": true,
+      "frames": 130,
+      "zero_timestamp_ids": [
+        0
+      ],
+      "problems": [],
+      "strict_audit": "NOT RUN; zero callbacks remain failures"
+    },
+    {
+      "index": 7,
+      "trace_sha256": "75c71dade8410bb224b8534d05119bf81185465e77e3b1462fa91ef5942d4d99",
+      "scenario": "transaction",
+      "strict_zero_timestamp_failure": true,
+      "frames": 128,
+      "zero_timestamp_ids": [
+        0,
+        1
+      ],
+      "problems": [],
+      "strict_audit": "NOT RUN; zero callbacks remain failures"
+    },
+    {
+      "index": 8,
+      "trace_sha256": "722e6a0057a31e2d9fbfcded01487deee2e1fc536d8797e420ff087de820f926",
+      "scenario": "transaction-ready",
+      "strict_zero_timestamp_failure": true,
+      "frames": 133,
+      "zero_timestamp_ids": [
+        0,
+        1
+      ],
+      "problems": [],
+      "strict_audit": "NOT RUN; zero callbacks remain failures"
+    }
+  ]
+}
