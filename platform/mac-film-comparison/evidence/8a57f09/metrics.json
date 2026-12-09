@@ -1,0 +1,276 @@
+{
+  "height" : 360,
+  "interpretation" : "Windows 1440p raster references were downsampled to 640×360; Mac frames were rendered at 640×360. Capture binary provenance, antialiasing, lighting, director and effects are not fully matched. RGB errors are triage signals, not perceptual scores or proof of parity.",
+  "mode" : "fresh",
+  "records" : [
+    {
+      "hotspots" : [
+        {
+          "errorSharePercent" : 12.685469793493663,
+          "height" : 120,
+          "mae" : 29.681493055555556,
+          "width" : 160,
+          "x" : 160,
+          "y" : 240
+        },
+        {
+          "errorSharePercent" : 11.993942092985948,
+          "height" : 120,
+          "mae" : 28.06345486111111,
+          "width" : 160,
+          "x" : 320,
+          "y" : 240
+        },
+        {
+          "errorSharePercent" : 11.83816861317974,
+          "height" : 120,
+          "mae" : 27.698975694444446,
+          "width" : 160,
+          "x" : 480,
+          "y" : 240
+        }
+      ],
+      "macSHA256" : "d03e15773c7d34a4cbd6915b1f04c2057c407cc9bcbc9bcaeb39bd8e65688500",
+      "macSource" : "generated 640×360 offscreen graph at 86s",
+      "mae" : 19.498353587962963,
+      "p95ChannelError" : 66,
+      "pixelsOver32Percent" : 20.05295138888889,
+      "provenance" : "platform\/mac-film-shanghai-sky\/evidence\/README.md",
+      "rmse" : 29.36088761675162,
+      "seconds" : 86,
+      "windowsPath" : "platform\/mac-film-shanghai-sky\/evidence\/windows-86.png",
+      "windowsSHA256" : "f0dbcfd370303f3a9b4112aa667012a19bad772b6aabc88a00fe43c41fca2138"
+    },
+    {
+      "hotspots" : [
+        {
+          "errorSharePercent" : 17.900638894291795,
+          "height" : 120,
+          "mae" : 148.54534722222223,
+          "width" : 160,
+          "x" : 0,
+          "y" : 240
+        },
+        {
+          "errorSharePercent" : 16.62896767527238,
+          "height" : 120,
+          "mae" : 137.99260416666667,
+          "width" : 160,
+          "x" : 160,
+          "y" : 240
+        },
+        {
+          "errorSharePercent" : 14.039726173874456,
+          "height" : 120,
+          "mae" : 116.50623263888889,
+          "width" : 160,
+          "x" : 320,
+          "y" : 240
+        }
+      ],
+      "macSHA256" : "b12389de35df0675632cafcb3c7fe2ec43a77df9c82920db2a1bbb871c781ddd",
+      "macSource" : "generated 640×360 offscreen graph at 105s",
+      "mae" : 69.15272135416667,
+      "p95ChannelError" : 185,
+      "pixelsOver32Percent" : 64.74435763888889,
+      "provenance" : "platform\/mac-film-integration\/evidence\/README.md",
+      "rmse" : 93.97990397411458,
+      "seconds" : 105,
+      "windowsPath" : "platform\/mac-film-integration\/evidence\/windows_105_raster_640.png",
+      "windowsSHA256" : "efd84f028770d40e08d91405b6f06a1118be3944801059a2216f132a6f96b212"
+    },
+    {
+      "hotspots" : [
+        {
+          "errorSharePercent" : 14.476591123085994,
+          "height" : 120,
+          "mae" : 76.94880208333333,
+          "width" : 160,
+          "x" : 0,
+          "y" : 240
+        },
+        {
+          "errorSharePercent" : 12.995388526174429,
+          "height" : 120,
+          "mae" : 69.075625,
+          "width" : 160,
+          "x" : 160,
+          "y" : 240
+        },
+        {
+          "errorSharePercent" : 11.101378216237451,
+          "height" : 120,
+          "mae" : 59.008211805555554,
+          "width" : 160,
+          "x" : 480,
+          "y" : 120
+        }
+      ],
+      "macSHA256" : "cc223f96abe3ecc6918fb7e46247ec5db1e22031f00be4b890291f8f211086ce",
+      "macSource" : "generated 640×360 offscreen graph at 148s",
+      "mae" : 44.29495949074074,
+      "p95ChannelError" : 137,
+      "pixelsOver32Percent" : 56.54644097222222,
+      "provenance" : "platform\/mac-film-sanctuary\/evidence\/wall-route\/README.md",
+      "rmse" : 63.79503159442951,
+      "seconds" : 148,
+      "windowsPath" : "platform\/mac-film-sanctuary\/evidence\/wall-route\/windows-148.png",
+      "windowsSHA256" : "c80f2e0b0f7ac09be929faa1eed74d3e01282d147b1e6fba7c003b16cc63e40e"
+    },
+    {
+      "hotspots" : [
+        {
+          "errorSharePercent" : 12.193097826336787,
+          "height" : 120,
+          "mae" : 82.88965277777778,
+          "width" : 160,
+          "x" : 320,
+          "y" : 240
+        },
+        {
+          "errorSharePercent" : 12.089241396288882,
+          "height" : 120,
+          "mae" : 82.18362847222222,
+          "width" : 160,
+          "x" : 160,
+          "y" : 120
+        },
+        {
+          "errorSharePercent" : 10.863384626071394,
+          "height" : 120,
+          "mae" : 73.85015625,
+          "width" : 160,
+          "x" : 480,
+          "y" : 120
+        }
+      ],
+      "macSHA256" : "d2cd598490e3ece374651777da284d2555d326b0f5796a3a044ae80273ead7d1",
+      "macSource" : "generated 640×360 offscreen graph at 154s",
+      "mae" : 56.65066550925926,
+      "p95ChannelError" : 138,
+      "pixelsOver32Percent" : 75.56380208333333,
+      "provenance" : "platform\/mac-film-sanctuary\/evidence\/wall-route\/README.md",
+      "rmse" : 71.32294722546122,
+      "seconds" : 154,
+      "windowsPath" : "platform\/mac-film-sanctuary\/evidence\/wall-route\/windows-154.png",
+      "windowsSHA256" : "6fd51e5952289e5ddc5c03e95c38b4a239ec48b377356671c32e46920306f5dd"
+    },
+    {
+      "hotspots" : [
+        {
+          "errorSharePercent" : 16.42086087917286,
+          "height" : 120,
+          "mae" : 55.384670138888886,
+          "width" : 160,
+          "x" : 480,
+          "y" : 0
+        },
+        {
+          "errorSharePercent" : 14.703467487909514,
+          "height" : 120,
+          "mae" : 49.592204861111114,
+          "width" : 160,
+          "x" : 480,
+          "y" : 120
+        },
+        {
+          "errorSharePercent" : 9.889509516552984,
+          "height" : 120,
+          "mae" : 33.35557291666667,
+          "width" : 160,
+          "x" : 320,
+          "y" : 0
+        }
+      ],
+      "macSHA256" : "eca16f5d182921004c22f99a70fda09f2046aee338dfe1fc647c96a8672358cf",
+      "macSource" : "generated 640×360 offscreen graph at 175s",
+      "mae" : 28.106864872685186,
+      "p95ChannelError" : 87,
+      "pixelsOver32Percent" : 50.208767361111114,
+      "provenance" : "platform\/mac-film-sanctuary\/evidence\/README.md",
+      "rmse" : 40.1435891195074,
+      "seconds" : 175,
+      "windowsPath" : "platform\/mac-film-sanctuary\/evidence\/windows_175_raster_640.png",
+      "windowsSHA256" : "e038a0c89e08c47e97bd9e53518d9ee6eef4c295ac262c0f07bdb627c333d044"
+    },
+    {
+      "hotspots" : [
+        {
+          "errorSharePercent" : 14.224497354493739,
+          "height" : 120,
+          "mae" : 36.14579861111111,
+          "width" : 160,
+          "x" : 320,
+          "y" : 240
+        },
+        {
+          "errorSharePercent" : 14.104012603381348,
+          "height" : 120,
+          "mae" : 35.83963541666667,
+          "width" : 160,
+          "x" : 160,
+          "y" : 120
+        },
+        {
+          "errorSharePercent" : 13.812375966807288,
+          "height" : 120,
+          "mae" : 35.098559027777775,
+          "width" : 160,
+          "x" : 320,
+          "y" : 120
+        }
+      ],
+      "macSHA256" : "942820b70ed5a36898976a5b3ea1f961d7d749312725846d59f74f8277c06e2e",
+      "macSource" : "generated 640×360 offscreen graph at 196s",
+      "mae" : 21.175791377314816,
+      "p95ChannelError" : 76,
+      "pixelsOver32Percent" : 25.90972222222222,
+      "provenance" : "platform\/mac-film-sanctuary\/evidence\/wall-route\/README.md",
+      "rmse" : 33.47307135708328,
+      "seconds" : 196,
+      "windowsPath" : "platform\/mac-film-sanctuary\/evidence\/wall-route\/windows-196.png",
+      "windowsSHA256" : "537fc6cb1f0528213bc01be9b27d94014628011b9ed86a6b19bff948d5e160bf"
+    },
+    {
+      "hotspots" : [
+        {
+          "errorSharePercent" : 11.985088630674547,
+          "height" : 120,
+          "mae" : 45.03875,
+          "width" : 160,
+          "x" : 320,
+          "y" : 0
+        },
+        {
+          "errorSharePercent" : 11.595076795880455,
+          "height" : 120,
+          "mae" : 43.573125,
+          "width" : 160,
+          "x" : 320,
+          "y" : 120
+        },
+        {
+          "errorSharePercent" : 10.185961542024192,
+          "height" : 120,
+          "mae" : 38.2778125,
+          "width" : 160,
+          "x" : 160,
+          "y" : 120
+        }
+      ],
+      "macSHA256" : "e086168407309b2c9ef4bf1b8ac58df28882b35ee4d468853a77cb9be4208e98",
+      "macSource" : "generated 640×360 offscreen graph at 250s",
+      "mae" : 31.315823206018518,
+      "p95ChannelError" : 111,
+      "pixelsOver32Percent" : 40.52430555555556,
+      "provenance" : "platform\/mac-film-shenzhen-sky\/evidence\/README.md",
+      "rmse" : 45.89511141120325,
+      "seconds" : 250,
+      "windowsPath" : "platform\/mac-film-shenzhen-sky\/evidence\/windows-250.png",
+      "windowsSHA256" : "62caff80670e8a492da4a5ebd8f56602c537a9a1879367febeafa1c091b25a51"
+    }
+  ],
+  "repositoryRevision" : "8a57f09b2fac77d8f8af481e6286b943c1f7d00b",
+  "sourceState" : "renderer inputs clean at recorded revision; experimental offscreen defaults; director pilot and codec views off",
+  "width" : 640
+}

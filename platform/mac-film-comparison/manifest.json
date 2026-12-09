@@ -1,0 +1,9 @@
+[
+  {"seconds":86,"windows":"platform/mac-film-shanghai-sky/evidence/windows-86.png","historicalMac":"platform/mac-film-shanghai-sky/evidence/mac-sky-86.png","freshSuffix":".shanghai.png","provenance":"platform/mac-film-shanghai-sky/evidence/README.md"},
+  {"seconds":105,"windows":"platform/mac-film-integration/evidence/windows_105_raster_640.png","historicalMac":"platform/mac-film-mesh/evidence/hero-motion/mac-105-after.png","freshSuffix":".orchid-105.png","provenance":"platform/mac-film-integration/evidence/README.md"},
+  {"seconds":148,"windows":"platform/mac-film-sanctuary/evidence/wall-route/windows-148.png","historicalMac":"platform/mac-film-sanctuary/evidence/wall-route/mac-148.png","freshSuffix":".orchid-148.png","provenance":"platform/mac-film-sanctuary/evidence/wall-route/README.md"},
+  {"seconds":154,"windows":"platform/mac-film-sanctuary/evidence/wall-route/windows-154.png","historicalMac":"platform/mac-film-sanctuary/evidence/wall-route/mac-154.png","freshSuffix":".orchid-154.png","provenance":"platform/mac-film-sanctuary/evidence/wall-route/README.md"},
+  {"seconds":175,"windows":"platform/mac-film-sanctuary/evidence/windows_175_raster_640.png","historicalMac":"platform/mac-film-orchid-glass/evidence/mac_175_refracted_640.png","freshSuffix":".microbial.png","provenance":"platform/mac-film-sanctuary/evidence/README.md"},
+  {"seconds":196,"windows":"platform/mac-film-sanctuary/evidence/wall-route/windows-196.png","historicalMac":"platform/mac-film-mesh/evidence/hero-motion/mac-196-after.png","freshSuffix":".orchid-196.png","provenance":"platform/mac-film-sanctuary/evidence/wall-route/README.md"},
+  {"seconds":250,"windows":"platform/mac-film-shenzhen-sky/evidence/windows-250.png","historicalMac":"platform/mac-film-shenzhen-sky/evidence/mac-sky-250.png","freshSuffix":"","provenance":"platform/mac-film-shenzhen-sky/evidence/README.md"}
+]
