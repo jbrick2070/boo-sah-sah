@@ -57,6 +57,8 @@ Dawn draws its crystal and existing window in source packet order against a sing
 
 Before omitting any legacy material, the renderer validates the shader and resource slots, resolves the exact source packets and placements for that frame and output size, and allocates its instance buffer. If preflight fails, nothing is omitted. If encoding fails after omission, the graph redraws the frame once with the extended path disabled, before submitting shadows, particles, codec or final output. This restores the original opaque and glass ordering, including depth ties. As elsewhere in the player, this recovery applies to errors reported during encoding. An asynchronous device or command-buffer failure is reported by the normal GPU completion path.
 
+When source glass is requested, the player asks Metal to compile its pipeline asynchronously before starting playback. The callback publishes only the completed pipeline or error. The render thread owns the glass scratch textures and uses the existing fallback if a seek reaches the cue before compilation completes or if compilation fails. Offscreen callers that do not request prewarming keep the synchronous path for deterministic shader fixtures. See the [1:22 stall investigation and prewarm verification](../mac-film-startup-gap/evidence/2026-12-08-82s-gap.md).
+
 ```sh
 BOO_TEST_EXTENDED_GLASS_DIR=<batch-build-dir> bash platform/mac-film-integration/verify.sh
 ```

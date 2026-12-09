@@ -193,6 +193,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     }
 
     func start() throws {
+        pipeline.prewarmSourceGlass()
         if !firstPresentationGateEnabled { try audio.start(); firstPresentationAudioStarted=true }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

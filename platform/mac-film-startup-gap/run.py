@@ -22,16 +22,19 @@ with tempfile.TemporaryDirectory(prefix='boo-transition-gap-build-') as temp:
  if code:print((out/'build.log').read_text()[-5000:],file=sys.stderr);sys.exit(1)
  flags=dict(BOO_FIRST_PRESENT_GATE='1',BOO_ORIGINAL_OPAQUE_DIR=str(raster),BOO_ORIGINAL_CITY='1',BOO_ORIGINAL_GLASS='1',BOO_ORIGINAL_GLASS_EXTENDED='1',BOO_ORIGINAL_FACADES='1',BOO_ORIGINAL_PRACTICAL_LIGHTS='1',BOO_ORIGINAL_CITY_MOTION='1',BOO_ORIGINAL_LIVE_SCENE='1')
  ok=True
- for i,mode in enumerate(('cold','cold','prewarm','prewarm')):
-  env=clean.copy();env.update(flags);env['BOO_GAP_PREWARM']='1' if mode=='prewarm' else '0';log=out/f'{i}-{mode}.log';print('RUN',mode,i,flush=True)
+ for i,mode in enumerate(('async','sync','prewarm')):
+  env=clean.copy();env.update(flags);env['BOO_GAP_PREWARM']='1' if mode=='prewarm' else '0';env['BOO_GAP_ASYNC']='1' if mode=='async' else '0'
+  log=out/f'{i}-{mode}.log';print('RUN',mode,i,flush=True)
   with log.open('w') as f:code=probe.run_child(str(app/'Contents/MacOS/FilmPlayer'),env,f)
   s=log.read_text(errors='replace');lines=[line for line in s.splitlines() if line.startswith('BSSGAP')];(out/f'{i}-{mode}-stages.txt').write_text('\n'.join(lines)+'\n')
-  required=('stage=glass_pso','stage=police_mesh','stage=police_buffers','stage=glass_bounds','stage=frame_encode','stage=frame_present')
+  compile_marker='stage=async_glass_pso result=ok' if mode=='async' else 'stage=glass_pso'
+  required=(compile_marker,'stage=police_mesh','stage=police_buffers','stage=glass_bounds','stage=frame_encode','stage=frame_present')
   missing=[part for part in required if part not in s]
+  if mode=='async' and ('stage=glass_pso' in s or 'glass=Encoded' not in s):missing.append('source glass drawn without synchronous compilation')
   if mode=='prewarm' and 'stage=worker_prewarm result=ok' not in s:missing.append('successful worker prewarm')
   print('RESULT',mode,'exit',code,'missing',missing,flush=True)
   for line in lines:
-   if any(k in line for k in ('stage=glass_pso','stage=police_mesh','stage=police_buffers','stage=worker_prewarm')):print(line,flush=True)
+   if any(k in line for k in ('stage=glass_pso','stage=async_glass','stage=police_mesh','stage=police_buffers','stage=worker_prewarm')):print(line,flush=True)
   ok &= code==0 and not missing
  print('DIAGNOSTIC', 'COMPLETED' if ok else 'INCOMPLETE', 'not a playback audit or performance qualification',flush=True)
  sys.exit(0 if ok else 1)

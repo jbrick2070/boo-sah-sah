@@ -175,6 +175,9 @@ final class TaipeiPipeline {
     private(set) var originalCityPackets = 0
     private(set) var originalCityBatches = 0
     private let originalGlassRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_GLASS"] == "1"
+    func prewarmSourceGlass() {
+        if originalGlassRequested { originalOpaque?.prewarmOriginalGlass() }
+    }
     private let extendedGlassRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_GLASS_EXTENDED"] == "1"
     private(set) var extendedGlassStatus = "Off"
     private(set) var extendedGlassCopiedPixels = 0

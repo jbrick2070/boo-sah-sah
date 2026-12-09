@@ -155,6 +155,11 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 @interface OriginalOpaqueRenderer () {
     id<MTLDevice> _device;
     id<MTLRenderPipelineState> _pipeline, _glassPipeline;
+    // Only the result crosses threads. The render owner adopts it and creates
+    // the glass pass, which owns per-frame scratch textures.
+    BOOL _glassPrewarmRequested;
+    id<MTLRenderPipelineState> _prewarmedGlassPipeline;
+    NSError *_glassPrewarmError;
     id<MTLLibrary> _originalLibrary;
     BSSOriginalGlassPass *_glassPass;
     std::optional<boo::Bmesh> _policeGlassMesh;
@@ -435,8 +440,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     } catch(const std::exception& ex) {if(error)*error=[NSError errorWithDomain:@"OriginalCityRenderer" code:1 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}];return NO;}
 }
 - (NSUInteger)originalGlassPacketCount {return _originalGlassPacketCount;}
-- (BOOL)prepareOriginalGlassWithError:(NSError **)error {
-    if(_glassPipeline&&_glassPass)return YES;
+- (MTLRenderPipelineDescriptor *)originalGlassDescriptorWithError:(NSError **)error {
     try {
         auto fs=@"PSGlass";
         NSDictionary* extra=@{@"Scene":@0,@"Draw":@1,@"verified":@2,@"gCityLights":@3,@"gCityLightCells":@4,
@@ -451,9 +455,50 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         need(pd.vertexFunction&&pd.fragmentFunction,"Missing original glass shader");
         pd.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA16Float;pd.colorAttachments[1].pixelFormat=MTLPixelFormatR32Float;
         pd.colorAttachments[7].pixelFormat=MTLPixelFormatR32Float;pd.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
-        NSError *why=nil;auto pipe=[_device newRenderPipelineStateWithDescriptor:pd error:&why];need(pipe,why.localizedDescription.UTF8String);
-        _glassPipeline=pipe;_glassPass=[BSSOriginalGlassPass new];return YES;
-    }catch(const std::exception& ex){if(error)*error=[NSError errorWithDomain:@"OriginalGlassRenderer" code:1 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}];return NO;}
+        return pd;
+    }catch(const std::exception& ex){if(error)*error=[NSError errorWithDomain:@"OriginalGlassRenderer" code:1 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}];return nil;}
+}
+- (void)prewarmOriginalGlass {
+    if (_glassPrewarmRequested || _glassPipeline) return;
+    _glassPrewarmRequested = YES;
+    NSError *error = nil;
+    auto descriptor = [self originalGlassDescriptorWithError:&error];
+    if (!descriptor) {
+        _glassPrewarmError = error;
+        return;
+    }
+    [_device newRenderPipelineStateWithDescriptor:descriptor
+        completionHandler:^(id<MTLRenderPipelineState> pipeline, NSError *failure) {
+            @synchronized (self) {
+                self->_prewarmedGlassPipeline = pipeline;
+                if (!pipeline) {
+                    self->_glassPrewarmError = failure ?: [NSError errorWithDomain:@"OriginalGlassRenderer"
+                        code:2 userInfo:@{NSLocalizedDescriptionKey:@"Original glass pipeline compilation failed"}];
+                }
+            }
+        }];
+}
+- (BOOL)prepareOriginalGlassWithError:(NSError **)error {
+    if (_glassPipeline && _glassPass) return YES;
+    if (_glassPrewarmRequested) {
+        NSError *failure = nil;
+        @synchronized (self) {
+            _glassPipeline = _prewarmedGlassPipeline;
+            failure = _glassPrewarmError;
+        }
+        if (!_glassPipeline) {
+            if (error) *error = failure ?: [NSError errorWithDomain:@"OriginalGlassRenderer"
+                code:3 userInfo:@{NSLocalizedDescriptionKey:@"Original glass pipeline is still preparing"}];
+            return NO;
+        }
+    } else {
+        auto descriptor = [self originalGlassDescriptorWithError:error];
+        if (!descriptor) return NO;
+        _glassPipeline = [_device newRenderPipelineStateWithDescriptor:descriptor error:error];
+        if (!_glassPipeline) return NO;
+    }
+    _glassPass = [BSSOriginalGlassPass new];
+    return YES;
 }
 #include "../mac-film-original-glass/ExtendedRenderer.inc"
 - (id<MTLTexture>)encodeOriginalGlass:(id<MTLCommandBuffer>)command seconds:(float)seconds sceneHDR:(id<MTLTexture>)hdr

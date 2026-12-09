@@ -11,8 +11,14 @@ def replace(p,a,b):
  patches[p]=s.replace(a,b,1)
 m='platform/mac-film-original-graph/OriginalOpaqueRenderer.mm'
 replace(m,'#include "../mac-film-mesh/ShanghaiScene.hpp"','#include "../mac-film-mesh/ShanghaiScene.hpp"\n#include <chrono>\n#include <cstdio>\nstatic double gapNow() {return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();}')
-replace(m,'        auto fs=@"PSGlass";', '        double gapAll=gapNow(); auto fs=@"PSGlass";')
-replace(m,'        NSError *why=nil;auto pipe=[_device newRenderPipelineStateWithDescriptor:pd error:&why];need(pipe,why.localizedDescription.UTF8String);', '        double gapPipeline=gapNow(); NSError *why=nil;auto pipe=[_device newRenderPipelineStateWithDescriptor:pd error:&why];need(pipe,why.localizedDescription.UTF8String); fprintf(stderr,"BSSGAP stage=glass_pso ms=%.3f total=%.3f\\n",gapNow()-gapPipeline,gapNow()-gapAll);')
+replace(m,'        _glassPipeline = [_device newRenderPipelineStateWithDescriptor:descriptor error:error];',
+        '        double gapPipeline=gapNow();\n        _glassPipeline = [_device newRenderPipelineStateWithDescriptor:descriptor error:error];\n'
+        '        fprintf(stderr,"BSSGAP stage=glass_pso ms=%.3f\\n",gapNow()-gapPipeline);')
+replace(m,'    [_device newRenderPipelineStateWithDescriptor:descriptor',
+        '    const double gapAsyncStart=gapNow();\n    [_device newRenderPipelineStateWithDescriptor:descriptor')
+replace(m,'                self->_prewarmedGlassPipeline = pipeline;',
+        '                self->_prewarmedGlassPipeline = pipeline;\n'
+        '                fprintf(stderr,"BSSGAP stage=async_glass_pso result=%s ms=%.3f\\n",pipeline?"ok":"error",gapNow()-gapAsyncStart);')
 m='platform/mac-film-original-glass/ExtendedRenderer.inc'
 replace(m,'                auto m=boo::buildShanghaiPoliceHelicopter();', '                double gapMesh=gapNow(); auto m=boo::buildShanghaiPoliceHelicopter(); fprintf(stderr,"BSSGAP stage=police_mesh ms=%.3f\\n",gapNow()-gapMesh);')
 replace(m,'                auto v=buffer(m.vertices.data(),m.vertices.size()*sizeof(boo::BmeshVertex)), i=buffer(m.indices.data(),m.indices.size()*4), f=buffer(first.data(),first.size()*4);', '                double gapBuffers=gapNow(); auto v=buffer(m.vertices.data(),m.vertices.size()*sizeof(boo::BmeshVertex)), i=buffer(m.indices.data(),m.indices.size()*4), f=buffer(first.data(),first.size()*4); fprintf(stderr,"BSSGAP stage=police_buffers ms=%.3f\\n",gapNow()-gapBuffers);')
@@ -33,6 +39,11 @@ replace(m,'final class TaipeiPipeline {', '''final class TaipeiPipeline {
     }''')
 replace(m,'        if wantExtended {\n            if let renderer=originalOpaque, glassSnapshot != nil {', '        if wantExtended {\n            let gapStart=ProcessInfo.processInfo.systemUptime\n            defer { fputs(String(format:"BSSGAP stage=extended_prepare sec=%.6f ms=%.3f\\n",seconds,1000*(ProcessInfo.processInfo.systemUptime-gapStart)),stderr) }\n            if let renderer=originalOpaque, glassSnapshot != nil {')
 m='platform/mac-film-player/main.swift'
+replace(m,'        pipeline.prewarmSourceGlass()', '''        if ProcessInfo.processInfo.environment["BOO_GAP_ASYNC"] == "1" {
+            let begin=ProcessInfo.processInfo.systemUptime
+            pipeline.prewarmSourceGlass()
+            fputs(String(format:"BSSGAP stage=async_glass_request ms=%.3f\\n",1000*(ProcessInfo.processInfo.systemUptime-begin)),stderr)
+        }''')
 replace(m,'        view.delegate = self', '        if ProcessInfo.processInfo.environment["BOO_GAP_PREWARM"] == "1" { view.isPaused=true }\n        view.delegate = self')
 replace(m,'        NSApp.activate(ignoringOtherApps: true)', '''        NSApp.activate(ignoringOtherApps: true)
         toggleDirector(nil)

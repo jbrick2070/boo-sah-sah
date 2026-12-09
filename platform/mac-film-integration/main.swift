@@ -337,16 +337,28 @@ if CommandLine.arguments.contains("--verify-extended-glass") {
     let samples=[Sample(t:86,w:320,active:true,dawn:true),Sample(t:90,w:320,active:false,dawn:true),
         Sample(t:250,w:320,active:true,dawn:true),Sample(t:275,w:320,active:false,dawn:true),
         Sample(t:350,w:448,active:true,dawn:true),Sample(t:350,w:320,active:false,dawn:false),Sample(t:86,w:320,active:true,dawn:true)]
-    func captures(_ dir:String,_ extended:Bool,_ inject:Bool,_ badMap:Bool)throws->[[UInt8]]{
+    func captures(_ dir:String,_ extended:Bool,_ inject:Bool,_ badMap:Bool, prewarm:Bool=false)throws->[[UInt8]]{
         setenv("BOO_ORIGINAL_OPAQUE_DIR",dir,1);setenv("BOO_ORIGINAL_GLASS","1",1);setenv("BOO_ORIGINAL_CITY","1",1)
         setenv("BOO_ORIGINAL_GLASS_EXTENDED",extended ? "1":"0",1)
         let g=try TaipeiPipeline(libraryURL:film,useNeuralCaustics:false,assetRoot:assets);g.failExtendedGlassForTesting=inject
+        if prewarm {
+            g.prewarmSourceGlass()
+            g.prewarmSourceGlass()
+        }
         var rows=[[UInt8]]()
         for s in samples {
             let h=s.w*9/16,d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:s.w,height:h,mipmapped:false)
             d.usage = .renderTarget;d.storageMode = .shared
             guard let dest=g.device.makeTexture(descriptor:d) else{throw PreviewError("Output allocation failed")}
             _ = try g.renderAndWait(to:dest,seconds:s.t,showDawnGlass:s.dawn,showParticles:false)
+            if prewarm && s.active && !badMap {
+                let deadline = ProcessInfo.processInfo.systemUptime + 5
+                while g.extendedGlassStatus.contains("still preparing") {
+                    guard ProcessInfo.processInfo.systemUptime < deadline else { throw PreviewError("Async glass compilation timed out") }
+                    Thread.sleep(forTimeInterval:0.01)
+                    _ = try g.renderAndWait(to:dest,seconds:s.t,showDawnGlass:s.dawn,showParticles:false)
+                }
+            }
             if s.active && extended {
                 let tag=badMap ? "Fallback before omission" : inject ? "Fallback after omission" : "Encoded"
                 guard g.extendedGlassStatus.hasPrefix(tag) else{throw PreviewError("Extended glass state at \(s.t): \(g.extendedGlassStatus)")}
@@ -363,6 +375,9 @@ if CommandLine.arguments.contains("--verify-extended-glass") {
     }
     let old=try captures(path,false,false,false), active=try captures(path,true,false,false),recovered=try captures(path,true,true,false)
     let badOld=try captures(bad.path,false,false,true), badNew=try captures(bad.path,true,false,true)
+    let warmed=try captures(path,true,false,false,prewarm:true)
+    let warmBad=try captures(bad.path,true,false,true,prewarm:true)
+    guard warmed==active && warmBad==badNew else {throw PreviewError("Prewarmed source glass or invalid binding fallback differs")}
     guard old==recovered && badOld==badNew && active.first==active.last else{throw PreviewError("Extended fallback, GPU recovery or reseek mismatch")}
     for i in samples.indices {
         let delta=stride(from:0,to:old[i].count,by:4).filter{j in (0..<3).contains{old[i][j+$0] != active[i][j+$0]}}.count
@@ -370,7 +385,7 @@ if CommandLine.arguments.contains("--verify-extended-glass") {
         if !samples[i].active && delta != 0 {throw PreviewError("Extended glass leaked outside cue")}
         if samples[i].active && delta==0 {throw PreviewError("No visible extended glass at \(samples[i].t)")}
     }
-    print("PASS extended glass scene selection, full and cropped copies, missing-ABI fallback, exact recovery after draws, resize and seek")
+    print("PASS extended glass scene selection, full and cropped copies, missing-ABI fallback, exact recovery after draws, resize, seek and async prewarm image parity")
     exit(0)
 }
 if CommandLine.arguments.contains("--verify-original-glass") {

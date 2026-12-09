@@ -57,6 +57,9 @@ NS_ASSUME_NONNULL_BEGIN
 // used by the surrounding graph. Rejection occurs before any draw.
 - (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)liveScene error:(NSError **)error;
 - (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)liveScene sharedCamera:(nullable const FilmSharedCameraSnapshot*)camera error:(NSError **)error;
+// Call on the renderer owner before playback. Once requested, preflight only
+// adopts a completed pipeline or reports pending/failure without compiling.
+- (void)prewarmOriginalGlass;
 - (BOOL)prepareOriginalGlassWithError:(NSError **)error;
 @property(nonatomic,readonly) NSUInteger originalGlassPacketCount;
 - (nullable id<MTLTexture>)encodeOriginalGlass:(id<MTLCommandBuffer>)command seconds:(float)seconds
