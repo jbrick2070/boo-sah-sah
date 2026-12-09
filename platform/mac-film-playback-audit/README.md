@@ -1,9 +1,9 @@
-# Actual-player playback audit preparation
+# Actual-player playback audit
 
-This is a preparation harness for a later real-display check. **It has not run
-the six-minute film.** It generates and builds a temporary instrumented copy
-of the current experimental player; it does not edit, replace or control the
-user's existing app. The audit player uses a separate bundle identifier. The
+This harness generates and builds a temporary instrumented copy of the current
+experimental player for a real-display check. It leaves the user's existing
+app in place. See the [full source-raster run after glass prewarming](evidence/2026-12-08-source-prewarm.md)
+for current six-minute playback evidence. The audit player uses a separate bundle identifier. The
 instrumentation adds Metal completion/presentation handlers, bounded trace
 collection and a test-only control scenario. It can affect performance, so its
 measurements describe this instrumented build rather than an exact production

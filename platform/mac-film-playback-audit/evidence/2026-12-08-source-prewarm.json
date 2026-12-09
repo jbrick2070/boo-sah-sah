@@ -1,0 +1,173 @@
+{
+  "trace_sha256": "1f7b746c7a6d1475e55b7eaa9ae48b7024813410b8a70e27dcfcbf4a97047d69",
+  "provenance": {
+    "revision": "7a571be412cc23116aaacfee1e21daff59fa50da",
+    "dirty_build": false,
+    "instrumented_main_sha256": "6c69c7bed7735c2c9b3be27749dae26eb0d825dd20d06a71262c36f5df89b668",
+    "audit_source_sha256": "81a889d4f921f547b543c86dfa83b5509d38e8a0c0fdbab195872afe06db1c89",
+    "player_executable_sha256": "ef8fa6223f28978fe06dd791c71a51bfbffa32bb2b99e9cb671d85b188c73056",
+    "film_metallib_sha256": "10c70e08e43971cf551f5098758efc5adb29fefea327858d0ec26d083e571926",
+    "source_shaders": {
+      "raster.metallib": "6f9963ef960ae735678797d09d57415cd2b69018bb19f76e557c2aaa099a48e8",
+      "metal-bindings.json": "ed8f2f4a30e9883dbc58c610864d569459fba3771abde96c1cd9732803a81ef4"
+    },
+    "ray_shaders": {},
+    "offline_audio_reference": "PASS",
+    "mode": "full",
+    "muted": true,
+    "feature_flags": {
+      "BOO_FIRST_PRESENT_GATE": "1",
+      "BOO_ORIGINAL_OPAQUE_DIR": "/private/var/folders/v6/x68z01mx0j9fjkxsxl98zt3c0000gn/T/boo-m2-batch.jft19f/build",
+      "BOO_ORIGINAL_CITY": "1",
+      "BOO_ORIGINAL_GLASS": "1",
+      "BOO_ORIGINAL_GLASS_EXTENDED": "1",
+      "BOO_ORIGINAL_FACADES": "1",
+      "BOO_ORIGINAL_PRACTICAL_LIGHTS": "1",
+      "BOO_ORIGINAL_CITY_MOTION": "1",
+      "BOO_ORIGINAL_LIVE_SCENE": "1",
+      "BOO_AUDIT_DIRECTOR": "1"
+    }
+  },
+  "report": {
+    "result": "FAIL",
+    "performance_qualification": "UNVERIFIED",
+    "acoustic_av_sync": "UNVERIFIED",
+    "visual_parity": "UNVERIFIED",
+    "mode": "full",
+    "failures": [
+      "drawable callback reported a zero presentation timestamp"
+    ],
+    "measurements": {
+      "audio_device_ids": [
+        72
+      ],
+      "audio_nominal_rates": [
+        48000
+      ],
+      "reported_output_latency_seconds": {
+        "min": 0.00125,
+        "max": 0.00125
+      },
+      "source_minus_estimated_film_ms": {
+        "min": 0.0,
+        "max": 41.020833333333336
+      },
+      "technology_statuses": {
+        "source_opaque": [
+          "Encoded: 100 source opaque packets; reflecting pool replaced; wetness-v2 active; practical lights active; 21 glass and 2 cutout packets excluded from opaque; 0 unresolved",
+          "Encoded: 132 source opaque packets; reflecting pool replaced; wetness-v2 active; practical lights active; 21 glass and 2 cutout packets excluded from opaque; 0 unresolved",
+          "Encoded: 134 source opaque packets; reflecting pool replaced; wetness-v2 active; practical lights active; 21 glass and 10 cutout packets excluded from opaque; 0 unresolved",
+          "Encoded: 224 source opaque packets; reflecting pool replaced; wetness-v2 active; practical lights active; 26 glass and 12 cutout packets excluded from opaque; 0 unresolved",
+          "Encoded: 40 source opaque packets; wetness-v2 active; practical lights active; 0 glass and 0 cutout packets excluded from opaque; 0 unresolved",
+          "Encoded: 74 source opaque packets; wetness-v2 active; practical lights active; 12 glass and 2 cutout packets excluded from opaque; 0 unresolved",
+          "Encoded: 92 source opaque packets; reflecting pool replaced; wetness-v2 active; practical lights active; 21 glass and 2 cutout packets excluded from opaque; 0 unresolved",
+          "Encoded: 96 source opaque packets; wetness-v2 active; practical lights active; 1 glass and 0 cutout packets excluded from opaque; 0 unresolved",
+          "Encoded: 98 source opaque packets; wetness-v2 active; practical lights active; 12 glass and 2 cutout packets excluded from opaque; 0 unresolved",
+          "Inactive for this background; using current renderer",
+          "Inactive: orbital cutaway uses its own background"
+        ],
+        "source_city": [
+          "Encoded: 100 source city instances in 42 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 101 source city instances in 40 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 1023 source city instances in 47 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 103 source city instances in 40 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 105 source city instances in 40 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 111 source city instances in 40 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 1162 source city instances in 50 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 127 source city instances in 44 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 1307 source city instances in 57 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 133 source city instances in 42 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 1489 source city instances in 59 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 150 source city instances in 44 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 165 source city instances in 44 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 1688 source city instances in 62 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 1725 source city instances in 65 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 1729 source city instances in 65 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 1731 source city instances in 65 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 1735 source city instances in 65 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 1740 source city instances in 65 batches over fallback; 0 glass and 0 cutout instances excluded",
+          "Encoded: 1755 source city instances in 68 batches over fallback; 0 glass and 0 cutout instances excluded"
+        ],
+        "source_glass": [
+          "Encoded 1 source glass packets",
+          "Encoded 2 source glass packets",
+          "Encoded 21 source glass packets (orchid)",
+          "Inactive outside enabled orchid and dawn window passes"
+        ],
+        "source_extended_glass": [
+          "Encoded 1000080 of 2073600 snapshot pixels",
+          "Encoded 1001160 of 2073600 snapshot pixels",
+          "Encoded 1003320 of 2073600 snapshot pixels",
+          "Encoded 1004400 of 2073600 snapshot pixels",
+          "Encoded 1006560 of 2073600 snapshot pixels",
+          "Encoded 1007640 of 2073600 snapshot pixels",
+          "Encoded 1009800 of 2073600 snapshot pixels",
+          "Encoded 1011960 of 2073600 snapshot pixels",
+          "Encoded 1014120 of 2073600 snapshot pixels",
+          "Encoded 1016280 of 2073600 snapshot pixels",
+          "Encoded 1018440 of 2073600 snapshot pixels",
+          "Encoded 1020600 of 2073600 snapshot pixels",
+          "Encoded 1022760 of 2073600 snapshot pixels",
+          "Encoded 1026000 of 2073600 snapshot pixels",
+          "Encoded 1028160 of 2073600 snapshot pixels",
+          "Encoded 1031400 of 2073600 snapshot pixels",
+          "Encoded 1032070 of 2073600 snapshot pixels",
+          "Encoded 1034640 of 2073600 snapshot pixels",
+          "Encoded 1036800 of 2073600 snapshot pixels",
+          "Encoded 1040040 of 2073600 snapshot pixels"
+        ],
+        "source_facades": [
+          "Encoded: 4 original media facade packets; GPU completion not separately tracked",
+          "Encoded: 6 original media facade packets; GPU completion not separately tracked",
+          "Inactive: source media facade cue or mode",
+          "Inactive: source opaque pass unavailable"
+        ],
+        "source_city_motion": [
+          "Encoded: 8 source vessel, buoy, wake and traffic packets; 7 solid packets; GPU completion not separately tracked",
+          "Encoded: 87 source vessel, buoy, wake and traffic packets; 23 solid packets; GPU completion not separately tracked",
+          "Encoded: 90 source vessel, buoy, wake and traffic packets; 23 solid packets; GPU completion not separately tracked",
+          "Inactive: source city-motion cue or camera",
+          "Inactive: source opaque pass unavailable"
+        ],
+        "source_tensor": [
+          "Encoded: source overlay SIREN field",
+          "Inactive: source overlay not selected"
+        ],
+        "source_ray": [],
+        "source_path": [],
+        "codec": [
+          "Codec off"
+        ],
+        "particles": [
+          "drawn(102400)",
+          "drawn(65536)",
+          "rotorWash",
+          "skipped(\"Shanghai insert\")",
+          "skipped(\"orbital cutaway\")"
+        ]
+      },
+      "submitted": 21610,
+      "presented": 21608,
+      "zero_timestamp_callbacks": 2,
+      "invalid_timestamp_callbacks": 0,
+      "missing_callbacks": 0,
+      "missing_or_failed_gpu": 0,
+      "drawable_sizes": [
+        "1920x1080"
+      ],
+      "gpu_timed_frames": 21610,
+      "gpu_p95_ms": 14.780541765503585,
+      "measured_seconds": 360.0252487916732,
+      "observed_fps": 59.9902369972323,
+      "p95_interval_ms": 16.667166724801064,
+      "p99_interval_ms": 16.66724996175617,
+      "maximum_interval_ms": 33.33416674286127,
+      "intervals_over_33_4ms": 0
+    },
+    "limitations": [
+      "Observed execution only; uncontended conditions are not established and source is checked only at checkpoints.",
+      "Audio timing is a software estimate; audibility, live fade level and acoustic A/V synchronization are not established.",
+      "Presentation callbacks do not prove visual fidelity or that an observer saw the window."
+    ]
+  }
+}
