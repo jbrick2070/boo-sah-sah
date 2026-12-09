@@ -1,13 +1,14 @@
 # Isolated original film transport and end-fade policy
 
-The current experimental Mac audio coordinator wraps its film clock at 360
-seconds. The original Windows full-film setting defaults to one-shot playback:
+The original Windows full-film setting defaults to one-shot playback:
 the timeline reaches 360 seconds, stops and offers Play Again. For non-looping
 full-film playback outside Explore and a custom loop range, Windows computes a
 linear gain over the final eight seconds and sends it to `AudioEngine`, which
-smooths its gain. Loop mode does not use that fade. These are materially
-different behaviors; this module is an isolated preparation step and does not
-change the running Mac player or its existing loop behavior.
+smooths its gain. Loop mode does not use that fade. The experimental Mac audio coordinator now defaults to the same one-shot
+boundary and offers an optional loop. The actual callback computes the end
+envelope for the samples it outputs; the presentation map carries a monotonic
+output-stream count and gates stale seek timelines. This module remains an
+isolated source-reference and test component, not the player's timeline engine.
 
 `FilmTransport` compiles the original shared `src/core/clock.cpp` directly. A
 small include-path-only compatibility header supplies the two Windows QPC
@@ -38,8 +39,9 @@ must hold the previous presentation rather than extrapolate. `clockDriver`
 rejects counts outside the signed range used by the original clock. Overlapping
 host timestamps can produce a backwards estimate; the transport rejects it.
 This is an estimate based on supplied times and latency, not an acoustic
-measurement. The current `ManualSoundtrack` callback does not yet publish the
-required monotonic count, so this map is not connected to it.
+measurement. The player uses its separate `PresentationClock` and `PresentationGate`
+implementation, which now publish and validate that monotonic count; this
+prototype map itself is not connected.
 
 Run the source and offline audio checks with:
 
@@ -60,14 +62,14 @@ A separate offline test used the real `FilmAudioCoordinator` and original FLAC
 files. Seven act-start seeks kept the song position continuous; a paused seek
 held the song and produced zero samples after the existing pause ramp. A
 synthetic host-time/count sequence aligned the proposed transport with each
-source block. At the film end the test deliberately confirms that the current
-coordinator **still wraps** while the isolated one-shot policy stops. It did
+source block. At the film end the test confirms that the coordinator and isolated one-shot
+policy both stop. It did
 not create a window or send audio to a device.
 
-Integration still requires a safe monotonic counter and latency mapping in the
-actual callback, epoch and seek ownership, application of the end gain with
-appropriate smoothing, a stopped/presented last-frame policy, Play Again and
-optional loop controls, route recovery, and regression checks under real
+The experimental player now has monotonic callback counts, guarded estimated
+presentation, smoothed end gain, a final renderable-frame hold, Play Again and
+an optional loop control. It still needs on-screen and audible verification,
+physical output-route recovery, timing checks and regressions under real
 playback load. In particular, do not derive this driver by unwrapping the
 current modulo film position around a seek or underrun. The isolated checks do
 not verify audible timing, six-minute playback, full film quality, Windows

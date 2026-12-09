@@ -167,11 +167,20 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
     func draw(in view: MTKView) {
-        var estimate: UInt64 = 0
-        var timeline: UInt64 = 0
-        if audio.estimatePresentedFilmFrame(&estimate,timelineSequence:&timeline) {
-            clockFrame = estimate; clockTimeline = timeline; clockAvailable = true; clockSamples += 1
+        var presented=FilmPresentedTime()
+        if audio.estimatePresentedTime(&presented) {
+            if presented.looped.boolValue {
+                codecEpoch &+= 1;codecView?.invalidate();syphon.invalidateForSeek()
+                lastCompletedCodecStatus=codecMode == .off ? .off : .fallback("Waiting for a frame after loop")
+                directorPilot?.beginSeek(presented.timelineSequence);liveScenePilot?.beginSeek(presented.timelineSequence)
+                lastDirectorResult=FilmDirectorPilotResult();lastLiveScene=FilmLiveSceneResult()
+            }
+            clockFrame = presented.filmFrame; clockTimeline = presented.timelineSequence; clockAvailable = true; clockSamples += 1
         } else { clockAvailable = false }
+        // The transport can hold exactly at 360s; the renderer's domain is
+        // half-open, so keep displaying its final valid sample.
+        let renderFrame=min(clockFrame,360*48000-1)
+        let renderSeconds=Float(Double(renderFrame)/48000)
         if !clockAvailable && directorEnabled { directorPilot?.invalidateTiming(); liveScenePilot?.invalidateTiming(); lastDirectorResult=FilmDirectorPilotResult(); lastLiveScene=FilmLiveSceneResult() }
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let command = pipeline.queue.makeCommandBuffer() else { return }
@@ -185,34 +194,34 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
                 var bands=FilmAudioBandSnapshot()
                 let hasBands=clockAvailable && audio.readBandSnapshot(&bands)
                 if let liveScenePilot, let target=pass.colorAttachments[0].texture {
-                    lastLiveScene=liveScenePilot.updateFrame(clockFrame,timelineSequence:clockTimeline,timingValid:clockAvailable,
-                        dtSeconds:dt,paused:audio.isPaused,muted:audio.isMuted,reducedFlash:false,midnight:false,hasBands:hasBands,bands:bands,
+                    lastLiveScene=liveScenePilot.updateFrame(renderFrame,timelineSequence:clockTimeline,timingValid:clockAvailable,
+                        dtSeconds:dt,paused:audio.isPaused || audio.filmEnded,muted:audio.isMuted,reducedFlash:false,midnight:false,hasBands:hasBands,bands:bands,
                         width:UInt32(target.width),height:UInt32(target.height),motionScale:1,quality:1,effectsDetail:1,scalarTensor:!pipeline.usesNeuralCaustics)
                     if lastLiveScene.valid.boolValue {
                         liveScene=lastLiveScene
                         mood=FilmDirectorMood(lightTension:lastLiveScene.lightTension,bloom:lastLiveScene.bloom,spectralShift:lastLiveScene.spectralShift)
                     }
                 } else if let directorPilot, clockAvailable {
-                    lastDirectorResult=directorPilot.updateFrame(clockFrame,timelineSequence:clockTimeline,
-                                                                 dtSeconds:dt,paused:audio.isPaused,hasBands:hasBands,bands:bands)
+                    lastDirectorResult=directorPilot.updateFrame(renderFrame,timelineSequence:clockTimeline,
+                                                                 dtSeconds:dt,paused:audio.isPaused || audio.filmEnded,hasBands:hasBands,bands:bands)
                     if lastDirectorResult.valid.boolValue {
                         mood=FilmDirectorMood(lightTension:lastDirectorResult.lightTension,bloom:lastDirectorResult.bloom,
                                               spectralShift:lastDirectorResult.spectralShift)
                     }
                 }
             }
-            lastSubmittedFrame = clockFrame
-            let submittedFrame = clockFrame
+            lastSubmittedFrame = renderFrame
+            let submittedFrame = renderFrame
             let selectedRayShadow = pipeline.rayShadowSelected(at: Float(submittedFrame) / 48000)
             let submittedCodecStatus: FilmCodecStatus
             var cleanTexture: MTLTexture?
             if let codecView {
-                submittedCodecStatus=try codecView.encode(command,destination:pass,filmFrame:Int64(clamping:clockFrame),mode:codecMode) { cleanPass in
-                    try pipeline.encode(command,to:cleanPass,seconds:Float(clockFrame)/48000,filmSample:Int64(clamping:clockFrame),filmTimeline:clockAvailable ? clockTimeline : nil,directorMood:mood,liveScene:liveScene)
+                submittedCodecStatus=try codecView.encode(command,destination:pass,filmFrame:Int64(clamping:renderFrame),mode:codecMode) { cleanPass in
+                    try pipeline.encode(command,to:cleanPass,seconds:renderSeconds,filmSample:Int64(clamping:renderFrame),filmTimeline:clockAvailable ? clockTimeline : nil,directorMood:mood,liveScene:liveScene)
                     cleanTexture=cleanPass.colorAttachments[0].texture
                 }
             } else {
-                try pipeline.encode(command,to:pass,seconds:Float(clockFrame)/48000,filmSample:Int64(clamping:clockFrame),filmTimeline:clockAvailable ? clockTimeline : nil,directorMood:mood,liveScene:liveScene)
+                try pipeline.encode(command,to:pass,seconds:renderSeconds,filmSample:Int64(clamping:renderFrame),filmTimeline:clockAvailable ? clockTimeline : nil,directorMood:mood,liveScene:liveScene)
                 cleanTexture=pass.colorAttachments[0].texture
                 submittedCodecStatus=codecMode == .off ? .off : .fallback(codecInitFailure ?? "Codec view unavailable; clean canvas displayed")
             }
@@ -249,7 +258,12 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             status.stringValue = "Rendering stopped: \(error)"
         }
     }
-    @objc func togglePause(_ sender: Any?) { audio.isPaused.toggle(); refreshControls() }
+    @objc func togglePause(_ sender: Any?) {
+        if audio.filmEnded { seek(seconds:0); audio.isPaused=false }
+        else { audio.isPaused.toggle() }
+        refreshControls()
+    }
+    @objc func toggleLoop(_ sender: Any?) { audio.isLooping.toggle(); refreshControls() }
     @objc func toggleMute(_ sender: Any?) { audio.isMuted.toggle(); refreshControls() }
     @objc func selectSoundtrack(_ sender: NSPopUpButton) {
         guard sender.indexOfSelectedItem >= 0, audio.selectSlot(UInt(sender.indexOfSelectedItem)) else { refreshControls(); return }
@@ -304,15 +318,15 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         let seconds = Int(clockFrame / 48000)
         time.stringValue = String(format: "%d:%02d / 6:00", seconds / 60, seconds % 60)
         slider.doubleValue = Double(clockFrame) / 48000
-        play.title = audio.isPaused ? "Play" : "Pause"
+        play.title = audio.filmEnded ? "Play Again" : (audio.isPaused ? "Play" : "Pause")
         let selected = Int(audio.selectedSlot), active = Int(audio.activeSlot)
         if selected < soundtrack.numberOfItems { soundtrack.selectItem(at: selected) }
         if firstDrawError == nil {
             let timing = audio.presentationTimingInvalid ? "Audio timing unavailable; restart after an output change" :
-                (clockAvailable ? (audio.isPaused ? "Paused" : "Playing · presentation time estimated") : "Waiting for audio timing")
+                (clockAvailable ? (audio.filmEnded ? "Ended · Play Again" : (audio.isPaused ? "Paused" : "Playing · presentation time estimated")) : "Waiting for audio timing")
             let track = selected == active ? soundtrackNames[active] : "Preparing \(soundtrackNames[selected])"
             let failures = audio.decoderFailures > 0 || audio.underrunFrames > 0 ? " · audio errors \(audio.decoderFailures), underrun frames \(audio.underrunFrames)" : ""
-            status.stringValue = "\(timing) · \(track)\(audio.isMuted ? " · muted" : "")\(failures) · \(codecLabel(lastCompletedCodecStatus))"
+            status.stringValue = "\(timing) · \(audio.isLooping ? "loop on" : "one-shot") · \(track)\(audio.isMuted ? " · muted" : "")\(failures) · \(codecLabel(lastCompletedCodecStatus))"
         }
     }
     @objc func showTechnologies(_ sender: Any?) {
@@ -406,7 +420,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             "Mesh materials — Selected: experimental assets; lighting and geometry remain incomplete.",
             "HDR bloom — Selected: experimental graph.",
             audio.presentationTimingInvalid ? "Soundtrack — Timing unavailable: output configuration changed or could not be monitored." :
-                (audio.isPaused ? "Soundtrack — Paused: \(soundtrackNames[Int(audio.activeSlot)])." : "Soundtrack — Selected: \(soundtrackNames[Int(audio.activeSlot)]); presentation time is estimated."),
+                (audio.filmEnded ? "Soundtrack — Ended: film fade completed; Play Again is available." : (audio.isPaused ? "Soundtrack — Paused: \(soundtrackNames[Int(audio.activeSlot)])." : "Soundtrack — Selected: \(soundtrackNames[Int(audio.activeSlot)]); presentation time is estimated.")),
             "Soundtrack switching — Active: bundled FLACs and procedural score; Windows reverb parity and audible playback remain unverified."
         ].joined(separator: "\n\n")
         alert.addButton(withTitle: "Close")
@@ -434,6 +448,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         app.addItem(withTitle: "Quit Boo Sah Sah", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let playbackItem = NSMenuItem(); main.addItem(playbackItem); let playback = NSMenu(title: "Playback"); playbackItem.submenu = playback
         let pauseItem = NSMenuItem(title: "Play / Pause", action: #selector(togglePause(_:)), keyEquivalent: " "); pauseItem.target = self; playback.addItem(pauseItem)
+        let loopItem = NSMenuItem(title: "Film Loop On / Off", action: #selector(toggleLoop(_:)), keyEquivalent: "l"); loopItem.keyEquivalentModifierMask = []; loopItem.target=self; playback.addItem(loopItem)
         let muteItem = NSMenuItem(title: "Mute / Unmute", action: #selector(toggleMute(_:)), keyEquivalent: "m"); muteItem.keyEquivalentModifierMask = [.command, .shift]; muteItem.target = self; playback.addItem(muteItem)
         let next = NSMenuItem(title: "Next Soundtrack", action: #selector(nextSoundtrack(_:)), keyEquivalent: "z"); next.keyEquivalentModifierMask = []; next.target = self; playback.addItem(next)
         let previous = NSMenuItem(title: "Previous Soundtrack", action: #selector(previousSoundtrack(_:)), keyEquivalent: "Z"); previous.keyEquivalentModifierMask = [.shift]; previous.target = self; playback.addItem(previous)

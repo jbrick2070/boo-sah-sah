@@ -2,6 +2,7 @@
 #import "FilmAudioCoordinator.h"
 #include "BandSnapshot.hpp"
 #include "PresentationClock.hpp"
+#include "PresentationGate.hpp"
 #include "boo/audio.hpp"
 #include <algorithm>
 #include <array>
@@ -108,14 +109,32 @@ static void presentedSequence() {
     clock.invalid.store(false);
     const uint64_t oldHost=1000000000000ULL;
     const uint64_t newHost=oldHost+uint64_t(clock.ticksPerSecond*512.0/48000.0);
-    clock.publish(oldHost,1000,512,false,11);
-    clock.publish(newHost,150ULL*48000,512,false,17);
+    clock.publish(oldHost,1000,512,false,11,2000,false,false);
+    clock.publish(newHost,150ULL*48000,512,false,17,2512,false,false);
     uint64_t frame=0,seq=0;
     require(clock.estimate(oldHost,frame,&seq) && frame==1000 && seq==11,"old presented segment lost timeline sequence");
     require(clock.estimate(newHost,frame,&seq) && frame==150ULL*48000 && seq==17,"seeked presented segment lost timeline sequence");
+    PresentedFilmSample presented{};
+    require(clock.estimate(newHost,presented) && presented.stream==2512 && presented.timeline==17 && !presented.ended,"monotonic stream metadata missing");
+    const uint64_t endHost=newHost+uint64_t(clock.ticksPerSecond*512.0/48000.0);
+    clock.publish(endHost,PresentationClock::duration,512,true,17,3024,true,false);
+    require(clock.estimate(endHost,presented) && presented.frame==PresentationClock::duration && presented.stream==3024 && presented.held && presented.ended,"presented end state missing");
+    PresentationGate gate;FilmPresentedTime sample{1000,2000,11,1,0,NO,NO,NO,NO};require(gate.accept(sample),"first presentation rejected");
+    gate.awaitTimeline(17);sample.streamFrame=2200;require(!gate.accept(sample),"pre-seek sample accepted");
+    sample.timelineSequence=17;sample.streamFrame=2512;require(gate.accept(sample),"seeked sample rejected");
+    sample.streamFrame=2511;require(!gate.accept(sample),"backwards driver accepted");
+    sample.epoch=2;sample.streamFrame=0;require(gate.accept(sample),"new route epoch rejected");
+    sample.epoch=1;sample.streamFrame=9999;require(!gate.accept(sample),"old epoch accepted");
+    gate.reset();FilmPresentedTime loop{PresentationClock::duration-100,1000,7,3,0,NO,NO,YES,NO};
+    require(gate.accept(loop)&&!loop.looped,"loop setup");loop.filmFrame=100;loop.streamFrame=1200;loop.loopCount=1;
+    require(gate.accept(loop)&&loop.looped,"natural loop transition not reported");loop.filmFrame=300;loop.streamFrame=1400;
+    require(gate.accept(loop)&&!loop.looped,"loop transition reported twice");loop.filmFrame=PresentationClock::duration-100;loop.streamFrame=1600;require(gate.accept(loop),"seek setup");
+    loop.filmFrame=100;loop.streamFrame=1800;loop.timelineSequence=8;loop.loopCount=2;require(gate.accept(loop)&&!loop.looped,"explicit seek misidentified as a loop");
+    loop.filmFrame=150;loop.streamFrame+=PresentationClock::duration+50;loop.loopCount=3;
+    require(gate.accept(loop)&&loop.looped,"loop missed when the next observed film frame increased");
     clock.invalid.store(true);
     require(!clock.estimate(newHost,frame,&seq),"invalid presentation clock produced an estimate");
-    std::puts("Presentation clock: old and post-seek segments retain their respective timeline sequences");
+    std::puts("Presentation clock: monotonic output driver, seek gate, route epochs and presented end state passed");
 }
 
 // Independent reference for track-only PCM. While gain is 1, the offline

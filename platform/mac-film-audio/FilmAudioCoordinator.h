@@ -1,5 +1,6 @@
 #import <AVFoundation/AVFoundation.h>
 #import "FilmAudioBands.h"
+#import "FilmPresentedTime.h"
 
 NS_ASSUME_NONNULL_BEGIN
 // Standalone experiment. All control and status calls belong to one thread.
@@ -7,6 +8,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) NSUInteger selectedSlot;
 @property(nonatomic, readonly) NSUInteger activeSlot;
 @property(nonatomic, readonly) uint64_t filmFrame;
+@property(nonatomic, readonly) BOOL filmEnded;
+@property(nonatomic, getter=isLooping) BOOL looping;
 @property(nonatomic, readonly) uint64_t trackFrame;
 @property(nonatomic, readonly) uint64_t underrunFrames;
 @property(nonatomic, readonly) uint64_t decoderFailures;
@@ -27,6 +30,7 @@ NS_ASSUME_NONNULL_BEGIN
 // The returned sequence identifies the requested seek in presented-time maps.
 - (uint64_t)requestFilmSeekToFrame:(uint64_t)frame;
 - (BOOL)seekTrackToFrame:(uint64_t)frame;
+- (BOOL)estimatePresentedTime:(FilmPresentedTime*)snapshot;
 - (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame;
 - (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame timelineSequence:(uint64_t*)sequence;
 // Snapshot belongs to the latest rendered source block, ahead of presentation.

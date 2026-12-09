@@ -31,11 +31,10 @@ int main(int argc,char**argv){@autoreleasepool{
  check(audio.filmFrame==target && audio.trackFrame==heldTrack,"paused seek moved audio transport");
  for(uint32_t i=0;i<buffer.frameLength;++i)check(buffer.floatChannelData[0][i]==0.f&&buffer.floatChannelData[1][i]==0.f,"paused seek produced nonzero output");
  driver+=512;host+=512;check(film.togglePause(driver),"resume policy");audio.paused=NO;
- // The existing mixer still wraps. This fixture demonstrates why merely
- // calculating the Windows end policy does not integrate one-shot playback.
+ // The actual coordinator must now stop where the shared policy stops.
  const uint64_t end=boo::TimelineClock::kFullFilmSamples;uint64_t timeline=[audio requestFilmSeekToFrame:end-256];check(film.seek(driver,end-256),"end seek");render();
  check(map.publish(host,driver,512,timeline),"end-block publication");auto before=film.tick(driver+255);auto atEnd=film.tick(driver+256);
  check(before&&atEnd&&atEnd->clock.state==boo::TransportState::Ended&&atEnd->holdAudio&&atEnd->endGain==0,"one-shot policy at end");
- check(audio.filmFrame==256,"current unintegrated mixer wrap changed");check(!audio.underrunFrames&&!audio.decoderFailures,"audio underrun or decoder failure");[audio stop];
- std::puts("PASS offline coordinator: seven source cue seeks preserve FLAC position; paused seek holds silence; synthetic presentation count aligns each source block; unintegrated mixer still wraps at film end");return 0;
+ check(audio.filmFrame==end && audio.filmEnded,"coordinator did not stop at the one-shot boundary");check(!audio.underrunFrames&&!audio.decoderFailures,"audio underrun or decoder failure");[audio stop];
+ std::puts("PASS offline coordinator: seven source cue seeks preserve FLAC position; paused seek holds silence; synthetic presentation count aligns each source block; coordinator stops at one-shot end");return 0;
 }}

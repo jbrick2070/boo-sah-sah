@@ -1,6 +1,7 @@
 #import "ManualSoundtrack.h"
 #import <CoreAudio/CoreAudio.h>
 #include "PresentationClock.hpp"
+#include "FilmEndEnvelope.hpp"
 #include "SoundtrackCrossfade.hpp"
 #include "BandSnapshot.hpp"
 #include "boo/audio.hpp"
@@ -31,7 +32,8 @@ struct Mixer {
     std::array<boo::AudioSynthesizer48k,2> synths;
     std::array<std::array<float,kChunk*2>,2> temp{};
     std::atomic<bool> stopping{false};
-    std::atomic<bool> paused{false}, muted{false};
+    std::atomic<bool> paused{false}, muted{false}, looping{true}, ended{false};
+    std::atomic<uint64_t> streamHead{0};
     std::atomic<float> masterVolume{1.f};
     macsoundtrack::BandAnalyzer analyzer;
     macsoundtrack::BandSnapshotStore bands;
@@ -42,6 +44,7 @@ struct Mixer {
     std::atomic<uint64_t> appliedCommand{0}, failedCommand{0};
     std::atomic<uint32_t> activeSlot{1};
     uint64_t requestCounter=0, handledCommand=0, pendingCommand=0, targetRequest=0, timelineSequence=0;
+    std::atomic<uint64_t> loopCount{0};
     std::array<uint64_t,2> position{};
     std::array<uint32_t,2> voiceSlot{1,0};
     int active=0, target=1;
@@ -49,6 +52,8 @@ struct Mixer {
     uint32_t fadeFrame=0;
     float gain=1.f, rampStart=1.f, rampTarget=1.f;
     uint32_t rampFrame=576;
+    float filmGain=1.f, filmRampStart=1.f, filmRampTarget=1.f;
+    uint32_t filmRampFrame=576, filmRampLength=576;
 
     explicit Mixer(NSArray<NSURL*>* paths, const std::array<uint64_t,5>& lens):urls(paths),lengths(lens) {
         for(auto& synth:synths) synth.setDurationSamples(kFilmFrames);
@@ -144,6 +149,7 @@ struct Mixer {
            output->mBuffers[0].mDataByteSize<count*sizeof(float) || output->mBuffers[1].mDataByteSize<count*sizeof(float)) return kAudio_ParamError;
         float* left=static_cast<float*>(output->mBuffers[0].mData), *right=static_cast<float*>(output->mBuffers[1].mData);
         const uint64_t host=timestamp && (timestamp->mFlags&kAudioTimeStampHostTimeValid) ? timestamp->mHostTime : 0;
+        const uint64_t streamStart=streamHead.fetch_add(count,std::memory_order_relaxed);
         analyzer.begin();
         if(!initialized) {
             if(streams[0].ready.load(std::memory_order_acquire)!=streams[0].request.load(std::memory_order_acquire)) {
@@ -158,6 +164,8 @@ struct Mixer {
         if(seek!=UINT64_MAX) {
             timelineSequence=seek>>32;
             film=seek&0x7fffffffull;
+            if(film>=kFilmFrames && looping.load(std::memory_order_relaxed))film=0;
+            ended.store(film>=kFilmFrames,std::memory_order_release);
             if(seek&0x80000000ull) {
                 uint64_t desired=(seek&0xffffffff00000000ull)|(film<<3);
                 uint64_t prior=command.load(std::memory_order_acquire);
@@ -165,22 +173,31 @@ struct Mixer {
             }
         }
         const uint64_t blockFilmStart=film;
-        bool held=paused.load(std::memory_order_relaxed);
+        const bool isPaused=paused.load(std::memory_order_relaxed);
+        const bool loop=looping.load(std::memory_order_relaxed);
+        bool endReached=ended.load(std::memory_order_acquire);
+        const uint32_t playable=endReached ? 0u : (isPaused || loop ? count : static_cast<uint32_t>(std::min<uint64_t>(count,kFilmFrames-film)));
         for(uint32_t off=0;off<count;) {
-            uint32_t n=held?count-off:static_cast<uint32_t>(std::min<uint64_t>(count-off,kFilmFrames-film));
+            const bool held=isPaused || endReached;
+            uint32_t n=held ? count-off : static_cast<uint32_t>(std::min<uint64_t>(count-off,kFilmFrames-film));
             if(timestamp && (timestamp->mFlags&kAudioTimeStampHostTimeValid))
-                clock.publish(timestamp->mHostTime+static_cast<uint64_t>(off*clock.ticksPerSecond/kRate),film,n,held,timelineSequence);
-            if(!held) film=(film+n)%kFilmFrames;
+                clock.publish(timestamp->mHostTime+static_cast<uint64_t>(off*clock.ticksPerSecond/kRate),film,n,held,timelineSequence,streamStart+off,endReached,loop,loopCount.load(std::memory_order_relaxed));
+            if(!held) {
+                film+=n;
+                if(film==kFilmFrames) {
+                    if(loop) {film=0;loopCount.fetch_add(1,std::memory_order_relaxed);}
+                    else {endReached=true;ended.store(true,std::memory_order_release);}
+                }
+            }
             off+=n;
         }
         filmHead.store(film,std::memory_order_release);
         uint32_t offset=0;
-        const bool isPaused=held;
         const float desired=(isPaused || muted.load(std::memory_order_relaxed))?0.f:1.f;
         if(desired!=rampTarget) { rampStart=gain; rampTarget=desired; rampFrame=0; }
         while(offset<count) {
             uint64_t cmd=command.load(std::memory_order_acquire);
-            if(!fading && cmd && cmd!=handledCommand && (!preparing || cmd!=pendingCommand)) prepare(cmd,(blockFilmStart+(held?0:offset))%kFilmFrames);
+            if(!fading && cmd && cmd!=handledCommand && (!preparing || cmd!=pendingCommand)) prepare(cmd,(blockFilmStart+(isPaused?0:offset))%kFilmFrames);
             if(!fading && !preparing && !autoFailed && voiceSlot[active]) prepareAutomatic();
             if(!fading && preparing && targetRequest && streams[target].failed.load(std::memory_order_acquire)==targetRequest) {
                 if(autoPending) autoFailed=true; else { handledCommand=pendingCommand; failedCommand.store(pendingCommand>>32,std::memory_order_release); }
@@ -197,12 +214,17 @@ struct Mixer {
                 activeSlot.store(voiceSlot[target]); switchCount.fetch_add(1);
                 if(completedCommand) appliedCommand.store(completedCommand>>32,std::memory_order_release);
             }
+            if(offset>=playable) {
+                std::fill_n(left+offset,count-offset,0.f);std::fill_n(right+offset,count-offset,0.f);
+                for(uint32_t i=offset;i<count;++i) analyzer.add(0.f);
+                analyzer.publish(bands,blockFilmStart,host,true,timelineSequence);return noErr;
+            }
             if(isPaused && gain==0.f && rampFrame>=576) {
                 std::fill_n(left+offset,count-offset,0.f); std::fill_n(right+offset,count-offset,0.f);
                 for(uint32_t i=offset;i<count;++i) analyzer.add(0.f);
                 analyzer.publish(bands,blockFilmStart,host,true,timelineSequence); return noErr;
             }
-            uint32_t n=std::min<uint32_t>(kChunk,count-offset);
+            uint32_t n=std::min<uint32_t>(kChunk,playable-offset);
             if(fading) n=std::min<uint32_t>(n,macsoundtrack::kCrossfadeSamples-fadeFrame);
             if(rampFrame<576) n=std::min<uint32_t>(n,576-rampFrame);
             if(!voiceSlot[active]) n=std::min<uint64_t>(n,kFilmFrames-position[active]);
@@ -223,7 +245,18 @@ struct Mixer {
                 analyzer.publish(bands,blockFilmStart,host,false,timelineSequence);
                 underruns.fetch_add(count-offset); return noErr;
             }
+            const uint64_t fadeFramePosition=isPaused ? blockFilmStart : std::min<uint64_t>(blockFilmStart+offset,kFilmFrames);
+            const float fadeTarget=macsoundtrack::filmEndGain(fadeFramePosition,loop);
+            if(std::abs(fadeTarget-filmRampTarget)>1e-6f) {
+                filmRampStart=filmGain;filmRampTarget=fadeTarget;filmRampFrame=0;
+                filmRampLength=(!isPaused && !loop) ? std::max<uint32_t>(1,static_cast<uint32_t>(std::min<uint64_t>(576,kFilmFrames-fadeFramePosition))) : 576;
+            }
             for(uint32_t i=0;i<n;++i) {
+                if(filmRampFrame<filmRampLength) {
+                    const float u=float(++filmRampFrame)/float(filmRampLength);
+                    const float smooth=.5f*(1.f-std::cos(float(macsoundtrack::kPi)*u));
+                    filmGain=filmRampStart+(filmRampTarget-filmRampStart)*smooth;
+                } else filmGain=filmRampTarget;
                 float in=fading?macsoundtrack::incomingGain(fadeFrame+i):0.f;
                 if(rampFrame<576) { float u=float(++rampFrame)/576.f; float s=.5f*(1.f-std::cos(float(macsoundtrack::kPi)*u)); gain=rampStart+(rampTarget-rampStart)*s; }
                 // Windows analyzes the hall-processed synth before its 0.14
@@ -237,8 +270,8 @@ struct Mixer {
                 float mono=sourceMono(active)*(1.f-in)+(fading?sourceMono(target)*in:0.f);
                 if(isPaused) mono*=masterVolume.load(std::memory_order_relaxed)>1e-5f ? gain : 0.f;
                 analyzer.add(mono);
-                left[offset+i]=std::clamp((temp[active][2*i]*(1.f-in)+(fading?temp[target][2*i]*in:0.f))*gain,-1.f,1.f);
-                right[offset+i]=std::clamp((temp[active][2*i+1]*(1.f-in)+(fading?temp[target][2*i+1]*in:0.f))*gain,-1.f,1.f);
+                left[offset+i]=std::clamp((temp[active][2*i]*(1.f-in)+(fading?temp[target][2*i]*in:0.f))*gain*filmGain,-1.f,1.f);
+                right[offset+i]=std::clamp((temp[active][2*i+1]*(1.f-in)+(fading?temp[target][2*i+1]*in:0.f))*gain*filmGain,-1.f,1.f);
             }
             position[active]+=n;
             if(voiceSlot[active]) position[active]%=lengths[voiceSlot[active]];
@@ -344,6 +377,9 @@ struct Mixer {
     _mixer->command.store((seq<<32)|0x80000000ull|(frame<<3)|slot,std::memory_order_release);
     return YES;
 }
+- (BOOL)filmEnded { return _mixer->ended.load(std::memory_order_acquire); }
+- (BOOL)isLooping { return _mixer->looping.load(std::memory_order_relaxed); }
+- (void)setLooping:(BOOL)value { _mixer->looping.store(value,std::memory_order_relaxed); }
 - (BOOL)isPaused { return _mixer->paused.load(std::memory_order_relaxed); }
 - (void)setPaused:(BOOL)value { _mixer->paused.store(value,std::memory_order_relaxed); }
 - (BOOL)isMuted { return _mixer->muted.load(std::memory_order_relaxed); }
@@ -362,10 +398,15 @@ struct Mixer {
 - (void)seekFilmToFrame:(uint64_t)frame { [self seekFilmToFrame:frame rephaseSynth:NO]; }
 - (void)seekFilmToFrame:(uint64_t)frame rephaseSynth:(BOOL)rephase {
     uint64_t seq=++_commandSequence;
-    _mixer->filmSeek.store((seq<<32)|(rephase?0x80000000ull:0)|(frame%kFilmFrames),std::memory_order_release);
+    _mixer->filmSeek.store((seq<<32)|(rephase?0x80000000ull:0)|std::min(frame,kFilmFrames),std::memory_order_release);
 }
 - (BOOL)presentationTimingInvalid { return !_offline && _mixer->clock.invalid.load(); }
 - (NSTimeInterval)reportedOutputPresentationLatency { auto& c=_mixer->clock; return c.ticksPerSecond>0?c.latency.load()/c.ticksPerSecond:0; }
+- (BOOL)estimatePresentedTime:(FilmPresentedTime*)snapshot {
+    if(!snapshot || _offline || !_engine.isRunning) return NO;
+    PresentedFilmSample sample;if(!_mixer->clock.estimate(mach_absolute_time(),sample))return NO;
+    *snapshot=FilmPresentedTime{sample.frame,sample.stream,sample.timeline,sample.epoch,sample.loopCount,sample.held,sample.ended,sample.looping,NO};return YES;
+}
 - (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame { return frame && !_offline && _engine.isRunning && _mixer->clock.estimate(mach_absolute_time(),*frame); }
 - (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame timelineSequence:(uint64_t*)sequence {
     return frame && sequence && !_offline && _engine.isRunning && _mixer->clock.estimate(mach_absolute_time(),*frame,sequence);
@@ -383,6 +424,7 @@ struct Mixer {
     return [_engine renderOffline:frames toBuffer:buffer error:error];
 }
 #ifdef BOO_AUDIO_VERIFY
+- (uint64_t)testingLoopCount { return _mixer->loopCount.load(std::memory_order_relaxed); }
 - (void)installVerificationTap:(AVAudioNodeTapBlock)block {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"

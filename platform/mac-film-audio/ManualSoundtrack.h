@@ -1,5 +1,6 @@
 #import <AVFoundation/AVFoundation.h>
 #import "FilmAudioBands.h"
+#import "FilmPresentedTime.h"
 
 NS_ASSUME_NONNULL_BEGIN
 // Experimental isolated manual-switch mixer. Not connected to the film player.
@@ -16,6 +17,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) uint64_t appliedCommandSequence;
 @property(nonatomic, readonly) uint64_t failedCommandSequence;
 @property(nonatomic, readonly) uint64_t renderedFilmFrame;
+@property(nonatomic, readonly) BOOL filmEnded;
+@property(nonatomic, getter=isLooping) BOOL looping;
 @property(nonatomic, readonly) BOOL presentationTimingInvalid;
 @property(nonatomic, readonly) NSTimeInterval reportedOutputPresentationLatency;
 @property(nonatomic, getter=isPaused) BOOL paused;
@@ -32,6 +35,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)seekTrackToFrame:(uint64_t)frame;
 - (void)seekFilmToFrame:(uint64_t)frame;
 - (void)seekFilmToFrame:(uint64_t)frame rephaseSynth:(BOOL)rephase;
+- (BOOL)estimatePresentedTime:(FilmPresentedTime*)snapshot;
 - (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame;
 - (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame timelineSequence:(uint64_t*)sequence;
 // Latest completed source block; returns NO during startup, underruns or stop.
