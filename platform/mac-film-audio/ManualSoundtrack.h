@@ -30,6 +30,9 @@ NS_ASSUME_NONNULL_BEGIN
 // Slot 0 is the 360-second procedural synth, slots 1–4 are the original FLACs.
 // Track starts at zero; synth starts at the supplied 48 kHz film frame.
 - (BOOL)selectSlot:(NSUInteger)slot filmFrame:(uint64_t)filmFrame;
+// A worker has validated the file and its 48 kHz output length. Publication
+// and selection happen on the control thread; the callback never opens files.
+- (BOOL)installExternalURL:(NSURL*)url outputFrames:(uint32_t)frames;
 - (void)selectSynthAtFilmHead;
 // Seek the current track only; film-timeline seeks must not reset soundtrack tracks.
 - (BOOL)seekTrackToFrame:(uint64_t)frame;

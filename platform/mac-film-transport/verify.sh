@@ -19,6 +19,6 @@ xcrun clang++ -std=c++20 -O2 -Wall -Wextra -Werror -pthread -Iinclude -Iplatform
 "$build/verify-present"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -pthread -Iinclude -Iplatform/mac-film-transport/windows-shim -I"$build" \
     src/core/clock.cpp platform/mac-film-transport/FilmTransport.cpp platform/mac-film-transport/verify-audio.mm \
-    platform/mac-film-audio/ManualSoundtrack.mm platform/mac-film-audio/FilmAudioCoordinator.mm src/audio/engine.cpp \
+    platform/mac-film-audio/ManualSoundtrack.mm platform/mac-film-custom-audio/StreamDecoder.mm platform/mac-film-custom-audio/CustomAudioHandoff.mm platform/mac-film-audio/FilmAudioCoordinator.mm src/audio/engine.cpp \
     -framework Foundation -framework AVFoundation -framework AudioToolbox -framework CoreAudio -o "$build/verify-audio"
 "$build/verify-audio" "$PWD/assets"

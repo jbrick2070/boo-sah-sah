@@ -13,6 +13,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) uint64_t trackFrame;
 @property(nonatomic, readonly) uint64_t underrunFrames;
 @property(nonatomic, readonly) uint64_t decoderFailures;
+@property(nonatomic, readonly, nullable) NSString *customTrackName;
+@property(nonatomic, readonly, nullable) NSString *customImportError;
 @property(nonatomic, readonly) BOOL presentationTimingInvalid;
 @property(nonatomic, readonly) NSTimeInterval reportedOutputPresentationLatency;
 @property(nonatomic, getter=isPaused) BOOL paused;
@@ -21,8 +23,11 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable instancetype)initWithAssetRoot:(NSURL*)root offline:(BOOL)offline error:(NSError**)error;
 - (BOOL)start:(NSError**)error;
 - (void)stop;
-// Slots 0–4: procedural score and four bundled tracks. External slot 5 is not supported.
+// Slots 0–4: procedural score and four bundled tracks. Slot 5 is a validated custom track.
 - (BOOL)selectSlot:(NSUInteger)slot;
+// Completion runs on the control/main thread when validation finishes and the
+// switch has been queued; inspect selection/status for the later worker result.
+- (void)loadExternalURL:(NSURL*)url completion:(void (^)(NSError * _Nullable error))completion;
 - (NSUInteger)cycleForward;
 - (NSUInteger)cycleBackward;
 // Scene seeks reposition the film and procedural score, never an active song.

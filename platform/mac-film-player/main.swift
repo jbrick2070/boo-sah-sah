@@ -63,7 +63,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     let slider = NSSlider(value: 0, minValue: 0, maxValue: 360, target: nil, action: nil)
     let time = NSTextField(labelWithString: "0:00 / 6:00")
     let soundtrack = NSPopUpButton()
-    let soundtrackNames = ["Procedural RTX Synth Score", "1. Neon Orchid", "2. Acid Lotus", "3. Velvet Cipher", "4. Glass Dragon"]
+    var soundtrackNames = ["Procedural RTX Synth Score", "1. Neon Orchid", "2. Acid Lotus", "3. Velvet Cipher", "4. Glass Dragon"]
     var clockFrame: UInt64 = 0
     // Repeated controls must advance from the latest requested seek, even if
     // the audio presentation callback has not acknowledged it yet.
@@ -300,6 +300,18 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     }
     @objc func nextSoundtrack(_ sender: Any?) { _ = audio.cycleForward(); audio.isMuted = false; refreshControls() }
     @objc func previousSoundtrack(_ sender: Any?) { _ = audio.cycleBackward(); audio.isMuted = false; refreshControls() }
+    @objc func openSoundtrack(_ sender: Any?) {
+        let panel=NSOpenPanel();panel.title="Choose Custom Soundtrack";panel.canChooseFiles=true;panel.canChooseDirectories=false;panel.allowsMultipleSelection=false
+        panel.beginSheetModal(for:window) { [weak self] response in
+            guard let self=self, response == .OK, let url=panel.url else { return }
+            self.status.stringValue="Checking \(url.lastPathComponent)…"
+            self.audio.loadExternalURL(url) { [weak self] error in
+                guard let self=self else { return }
+                if let error=error { self.status.stringValue="Custom soundtrack: \(error.localizedDescription)" }
+                else { self.audio.isMuted=false;self.refreshControls() }
+            }
+        }
+    }
     @objc func seekSlider(_ sender: NSSlider) { seek(seconds: sender.doubleValue) }
     func seek(seconds: Double) {
         guard seconds.isFinite else { return }
@@ -366,14 +378,20 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         slider.doubleValue = Double(clockFrame) / 48000
         play.title = audio.filmEnded ? "Play Again" : (audio.isPaused ? "Play" : "Pause")
         let selected = Int(audio.selectedSlot), active = Int(audio.activeSlot)
+        let customName=audio.customTrackName ?? ((selected == 5 && active != 5) ? "Custom soundtrack" : nil)
+        if let customName=customName {
+            let title="Custom: \(customName)"
+            if soundtrackNames.count == 5 { soundtrackNames.append(title); soundtrack.addItem(withTitle:title) }
+            else if soundtrackNames[5] != title { soundtrackNames[5]=title; soundtrack.item(at:5)?.title=title }
+        } else if soundtrackNames.count>5 { soundtrackNames.removeLast();soundtrack.removeItem(at:5) }
         if selected < soundtrack.numberOfItems { soundtrack.selectItem(at: selected) }
         if firstDrawError == nil {
             let timing = audio.presentationTimingInvalid ? "Audio timing unavailable; restart after an output change" :
                 (clockAvailable ? (audio.filmEnded ? "Ended · Play Again" : (audio.isPaused ? "Paused" : "Playing · presentation time estimated")) : "Waiting for audio timing")
-            let track = selected == active ? soundtrackNames[active] : "Preparing \(soundtrackNames[selected])"
+            let track = selected == active ? (active < soundtrackNames.count ? soundtrackNames[active] : "Custom soundtrack") : "Preparing \(selected < soundtrackNames.count ? soundtrackNames[selected] : "soundtrack")"
             let failures = audio.decoderFailures > 0 || audio.underrunFrames > 0 ? " · audio errors \(audio.decoderFailures), underrun frames \(audio.underrunFrames)" : ""
             let volume=Int((audio.outputVolume * 100).rounded())
-            status.stringValue = "\(timing) · \(audio.isLooping ? "loop on" : "one-shot") · \(track) · volume \(volume)%\(audio.isMuted ? " · muted" : "")\(failures) · \(codecLabel(lastCompletedCodecStatus))"
+            status.stringValue = "\(timing) · \(audio.isLooping ? "loop on" : "one-shot") · \(track) · volume \(volume)%\(audio.isMuted ? " · muted" : "")\(failures)\(audio.customImportError.map { " · \($0)" } ?? "") · \(codecLabel(lastCompletedCodecStatus))"
         }
     }
     @objc func showTechnologies(_ sender: Any?) {
@@ -478,8 +496,8 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             "Mesh materials — Selected: experimental assets; lighting and geometry remain incomplete.",
             "HDR bloom — Selected: experimental graph.",
             audio.presentationTimingInvalid ? "Soundtrack — Timing unavailable: output configuration changed or could not be monitored." :
-                (audio.filmEnded ? "Soundtrack — Ended: film fade completed; Play Again is available." : (audio.isPaused ? "Soundtrack — Paused: \(soundtrackNames[Int(audio.activeSlot)])." : "Soundtrack — Selected: \(soundtrackNames[Int(audio.activeSlot)]); presentation time is estimated.")),
-            "Soundtrack switching — Active: bundled FLACs and procedural score; Windows reverb parity and audible playback remain unverified."
+                (audio.filmEnded ? "Soundtrack — Ended: film fade completed; Play Again is available." : (audio.isPaused ? "Soundtrack — Paused: \(Int(audio.activeSlot) < soundtrackNames.count ? soundtrackNames[Int(audio.activeSlot)] : "Custom soundtrack")." : "Soundtrack — Selected: \(Int(audio.activeSlot) < soundtrackNames.count ? soundtrackNames[Int(audio.activeSlot)] : "Custom soundtrack"); presentation time is estimated.")),
+            "Soundtrack switching — Available: bundled FLACs, procedural score and custom audio import; Windows reverb parity and audible playback remain unverified."
         ].joined(separator: "\n\n")
         alert.addButton(withTitle: "Close")
         alert.beginSheetModal(for: window)
@@ -512,6 +530,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         let appItem = NSMenuItem(); main.addItem(appItem); let app = NSMenu(); appItem.submenu = app
         app.addItem(withTitle: "Quit Boo Sah Sah", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let playbackItem = NSMenuItem(); main.addItem(playbackItem); let playback = NSMenu(title: "Playback"); playbackItem.submenu = playback
+        let importItem=NSMenuItem(title:"Open Custom Soundtrack…",action:#selector(openSoundtrack(_:)),keyEquivalent:"o");importItem.keyEquivalentModifierMask=[.command];importItem.target=self;playback.addItem(importItem)
         let pauseItem = NSMenuItem(title: "Play / Pause", action: #selector(togglePause(_:)), keyEquivalent: " "); pauseItem.keyEquivalentModifierMask = []; pauseItem.target = self; playback.addItem(pauseItem)
         let loopItem = NSMenuItem(title: "Film Loop On / Off", action: #selector(toggleLoop(_:)), keyEquivalent: "l"); loopItem.keyEquivalentModifierMask = []; loopItem.target=self; playback.addItem(loopItem)
         let muteItem = NSMenuItem(title: "Mute / Unmute", action: #selector(toggleMute(_:)), keyEquivalent: "m"); muteItem.keyEquivalentModifierMask = [.command, .shift]; muteItem.target = self; playback.addItem(muteItem)
