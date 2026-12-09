@@ -33,6 +33,24 @@ func pipeline(_ vertex: String, _ fragment: String, _ fLib: MTLLibrary, _ testDo
 let sky = try pipeline("VSSky","PSSky",lib,true)
 let reference = try pipeline("VSSky","PSOrbital",ref,false)
 let mesh = try pipeline("VSMain","PSMain",lib,true)
+// Check link-time stage compatibility for all newly translated variants.
+for name in ["PSCutout","PSGlass","PSDepthCutout","PSMediaFacade"] {
+    let pd=MTLRenderPipelineDescriptor()
+    pd.vertexFunction=lib.makeFunction(name:"VSMain"); pd.fragmentFunction=lib.makeFunction(name:name)
+    try require(pd.vertexFunction != nil && pd.fragmentFunction != nil,"Missing variant function " + name)
+    pd.depthAttachmentPixelFormat = .depth32Float
+    if name != "PSDepthCutout" {
+        pd.colorAttachments[0].pixelFormat = .rgba16Float
+        pd.colorAttachments[1].pixelFormat = .r32Float
+        pd.colorAttachments[7].pixelFormat = .r32Float
+    }
+    if name == "PSMediaFacade" {
+        for i in [2,3,4,6] { pd.colorAttachments[i].pixelFormat = .rgba16Float }
+        pd.colorAttachments[5].pixelFormat = .rgba32Uint
+    }
+    _ = try device.makeRenderPipelineState(descriptor:pd)
+    print("Created variant pipeline " + name)
+}
 func texture(_ format: MTLPixelFormat, _ w: Int, _ h: Int, _ slices: Int = 1, input: Bool = false) throws -> MTLTexture {
     let t = MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:w,height:h,mipmapped:false)
     t.storageMode = .shared; t.usage = input ? .shaderRead : .renderTarget
@@ -94,4 +112,4 @@ for t: Float in [295.5,298,300.5] {
     try require(mean < 0.005 && p99 < 0.02, "Orbital reference tolerance exceeded")
 }
 _ = try render(175,true,orbital:false)
-print("\(device.name): both full raster PSOs created; 320x180 sky draws and distance targets passed. Mesh PSO was not drawn.")
+print("\(device.name): both full raster PSOs created; 320x180 sky draws and distance targets passed. The separate BMESH fixture exercises the mesh draw.")

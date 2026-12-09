@@ -1,12 +1,12 @@
 # Full-film raster shader batch pilot
 
-This isolated check compiles four **complete, unmodified** shader entries in `assets/shaders/m2_mesh.hlsl` with their raster profiles from the Windows CMake build. The Windows compiler consumes a copy of this checkout's shader directory. No player is launched or modified.
+This isolated check compiles eight raster stage variants from complete, unmodified upstream HLSL files with their profiles and defines from the Windows CMake build. The Windows compiler consumes a copy of this checkout's shader directory. No player is launched or modified.
 
 ## Run
 
-On the wired Mac used for this port, run `bash platform/mac-film-shader-batch/run-wired.sh`. The wrapper checks the direct link and uses one multiplexed, key-only SSH connection bound to en0 / 10.55.0.2 and the pinned Windows address 10.55.0.1. It creates a unique temporary Windows compilation directory and removes it on exit. Local evidence is kept at the printed temporary path. The Mac requires Python 3.9+, SPIRV-Cross, and the Apple Metal and Swift compilers. The script uses the existing SPIR-V-capable DXC on Windows; it neither installs software nor needs an interactive desktop.
+On the wired Mac used for this port, run `bash platform/mac-film-shader-batch/run-wired.sh`. The wrapper checks the direct link and uses one multiplexed, key-only SSH connection bound to en0 / 10.55.0.2 and the pinned Windows address 10.55.0.1. It creates a unique temporary Windows compilation directory and removes it on exit. Local evidence is kept at the printed temporary path. The Mac requires Python 3.9+, SPIRV-Cross, and the Apple Metal and Swift compilers. The script uses the existing SPIR-V-capable DXC on Windows. The comparison additionally uses the existing Windows Visual C++ Build Tools and the hardware D3D12 adapter. It neither installs software nor needs an interactive desktop.
 
-To run manually, put `stages.json` and `compile.ps1` together on the compiler host and pass this exact checkout's shader directory:
+To run manually, put `stages.json` and `compile.ps1` together on the compiler host and supply this checkout’s shader directory as shown below.
 
 ```powershell
 ./compile.ps1 -Dxc <path-to-SPIR-V-capable-dxc.exe> -Shaders <assets/shaders> -Output <output-folder>
@@ -14,16 +14,35 @@ To run manually, put `stages.json` and `compile.ps1` together on the compiler ho
 
 Copy the output folder back to the Mac. Run `python3 platform/mac-film-shader-batch/verify.py <output-folder> <local-build-folder>`. The verifier checks SHA-256 hashes for all upstream shader inputs, the stage manifest, and each SPIR-V binary before translating. Local output contains intermediate reflection JSON, MSL, AIR, linked libraries, a compact stage-specific `metal-bindings.json`, and the fixture executable. Generated shaders and binaries are intentionally outside source control.
 
-## What passed on M6
+## Sky and shader conversion
 
-On 2026-12-08, DXC 1.10.2611.19, SPIRV-Cross 1.4.363.0 and Apple metalfe 32023.922.4 compiled VSSky, PSSky, VSMain and PSMain. The full sky and mesh render pipeline states both linked. PSSky generated two harmless unused-variable compiler warnings. Each stage uses disjoint resource class ranges within spaces 0 and 1; reflection checks for collisions and verifies the upstream Scene (160 bytes) and Draw (20 bytes) member offsets when present. Both pixel shaders write HDR color to 0, scene distance to 1 and depth-of-field distance to 7. Compact resource slots differ per Metal stage; the fixture takes slots by name from the generated binding map.
+On 2026-12-08, DXC 1.10.2611.19, SPIRV-Cross 1.4.363.0 and Apple metalfe 32023.922.4 compiled VSSky, PSSky, VSMain and PSMain. The full sky and mesh render pipeline states both linked. PSSky generated two harmless unused-variable compiler warnings. Each stage uses disjoint resource class ranges within spaces 0 and 1. Reflection checks for collisions and verifies the upstream Scene (160 bytes) and Draw (20 bytes) member offsets when present. Both pixel shaders write HDR color to 0, scene distance to 1 and depth-of-field distance to 7. Compact resource slots differ per Metal stage. The fixture takes slots by name from the generated binding map.
 
 The fixture rendered four 320×180 sky frames. At 295.5, 298.0 and 300.5 seconds it compared the complete sky entry against the previously extracted `mac-film-orbital/orbital.metal` entry with identical time, viewport and motion settings. RGB mean absolute errors were 0.000000746, 0.000000755 and 0.000000792 in linear HDR. The 99th-percentile error was zero for all three. Maximum absolute error was 0.000977. Both distance targets returned 3200 at every pixel. A fourth draw exercised the non-orbital sky branch using synthetic textures and verified finite, varying color and distance coverage.
 
-These are native GPU draws and a comparison between two Mac implementations sharing upstream equations. The test does not draw an original mesh, compare against Windows pixels, establish production lighting or measure frame rate.
+## Original mesh drawn on M6 and RTX 5080 Laptop GPU
 
-## Next batch
+The fixed test shot is the Family hero orchid at 105 seconds and 320×180. The portable scene evaluator supplies all 11 hero packets with their original BMESH indices, material and part IDs, and animated transforms. The fixture uses the source film camera and the upstream 160-byte Scene, 20-byte Draw, and 112-byte instance layouts. It draws 34,156 original triangles through the full VSMain and PSMain. All seven source BTEX assets are bound with original formats and mip chains. The Windows run checks their SHA-256 against the Mac copies. A zero tensor and disabled practical-light and optional quality paths make the inputs deterministic.
 
-1. Add an original mesh fixture with the Windows instance/material IDs, exact transforms and original material maps. Use the stage-specific reflected binding table. Capture identical Windows raster inputs for the same draw, including HDR/depth outputs before post-processing. Keep the existing player path unchanged until that check passes.
-2. Use optional `name` and `defines` in the stage manifest for the CMake depth/cutout, glass, and façade variants. Multiple variants can share a DXC entry. The verifier uses each unique manifest name as its Metal entry name. The four pilot entries already have distinct names. Extend the ABI/output checks for variants with different interfaces, particularly motion buffers or additional outputs. Each shader needs the matching pass state and texture inputs.
-3. Share the CPU scene evaluator and instance packets across backends. Acceleration structures, inline ray queries, neural inputs and vendor runtime features require separate validation; the pilot ran only the SM 6.0 raster pipeline.
+The mesh renders offscreen on the M6 first. The wired script copies its geometry and scene, instance, and draw selection data to Windows. The D3D12 runner compiles the same source into native DXIL, binds the matching maps and raster state, and draws the exact packet there. Raw linear HDR RGB, scene distance, and depth-of-field distance are compared before postprocessing. The [stored comparison](evidence/mesh-comparison.json) records one run with DXC 1.10.2611.19, SPIRV-Cross 1.4.363.0 and Apple metalfe 32023.922.4.
+
+| Measurement | Result |
+| --- | ---: |
+| Visible pixels on each GPU | 3,729 |
+| Pixels where geometry coverage disagrees | 0 |
+| Mean / p99 / max absolute linear HDR RGB difference on covered pixels | 0.000286 / 0.00281 / 0.02295 |
+| Mean / p99 / max scene-distance difference | 0.00000235 / 0.0000353 / 0.00201 |
+| CPU ray checks on covered Metal pixels | 76, max error 0.000196 scene units |
+| Pixels changed by replacing original material IDs in the albedo diagnostic | 3,729, with identical distance |
+
+Both backends returned identical scene and depth-of-field distance within each individual draw. The Metal negative draw returned only the clear value. Two repeated beauty draws matched exactly. The image below shows M6 on the left and D3D12 on the right with the same diagnostic tone mapping. The cropped blossom is the result of retaining the authored camera while isolating the hero.
+
+![Original orchid rendered with Metal on the left and D3D12 on the right](evidence/orchid-m6-left-d3d-right.png)
+
+This verifies one original mesh through the shared raster family. Both fixtures use two-sided draws, neutral tensor input, neutral sampler LOD bias and the ordinary opaque shader across all eleven submeshes, including glass-class materials. Production glass refraction, separate transparency ordering, scene lighting and dynamic neural inputs still need verification. This capture does not establish full-scene parity or sustained performance.
+
+## Variants and the next batch
+
+The manifest also builds the CMake alpha-cutout, depth-cutout, glass-refraction and media-façade shaders. All four link into their respective Metal render pipeline states. Their pixel outputs have not yet been compared. The façade needs all eight color targets, including the unsigned-integer attachment at index 5. Depth cutout writes no color. The first next step is to render and compare actual cutout, glass and façade batches with their correct inputs and pass order, then put the verified opaque path behind an experimental graph switch. Ray queries, GPU neural work and vendor runtime services require separate verification.
+
+The compact stage-specific resource map comes from the generated Metal source. The manifest supports multiple variants of a shared HLSL entry using unique names and preprocessor defines. Treat any new input or output layout as an explicit ABI change. Generated shader binaries are temporary. Only the small comparison image and metrics are checked in.

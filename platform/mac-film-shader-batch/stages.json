@@ -2,5 +2,9 @@
   {"entry":"VSSky","profile":"vs_6_0","source":"m2_mesh.hlsl"},
   {"entry":"PSSky","profile":"ps_6_0","source":"m2_mesh.hlsl"},
   {"entry":"VSMain","profile":"vs_6_0","source":"m2_mesh.hlsl"},
-  {"entry":"PSMain","profile":"ps_6_0","source":"m2_mesh.hlsl"}
+  {"entry":"PSMain","profile":"ps_6_0","source":"m2_mesh.hlsl"},
+  {"name":"PSCutout","entry":"PSMain","profile":"ps_6_0","source":"m2_mesh.hlsl","defines":["BOO_ALPHA_CUTOUT=1"]},
+  {"entry":"PSDepthCutout","profile":"ps_6_0","source":"m2_mesh.hlsl","defines":["BOO_DEPTH_CUTOUT_PS=1"]},
+  {"name":"PSGlass","entry":"PSMain","profile":"ps_6_0","source":"m2_mesh.hlsl","defines":["BOO_GLASS_REFRACTION=1"]},
+  {"entry":"PSMediaFacade","profile":"ps_6_0","source":"m2_facade_ps.hlsl"}
 ]

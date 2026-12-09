@@ -27,3 +27,13 @@ dxc='D:/boo-sah-sah/mac-port-source/platform/mac-taipei/.build/platform-tools/dx
 ssh "${opts[@]}" "$host" "powershell -NoProfile -ExecutionPolicy Bypass -File $remote/compile.ps1 -Dxc $dxc -Shaders $remote/shaders -Output $remote/out"
 scp -rq "${opts[@]}" "$host:$remote/out" "$work"
 python3 "$module/verify.py" "$work/out" "$work/build" 2>&1 | tee "$work/results.txt"
+# Draw the actual converted-shader fixture again on the PC in the same private directory.
+# Keep the resident BTEX files on the PC, checking them against the Mac's copies first.
+python3 - "$root/assets/textures" "$work/texture-hashes.json" <<'PY'
+import pathlib,hashlib,sys,json
+base=pathlib.Path(sys.argv[1]);pathlib.Path(sys.argv[2]).write_text(json.dumps({p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in base.glob('*.btex')}))
+PY
+scp -q "${opts[@]}" "$module/mesh-d3d.cpp" "$module/mesh-d3d.bat" "$module/check-textures.ps1" "$work/texture-hashes.json" "$work/build"/orchid-*.bin "$host:$remote/"
+ssh "${opts[@]}" "$host" "cd $remote && powershell -NoProfile -ExecutionPolicy Bypass -File check-textures.ps1 && mesh-d3d.bat" 2>&1 | tee "$work/windows-mesh.txt"
+for file in d3d.rgba16f d3d-distance.r32f d3d-dof.r32f; do scp -q "${opts[@]}" "$host:$remote/$file" "$work/build/$file"; done
+python3 "$module/compare-mesh.py" "$work/build" | tee "$work/mesh-comparison.txt"

@@ -33,6 +33,11 @@ def validate(j,entry):
                 check(resource['block_size']==size and fields==expected,f'{entry} constant-buffer ABI drift: {fields}')
     if entry in ('PSSky','PSMain'):
         check({(a['location'],a['type']) for a in j['outputs']} == {(0,'vec4'),(1,'float'),(7,'float')},f'{entry} unexpected target layout')
+    if entry=='PSDepthCutout':
+        check(not j.get('outputs'),f'{entry} must write only depth')
+    if entry=='PSMediaFacade':
+        target=[(a['location'],a['type']) for a in j['outputs']]
+        check(dict(target)=={0:'vec4',1:'float',2:'vec4',3:'vec4',4:'vec4',5:'uvec4',6:'vec4',7:'float'},f'{entry} facade target ABI drift')
     required = {'PSSky':{'type.Scene','tensorField','gEnvHdrTex'},'VSMain':{'type.Scene','type.Draw','sceneInstances','meshFirstIndices','vertices','indices'},'PSMain':{'type.Scene','type.Draw','gAlbedoAlphaTex','gNormalTex','gOrmtTex','gEnvHdrTex'}}
     check(required.get(entry,set()).issubset(pairs.values()),f'{entry} missing required bindings')
     return pairs
@@ -75,5 +80,10 @@ def main():
     run('xcrun','metallib',build/'reference.air','-o',build/'reference.metallib')
     run('xcrun','swiftc','-O',here/'fixture.swift','-o',build/'fixture')
     run(build/'fixture',build)
+    run('xcrun','clang++','-std=c++20','-O2','-ffp-contract=off','-fobjc-arc','-I'+str(root/'include'),here/'mesh-fixture.mm',
+        root/'platform/mac-scene-evaluator/ScenePackets.cpp',root/'platform/mac-film-integration/Progress.cpp',
+        *(root/name for name in ['src/render/bmesh.cpp','src/render/btex.cpp','src/render/m1_scene.cpp','src/render/city_modules.cpp','src/core/baked_physics.cpp']),
+        '-Wl,-dead_strip','-framework','Metal','-framework','Foundation','-o',build/'mesh-fixture')
+    run(build/'mesh-fixture',root/'assets',build)
 if __name__=='__main__':
     main()
