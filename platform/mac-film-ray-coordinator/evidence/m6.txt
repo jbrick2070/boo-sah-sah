@@ -1,0 +1,3 @@
+Apple M6: 512 superseded requests; 12 exact-identity mismatches; reset during publication; GPU survives seek and coordinator destruction
+105s source packet scene: 5930 instances, 32 geometry hits, 32 controlled misses, original ambient tested; max error 5.9604645e-08
+PASS missing iris data rejected, Shanghai recovered; capacity returned after completion and uncommitted command release
