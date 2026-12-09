@@ -20,3 +20,20 @@ bash platform/mac-film-depth-attribution/source-inventory.sh
 ```
 
 The optional per-part capture found parts 1 and 7 responsible for most of the Taipei category in a second matched sample. `part7-test.sh` exercises a CPU-only, fail-closed candidate certificate against the source and fallback geometry over multiple cues and corrupt inputs. This is evidence for future work only; it is not integrated into production and does not replace a real renderer fallback/rollback test. See [the part-level evidence](evidence/2026-12-08-154s-parts/README.md).
+
+## One-part replacement experiment
+
+The [M6 comparison at 360p and 1440p](evidence/2026-12-09-part7-replacement/README.md)
+exercised the certificate, the actual fallback and source passes, and
+recovery after an injected source failure. It recovered source ray coverage
+on one confirmed duplicate and preserved coverage elsewhere in the sampled
+frames. Production still uses the existing fallback.
+
+```sh
+BOO_PART7_RESOLUTION=1440 bash platform/mac-film-depth-attribution/run-replacement.sh \
+  "$RAY" "$RASTER" "$HISTORY" "$REPORT"
+```
+
+Omit the resolution override to capture at 640 × 360. Each run uses a new
+report directory and cleans its temporary graph. The evidence includes an
+inactive cue, a corrupted certificate and an injected post-draw rollback.
