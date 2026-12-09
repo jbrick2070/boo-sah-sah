@@ -18,8 +18,8 @@ if CommandLine.arguments.contains("--verify-original-live") {
     desc.storageMode = .shared;desc.usage = .renderTarget
     guard let target=graph.device.makeTexture(descriptor:desc) else {throw PreviewError("Live graph target unavailable")}
     func pixels() -> [UInt8] {var p=[UInt8](repeating:0,count:320*180*4);target.getBytes(&p,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0);return p}
-    func render(_ time:Float,_ result:FilmLiveSceneResult?,_ sample:Int64) throws -> [UInt8] {
-        _ = try graph.renderAndWait(to:target,seconds:time,showParticles:false,filmSample:sample,showOrchidGlass:false,liveScene:result)
+    func render(_ time:Float,_ result:FilmLiveSceneResult?,_ sample:Int64,_ timeline:UInt64?,particles:Bool=true) throws -> [UInt8] {
+        _ = try graph.renderAndWait(to:target,seconds:time,showParticles:particles,filmSample:sample,filmTimeline:timeline,liveScene:result)
         return pixels()
     }
     func update(_ frame:UInt64,_ sequence:UInt64,_ bands:FilmAudioBandSnapshot) -> FilmLiveSceneResult {
@@ -27,26 +27,51 @@ if CommandLine.arguments.contains("--verify-original-live") {
             reducedFlash:false,midnight:false,hasBands:true,bands:bands,width:320,height:180,motionScale:1,quality:1,effectsDetail:1,scalarTensor:true)
     }
     var bands=FilmAudioBandSnapshot();bands.rms=0.4;bands.low=0.6;bands.mid=0.4;bands.high=0.2;bands.frameCount=512;bands.sequence=2
-    let frame:UInt64=250*48000;bands.filmFrameStart=frame;bands.timelineSequence=1;bands.hostTime=mach_absolute_time()
-    director.beginSeek(1);_ = update(frame,1,bands);let live=update(frame,1,bands)
-    guard live.valid.boolValue && live.liveBands.boolValue else {throw PreviewError("Live test inputs unavailable")}
-    let baseline=try render(250,nil,Int64(frame));let changed=try render(250,live,Int64(frame))
-    guard graph.originalLiveStatus.hasPrefix("Encoded"),graph.originalOpaqueStatus.hasPrefix("Encoded") else {throw PreviewError("Shared-camera live scene did not encode: \(graph.originalLiveStatus)")}
-    let changedPixels=stride(from:0,to:baseline.count,by:4).filter { baseline[$0] != changed[$0] || baseline[$0+1] != changed[$0+1] || baseline[$0+2] != changed[$0+2] }.count
-    guard changedPixels>0 else {throw PreviewError("Live source Scene changed no output pixels")}
-    let mismatched=try render(250,live,Int64(frame)+1)
-    guard graph.originalLiveStatus.hasPrefix("Fallback"),mismatched==baseline else {throw PreviewError("Wrong-sample input did not preserve baseline")}
-    director.beginSeek(2)
-    guard !update(frame,1,bands).valid.boolValue else {throw PreviewError("Old seek sequence accepted")}
-    bands.timelineSequence=2;bands.filmFrameStart=105*48000;bands.hostTime=mach_absolute_time()
-    let cameraShift=update(105*48000,2,bands)
-    guard cameraShift.valid.boolValue else {throw PreviewError("105s live input unavailable")}
-    let base105=try render(105,nil,105*48000),rejected105=try render(105,cameraShift,105*48000)
-    guard graph.originalLiveStatus.contains("camera differs"),base105==rejected105 else {throw PreviewError("Mismatched live camera did not preserve baseline: \(graph.originalLiveStatus)")}
+    var live105=FilmLiveSceneResult(),live250=FilmLiveSceneResult(),baseline250=[UInt8]()
+    for (time,sequence) in [(105,UInt64(1)),(154,UInt64(2)),(250,UInt64(3))] {
+        let frame=UInt64(time*48000)
+        let baseline=try render(Float(time),nil,Int64(frame),nil)
+        director.beginSeek(sequence);bands.filmFrameStart=frame;bands.timelineSequence=sequence;bands.hostTime=mach_absolute_time()
+        let live=update(frame,sequence,bands)
+        guard live.valid.boolValue && live.liveBands.boolValue && live.seeking.boolValue else {throw PreviewError("Live seek input unavailable at \(time)s")}
+        let actual=try render(Float(time),live,Int64(frame),sequence)
+        guard graph.originalLiveStatus.contains("validated camera"),graph.originalOpaqueStatus.hasPrefix("Encoded") else {throw PreviewError("Shared camera did not encode at \(time)s: \(graph.originalLiveStatus)")}
+        if time==105 || time==154 {
+            if time==105 {live105=live}
+            guard graph.orchidGlassActive else {throw PreviewError("Fallback glass was not active at \(time)s")}
+            guard case .drawn = graph.particleStatus else {throw PreviewError("Shared-camera particles were not drawn at \(time)s")}
+        } else { guard case .rotorWash = graph.particleStatus else {throw PreviewError("Shared-camera rotor wash was not drawn")};live250=live;baseline250=baseline }
+        let changed=stride(from:0,to:baseline.count,by:4).filter { baseline[$0] != actual[$0] || baseline[$0+1] != actual[$0+1] || baseline[$0+2] != actual[$0+2] }.count
+        guard changed>0 else {throw PreviewError("Shared camera changed no output at \(time)s")}
+        let replay=try render(Float(time),live,Int64(frame),sequence)
+        guard replay==actual else {throw PreviewError("Shared-camera frame was not deterministic at \(time)s")}
+        if time==105 {
+            graph.failSharedCameraForTesting=true
+            let recovered=try render(Float(time),live,Int64(frame),sequence)
+            graph.failSharedCameraForTesting=false
+            guard graph.originalLiveStatus.contains("Fallback to neutral camera"),recovered==baseline else {throw PreviewError("Partial shifted draw did not restart as neutral graph")}
+        }
+        print("Shared-camera source graph \(time)s: \(changed) final pixels changed; GPU completed with fallback glass/particles as applicable")
+    }
+    let frame:UInt64=250*48000
+    var staleFrame=live250;staleFrame.frame += 1
+    let mismatched=try render(250,staleFrame,Int64(frame),3)
+    guard graph.originalLiveStatus.hasPrefix("Fallback"),mismatched==baseline250 else {throw PreviewError("Wrong sample did not preserve neutral graph")}
+    director.beginSeek(4);bands.timelineSequence=3;bands.filmFrameStart=frame;bands.hostTime=mach_absolute_time()
+    guard !update(frame,3,bands).valid.boolValue else {throw PreviewError("Old seek sequence accepted")}
+    var corrupted=live250
+    withUnsafeMutableBytes(of:&corrupted.scene.bytes) { $0[0] ^= 1 }
+    let corruptedOutput=try render(250,corrupted,Int64(frame),3)
+    guard graph.originalLiveStatus.hasPrefix("Fallback"),corruptedOutput==baseline250 else {throw PreviewError("Corrupt Scene did not preserve neutral graph")}
     setenv("BOO_ORIGINAL_CITY","1",1);let city=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets);unsetenv("BOO_ORIGINAL_CITY")
-    _ = try city.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),liveScene:live)
-    guard city.originalLiveStatus.hasPrefix("Fallback") else {throw PreviewError("Live scene was used with unsynchronized city overlay")}
-    print("Original live Scene GPU-completed: shared-camera 250s changed \(changedPixels) pixels; wrong sample, shifted camera, city conflict and seek gates preserved fallback")
+    _ = try city.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),filmTimeline:3,liveScene:live250)
+    guard city.originalLiveStatus.hasPrefix("Fallback") else {throw PreviewError("Shared camera used with unsynchronized source city")}
+    setenv("BOO_ORIGINAL_GLASS","1",1);let glass=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets);unsetenv("BOO_ORIGINAL_GLASS")
+    _ = try glass.renderAndWait(to:target,seconds:105,showParticles:false,filmSample:105*48000)
+    let glassBaseline=pixels()
+    _ = try glass.renderAndWait(to:target,seconds:105,showParticles:false,filmSample:105*48000,filmTimeline:1,liveScene:live105)
+    guard glass.originalLiveStatus.hasPrefix("Fallback"),pixels()==glassBaseline else {throw PreviewError("Source glass conflict did not preserve neutral graph")}
+    print("PASS: shared camera across live source, sky, fallback mesh/glass, particles and rotor; stale sample, corrupt Scene, city/glass conflicts, seek and post-draw failure preserved fallback")
     setenv("BOO_ORIGINAL_OPAQUE_DIR",shader,1);exit(0)
 }
 if CommandLine.arguments.contains("--verify-original-city") {

@@ -10,10 +10,10 @@ struct SimParams { uint32_t count, seed; float time, reveal; uint32_t mode, subs
 struct SceneParams { float eyeFov[4],rightAspect[4],upTime[4],forwardReveal[4]; uint32_t dimensionsFlags[4]; float pulse[4]; };
 struct Frame { SimParams sim{}; SceneParams scene{}; bool drawable=false; size_t cue=0; };
 static_assert(sizeof(SimParams)==24 && sizeof(SceneParams)==96);
-inline Frame evaluate(const boo::CueSheet& cues,int64_t sample,uint32_t width,uint32_t height,uint32_t detail=1,uint32_t budget=100000,bool midnight=false) {
+inline Frame evaluate(const boo::CueSheet& cues,int64_t sample,uint32_t width,uint32_t height,uint32_t detail=1,uint32_t budget=100000,bool midnight=false,const boo::M1CameraState* sharedCamera=nullptr) {
     Frame out; if(cues.scenes.empty() || cues.sampleRate<=0 || sample<0 || sample>=cues.durationSamples || !width || !height) return out;
     out.cue=boo::findSceneIndexAtSample(cues,sample);
-    const float t=float(double(sample)/cues.sampleRate); const auto camera=macfilm::filmCamera(sample,cues.sampleRate);
+    const float t=float(double(sample)/cues.sampleRate); const auto camera=sharedCamera ? *sharedCamera : macfilm::filmCamera(sample,cues.sampleRate);
     const bool mutiny=t>=195.f && t<245.f;
     const bool river=macfilm::shanghaiActive(sample,cues.sampleRate), orbital=macfilm::orbitalActive(sample,cues.sampleRate);
     // Shenzhen's original pass renders rotor wash instead; not yet translated.

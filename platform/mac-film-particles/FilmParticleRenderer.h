@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import "../mac-film-shared-camera/FilmSharedCamera.h"
 NS_ASSUME_NONNULL_BEGIN
 typedef NS_ENUM(NSInteger, FilmParticleEncodeResult) {
     FilmParticleEncodeSkipped = 0,
@@ -12,6 +13,7 @@ typedef NS_ENUM(NSInteger, FilmParticleEncodeResult) {
 // HDR is loaded and additively updated. Distance is the scene's linear ray
 // distance in world units. Shanghai, Shenzhen rotor wash and orbital skip.
 - (FilmParticleEncodeResult)encode:(id<MTLCommandBuffer>)command hdr:(id<MTLTexture>)hdr distance:(id<MTLTexture>)distance sample:(int64_t)sample;
+- (FilmParticleEncodeResult)encode:(id<MTLCommandBuffer>)command hdr:(id<MTLTexture>)hdr distance:(id<MTLTexture>)distance sample:(int64_t)sample sharedCamera:(nullable const FilmSharedCameraSnapshot*)camera;
 @property(nonatomic, readonly) NSUInteger lastParticleCount;
 @end
 NS_ASSUME_NONNULL_END

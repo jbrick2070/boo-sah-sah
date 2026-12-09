@@ -3,6 +3,8 @@
 #import <simd/simd.h>
 #include "../mac-film-scene-constants/FilmSceneConstants.hpp"
 #include "../mac-film-mesh/FilmCamera.hpp"
+#include "../mac-film-particles/ParticleTimeline.hpp"
+#include "CameraInterop.hpp"
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -17,6 +19,7 @@ int main(int argc,char** argv) { @autoreleasepool {
     auto lib=[device newLibraryWithURL:[NSURL fileURLWithPath:@(argv[2])] error:&error];check(lib,error.localizedDescription.UTF8String);
     auto kernel=[device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"cameraProjection"] error:&error];check(kernel,error.localizedDescription.UTF8String);
     FilmAudioBandSnapshot noBands{};FilmSharedCameraSnapshot camera{};
+    boo::CueSheet cues;boo::ValidationReport report;check(boo::loadCueSheetFromFile(argv[1],cues,report),"cue sheet unavailable");
     uint64_t sequence=0;unsigned shifted=0;
     for(uint64_t seconds:{86ULL,105ULL,154ULL,175ULL,250ULL,350ULL}) {
         const uint64_t frame=seconds*48000; ++sequence;[director beginSeek:sequence];[shared beginSeek:sequence];
@@ -29,6 +32,11 @@ int main(int argc,char** argv) { @autoreleasepool {
         FilmSceneConstants scene{};std::memcpy(&scene,camera.originalScene.bytes,sizeof(scene));
         check(camera.sceneWords[11]==float(seconds) && camera.sceneWords[20]==scene.pulse,"film-time or pulse mismatch");
         if(seconds==86)check(scene.time==50 && camera.sceneWords[11]==86,"river shader/sky times were conflated");
+        const auto sharedFilmCamera=macfilm::shared::camera(camera);
+        const auto particles=macfilm::particles::evaluate(cues,frame,camera.width,camera.height,camera.effectsDetail,100000,camera.midnight,&sharedFilmCamera);
+        const float* rows[]={particles.scene.eyeFov,particles.scene.rightAspect,particles.scene.upTime,particles.scene.forwardReveal};
+        for(int r=0;r<4;++r)for(int k=0;k<4;++k)
+            check(std::abs(rows[r][k]-camera.sceneWords[r*4+k])<.00001f,"actual particle camera rows differ from shared sky rows");
         const auto neutral=macfilm::filmCamera(frame);
         if(camera.camera.eye[0]!=neutral.eye[0] || camera.camera.target[0]!=neutral.target[0])++shifted;
         auto& w=camera.sceneWords;

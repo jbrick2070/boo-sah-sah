@@ -1,3 +1,5 @@
+#include "../mac-film-shared-camera/CameraInterop.hpp"
+#include <optional>
 #import "RotorWashRenderer.h"
 #include "RotorWash.hpp"
 #include "../mac-film-particles/ParticleTimeline.hpp"
@@ -27,11 +29,16 @@ namespace { NSError* errorFor(NSString* reason){return [NSError errorWithDomain:
     return self;
 }
 - (RotorWashEncodeResult)encode:(id<MTLCommandBuffer>)command hdr:(id<MTLTexture>)hdr distance:(id<MTLTexture>)distance sample:(int64_t)sample {
+    return [self encode:command hdr:hdr distance:distance sample:sample sharedCamera:nil];
+}
+- (RotorWashEncodeResult)encode:(id<MTLCommandBuffer>)command hdr:(id<MTLTexture>)hdr distance:(id<MTLTexture>)distance sample:(int64_t)sample sharedCamera:(const FilmSharedCameraSnapshot*)snapshot {
+    if(snapshot && (snapshot->frame!=uint64_t(sample) || !hdr || snapshot->width!=hdr.width || snapshot->height!=hdr.height)) return RotorWashEncodeFailed;
     if(!hdr||!distance||hdr.pixelFormat!=MTLPixelFormatRGBA16Float||distance.pixelFormat!=MTLPixelFormatR32Float||
        hdr.width!=distance.width||hdr.height!=distance.height||!(hdr.usage&MTLTextureUsageRenderTarget)||!(distance.usage&MTLTextureUsageShaderRead))return RotorWashEncodeFailed;
-    const auto wash=macfilm::rotor::evaluate(sample,_cues.sampleRate);
+    const auto wash=snapshot?macfilm::rotor::evaluate(sample,_cues.sampleRate,snapshot->motionScale,snapshot->audioLow,snapshot->reducedFlash):macfilm::rotor::evaluate(sample,_cues.sampleRate);
     if(wash.axisMotion[3]<=0)return RotorWashEncodeSkipped;
-    const auto frame=macfilm::particles::evaluate(_cues,sample,(uint32_t)hdr.width,(uint32_t)hdr.height);
+    const auto shared=snapshot?std::optional<boo::M1CameraState>(macfilm::shared::camera(*snapshot)):std::nullopt;
+    const auto frame=macfilm::particles::evaluate(_cues,sample,(uint32_t)hdr.width,(uint32_t)hdr.height,snapshot?snapshot->effectsDetail:1,100000,snapshot?snapshot->midnight:false,shared?&*shared:nullptr);
     id<MTLComputeCommandEncoder> compute=[command computeCommandEncoder];if(!compute)return RotorWashEncodeFailed;
     [compute setComputePipelineState:_compute];[compute setBuffer:_particles offset:0 atIndex:0];[compute setBytes:&frame.sim length:sizeof(frame.sim) atIndex:1];
     [compute dispatchThreads:MTLSizeMake(frame.sim.count,1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)];[compute endEncoding];

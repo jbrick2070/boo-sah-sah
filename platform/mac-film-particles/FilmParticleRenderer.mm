@@ -1,3 +1,5 @@
+#include "../mac-film-shared-camera/CameraInterop.hpp"
+#include <optional>
 #import "FilmParticleRenderer.h"
 #include "ParticleTimeline.hpp"
 #include <string>
@@ -30,11 +32,16 @@ namespace { NSError* fail(NSString* message) { return [NSError errorWithDomain:@
 }
 - (NSUInteger)lastParticleCount { return _lastParticleCount; }
 - (FilmParticleEncodeResult)encode:(id<MTLCommandBuffer>)command hdr:(id<MTLTexture>)hdr distance:(id<MTLTexture>)distance sample:(int64_t)sample {
+    return [self encode:command hdr:hdr distance:distance sample:sample sharedCamera:nil];
+}
+- (FilmParticleEncodeResult)encode:(id<MTLCommandBuffer>)command hdr:(id<MTLTexture>)hdr distance:(id<MTLTexture>)distance sample:(int64_t)sample sharedCamera:(const FilmSharedCameraSnapshot*)snapshot {
+    if(snapshot && (snapshot->frame!=uint64_t(sample) || !hdr || snapshot->width!=hdr.width || snapshot->height!=hdr.height)) return FilmParticleEncodeFailed;
     _lastParticleCount=0;
     if (!hdr || !distance || hdr.pixelFormat!=MTLPixelFormatRGBA16Float || distance.pixelFormat!=MTLPixelFormatR32Float ||
         hdr.width!=distance.width || hdr.height!=distance.height ||
         !(hdr.usage&MTLTextureUsageRenderTarget) || !(distance.usage&MTLTextureUsageShaderRead)) return FilmParticleEncodeFailed;
-    const auto frame=macfilm::particles::evaluate(_cues,sample,(uint32_t)hdr.width,(uint32_t)hdr.height);
+    const auto shared=snapshot?std::optional<boo::M1CameraState>(macfilm::shared::camera(*snapshot)):std::nullopt;
+    const auto frame=macfilm::particles::evaluate(_cues,sample,(uint32_t)hdr.width,(uint32_t)hdr.height,snapshot?snapshot->effectsDetail:1,100000,snapshot?snapshot->midnight:false,shared?&*shared:nullptr);
     if (!frame.drawable) return FilmParticleEncodeSkipped;
     id<MTLComputeCommandEncoder> compute=[command computeCommandEncoder]; if(!compute) return FilmParticleEncodeFailed;
     [compute setComputePipelineState:_compute]; [compute setBuffer:_particles offset:0 atIndex:0];

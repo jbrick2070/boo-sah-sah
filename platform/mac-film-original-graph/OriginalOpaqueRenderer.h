@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import "../mac-film-live-scene/FilmLiveScene.h"
+#import "../mac-film-shared-camera/FilmSharedCamera.h"
 NS_ASSUME_NONNULL_BEGIN
 // Opt-in authored opaque overlay. Glass and cutouts remain in the fallback.
 @interface OriginalOpaqueRenderer : NSObject
@@ -19,6 +20,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Only succeeds when the supplied source camera equals every neutral camera
 // used by the surrounding graph. Rejection occurs before any draw.
 - (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)liveScene error:(NSError **)error;
+- (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)liveScene sharedCamera:(nullable const FilmSharedCameraSnapshot*)camera error:(NSError **)error;
 - (BOOL)prepareOriginalGlassWithError:(NSError **)error;
 @property(nonatomic,readonly) NSUInteger originalGlassPacketCount;
 - (nullable id<MTLTexture>)encodeOriginalGlass:(id<MTLCommandBuffer>)command seconds:(float)seconds

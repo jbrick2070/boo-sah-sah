@@ -6,6 +6,9 @@ NS_ASSUME_NONNULL_BEGIN
 typedef struct FilmSharedCameraSnapshot {
     uint64_t frame,timeline;
     uint32_t width,height;
+    BOOL reducedFlash,midnight;
+    float motionScale,irisAngle,audioLow;
+    uint32_t quality,effectsDetail;
     FilmSourceCamera camera;
     float sceneWords[28];
     FilmShaderSceneBytes originalScene;

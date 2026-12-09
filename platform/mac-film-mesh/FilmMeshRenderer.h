@@ -1,10 +1,13 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import "../mac-film-shared-camera/FilmSharedCamera.h"
 
 // An incremental reusable Metal draw component. The current implementation
 // covers selected film meshes and materials, not the full scene.
 NS_ASSUME_NONNULL_BEGIN
 @interface FilmMeshRenderer : NSObject
+// Owner-thread per-frame value; nil restores the normal film camera.
+- (BOOL)setSharedCamera:(nullable const FilmSharedCameraSnapshot*)camera seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height;
 - (nullable instancetype)initWithDevice:(id<MTLDevice>)device
                                 library:(id<MTLLibrary>)library
                               assetRoot:(NSURL*)assetRoot

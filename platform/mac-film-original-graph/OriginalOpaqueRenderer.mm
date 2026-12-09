@@ -2,6 +2,7 @@
 #import "OriginalOpaqueRenderer.h"
 #include <initializer_list>
 #include <cstring>
+#include "../mac-film-shared-camera/CameraInterop.hpp"
 #import "../mac-film-original-glass/OriginalGlassPass.inc"
 #include <simd/simd.h>
 #include "boo/bmesh.hpp"
@@ -235,6 +236,9 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     return [self encodeImpl:encoder seconds:seconds width:width height:height diagnostic:NO glass:NO extended:NO dawn:NO colorCopy:nil distanceCopy:nil tensorField:field error:error];
 }
 - (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)live error:(NSError **)error {
+    return [self encode:encoder seconds:seconds width:width height:height tensorField:field liveScene:live sharedCamera:nil error:error];
+}
+- (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)live sharedCamera:(const FilmSharedCameraSnapshot*)shared error:(NSError **)error {
     try {
         need(live && live->valid && live->status==FilmLiveSceneReady,"Live source Scene is unavailable");
         need(std::isfinite(seconds) && seconds>=0 && seconds<360 && live->frame<360ULL*48000 &&
@@ -246,7 +250,12 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
             for(int k=0;k<3;++k) if(live->camera.eye[k]!=c.eye[k] || live->camera.target[k]!=c.target[k] || live->camera.up[k]!=c.up[k])return false;
             return live->camera.fovYRadians==c.fovYRadians && live->camera.reveal==c.revealOpen01 && live->camera.pulse==c.emissivePulse && live->camera.shotIndex==c.shotIndex;
         };
-        need(same(neutralA) && same(neutralB),"Live camera differs from the shared neutral graph camera");
+        if(shared) {
+            need(macfilm::shared::matches(shared,seconds,width,height) && shared->frame==live->frame && shared->timeline==live->timeline &&
+                 std::memcmp(&shared->camera,&live->camera,sizeof(live->camera))==0 &&
+                 std::memcmp(shared->originalScene.bytes,live->scene.bytes,sizeof(live->scene.bytes))==0,
+                 "Validated shared camera and live Scene disagree");
+        } else need(same(neutralA) && same(neutralB),"Live camera differs from the shared neutral graph camera");
         Scene bytes{};static_assert(sizeof(bytes)==sizeof(live->scene.bytes));std::memcpy(&bytes,live->scene.bytes,sizeof(bytes));
         need(bytes.width==width && bytes.height==height && bytes.fov==live->camera.fovYRadians && bytes.reveal==live->camera.reveal &&
              std::memcmp(bytes.eye,live->camera.eye,sizeof(bytes.eye))==0,"Live Scene and viewport or camera disagree");

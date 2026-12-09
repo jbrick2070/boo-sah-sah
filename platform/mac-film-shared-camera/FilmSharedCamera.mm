@@ -43,7 +43,9 @@ using namespace boo::mac;
     if(!buildFilmSceneConstants(f,camera,options,expected,why) || std::memcmp(&actual,&expected.constants,sizeof(actual))!=0 ||
        live->omissions!=expected.omissions || bool(live->river)!=expected.river || bool(live->orbital)!=expected.orbital)
         return fail(@"Source Scene bytes do not match camera, controls or viewport");
-    FilmSharedCameraSnapshot next{};next.frame=frame;next.timeline=timeline;next.width=width;next.height=height;next.camera=live->camera;next.originalScene=live->scene;
+    FilmSharedCameraSnapshot next{};next.frame=frame;next.timeline=timeline;next.width=width;next.height=height;next.reducedFlash=live->reducedFlash;next.midnight=live->midnight;
+    next.motionScale=live->motionScale;next.irisAngle=live->irisAngle;next.audioLow=live->low;next.quality=live->quality;next.effectsDetail=live->effectsDetail;
+    next.camera=live->camera;next.originalScene=live->scene;
     for(int k=0;k<3;++k) { next.sceneWords[k]=actual.eye[k];next.sceneWords[4+k]=actual.right[k];next.sceneWords[8+k]=actual.up[k];next.sceneWords[12+k]=actual.forward[k]; }
     next.sceneWords[3]=actual.fov;next.sceneWords[7]=actual.aspect;next.sceneWords[11]=float(double(frame)/48000);next.sceneWords[15]=actual.reveal;next.sceneWords[20]=actual.pulse;
     *out=next;_waiting.reset();_lastTimeline=timeline;_invalid=false;return YES;

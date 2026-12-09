@@ -1,3 +1,4 @@
+#include "../mac-film-shared-camera/CameraInterop.hpp"
 #import "FilmMeshRenderer.h"
 #include "CathedralScene.hpp"
 #include "TaipeiScene.hpp"
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -47,6 +49,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 }
 }
 @implementation FilmMeshRenderer {
+    std::optional<boo::M1CameraState> _sharedCamera;
     id<MTLRenderPipelineState> _pipeline, _cityPipeline, _windowPipeline, _orchidGlassPipeline;
     id<MTLDevice> _device;
     std::unique_ptr<macfilm::city::Scene> _city;
@@ -202,6 +205,12 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 - (NSUInteger)taipeiCompactedIndexCount { return _taipeiIndexCount; }
 - (NSUInteger)shenzhenOriginalIndexCount { return _city->shenzhenOriginalIndices; }
 - (NSUInteger)shenzhenCompactedIndexCount { return _shenzhenIndexCount; }
+- (BOOL)setSharedCamera:(const FilmSharedCameraSnapshot*)snapshot seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height {
+    _sharedCamera.reset();
+    if(!snapshot)return YES;
+    if(!macfilm::shared::matches(snapshot,seconds,width,height))return NO;
+    _sharedCamera=macfilm::shared::camera(*snapshot);return YES;
+}
 - (NSUInteger)triangleCount { return _indexCount/3; }
 - (NSUInteger)cathedralTriangleCount { return _cathedralIndexCount/3; }
 - (NSUInteger)taipeiTriangleCount { return (_taipeiIndexCount+_basinIndexCount)/3; }
@@ -233,7 +242,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     // The original cutaway is screen-space: no city or hero meshes are drawn.
     if (macfilm::orbitalActive(sample)) return;
     const bool river=macfilm::shanghaiActive(sample);
-    const auto camera=macfilm::filmCamera(sample);
+    const auto camera=_sharedCamera.value_or(macfilm::filmCamera(sample));
     const float x=std::clamp((seconds-335.5f)/6.0f,0.f,1.f), care=x*x*x*(x*(x*6.f-15.f)+10.f);
     const float position[3]{.402f*care,5.85f-2.113f*care,5.5f+.735f*care};
     Uniforms uniform{};
@@ -375,7 +384,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 }
 - (void)encodeOrchidGlass:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect sceneColor:(id<MTLTexture>)color sceneDistance:(id<MTLTexture>)distance {
     NSCAssert(_sceneOcclusion && _orchidGlassPipeline && color && distance,@"Orchid glass requires a scene snapshot");
-    const auto camera=macfilm::filmCamera(static_cast<int64_t>(seconds*48000));
+    const auto camera=_sharedCamera.value_or(macfilm::filmCamera(static_cast<int64_t>(seconds*48000)));
     Uniforms uniform{}; const float position[3]{0,5.85f,5.5f}; boo::writeModelTransform(uniform.rows,position,-.10f,0,0,1.05f);
     float f[3]{camera.target[0]-camera.eye[0],camera.target[1]-camera.eye[1],camera.target[2]-camera.eye[2]}; normalize(f);
     float r[3]{camera.up[1]*f[2]-camera.up[2]*f[1],camera.up[2]*f[0]-camera.up[0]*f[2],camera.up[0]*f[1]-camera.up[1]*f[0]}; normalize(r);
@@ -401,7 +410,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 }
 - (void)encodeDawnWindow:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect sceneColor:(id<MTLTexture>)color sceneDistance:(id<MTLTexture>)distance {
     NSCAssert(_sceneOcclusion && color && distance,@"Dawn glass requires the scene snapshot");
-    const auto camera=macfilm::filmCamera(static_cast<int64_t>(seconds*48000));
+    const auto camera=_sharedCamera.value_or(macfilm::filmCamera(static_cast<int64_t>(seconds*48000)));
     Uniforms uniform{}; macfilm::dawnTransform(seconds,uniform.rows);
     float f[3]{camera.target[0]-camera.eye[0],camera.target[1]-camera.eye[1],camera.target[2]-camera.eye[2]}; normalize(f);
     float r[3]{camera.up[1]*f[2]-camera.up[2]*f[1],camera.up[2]*f[0]-camera.up[0]*f[2],camera.up[0]*f[1]-camera.up[1]*f[0]}; normalize(r);

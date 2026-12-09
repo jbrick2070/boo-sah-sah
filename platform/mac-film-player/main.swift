@@ -180,11 +180,11 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             var cleanTexture: MTLTexture?
             if let codecView {
                 submittedCodecStatus=try codecView.encode(command,destination:pass,filmFrame:Int64(clamping:clockFrame),mode:codecMode) { cleanPass in
-                    try pipeline.encode(command,to:cleanPass,seconds:Float(clockFrame)/48000,filmSample:Int64(clamping:clockFrame),directorMood:mood,liveScene:liveScene)
+                    try pipeline.encode(command,to:cleanPass,seconds:Float(clockFrame)/48000,filmSample:Int64(clamping:clockFrame),filmTimeline:clockAvailable ? clockTimeline : nil,directorMood:mood,liveScene:liveScene)
                     cleanTexture=cleanPass.colorAttachments[0].texture
                 }
             } else {
-                try pipeline.encode(command,to:pass,seconds:Float(clockFrame)/48000,filmSample:Int64(clamping:clockFrame),directorMood:mood,liveScene:liveScene)
+                try pipeline.encode(command,to:pass,seconds:Float(clockFrame)/48000,filmSample:Int64(clamping:clockFrame),filmTimeline:clockAvailable ? clockTimeline : nil,directorMood:mood,liveScene:liveScene)
                 cleanTexture=pass.colorAttachments[0].texture
                 submittedCodecStatus=codecMode == .off ? .off : .fallback(codecInitFailure ?? "Codec view unavailable; clean canvas displayed")
             }

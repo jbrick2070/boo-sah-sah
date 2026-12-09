@@ -86,6 +86,7 @@ final class TaipeiPipeline {
     private let bloomUp: MTLRenderPipelineState
     private let composite: MTLRenderPipelineState
     private let mesh: FilmMeshRenderer
+    private let sharedCameraGate = FilmSharedCamera()
     private let partialRayShadow: FilmRayShadowRenderer?
     private var particleRenderer: FilmParticleRenderer?
     private var particleFailure: String?
@@ -112,6 +113,7 @@ final class TaipeiPipeline {
     private(set) var extendedGlassCopiedPixels = 0
     // Set only by the offscreen verifier. Exercises recovery after legacy geometry was omitted.
     var failExtendedGlassForTesting = false
+    var failSharedCameraForTesting = false
     private(set) var originalGlassStatus = "Off"
     private(set) var originalGlassPackets = 0
     private var originalDistance: MTLTexture?
@@ -254,12 +256,12 @@ final class TaipeiPipeline {
         self.environmentSampler = environmentSampler
     }
 
-    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil) throws {
+    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, filmTimeline: UInt64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil) throws {
         try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,showDawnClouds:showDawnClouds,
-            showParticles:showParticles,filmSample:filmSample,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
+            showParticles:showParticles,filmSample:filmSample,filmTimeline:filmTimeline,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
             showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:liveScene,allowExtended:true)
     }
-    private func encodeFrame(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil, allowExtended: Bool) throws {
+    private func encodeFrame(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, filmTimeline: UInt64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil, allowExtended: Bool) throws {
         guard let destination = output.colorAttachments[0].texture else {
             throw PreviewError("The Taipei render needs an output texture.")
         }
@@ -272,14 +274,42 @@ final class TaipeiPipeline {
         }
         guard let targets else { throw PreviewError("Could not create the Taipei scene targets.") }
 
+        let route = filmBackgroundRoute(at: seconds)
+        var shared: FilmSharedCameraSnapshot?
+        if originalOpaque != nil && originalDistance == nil && OriginalOpaqueRenderer.supportsSeconds(seconds) {
+            let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.r32Float,width:width,height:height,mipmapped:false)
+            d.storageMode = .private; d.usage = [.renderTarget,.shaderRead]
+            originalDistance=device.makeTexture(descriptor:d)
+        }
+        if var live=liveScene, let sample=filmSample, sample>=0, let timeline=filmTimeline {
+            var resolved=FilmSharedCameraSnapshot()
+            do {
+                try withUnsafePointer(to:&live) {
+                    try sharedCameraGate.resolve($0,frame:UInt64(sample),timeline:timeline,width:UInt32(width),height:UInt32(height),out:&resolved)
+                }
+                if showMesh, originalOpaque != nil, originalDistance != nil, OriginalOpaqueRenderer.supportsSeconds(seconds), route != .orbital,
+                   !originalCityRequested, !originalGlassRequested, !extendedGlassRequested,
+                   !(partialRayShadow?.supportsSeconds(seconds) ?? false),
+                   mesh.setSharedCamera(&resolved,seconds:seconds,width:UInt(width),height:UInt(height)) {
+                    shared=resolved
+                }
+            } catch { }
+        } else { sharedCameraGate.invalidateTiming() }
+        if shared == nil { _ = mesh.setSharedCamera(nil,seconds:seconds,width:UInt(width),height:UInt(height)) }
+        defer { _ = mesh.setSharedCamera(nil,seconds:seconds,width:UInt(width),height:UInt(height)) }
         var sceneWords = [Float](repeating: 0, count: Int(TaipeiSceneWordCount))
-        let reveal = sceneWords.withUnsafeMutableBufferPointer {
+        var reveal = sceneWords.withUnsafeMutableBufferPointer {
             taipeiCamera(seconds, Float(width) / Float(height), $0.baseAddress!)
+        }
+        if var snapshot=shared {
+            withUnsafeBytes(of:&snapshot.sceneWords) { bytes in
+                sceneWords.withUnsafeMutableBytes { dest in dest.copyBytes(from:bytes) }
+            }
+            reveal=snapshot.camera.reveal
         }
         let scenePass = renderPass(to: targets.hdr)
         scenePass.colorAttachments[1].texture = targets.distance
         scenePass.colorAttachments[1].storeAction = .store
-        let route = filmBackgroundRoute(at: seconds)
         if route == .orbital {
             scenePass.colorAttachments[1].loadAction = .dontCare
             let orbital = try renderEncoder(command, pass: scenePass, pipeline: orbitalPipeline)
@@ -391,8 +421,9 @@ final class TaipeiPipeline {
         originalLiveStatus = liveScene == nil ? "Inactive: no valid live input" : "Fallback: source glass, city or camera alignment unavailable"
         var eligibleLive: FilmLiveSceneResult?
         if let live=liveScene, live.valid.boolValue, showMesh, useOriginalDiagnostic,
-           !originalGlassRequested, !extendedGlassRequested, !originalCityRequested, !useGlass,
-           let sample=filmSample, sample>=0, live.frame==UInt64(sample) {
+           !originalGlassRequested, !extendedGlassRequested, !originalCityRequested,
+           let sample=filmSample, sample>=0, live.frame==UInt64(sample), let timeline=filmTimeline, live.timeline==timeline,
+           shared != nil {
             eligibleLive=live
         }
         var focusDistance: MTLTexture?
@@ -438,12 +469,30 @@ final class TaipeiPipeline {
                     do {
                         if var live=eligibleLive {
                             do {
-                                try withUnsafePointer(to:&live) {
-                                    try originalOpaque.encode(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor,liveScene:$0)
+                                try withUnsafePointer(to:&live) { livePtr in
+                                    if var snapshot=shared {
+                                        try withUnsafePointer(to:&snapshot) { cameraPtr in
+                                            try originalOpaque.encode(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor,liveScene:livePtr,sharedCamera:cameraPtr)
+                                        }
+                                    } else {
+                                        try originalOpaque.encode(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor,liveScene:livePtr)
+                                    }
                                 }
-                                originalLiveStatus="Encoded: live source Scene and authored packets share the graph camera; GPU completion not separately tracked"
+                                if shared != nil && failSharedCameraForTesting { throw PreviewError("Injected failure after shifted source draw") }
+                                originalLiveStatus=shared == nil ? "Encoded: live source Scene shares the neutral graph camera; GPU completion not separately tracked" : "Encoded: source Scene, sky and fallback meshes use the validated camera; fallback glass and particles use it when active; GPU completion not separately tracked"
                             } catch {
-                                originalLiveStatus="Fallback: \(error.localizedDescription)"
+                                let reason=error.localizedDescription
+                                if shared != nil {
+                                    // A partial shifted-camera draw cannot be mixed with the neutral fallback.
+                                    encoder.endEncoding()
+                                    try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,
+                                        showDawnClouds:showDawnClouds,showParticles:showParticles,filmSample:filmSample,filmTimeline:filmTimeline,
+                                        showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,showShenzhenSky:showShenzhenSky,
+                                        showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:nil,allowExtended:false)
+                                    originalLiveStatus="Fallback to neutral camera: \(reason)"
+                                    return
+                                }
+                                originalLiveStatus="Fallback: \(reason)"
                                 try originalOpaque.encode(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor)
                             }
                         } else {
@@ -488,7 +537,7 @@ final class TaipeiPipeline {
                     // Disabling the extended branch guarantees at most one retry and restores even
                     // coincident surfaces and original-versus-legacy depth ties in original order.
                     try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,showDawnClouds:showDawnClouds,
-                        showParticles:showParticles,filmSample:filmSample,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
+                        showParticles:showParticles,filmSample:filmSample,filmTimeline:filmTimeline,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
                         showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:liveScene,allowExtended:false)
                     extendedGlassStatus="Fallback after omission: restored prior frame (\(error.localizedDescription))"
                     return
@@ -552,8 +601,11 @@ final class TaipeiPipeline {
             }
             if useRotorWash {
                 if let rotorRenderer {
-                    let result: RotorWashEncodeResult = prepareParticleHDR()
-                        ? rotorRenderer.encode(command,hdr:sceneHDR,distance:finalDistance,sample:sample) : .failed
+                    let result: RotorWashEncodeResult
+                    if prepareParticleHDR() {
+                        if var snapshot=shared { result=withUnsafePointer(to:&snapshot) { rotorRenderer.encode(command,hdr:sceneHDR,distance:finalDistance,sample:sample,sharedCamera:$0) } }
+                        else { result=rotorRenderer.encode(command,hdr:sceneHDR,distance:finalDistance,sample:sample) }
+                    } else { result = .failed }
                     switch result {
                     case .drawn: particleStatus = .rotorWash
                     case .skipped: particleStatus = .skipped(particleSkipReason(sample))
@@ -565,8 +617,11 @@ final class TaipeiPipeline {
                     particleStatus = .unavailable(rotorFailure ?? "Rotor wash is unavailable")
                 }
             } else if let particleRenderer {
-                let result: FilmParticleEncodeResult = prepareParticleHDR()
-                    ? particleRenderer.encode(command,hdr:sceneHDR,distance:finalDistance,sample:sample) : .failed
+                let result: FilmParticleEncodeResult
+                if prepareParticleHDR() {
+                    if var snapshot=shared { result=withUnsafePointer(to:&snapshot) { particleRenderer.encode(command,hdr:sceneHDR,distance:finalDistance,sample:sample,sharedCamera:$0) } }
+                    else { result=particleRenderer.encode(command,hdr:sceneHDR,distance:finalDistance,sample:sample) }
+                } else { result = .failed }
                 switch result {
                 case .drawn: particleStatus = .drawn(Int(particleRenderer.lastParticleCount))
                 case .skipped: particleStatus = .skipped(particleSkipReason(sample))
@@ -612,11 +667,11 @@ final class TaipeiPipeline {
         partialRayShadow?.supportsSeconds(seconds) ?? false
     }
 
-    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil) throws -> Double {
+    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, filmTimeline: UInt64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil) throws -> Double {
         guard let command = queue.makeCommandBuffer() else {
             throw PreviewError("Could not create the Metal command buffer.")
         }
-        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass, showDawnClouds:showDawnClouds, showParticles:showParticles, filmSample:filmSample, showSanctuarySky:showSanctuarySky, showOrchidGlass:showOrchidGlass, showShenzhenSky:showShenzhenSky, showShanghaiSky:showShanghaiSky, directorMood:directorMood, liveScene:liveScene)
+        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass, showDawnClouds:showDawnClouds, showParticles:showParticles, filmSample:filmSample, filmTimeline:filmTimeline, showSanctuarySky:showSanctuarySky, showOrchidGlass:showOrchidGlass, showShenzhenSky:showShenzhenSky, showShanghaiSky:showShanghaiSky, directorMood:directorMood, liveScene:liveScene)
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else {
