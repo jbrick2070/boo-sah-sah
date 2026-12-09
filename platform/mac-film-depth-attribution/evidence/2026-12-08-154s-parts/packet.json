@@ -1,0 +1,85 @@
+{
+  "meta": {
+    "height": 360,
+    "tensorHeight": 180,
+    "geometryCount": 1056,
+    "frame": 7392000,
+    "width": 640,
+    "tensorWidth": 320,
+    "tensorFormat": 115,
+    "instances": 6053,
+    "draws": 219,
+    "authoredDraws": 126,
+    "flags": 17403920
+  },
+  "files": {
+    "counts.bin": {
+      "bytes": 4224,
+      "sha256": "f9e3428ffab478b0544537e65650202f8c94caeff50e9b49afe784180a56e4ca"
+    },
+    "depth.r32": {
+      "bytes": 921600,
+      "sha256": "cbc69edf26de1cc636e72e11d896713757592e4c2a46ab420116d0dd04ad3849"
+    },
+    "draws.bin": {
+      "bytes": 2628,
+      "sha256": "2f5b2311ef4b579ba177f75f9666e1f68a6897874b3fb39c6a945ac56173a321"
+    },
+    "indices.bin": {
+      "bytes": 9588960,
+      "sha256": "bf6e666b71bab0952f4f564ed76d48179e22caf87070f46612ebfccdcfb6935b"
+    },
+    "instances.bin": {
+      "bytes": 677936,
+      "sha256": "9c74827bb410241e1590c50f836fc4003824b7b8b640a34e33f7772113aaf7f3"
+    },
+    "kit.bin": {
+      "bytes": 16,
+      "sha256": "508a4155e515ca95f5dbcf87212818ddf23afb9a91741d2ac633e96010e9fad3"
+    },
+    "masks.bin": {
+      "bytes": 24212,
+      "sha256": "b9c0a9f20ac0f1377e6a0b81d9842ae33b45e0883a0945f2fca77ba384802b16"
+    },
+    "meta.json": {
+      "bytes": 241,
+      "sha256": "89e51b10ab5817683f344732d3b52c40dbd4ab7be00080144b8563404882605b"
+    },
+    "metal-0.rgba16f": {
+      "bytes": 1843200,
+      "sha256": "d3623234e35c142d2dc92e133f0110e618909a909ce599ea2f7b5099c7632c40"
+    },
+    "metal-2.rgba16f": {
+      "bytes": 1843200,
+      "sha256": "9e4f5b721c21442f329a489661831a5fa520931668883af6c30b143bc4817742"
+    },
+    "metal-3.rgba16f": {
+      "bytes": 1843200,
+      "sha256": "bb15372a64458525030bac2b1d297537b6af1fe0ad949bda71990486d8e6a25f"
+    },
+    "metal-4.rgba16f": {
+      "bytes": 1843200,
+      "sha256": "8867dae483a339f39e2403c8a0c5e25cf7fe5611ec13969a94fc1ea77a3c1c28"
+    },
+    "metal-5.rgba32u": {
+      "bytes": 3686400,
+      "sha256": "0b492f54fec12505ab3ce8230cd657b1766b740c3a3c57e695b5141359fa422f"
+    },
+    "offsets.bin": {
+      "bytes": 4224,
+      "sha256": "2468ad1f1ed76c8ec575dfa4d445edc20a7a29c2aa127df40098018412e90006"
+    },
+    "scene.bin": {
+      "bytes": 160,
+      "sha256": "e90da3c2f47ae525c788583b55cf75d0135a382d95d260847dc366bba96a9794"
+    },
+    "tensor.rgba16f": {
+      "bytes": 460800,
+      "sha256": "94562c0cd6d514650e192e919e21031b4a1e7b952b34c6d4089ef95b587b190a"
+    },
+    "vertices.bin": {
+      "bytes": 144659840,
+      "sha256": "e680b34cbaf2d93ad0df87c1e8aeed5e99d70935e8f248f56e875f01ecbf6dbc"
+    }
+  }
+}

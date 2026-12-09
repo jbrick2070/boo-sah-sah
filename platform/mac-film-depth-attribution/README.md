@@ -1,0 +1,22 @@
+# Isolated fallback-depth attribution
+
+This correctness-only fixture explains which independently drawn fallback category produced the **same D32 value** as the final pre-ray graph at source-covered pixels that the source ray pass did not shade. It generates a private mirror with test-only encoder additions and a test-only category selector; it does not edit the production renderer or player. The original shader, source buffers, camera, 154-second film sample, source tensor, and pre-ray graph D32 are exported from the same run. The separately reconstructed original primary depth comes from that exact packet. Comparison refuses mismatched graph and packet D32. Categories are independently rendered at the same camera and sample; tied categories may both be counted.
+
+The nearest-depth category is evidence of which fallback geometry blocks a source fragment, **not proof that the two geometries are duplicates**. Greater depth separations may be real foreground occlusion. Preserve glass, cutouts, generated, unresolved and all otherwise uncovered geometry. Do not relax strict ray depth equality or suppress a whole category based on this report. Any replacement needs exact source/part/material/transform coverage checks, a guarded rollback on failure and repeated matched captures across cues, camera and seek states.
+
+With the documented [ray profile module](../mac-film-ray-profile/README.md) and its verified shader directories available, run from the repository root while the M6 GPU is free:
+
+```sh
+python3 platform/mac-film-depth-attribution/test_compare.py
+bash platform/mac-film-depth-attribution/run.sh "$RAY" "$RASTER" "$HISTORY" /tmp/boo-attribution-evidence
+```
+
+The runner uses a fresh temporary directory, checks that the production fallback source did not change during preparation, compiles and renders offscreen, saves compact evidence and removes the approximately 160 MiB raw packet and temporary build on exit. It needs the existing verified source/ray/resolve outputs and a valid audio/director setup in the same workspace. The result makes no frame-time claim. See [the sample](evidence/2026-12-08-154s/README.md).
+
+A CPU-only source inventory at 154 seconds shows that Taipei part 1 contains both source-opaque materials and cutout materials 29 and 36, so omitting the whole part cannot preserve the existing fallback. The probe uses the authored neutral camera and is only an inventory, not the live-camera pixel attribution or a completeness certificate. Run it from the repository root:
+
+```sh
+bash platform/mac-film-depth-attribution/source-inventory.sh
+```
+
+The optional per-part capture found parts 1 and 7 responsible for most of the Taipei category in a second matched sample. `part7-test.sh` exercises a CPU-only, fail-closed candidate certificate against the source and fallback geometry over multiple cues and corrupt inputs. This is evidence for future work only; it is not integrated into production and does not replace a real renderer fallback/rollback test. See [the part-level evidence](evidence/2026-12-08-154s-parts/README.md).

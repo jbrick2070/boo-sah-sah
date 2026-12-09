@@ -1,0 +1,7 @@
+# 154-second Taipei part attribution
+
+A separate live-director run captured the original ray packet, pre-ray graph depth, independently rendered fallback category depths and per-Taipei-part depths at the same frame. Its graph depth exactly matched its packet depth. Of 21,755 source-covered but unshaded pixels, category counts were sanctuary 20,327, Taipei 804, parcel 358, cathedral 170, orchid 81 and city 15. These counts describe the nearest fallback depth; they do not prove an actual semantic duplicate.
+
+Within the Taipei category, 591 pixels matched fallback part 1 and 197 matched part 7; 13 matched part 3, two part 8, and one part 0. Most of these were one ULP apart from the source primary depth. Part 1 contains cutout materials omitted by the source overlay, and fallback part 0 material 8 contains the unsplit damper; whole-part suppression would be unsafe.
+
+An isolated CPU certificate checks that, for this source asset, the sole Taipei part 7/material 1 source and fallback draws have byte-identical ordered vertices and matching 12-float transforms at several active cue times. It fails on mutated geometry, changed material, empty draw and invalid sample rate. It is not wired to the graph. A safe next increment needs a runtime geometry identity gate, per-frame source draw-count/transform validation, full-frame rollback on any failed source draw, and matched offscreen comparisons across seeks, routes and missing-resource failures before adopting it. Preserve all other fallback geometry and keep exact depth testing.

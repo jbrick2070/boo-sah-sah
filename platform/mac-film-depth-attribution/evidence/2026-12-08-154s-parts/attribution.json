@@ -1,0 +1,86 @@
+{
+  "taipei_parts": {
+    "0": {
+      "all": 1,
+      "one_ulp": 1
+    },
+    "1": {
+      "all": 591,
+      "one_ulp": 577
+    },
+    "2": {
+      "all": 0,
+      "one_ulp": 0
+    },
+    "3": {
+      "all": 13,
+      "one_ulp": 13
+    },
+    "4": {
+      "all": 0,
+      "one_ulp": 0
+    },
+    "5": {
+      "all": 0,
+      "one_ulp": 0
+    },
+    "6": {
+      "all": 0,
+      "one_ulp": 0
+    },
+    "7": {
+      "all": 197,
+      "one_ulp": 183
+    },
+    "8": {
+      "all": 2,
+      "one_ulp": 2
+    }
+  },
+  "method": "Category independently rendered D32 equals final graph D32 at source-covered, unshaded pixels. Counts may overlap on ties; not a proof of semantic duplication.",
+  "frame": 7392000,
+  "graph_depth_sha256": "cbc69edf26de1cc636e72e11d896713757592e4c2a46ab420116d0dd04ad3849",
+  "reproduced_graph_depth_exact": true,
+  "missing_source_pixels": 21755,
+  "fallback_all_equals_graph_on_missing": 21755,
+  "at_least_one_category_equal": 21755,
+  "no_category_equal": 0,
+  "category_match_cardinality": {
+    "1": 21755
+  },
+  "categories": {
+    "orchid": {
+      "1": 74,
+      "all": 81,
+      "2-4": 7
+    },
+    "cathedral": {
+      "1": 121,
+      "all": 170,
+      "2-4": 43,
+      "5-16": 6
+    },
+    "taipei": {
+      "1": 776,
+      "all": 804,
+      "2-4": 28
+    },
+    "parcel": {
+      ">256": 358,
+      "all": 358
+    },
+    "city": {
+      "1": 15,
+      "all": 15
+    },
+    "microbial": {
+      ">256": 20249,
+      "all": 20327,
+      "17-256": 65,
+      "5-16": 4,
+      "2-4": 1,
+      "1": 8
+    },
+    "dawn": {}
+  }
+}

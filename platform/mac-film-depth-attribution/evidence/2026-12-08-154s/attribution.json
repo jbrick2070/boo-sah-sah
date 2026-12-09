@@ -1,0 +1,44 @@
+{
+  "method": "Category independently rendered D32 equals final graph D32 at source-covered, unshaded pixels. Counts may overlap on ties; not a proof of semantic duplication.",
+  "frame": 7392000,
+  "graph_depth_sha256": "4fe7067ad15de35b24766feae7f499d25ede3037c01e1580cfea9b72263a4154",
+  "reproduced_graph_depth_exact": true,
+  "missing_source_pixels": 21610,
+  "fallback_all_equals_graph_on_missing": 21610,
+  "at_least_one_category_equal": 21610,
+  "no_category_equal": 0,
+  "category_match_cardinality": {
+    "1": 21610
+  },
+  "categories": {
+    "orchid": {
+      "1": 87,
+      "all": 92,
+      "2-4": 5
+    },
+    "cathedral": {
+      "1": 59,
+      "all": 67,
+      "2-4": 8
+    },
+    "taipei": {
+      "1": 709,
+      "all": 765,
+      "2-4": 56
+    },
+    "parcel": {
+      ">256": 358,
+      "all": 358
+    },
+    "city": {},
+    "microbial": {
+      ">256": 20248,
+      "all": 20328,
+      "17-256": 64,
+      "5-16": 5,
+      "2-4": 4,
+      "1": 7
+    },
+    "dawn": {}
+  }
+}
