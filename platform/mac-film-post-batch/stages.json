@@ -1,0 +1,7 @@
+[
+  {"entry":"VSMain","profile":"vs_6_0","source":"m0_test_visual.hlsl"},
+  {"entry":"PSBloomDownsample","profile":"ps_6_0","source":"m1_taipei_slice.hlsl","defines":["BOO_M1_BLOOM_DOWN_PS"]},
+  {"entry":"PSBloomUpsample","profile":"ps_6_0","source":"m1_taipei_slice.hlsl","defines":["BOO_M1_BLOOM_UP_PS"]},
+  {"entry":"VSCompositeCanvas","profile":"vs_6_0","source":"m1_taipei_slice.hlsl","defines":["BOO_M1_COMPOSITE_VS"]},
+  {"entry":"PSCompositeCanvas","profile":"ps_6_0","source":"m1_taipei_slice.hlsl","defines":["BOO_M1_COMPOSITE_PS"]}
+]

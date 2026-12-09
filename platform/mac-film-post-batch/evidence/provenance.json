@@ -1,0 +1,26 @@
+﻿{
+    "outputs":  {
+                    "PSBloomDownsample.spv":  "15e54c1d884ce340e082fde45ca031306732a9e6f134c27810a4951c406e524b",
+                    "PSBloomUpsample.spv":  "7ee155e6d910a919f4d1ece47f93131be88f7b5bb020131037df476a24b60b05",
+                    "VSMain.spv":  "260eb3ceec479a1b74eba2b5a914b5262c28d1ff45fa9643b628bbafa6fa8eb2",
+                    "VSCompositeCanvas.spv":  "6fab69683960a1e29961ed722716fae765eee929330eb3d66e7d489ab3ccc493",
+                    "PSCompositeCanvas.spv":  "6cee6d70510f798d1354dc77de1b478a7ad9b56fb507415badbd57627953ee04"
+                },
+    "dxc":  "dxcompiler.dll: 1.10(5607-b6a4228f)(1.10.2611.19) - 1.10.2611.19 (b6a4228f9)",
+    "inputs":  {
+                   "dlss_resolve.hlsl":  "0cae849d2739024d09bc0b1a7051fb959285a58336167d33146e9281ce753657",
+                   "m2_mesh.hlsl":  "9e427b34f2282beb381f6c9aa2d70ee411734185b1e368877c8a0e5f554304c6",
+                   "city_lights.hlsli":  "8376650e71ff66b4c2b3caa1796159207109e917fae045fafb60390e913ab534",
+                   "neural_rendering.hlsl":  "c312e1b3b5caf7e629d33c1282d37028059b3e5c47345f9f1105de2f7ad11919",
+                   "flow_smoke.hlsl":  "fd473f92bc05b33c46e9f12417463bcb600aab3c56c8276679e2b79a4bd3e56c",
+                   "m2_facade_ps.hlsl":  "f574f561f573d88ab33367def53502b6b981854b1c5aa53051f73f630d11bdad",
+                   "m1_taipei_slice.hlsl":  "e14023fa795ca15d798c221cb73d546b8d8686d61579291e4fff883940bfacb9",
+                   "stages.json":  "9129c6e283e1621a8ceba248e194db55a46a0a824f7f9d309d4b444e4ab31f9a",
+                   "froxel_fog.hlsl":  "c8ba94e4b7dfad05c9de79f157d7e395e25f78c222340cc5c54776e5a3ec7e59",
+                   "m0_benchmarks.hlsl":  "75bb66688816178a1edbb700a8a1bcc8e8ef21b8133941b34475f06db334110d",
+                   "fog_common.hlsli":  "f9100d2df1ecdceb49912ddcf79944aac5047da8c87b5fe04563f0d5005c654f",
+                   "cloud_common.hlsli":  "d7f202d16a475162ca45bfbf3b364ac940280212cb6295be22bd3f14f64c1893",
+                   "m1_hud_layout.h":  "b38c7efc82be5fe69fb3ded9d395b22d3a6c3c004b51d37947526c75ccce878b",
+                   "m0_test_visual.hlsl":  "39e14862afc249dab614e9e11ddcb4a6ab3088c03c26a3fb64ce86406fad3ecd"
+               }
+}
