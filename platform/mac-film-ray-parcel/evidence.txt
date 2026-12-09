@@ -1,0 +1,29 @@
+Apple M6, 2026-12-08. Isolated functional source and GPU tests; no player launch.
+Base commit 90a87a7f6c9e086a9ad2827e27abe56630def0cf; the parcel module was
+uncommitted. Atlas and coordinator were restored from that commit in an APFS
+scratch copy to isolate this test from concurrent scheduling edits.
+
+Command:
+  bash platform/mac-film-ray-parcel/verify.sh "$TMPDIR/boo-ray-query.aAHjTc/out"
+
+168 full-film cue/motion/reduced-flash cases compared with the independently
+compiled full Windows selector and transform: 960 exact affine matrices.
+The 163–173.5s parcel_case baked track is exercised at 165s and 170s; 174s
+exercises the source's non-baked procedural pose. At all three times, eight
+solid source packets were checked: 24 isolated Metal/CPU hit and wrong-mask
+comparisons passed. The converted original ambient shader on the 170s combined
+TLAS matched an independent traversal: 8 hits, 56 misses, maximum distance-
+weight error 0.000000059604645. Composite provider preserved 29 existing + 8
+parcel packets at 170s and 48 existing + 0 parcel packets at 250s; packed
+geometry and GPU instance identities passed. A missing camera, missing or
+nonfinite baked physics, and mismatched evaluation all failed closed.
+
+Source bake SHA-256:
+678b8d75ee230bbeffc48f32ed09b01ef1e399f591ce844b3f12cced06328619
+Extracted ParcelPose.inc SHA-256:
+5380bdfaf43f58e338242aecf7fb560612561fcb44f7c40050da6201f4707e9d
+Original CSAmbient.metallib SHA-256:
+f80e11e86832a27b5868d732c46f0e49efeeeb4ecdadedf3ee77186800a11de2
+
+No visible player integration, rendered frame comparison, full-scene coverage,
+frame-time, ray scheduling or performance claim is implied by these tests.
