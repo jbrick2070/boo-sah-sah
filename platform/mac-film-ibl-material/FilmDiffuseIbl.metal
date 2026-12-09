@@ -3,6 +3,7 @@ using namespace metal;
 #include "FilmSky.metal"
 #include "FilmMaterialInputs.metal"
 #include "../mac-film-material-finish/FilmSkyFinish.metal"
+#include "../mac-film-material-finish/FilmStreetFinish.metal"
 
 // Inputs represent already-evaluated source material and sky-knot values.
 // No assumption is made that the unfinished film renderer computes them yet.
@@ -31,9 +32,12 @@ kernel void filmAttachSourceSky(device FilmIblMaterialInput* material [[buffer(0
 // needed for the chosen surface; later normal edits are not represented.
 kernel void filmAttachSourceSurface(device FilmIblMaterialInput* material [[buffer(0)]],
                                     device const SurfaceInput* surfaces [[buffer(1)]],
-                                    device const SkyFinishInput* finishInputs [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+                                    device const SkyFinishInput* finishInputs [[buffer(2)]],
+                                    device const StreetInput* streetInputs [[buffer(3)]], uint id [[thread_position_in_grid]]) {
     SurfaceInput input=surfaces[id]; SkyFinishInput finish=finishInputs[id];
-    finish.base=input.base; finish.orm=input.orm; SkyFinishOutput result=sourceSkyFinish(finish);
+    StreetInput street=streetInputs[id]; street.base=input.base; street.orm=input.orm;
+    StreetOutput streetResult=sourceStreetFinish(street);
+    finish.base=streetResult.base; finish.orm=streetResult.orm; SkyFinishOutput result=sourceSkyFinish(finish);
     input.base=result.base; input.orm=result.orm; input.citySkyFinish=result.normalReset;
     SurfaceOutput surface=filmEvaluateSourceSurface(input);
     material[id].normal=surface.normal; material[id].base=surface.base;

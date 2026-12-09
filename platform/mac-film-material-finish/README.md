@@ -39,3 +39,17 @@ material IDs and part IDs 0–250. One M6 run passed 10,542 combinations, includ
 normal/IBL fixture chains this override with source sky and diffuse terms; it
 is not connected to the player. Original geometry and other lighting and
 material behavior are still required.
+
+`FilmStreetFinish.metal` ports the original tree, shrub, grove and street-lamp
+base/ORM adjustments and the pole glow flag. Its 12-bit procedural color hash
+is sensitive to floating-point contraction: with the default GPU dot product,
+one tested seed moved across the `fract` boundary and changed material color
+substantially. The Metal implementation explicitly orders the scalar sum and
+disables contraction to match the scalar CPU reference. This does not establish
+that Direct3D uses identical seed colors; that still needs a Windows GPU
+comparison. `bash platform/mac-film-material-finish/verify_street_finish.sh`
+passed 573,440 source-equation fixtures across every 12-bit seed, part/material
+and height boundaries; on one M6 run the maximum material error was 0.00000018
+and the hash matched the CPU output. The isolated IBL fixture includes the
+surface adjustments; an actual player integration must also carry the glow
+flag to the source emissive calculation.
