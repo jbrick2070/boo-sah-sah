@@ -14,8 +14,9 @@ of acoustic synchronization, image quality or that every earlier frame was
 presented. Visibility changes, seeks, output-route changes, startup failures,
 pre-start audio silence and actual display behavior need additional tests.
 
-`bash platform/mac-film-startup/verify.sh` checks this state machine and shows
-the probe's usage without opening a window or using the GPU. The probe is an
+`bash platform/mac-film-startup/verify.sh` checks this state machine, tests
+child-process cleanup with simulated failures and shows the probe's usage
+without opening a window or using the GPU. The probe is an
 explicit diagnostic:
 
 ```sh
