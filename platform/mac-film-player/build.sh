@@ -19,10 +19,11 @@ xcrun metal -c platform/mac-film-ray-shadow/FilmRayShadow.metal -o "$build/mesh.
 xcrun metal -std=metal4.0 -c platform/mac-shadow-mask/FilmShadowMask.metal -o "$build/shadow.air"
 xcrun metal -c platform/mac-film-orbital/orbital.metal -o "$build/orbital.air"
 xcrun metal -c platform/mac-film-dawn/DawnSky.metal -o "$build/dawn.air"
+xcrun metal -c platform/mac-film-sanctuary/SanctuarySky.metal -o "$build/sanctuary.air"
 xcrun metal -c platform/mac-film-particles/FilmParticles.metal -o "$build/particles.air"
 xcrun metal -c platform/mac-film-rotor-wash/RotorWash.metal -o "$build/rotor.air"
 xcrun metal -c platform/mac-film-codec/CodecKernels.metal -o "$build/codec.air"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$resources/film.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$resources/film.metallib"
 python3 platform/mac-film-core/translate-cues.py src/core/cues.cpp "$build/cues.cpp"
 python3 platform/mac-film-core/extract-support.py "$build/support.cpp"
 for source in "$build/cues.cpp" "$build/support.cpp" src/core/json.cpp platform/mac-film-city/CityLayout.cpp platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \

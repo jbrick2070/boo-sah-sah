@@ -16,13 +16,16 @@ xcrun metal -c platform/mac-film-ray-shadow/FilmRayShadow.metal -o "$build/mesh.
 xcrun metal -std=metal4.0 -c platform/mac-shadow-mask/FilmShadowMask.metal -o "$build/shadow.air"
 xcrun metal -c platform/mac-film-orbital/orbital.metal -o "$build/orbital.air"
 xcrun metal -c platform/mac-film-dawn/DawnSky.metal -o "$build/dawn.air"
+python3 platform/mac-film-sanctuary/generate_tables.py --check
+xcrun metal -c platform/mac-film-sanctuary/SanctuarySky.metal -o "$build/sanctuary.air"
 xcrun metal -c platform/mac-film-particles/FilmParticles.metal -o "$build/particles.air"
 xcrun metal -c platform/mac-film-rotor-wash/RotorWash.metal -o "$build/rotor.air"
 xcrun metal -c platform/mac-film-codec/CodecKernels.metal -o "$build/codec.air"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/particles.air" "$build/codec.air" -o "$build/no-rotor.metallib"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/film.metallib"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/orbital.air" "$build/dawn.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-shadow.metallib"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-particles.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/particles.air" "$build/codec.air" -o "$build/no-rotor.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-sanctuary.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/film.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-shadow.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-particles.metallib"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc platform/mac-film-dawn/verify.mm -framework Foundation -framework Metal -o "$build/verify-dawn"
 "$build/verify-dawn" "$build/film.metallib"
 python3 platform/mac-film-core/translate-cues.py src/core/cues.cpp "$build/cues.cpp"
@@ -33,6 +36,8 @@ for source in "$build/cues.cpp" "$build/support.cpp" src/core/json.cpp platform/
     object="$build/$(basename "${source%.cpp}").o"
     xcrun clang++ -std=c++20 -O2 -ffp-contract=off -ffunction-sections -fdata-sections -Iinclude -Isrc/core -Isrc/render -Iplatform/mac-taipei -c "$source" -o "$object"
 done
+xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude platform/mac-film-sanctuary/verify.mm "$build/m1_scene.o" "$build/city_modules.o" -framework Foundation -framework Metal -Wl,-dead_strip -o "$build/verify-sanctuary"
+"$build/verify-sanctuary" "$build/film.metallib"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -Isrc/core -c platform/mac-film-rotor-wash/RotorWashRenderer.mm -o "$build/RotorWashRenderer.o"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -Isrc/core -c platform/mac-film-particles/FilmParticleRenderer.mm -o "$build/FilmParticleRenderer.o"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-mesh/FilmMeshRenderer.mm -o "$build/FilmMeshRenderer.o"
@@ -49,6 +54,7 @@ xcrun swiftc -O -import-objc-header platform/mac-film-integration/Bridging.h \
 "$build/verify" "$build/no-shadow.metallib" assets "$build/fallback.png" --verify-shadow-fallback
 "$build/verify" "$build/no-particles.metallib" assets "$build/no-particles.png" --verify-particle-fallback
 "$build/verify" "$build/no-rotor.metallib" assets "$build/no-rotor.png" --verify-rotor-fallback
+"$build/verify" "$build/no-sanctuary.metallib" assets "$build/no-sanctuary.png" --verify-sanctuary-fallback
 
 mkdir -p "$build/fallback-assets/textures"
 ln -s "$PWD/assets/meshes" "$build/fallback-assets/meshes"

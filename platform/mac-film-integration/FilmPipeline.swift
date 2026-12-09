@@ -4,6 +4,7 @@ enum FilmBackgroundRoute: Equatable {
     case taipeiPrototype
     case neutralPlaceholder
     case dawnClearSky
+    case sanctuarySky
     case orbital
 }
 enum FilmParticleStatus: Equatable {
@@ -26,8 +27,9 @@ private struct OrbitalConstants { var time:Float; var aspect:Float; var height:U
 // Taipei prototype geometry obscure the meshes that are present.
 func filmBackgroundRoute(at seconds: Float) -> FilmBackgroundRoute {
     if seconds >= 295 && seconds < 301 { return .orbital }
+    if seconds >= 150 && seconds < 195 { return .sanctuarySky }
     if seconds >= 338.5 && seconds < 360 { return .dawnClearSky }
-    return ((seconds >= 82 && seconds < 90) || (seconds >= 150 && seconds < 195) ||
+    return ((seconds >= 82 && seconds < 90) ||
      (seconds >= 245 && seconds < 275) ||
      (seconds >= 335.5 && seconds < 360)) ? .neutralPlaceholder : .taipeiPrototype
 }
@@ -71,6 +73,8 @@ final class TaipeiPipeline {
     private let scenePipeline: MTLRenderPipelineState
     private let orbitalPipeline: MTLRenderPipelineState
     private let dawnPipeline: MTLRenderPipelineState
+    private let sanctuaryPipeline: MTLRenderPipelineState?
+    let sanctuaryUnavailableReason: String?
     private let bloomDown: MTLRenderPipelineState
     private let bloomUp: MTLRenderPipelineState
     private let composite: MTLRenderPipelineState
@@ -178,6 +182,8 @@ final class TaipeiPipeline {
         scenePipeline = try renderPipeline("PSRasterTaipeiScene", formats: [.rgba16Float, .r32Float])
         orbitalPipeline = try renderPipeline("PSOrbital", formats: [.rgba16Float, .r32Float])
         dawnPipeline = try renderPipeline("PSDawnSky", formats: [.rgba16Float, .r32Float])
+        do { sanctuaryPipeline = try renderPipeline("PSSanctuarySky",formats:[.rgba16Float,.r32Float]); sanctuaryUnavailableReason=nil }
+        catch { sanctuaryPipeline=nil; sanctuaryUnavailableReason=String(describing:error) }
         bloomDown = try renderPipeline("PSBloomDownsample", formats: [.rgba16Float])
         bloomUp = try renderPipeline("PSBloomUpsample", formats: [.rgba16Float], additive: true)
         composite = try renderPipeline("PSCompositeCanvas", vertex: "VSCompositeCanvas", formats: [.bgra8Unorm])
@@ -207,7 +213,7 @@ final class TaipeiPipeline {
         self.environmentSampler = environmentSampler
     }
 
-    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil) throws {
+    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true) throws {
         guard let destination = output.colorAttachments[0].texture else {
             throw PreviewError("The Taipei render needs an output texture.")
         }
@@ -241,7 +247,14 @@ final class TaipeiPipeline {
             sky.setFragmentTexture(mesh.environmentTexture, index: 0)
             sky.setFragmentSamplerState(environmentSampler, index: 0)
             drawFullscreen(sky)
-        } else if route == .neutralPlaceholder {
+        } else if route == .sanctuarySky && showSanctuarySky, let sanctuaryPipeline {
+            scenePass.colorAttachments[1].loadAction = .dontCare
+            let sky = try renderEncoder(command,pass:scenePass,pipeline:sanctuaryPipeline)
+            // FrameContext defaults while film director modulation is unported.
+            sceneWords[16]=0.5; sceneWords[17]=0.35; sceneWords[18]=0.5
+            sceneWords.withUnsafeBytes { sky.setFragmentBytes($0.baseAddress!,length:$0.count,index:0) }
+            drawFullscreen(sky)
+        } else if route == .neutralPlaceholder || route == .sanctuarySky {
             // Diagnostic neutral background, not a port of the original sky.
             // A far distance allows authored scene geometry to depth-test against
             // other meshes without the Taipei prototype discarding it.
@@ -401,11 +414,11 @@ final class TaipeiPipeline {
         partialRayShadow?.supportsSeconds(seconds) ?? false
     }
 
-    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil) throws -> Double {
+    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true) throws -> Double {
         guard let command = queue.makeCommandBuffer() else {
             throw PreviewError("Could not create the Metal command buffer.")
         }
-        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass, showDawnClouds:showDawnClouds, showParticles:showParticles, filmSample:filmSample)
+        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass, showDawnClouds:showDawnClouds, showParticles:showParticles, filmSample:filmSample, showSanctuarySky:showSanctuarySky)
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else {

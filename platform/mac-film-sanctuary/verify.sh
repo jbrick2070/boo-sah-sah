@@ -1,0 +1,13 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+build=$(mktemp -d "${TMPDIR:-/tmp}/boo-sanctuary.XXXXXX")
+trap 'rm -rf "$build"' EXIT
+python3 platform/mac-film-sanctuary/generate_tables.py --check
+xcrun metal -c platform/mac-film-sanctuary/SanctuarySky.metal -o "$build/sky.air"
+xcrun metal -c platform/mac-taipei/generated/fullscreen.metal -o "$build/fullscreen.air"
+xcrun metallib "$build/sky.air" "$build/fullscreen.air" -o "$build/sky.metallib"
+xcrun clang++ -std=c++20 -O2 -fobjc-arc -ffp-contract=off -ffunction-sections -fdata-sections -Iinclude \
+    platform/mac-film-sanctuary/verify.mm src/render/m1_scene.cpp src/render/city_modules.cpp \
+    -framework Foundation -framework Metal -Wl,-dead_strip -o "$build/verify"
+"$build/verify" "$build/sky.metallib"

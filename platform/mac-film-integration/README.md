@@ -8,8 +8,7 @@ on exit; the requested PNG remains for inspection.
 This graph uses the film camera and original textured city and hero meshes.
 Outside the fallback intervals below, it still uses the existing procedural
 Taipei scene as the HDR background and linear ray-distance source. During the
-Shanghai river insert (`82 <= t < 90`), sanctuary act (`150 <= t < 195`),
-Shenzhen act (`245 <= t < 275`), and the early dawn
+Shanghai river insert (`82 <= t < 90`), Shenzhen act (`245 <= t < 275`), and the early dawn
 transition (`335.5 <= t < 338.5`), it instead clears to a neutral slate placeholder
 and a far distance of 1000 units. This avoids using unrelated Taipei geometry as an
 occluder for the available meshes. It is not the original scene background or an
@@ -19,6 +18,27 @@ mesh pass loads the HDR target, depth-tests mesh triangles, rejects fragments
 behind the procedural scene's ray distance, and writes surviving mesh distance
 to the copied target. Bloom and the film composite then consume the combined
 HDR and distance before producing the captured image.
+
+During `150 <= t < 195`, the sanctuary uses the Family night-scattering sky,
+source procedural cloud layers and two spotlight-haze formulas. The background
+writes the original 3200-unit far distance. The spotlight mood uses fixed source
+`FrameContext` defaults and the cloud tensor tint uses a neutral fallback;
+actual director modulation, cloud shadows on geometry and surface lighting are
+not integrated. If the sky shader is unavailable, the neutral fallback is
+selected and reported. The standalone source/reference and graph tests cover
+route boundaries, far depth, missing-shader fallback and final image differences.
+
+At 175s, the sky changed 42,942 final pixels at 640x360. A single-frame Windows
+raster reference, transferred over the direct wired link, showed the top-left
+sky region's display-referred RGB MAE changing from 56.41 to 3.24 code values;
+whole-frame MAE remained 32.86 after the change. The Windows image includes a
+delivered case, transmissive flower and richer lighting that the Mac still
+lacks. See `platform/mac-film-sanctuary/evidence/README.md` for capture
+provenance, images and the exact comparison; this is not film parity. On the M6,
+interleaved 1440p offscreen tests at 175s measured 2.65 ms GPU p95 for the
+neutral fallback and 2.96 ms for the sky across 30 serial frames each. This is
+a single time point, not sustained or presented playback;
+`BOO_PROFILE_SANCTUARY=1` repeats it.
 
 At `338.5 <= t < 360`, the graph uses the dawn gradient, sun glow,
 disc, procedural clouds and HDRI window blend from `skyImpl` in `m2_mesh.hlsl`, with the source
@@ -45,8 +65,8 @@ against far backgrounds. The final image differed from the opaque fallback at
 check uploaded environment texels against the original BTEX. These are not
 Windows image comparisons. The full-detail sky cloud path translates the source curved cloud layers,
 noise, slopes, wind, wisps and dusk/dawn lighting. Its tensor-field tint uses
-a neutral 0.5 fallback; cloud shadows on geometry, sanctuary shafts and
-atmospheric fog remain unported. Material/lighting parity remains incomplete.
+a neutral 0.5 fallback; cloud shadows on geometry, sanctuary shafts on
+surfaces and atmospheric fog remain unported. Material/lighting parity remains incomplete.
 At 350s, clouds changed 80,272 background pixels and 46,490 final pixels at
 640x360. Five cloud noise and sky samples agree with the separate
 `platform/mac-film-dawn/reference_clouds.py` double-precision evaluation to
@@ -59,7 +79,7 @@ yet been compared with a Windows reference capture.
 
 The verifier checks the route boundaries and reads back the actual background
 depth to verify the far clear across the fallback intervals, the 3200-unit dawn
-distance, and retained Taipei
+and sanctuary distances, and retained Taipei
 foreground depth at 48 seconds. It checks controlled near/far occlusion against the mesh
 shader at 48, 86, 175, 250 and 350 seconds, compares each final image with and
 without meshes, and repeats the 48-second capture. The dawn shader is compared against six
@@ -67,7 +87,8 @@ independently evaluated source-formula direction/time samples; a background-only
 capture verifies the route produces nonuniform pixels. The requested image is from
 250 seconds; `.orbital.png` contains the 298-second cutaway. `.microbial.png` and `.dawn.png` sidecars contain the 175- and
 350-second graph, and matching `-background.png` sidecars contain mesh-disabled
-reference captures. These are render-graph checks, not a Windows image comparison.
+reference captures. These are render-graph checks; the separate single-frame
+Windows comparison is documented above.
 
 The experimental graph also dispatches the source-derived Metal particle
 simulation and additive rain/mote draw after mesh/glass and optional partial
@@ -106,13 +127,12 @@ window. On the M6, 30 serial 1440p offscreen GPU frames at 350s measured 5.00 ms
 median) with clouds. These noisy single-scene measurements do not establish
 end-to-end playback speed.
 
-Outside those placeholder, dawn-sky, and orbital windows, the background remains the old 60-second
+Outside those placeholder, sanctuary-sky, dawn-sky, and orbital windows, the background remains the old 60-second
 procedural Taipei slice, evaluated with a different camera; it is not the
 original seven-act scene. It also has
 its own procedural orchid, so the output can contain overlapping flowers and
-other mismatched geometry. The neutral fallback removes previously observed
-Taipei blocks from the 175-second sanctuary and a foreground obstruction from the
-350-second dawn mirror, but the scene remains visually incomplete.
+other mismatched geometry. The sanctuary and dawn routes remove previously
+observed Taipei background obstructions, but both scenes remain visually incomplete.
 The meshes use albedo, normal and ORMT inputs, the
 original isotropic direct-GGX body and a diagnostic light, not the complete
 original lighting model, general glass, or complete animations and scene ray tracing. Missing

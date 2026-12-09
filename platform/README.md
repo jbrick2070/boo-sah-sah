@@ -36,6 +36,9 @@ handoff's shared support changes are reconciled in the common source tree.
   graph. Its placeholder background is not the finished film scene.
 - `bash platform/mac-film-orbital/verify.sh /tmp/boo-orbital.png` checks the
   source-derived orbital cutaway shader; Windows image parity remains untested.
+- `bash platform/mac-film-sanctuary/verify.sh` checks the source-derived
+  sanctuary sky. Its evidence folder records a single-frame Windows comparison
+  and the substantial remaining whole-scene differences.
 - `bash platform/mac-film-player/build.sh` builds a local, experimental
   audio-driven player using the current graph. It is not a distributable
   release; onscreen playback and controls remain unverified while the Mac is

@@ -53,6 +53,22 @@ if CommandLine.arguments.contains("--verify-rotor-fallback") {
     print("Rotor fallback: missing shader reported and baseline preserved; ordinary particles remain available")
     exit(0)
 }
+if CommandLine.arguments.contains("--verify-sanctuary-fallback") {
+    let fallback=try TaipeiPipeline(libraryURL:URL(fileURLWithPath:CommandLine.arguments[1]),useNeuralCaustics:false,
+                                    assetRoot:URL(fileURLWithPath:CommandLine.arguments[2]))
+    guard fallback.sanctuaryUnavailableReason != nil else { throw PreviewError("Missing sanctuary shader was not reported") }
+    let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
+    d.storageMode = .shared; d.usage = .renderTarget
+    guard let actual=fallback.device.makeTexture(descriptor:d),let placeholder=fallback.device.makeTexture(descriptor:d) else { throw PreviewError("Sanctuary fallback output allocation failed") }
+    _ = try fallback.renderAndWait(to:actual,seconds:175)
+    _ = try fallback.renderAndWait(to:placeholder,seconds:175,showSanctuarySky:false)
+    var a=[UInt8](repeating:0,count:320*180*4),b=a
+    a.withUnsafeMutableBytes { actual.getBytes($0.baseAddress!,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0) }
+    b.withUnsafeMutableBytes { placeholder.getBytes($0.baseAddress!,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0) }
+    guard a==b else { throw PreviewError("Sanctuary fallback did not retain the neutral background") }
+    print("Sanctuary fallback: missing sky shader reported and neutral background preserved")
+    exit(0)
+}
 if CommandLine.arguments.contains("--verify-environment-fallback") {
     let fallback=try TaipeiPipeline(libraryURL:URL(fileURLWithPath:CommandLine.arguments[1]),useNeuralCaustics:false,
                                     assetRoot:URL(fileURLWithPath:CommandLine.arguments[2]))
@@ -72,8 +88,8 @@ let width=640, height=360
 let routeChecks: [(Float, FilmBackgroundRoute)] = [
     (81.999, .taipeiPrototype), (82, .neutralPlaceholder),
     (89.999, .neutralPlaceholder), (90, .taipeiPrototype),
-    (149.999, .taipeiPrototype), (150, .neutralPlaceholder),
-    (194.999, .neutralPlaceholder), (195, .taipeiPrototype),
+    (149.999, .taipeiPrototype), (150, .sanctuarySky),
+    (194.999, .sanctuarySky), (195, .taipeiPrototype),
     (244.999, .taipeiPrototype), (245, .neutralPlaceholder),
     (274.999, .neutralPlaceholder), (275, .taipeiPrototype),
     (294.999, .taipeiPrototype), (295, .orbital),
@@ -85,11 +101,11 @@ let routeChecks: [(Float, FilmBackgroundRoute)] = [
 for (seconds, expected) in routeChecks {
     guard filmBackgroundRoute(at: seconds) == expected else { throw PreviewError("Wrong background route at \(seconds)s") }
 }
-for seconds: Float in [86, 150, 175, 194.999, 250, 335.5, 338.499] {
+for seconds: Float in [86, 250, 335.5, 338.499] {
     let depth = try pipeline.backgroundDepthForVerification(seconds: seconds, width: width, height: height)
     guard depth.allSatisfy({ $0 == 1000 }) else { throw PreviewError("Placeholder depth is not uniformly far at \(seconds)s") }
 }
-for seconds: Float in [295, 298, 300.999, 338.5, 350, 359.999] {
+for seconds: Float in [150, 175, 194.999, 295, 298, 300.999, 338.5, 350, 359.999] {
     let depth = try pipeline.backgroundDepthForVerification(seconds: seconds, width: width, height: height)
     guard depth.allSatisfy({ $0 == 3200 }) else { throw PreviewError("Authored sky distance differs from the source shader at \(seconds)s") }
 }
@@ -182,12 +198,12 @@ func verifyMeshOcclusion() throws {
     }
 }
 try verifyMeshOcclusion()
-func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline, _ glass: Bool = true, _ clouds: Bool = true, _ particles: Bool = true) throws -> ([UInt8], Double) {
+func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline, _ glass: Bool = true, _ clouds: Bool = true, _ particles: Bool = true, _ sanctuary: Bool = true) throws -> ([UInt8], Double) {
     let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
     d.storageMode = .shared
     d.usage = .renderTarget
     guard let texture=renderer.device.makeTexture(descriptor:d) else { throw PreviewError("No output texture") }
-    let ms=try renderer.renderAndWait(to:texture, seconds:seconds, showMesh:mesh, showDawnGlass:glass, showDawnClouds:clouds, showParticles:particles)
+    let ms=try renderer.renderAndWait(to:texture, seconds:seconds, showMesh:mesh, showDawnGlass:glass, showDawnClouds:clouds, showParticles:particles, showSanctuarySky:sanctuary)
     var bytes=[UInt8](repeating:0,count:width*height*4)
     bytes.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow:width*4, from:MTLRegionMake2D(0,0,width,height), mipmapLevel:0) }
     return (bytes,ms)
@@ -227,6 +243,7 @@ let (shenzhen,_)=try frame(250,true)
 let (shenzhenWithoutWash,_)=try frame(250,true,pipeline,true,true,false)
 let (shenzhenReference,_)=try frame(250,false)
 let (microbial,_)=try frame(175,true)
+let (microbialPlaceholder,_)=try frame(175,true,pipeline,true,true,true,false)
 let (microbialReference,_)=try frame(175,false)
 let (dawn,_)=try frame(350,true)
 guard pipeline.dawnWindowActive else { throw PreviewError("Dawn window did not activate") }
@@ -253,12 +270,13 @@ let (outsideBaseline,_) = try frame(82,true)
 guard outsideRayShadow == outsideBaseline else { throw PreviewError("Opt-in shadows changed a frame outside their supported interval") }
 guard withMesh == repeatFrame else { throw PreviewError("Repeat comparison failed") }
 guard orbit == orbitWithoutMesh else { throw PreviewError("Ordinary meshes were drawn during the orbital cutaway") }
-var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0, orbitChanged=0, rayShadowChanged=0, dawnSkyChanged=0, dawnSkyVaried=0, glassChanged=0, cloudBackgroundChanged=0, cloudFrameChanged=0, particleChanged=0, mutinyParticleChanged=0, shadowParticleChanged=0, rotorChanged=0
+var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0, orbitChanged=0, rayShadowChanged=0, dawnSkyChanged=0, dawnSkyVaried=0, glassChanged=0, cloudBackgroundChanged=0, cloudFrameChanged=0, particleChanged=0, mutinyParticleChanged=0, shadowParticleChanged=0, rotorChanged=0, sanctuaryBackgroundChanged=0
 for i in stride(from:0,to:withMesh.count,by:4) {
     if withMesh[i] != withoutMesh[i] || withMesh[i+1] != withoutMesh[i+1] || withMesh[i+2] != withoutMesh[i+2] { changed += 1 }
     if shanghai[i] != shanghaiReference[i] || shanghai[i+1] != shanghaiReference[i+1] || shanghai[i+2] != shanghaiReference[i+2] { shanghaiChanged += 1 }
     if shenzhen[i] != shenzhenReference[i] || shenzhen[i+1] != shenzhenReference[i+1] || shenzhen[i+2] != shenzhenReference[i+2] { shenzhenChanged += 1 }
     if microbial[i] != microbialReference[i] || microbial[i+1] != microbialReference[i+1] || microbial[i+2] != microbialReference[i+2] { microbialChanged += 1 }
+    if microbial[i] != microbialPlaceholder[i] || microbial[i+1] != microbialPlaceholder[i+1] || microbial[i+2] != microbialPlaceholder[i+2] { sanctuaryBackgroundChanged += 1 }
     if shenzhen[i] != shenzhenWithoutWash[i] || shenzhen[i+1] != shenzhenWithoutWash[i+1] || shenzhen[i+2] != shenzhenWithoutWash[i+2] { rotorChanged += 1 }
     if withMesh[i] != withoutParticles[i] || withMesh[i+1] != withoutParticles[i+1] || withMesh[i+2] != withoutParticles[i+2] { particleChanged += 1 }
     if mutinyWithParticles[i] != mutinyWithoutParticles[i] || mutinyWithParticles[i+1] != mutinyWithoutParticles[i+1] || mutinyWithParticles[i+2] != mutinyWithoutParticles[i+2] { mutinyParticleChanged += 1 }
@@ -273,6 +291,8 @@ for i in stride(from:0,to:withMesh.count,by:4) {
     if withMesh[i] != withRayShadow[i] || withMesh[i+1] != withRayShadow[i+1] || withMesh[i+2] != withRayShadow[i+2] { rayShadowChanged += 1 }
 }
 print("Particles: \(particleChanged) final pixels at 48s, \(mutinyParticleChanged) at 220s, \(shadowParticleChanged) with partial shadows")
+print("Sanctuary sky: \(sanctuaryBackgroundChanged) final pixels differ from the neutral background at 175s")
+guard sanctuaryBackgroundChanged>1000 else { throw PreviewError("Sanctuary sky did not affect the full graph") }
 print("Shenzhen rotor wash: \(rotorChanged) final pixels differ at 250s")
 guard rotorChanged>25 else { throw PreviewError("Rotor wash did not affect the full graph") }
 guard particleChanged>100 && mutinyParticleChanged>100 && shadowParticleChanged>100 else { throw PreviewError("Particles did not affect the full graph") }
@@ -380,5 +400,21 @@ if ProcessInfo.processInfo.environment["BOO_PROFILE_ROTOR"] == "1" {
         }
         gpu.sort();wall.sort()
         print(String(format:"1440p full graph %.0fs rotor %@: GPU median %.2f p95 %.2f ms, serial wall p95 %.2f ms",seconds,enabled ? "on" : "off",gpu[15],gpu[28],wall[28]))
+    }
+}
+if ProcessInfo.processInfo.environment["BOO_PROFILE_SANCTUARY"] == "1" {
+    let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:2560,height:1440,mipmapped:false)
+    d.storageMode = .private; d.usage = .renderTarget
+    guard let output=pipeline.device.makeTexture(descriptor:d) else { throw PreviewError("Could not allocate sanctuary comparison output") }
+    var gpu=[[Double](),[Double]()],wall=[[Double](),[Double]()]
+    for i in 0..<72 {
+        let enabled=i%2==1,begin=DispatchTime.now().uptimeNanoseconds
+        let ms=try pipeline.renderAndWait(to:output,seconds:175,showSanctuarySky:enabled)
+        let elapsed=Double(DispatchTime.now().uptimeNanoseconds-begin)/1_000_000
+        if i>=12 { gpu[enabled ? 1:0].append(ms);wall[enabled ? 1:0].append(elapsed) }
+    }
+    for i in 0..<2 {
+        gpu[i].sort();wall[i].sort()
+        print(String(format:"1440p full graph 175s interleaved sanctuary %@: 30 serial GPU p50 %.2f p95 %.2f ms; serial wall p95 %.2f ms",i==0 ? "neutral":"sky",gpu[i][15],gpu[i][28],wall[i][28]))
     }
 }
