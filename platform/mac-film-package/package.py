@@ -2,7 +2,7 @@
 """Build a self-contained *experimental* local player, without replacing an app."""
 import argparse,hashlib,json,os,pathlib,shutil,subprocess,sys,tempfile
 sys.dont_write_bytecode=True
-import ray_payload
+import ray_payload,resolve_payload
 HERE=pathlib.Path(__file__).resolve().parent; ROOT=HERE.parent.parent
 
 def sha(path):
@@ -30,6 +30,7 @@ def main():
  parser.add_argument('output',type=pathlib.Path,help='new .app path; existing paths are never replaced')
  parser.add_argument('--source-shaders',type=pathlib.Path,help='optional verified original shader build to copy into the bundle')
  parser.add_argument('--ray-shaders',type=pathlib.Path,help='include the original ray receiver; requires --source-shaders. Runtime remains opt-in.')
+ parser.add_argument('--resolve-shaders',type=pathlib.Path,help='optional source spatial resolve build, requires --ray-shaders. Runtime remains opt-in.')
  parser.add_argument('--estimate',action='store_true',help='only validate source inputs and report disk budget')
  args=parser.parse_args();output=args.output.expanduser().absolute();parent=output.parent
  if output.suffix!='.app' or not parent.is_dir():raise SystemExit('Output must be a new .app in an existing directory')
@@ -54,12 +55,17 @@ def main():
   if not shaders:raise SystemExit('--ray-shaders requires --source-shaders')
   try:rays=ray_payload.validate(args.ray_shaders.expanduser())
   except (ValueError,OSError) as error:raise SystemExit(str(error))
- size=sum(p.stat().st_size for _,p in assets+shaders+rays)
+ resolve=[]
+ if args.resolve_shaders:
+  if not rays:raise SystemExit('--resolve-shaders requires --ray-shaders')
+  try:resolve=resolve_payload.validate(args.resolve_shaders.expanduser())
+  except (ValueError,OSError) as error:raise SystemExit(str(error))
+ size=sum(p.stat().st_size for _,p in assets+shaders+rays+resolve)
  # The staging copy, compiler/intermediates and a further reserve all share
  # the output filesystem. Refuse early rather than fill a nearly full disk.
  required=size*2+768*1024*1024
  stat=os.statvfs(parent);available=stat.f_bavail*stat.f_frsize
- print(f'{len(assets)} original assets and {len(shaders)+len(rays)} optional shader files: {size/1048576:.1f} MiB; reserve {required/1048576:.1f} MiB; available {available/1048576:.1f} MiB',flush=True)
+ print(f'{len(assets)} original assets and {len(shaders)+len(rays)+len(resolve)} optional shader files: {size/1048576:.1f} MiB; reserve {required/1048576:.1f} MiB; available {available/1048576:.1f} MiB',flush=True)
  if available<required:raise SystemExit('Insufficient free space for isolated build and reserve')
  if args.estimate:return
  with tempfile.TemporaryDirectory(prefix='.boo-film-package-',dir=parent) as stageName:
@@ -79,13 +85,14 @@ def main():
    recorded[name]={'bytes':target.stat().st_size,'sha256':copied}
   shaderRecord={}
   rayRecord={}
-  for folder,payload,record in [('original-shaders',shaders,shaderRecord),('original-ray-shaders',rays,rayRecord)]:
+  resolveRecord={}
+  for folder,payload,record in [('original-shaders',shaders,shaderRecord),('original-ray-shaders',rays,rayRecord),('original-resolve-shaders',resolve,resolveRecord)]:
    for name,source in payload:
     target=resources/folder/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(source,target)
     original=sha(source);copied=sha(target)
     if copied!=original:raise RuntimeError('Shader copy mismatch: '+name)
     record[name]={'bytes':target.stat().st_size,'sha256':copied}
-  (resources/'asset-manifest.json').write_text(json.dumps({'scope':'experimental local player; not a release','assets':recorded,'optional_source_shaders':shaderRecord,'optional_ray_shaders':rayRecord},indent=2)+'\n')
+  (resources/'asset-manifest.json').write_text(json.dumps({'scope':'experimental local player; not a release','assets':recorded,'optional_source_shaders':shaderRecord,'optional_ray_shaders':rayRecord,'optional_resolve_shaders':resolveRecord},indent=2)+'\n')
   run('codesign','--force','--sign','-','--timestamp=none',app)
   run('codesign','--verify','--deep','--strict',app)
   # Move before execution and use a clean environment and unrelated working
@@ -106,6 +113,8 @@ def main():
    rayEnv=dict(sourceEnv,BOO_ALLOW_PARTIAL_RAY_SCENE='1',BOO_ORIGINAL_LIVE_SCENE='1',BOO_ORIGINAL_PRACTICAL_LIGHTS='0')
    run(executable,'--verify-bundled-rays',cwd='/',env=rayEnv)
    run(executable,'--verify-bundled-rays',cwd='/',env=dict(rayEnv,BOO_ORIGINAL_PRACTICAL_LIGHTS='1',BOO_ORIGINAL_PATH_LEVEL='3'))
+  if resolve:
+   run(executable,'--verify-bundled-rays',cwd='/',env=dict(rayEnv,BOO_USE_BUNDLED_RESOLVE='1',BOO_ORIGINAL_PATH_LEVEL='3'))
   run('codesign','--verify','--deep','--strict',relocated)
   if os.path.lexists(output):raise RuntimeError('Output path appeared during build; refusing to replace it')
   install_new(relocated,output)

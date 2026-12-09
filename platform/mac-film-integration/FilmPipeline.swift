@@ -109,10 +109,14 @@ final class TaipeiPipeline {
     func discardOriginalRayCommand(_ command:MTLCommandBuffer) {sourceResolve?.pass.discardUncommitted(command)}
     private var resolveLoadFailure: String?
     private(set) var sourceResolveStatus = "Off"
+    private(set) var sourceSpatialEncoded = false
     // A held offline capture owner must freeze all sample-independent render inputs and advance
     // revision if they change. Ordinary playback never declares a held sample.
     func setHeldRayFrame(_ request:SourceRayHold?) { sourceResolve?.hold=request }
 
+    private let originalRayCityRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_CITY_RAYS"] == "1"
+    private(set) var originalRayCityStatus = "Off"
+    var failRayCityCountForTesting = false
     private(set) var originalRayStatus = "Off"
     private(set) var originalRayEncoded = false
     private(set) var originalPathLevel = 0
@@ -529,7 +533,8 @@ final class TaipeiPipeline {
             eligibleLive=live
         }
 #if BOO_ORIGINAL_RAY_OVERLAY
-        originalRayEncoded = false; originalPathEvidence=nil
+        originalRayEncoded = false; originalPathEvidence=nil; sourceSpatialEncoded=false
+        originalRayCityStatus = originalRayCityRequested ? "Inactive: source city ray inputs unavailable" : "Off"
         var resolveMode:SourceRayFilter?
         if sourceResolve != nil {sourceResolveStatus="Waiting for exact split ray inputs"}
         if let ray = originalRayPass {
@@ -708,6 +713,9 @@ final class TaipeiPipeline {
                 originalRayStatus = "Ray fallback: source practical lights unavailable to ray shading"
             } else if sourceOpaqueEncoded, let ray = originalRayPass, var live = eligibleLive,
                var camera = shared, let frame = filmSample, frame >= 0, let sequence = filmTimeline {
+                let cityEligible = originalRayCityRequested && originalCityRequested && originalCityStatus.hasPrefix("Encoded") && originalCityPackets > 0
+                ray.sourceCityRasterCount = cityEligible ? UInt(originalCityPackets + (failRayCityCountForTesting ? 1 : 0)) : 0
+                if originalRayCityRequested { originalRayCityStatus = cityEligible ? "Waiting: exact matching source city ray scene" : "Fallback: matching source city raster unavailable" }
                 var usedSplit=false
                 if let r=sourceResolve,let mode=resolveMode {
                     do {
@@ -718,7 +726,7 @@ final class TaipeiPipeline {
                         }
                         if usedSplit {
                             if case let .held(_,seed)=mode {sourceResolveStatus="Encoded original held-image resolve, sample "+String(UInt64(seed)+1)}
-                            else {sourceResolveStatus="Encoded original spatial resolve"}
+                            else if case .spatial = mode {sourceSpatialEncoded=true;sourceResolveStatus="Encoded original spatial resolve"}
                         } else {sourceResolveStatus="Split ray inputs unavailable. "+ray.status}
                     } catch {sourceResolveStatus="Fully lit ray fallback. "+String(describing:error)}
                 }
@@ -726,6 +734,11 @@ final class TaipeiPipeline {
                     live:&live,camera:&camera,allowPartial:true,hdr:targets.hdr,storedDepth:targets.depth,tensor:originalTensor)
                 originalPathEvidence = originalRayEncoded ? ray.lastPathEvidence : nil
                 originalRayStatus = ray.status
+                if cityEligible {
+                    if !originalRayEncoded { originalRayCityStatus = "Fallback: \(ray.status); source city raster retained" }
+                    else if ray.cityInstanceCount == 0 { originalRayCityStatus = "Inactive: no eligible opaque city ray instances" }
+                    else { originalRayCityStatus = "Encoded: \(ray.cityInstanceCount) source city instances in \(ray.cityDrawCount) batches; GPU completion not separately tracked" }
+                }
                 if let failure=resolveLoadFailure {
                     sourceResolveStatus=(originalRayEncoded ? "Fully lit ray fallback. " : "Source resolve and ray inputs unavailable. ")+failure
                 }

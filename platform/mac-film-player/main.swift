@@ -27,6 +27,7 @@ func configureBundledOriginalShaders(resources: URL) throws {
     let env=ProcessInfo.processInfo.environment
 #if BOO_ORIGINAL_RAY_OVERLAY
     configureBundledRayShaders(resources, env:env)
+    configureBundledResolve(resources, env:env)
 #endif
     guard env["BOO_USE_BUNDLED_ORIGINAL"] == "1", (env["BOO_ORIGINAL_OPAQUE_DIR"] ?? "").isEmpty else {return}
     let directory=resources.appendingPathComponent("original-shaders",isDirectory:true)
@@ -72,6 +73,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     var navigationSeek = NavigationSeekState()
 #if BOO_ORIGINAL_RAY_OVERLAY
     var rayPlayerStatus = RayPlayerStatus()
+    let sourceSpatialEnvironment:[String:String]
 #endif
     var clockTimeline: UInt64 = 0
     var clockAvailable = false
@@ -107,6 +109,9 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         guard let resources = Bundle.main.resourceURL else { throw PreviewError("Resources unavailable") }
         let root = try filmAssetRoot(resources:resources)
         try configureBundledOriginalShaders(resources:resources)
+#if BOO_ORIGINAL_RAY_OVERLAY
+        sourceSpatialEnvironment=ProcessInfo.processInfo.environment
+#endif
         assetRoot = root
         navigation = try FilmNavigation(url: root.appendingPathComponent("cues/film_360s.json"))
         pipeline = try TaipeiPipeline(libraryURL: resources.appendingPathComponent("film.metallib"),
@@ -260,7 +265,8 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             let rayTimeline: UInt64? = clockAvailable ? clockTimeline : nil
             let pathReceipt=pipeline.originalPathEvidence
             let rayToken = rayPlayerStatus.submit(sample:submittedFrame,timeline:rayTimeline,encoded:pipeline.originalRayEncoded,
-                detail:"Raster fallback. \(pipeline.originalRayStatus)",pathLevel:pipeline.originalPathLevel)
+                detail:"Raster fallback. \(pipeline.originalRayStatus)",pathLevel:pipeline.originalPathLevel,
+                spatial:playerSpatialFrame(sourceSpatialEnvironment,encoded:pipeline.sourceSpatialEncoded,rayEncoded:pipeline.originalRayEncoded,detail:pipeline.sourceResolveStatus,rayDetail:pipeline.originalRayStatus))
 #endif
             command.addCompletedHandler { [weak self] result in
                 let elapsed = (result.gpuEndTime - result.gpuStartTime) * 1000
@@ -294,7 +300,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         } catch {
 #if BOO_ORIGINAL_RAY_OVERLAY
             rayPlayerStatus.reset()
-            _ = rayPlayerStatus.submit(sample:lastSubmittedFrame,timeline:nil,encoded:false,detail:"Frame was not submitted. \(error)")
+            _ = rayPlayerStatus.submit(sample:lastSubmittedFrame,timeline:nil,encoded:false,detail:"Frame was not submitted. \(error)",spatial:spatialRequested(sourceSpatialEnvironment) ? .fallback("No spatial frame submitted. \(error)") : .off)
 #endif
             firstDrawError = String(describing: error)
             self.view.isPaused = true
@@ -499,8 +505,12 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
 #if BOO_ORIGINAL_RAY_OVERLAY
         let config = sourceRayConfiguration(ProcessInfo.processInfo.environment,directorEnabled:directorEnabled,graphStatus:pipeline.originalRayStatus)
         let sourceRay = config ?? rayPlayerStatus.description
+        let cityRay = pipeline.originalRayCityStatus
+        let sourceSpatial = spatialRequested(sourceSpatialEnvironment) ? (config ?? rayPlayerStatus.spatialDescription) : "Off."
         let sourcePath = pipeline.originalPathConfigurationError ?? (pipeline.originalPathLevel == 0 ? "Off." : (config ?? rayPlayerStatus.pathDescription))
 #else
+        let cityRay = "Unavailable in this build. Original ray support was omitted."
+        let sourceSpatial = "Unavailable in this build. Original ray support was omitted."
         let sourceRay = "Unavailable in this build. The original ray renderer was omitted."
         let sourcePath = "Unavailable in this build. Original ray support was omitted."
 #endif
@@ -510,6 +520,8 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             rayShadowStatus,
             "Original ray shader — \(sourceRay)",
             "Original diffuse path tracing — \(sourcePath)",
+            "Original spatial resolve — \(sourceSpatial)",
+            "Original city ray shader — \(cityRay)",
             caustics,
             particles,
             directorTechnologyStatus(),

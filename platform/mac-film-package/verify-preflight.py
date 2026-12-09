@@ -38,6 +38,34 @@ class Preflight(unittest.TestCase):
    with self.assertRaisesRegex(ValueError,'ABI'):package.ray_payload.validate(ray)
    (ray/'PSRay.metallib').write_bytes(b'bad!')
    with self.assertRaisesRegex(ValueError,'header'):package.ray_payload.validate(ray)
+ def test_resolve_requires_rays_before_build(self):
+  with tempfile.TemporaryDirectory() as dir:
+   root=pathlib.Path(dir)
+   with unittest.mock.patch('sys.argv',['package.py',str(root/'New.app'),'--resolve-shaders',str(root)]),unittest.mock.patch.object(package,'run') as build:
+    with self.assertRaisesRegex(SystemExit,'requires --ray-shaders'):package.main()
+    build.assert_not_called()
+ def test_resolve_resource_validation(self):
+  import hashlib,json
+  with tempfile.TemporaryDirectory() as dir:
+   d=pathlib.Path(dir)
+   with self.assertRaisesRegex(ValueError,'Missing'):package.resolve_payload.validate(d)
+   src=package.ROOT/'assets/shaders'
+   inputs=[package.HERE.parent/'mac-film-history/stages.json']+[p for p in src.iterdir() if p.suffix in {'.h','.hlsli','.hlsl'}]
+   lib=d/'history.metallib';bindings=d/'bindings.json';manifest=d/'translation.json'
+   lib.write_bytes(b'MTLBfixture')
+   reflection={'VSAccum':{},'PSAccumBlend':{'accumSrc':['texture',0]},'PSAccumResolve':{'accumSrc':['texture',0]},'PSDeterministicResolve':{'DenoiseResolveCB':['buffer',0],'gResNormRough':['texture',0],'gResDiffRadHit':['texture',1],'gResSpecRadHit':['texture',2],'gResModViewZ':['texture',3]}}
+   bindings.write_text(json.dumps(reflection))
+   meta={'inputs':{p.name:package.sha(p) for p in inputs},'metallib':package.sha(lib),'bindings':package.sha(bindings)}
+   manifest.write_text(json.dumps(meta))
+   self.assertEqual(len(package.resolve_payload.validate(d)),3)
+   lib.write_bytes(b'MTLBcorrupt')
+   with self.assertRaisesRegex(ValueError,'digest mismatch'):package.resolve_payload.validate(d)
+   lib.write_bytes(b'MTLBfixture')
+   reflection['PSDeterministicResolve']['gResNormRough']=['texture',1];bindings.write_text(json.dumps(reflection))
+   meta['bindings']=package.sha(bindings);manifest.write_text(json.dumps(meta))
+   with self.assertRaisesRegex(ValueError,'reflection ABI'):package.resolve_payload.validate(d)
+   manifest.rename(d/'saved.json');manifest.symlink_to(d/'saved.json')
+   with self.assertRaisesRegex(ValueError,'linked'):package.resolve_payload.validate(d)
  def test_low_space_stops_before_build(self):
   with tempfile.TemporaryDirectory() as directory:
    target=pathlib.Path(directory)/'New.app'

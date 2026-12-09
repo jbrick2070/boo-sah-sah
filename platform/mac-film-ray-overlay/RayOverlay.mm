@@ -116,7 +116,7 @@ bool RayOverlay::enableSplit(std::string &why) {
 }
 OverlayResult RayOverlay::encode(Coordinator &c, const Demand &demand, id<MTLCommandBuffer> cb,
                                  id<MTLTexture> hdr, id<MTLTexture> depth, const Materials &material,
-                                 id<MTLTexture> field, const macfilm::path::Sampling &sampling, const SplitGuides *split) {
+                                 id<MTLTexture> field, const macfilm::path::Sampling &sampling, const SplitGuides *split, size_t expectedCityRasterPackets) {
     try {
         auto scene = demand.scene;
         // On a resolve failure, keep the current exact ray geometry and shading
@@ -184,6 +184,19 @@ OverlayResult RayOverlay::encode(Coordinator &c, const Demand &demand, id<MTLCom
                "Invalid sparse original draw");
             instances += b.instanceCount;
         }
+        size_t cityInstances = 0;
+        if (expectedCityRasterPackets) {
+            ok(s.cityRasterPackets == expectedCityRasterPackets, "City raster and ray packet selections differ");
+            for (auto &b : s.cityOpaque) {
+                ok(b.indexCount && b.indexCount % 3 == 0 && b.instanceCount &&
+                   uint64_t(b.firstInstance) + b.instanceCount <= s.origins.size(), "Invalid sparse city draw");
+                for (uint32_t i=0;i<b.instanceCount;++i) {
+                    const auto &o=s.origins[b.firstInstance+i];
+                    ok(o.city && !o.rayOnly && o.mask == 1, "Invalid city ray draw identity");
+                }
+                cityInstances += b.instanceCount;
+            }
+        }
         // Each high-quality command owns its evidence. A shared counter could
         // attribute a previous draw's marker to a later seek or command.
         id<MTLBuffer> evidence = nil;
@@ -240,8 +253,15 @@ OverlayResult RayOverlay::encode(Coordinator &c, const Demand &demand, id<MTLCom
                    vertexCount:b.indexCount
                  instanceCount:b.instanceCount];
         }
+        if (expectedCityRasterPackets) for (auto &b : s.cityOpaque) {
+            Draw draw{{kit.x, kit.y, kit.z, .08f / kit.scale}, b.firstInstance};
+            [en setVertexBytes:&draw length:sizeof draw atIndex:1];
+            [en setFragmentBytes:&draw length:sizeof draw atIndex:1];
+            [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:b.indexCount instanceCount:b.instanceCount];
+        }
         [en endEncoding];
-        return {true, s.authoredOpaque.size(), instances, Availability::Ready, {}, evidence};
+        return {true, s.authoredOpaque.size(), instances, Availability::Ready, {}, evidence,
+                expectedCityRasterPackets ? s.cityOpaque.size() : 0, cityInstances};
     } catch (const std::exception &e) {
         return {false, 0, 0, Availability::Invalid, e.what()};
     }

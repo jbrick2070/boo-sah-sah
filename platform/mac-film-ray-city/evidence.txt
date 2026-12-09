@@ -1,0 +1,35 @@
+M6 source-city ray coverage, 2026-12-08; offscreen functional checks.
+
+Isolated source-city-only raster/PSRay fixture, original source camera, exact
+same-command HDR/depth/distance/focus copies, source raster + shader resources:
+105s: 3565 city instances, 99 batches, 16904 changed HDR pixels, 43695 shader queries
+175s: 303 city instances, 7 batches, 4580 changed HDR pixels, 3081 shader queries
+250s: 954 city instances, 46 batches, 17170 changed HDR pixels, 272 shader queries
+All cases: depth, distance and focus byte-identical; stale camera, missing scene
+coverage and invalidated timeline retain every fallback pixel.
+
+Full Swift graph, live director camera and source city raster:
+105s: 3566 city ray instances, 99 batches, 2240 final BGRA pixels changed vs
+      authored-ray-only control.
+250s: 954 city ray instances, 46 batches, 7240 final BGRA pixels changed vs
+      authored-ray-only control.
+At 250s with source façade and city-motion options also enabled, 723/723 façade
+and 338/341 motion-signal pixels remained closer to each enabled raster control
+than its disabled control. This is a signal test, not complete image parity.
+Injected city raster/ray packet-count mismatch kept the raster frame byte-for-
+byte, followed by successful recovery; seek and inactive/failure cases passed.
+The original practical-light guard also passed and retains the raster frame.
+With the separately verified original spatial-resolve shader batch, a completed
+250s graph encoded source spatial resolve and 954 city ray instances.
+
+Provenance: worktree based on 0e06b8509eeec40156b138324c4354cfe4e783e4 with
+uncommitted city-ray integration and coordinated resolver/player edits. SHA-256:
+raster.metallib 6f9963ef960ae735678797d09d57415cd2b69018bb19f76e557c2aaa099a48e8;
+PSRay.metallib 9b490597338a913bf5571779f55e8a6bdb46925186f53ad44ec9d8828521968f;
+history.metallib e9a796ab0ad03e0debe138a24c0819f4632da78ea3b29f494b18e527b83208ed.
+
+Atlas validation independently checked sparse instance IDs, original source
+mesh/transform/material/seed/part metadata, ray-only selection, eligible city
+packet coverage, mask controls, GPU hit probes and backward seek across source
+samples. Query counts are from this isolated GPU fixture; no frame-time,
+presentation, complete scene or live-playback performance claim is made.

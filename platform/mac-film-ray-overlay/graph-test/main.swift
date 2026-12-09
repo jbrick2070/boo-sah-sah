@@ -190,4 +190,73 @@ for (seconds,sequence) in [(105,UInt64(6)),(250,UInt64(7))] {
     } else if motionRay.originalCityMotionSolidPackets != 0 {throw PreviewError("Inactive motion produced solids")}
 }
 print("PASS city-motion ray seek, inactive state, raster failure rollback and recovery")
+// Explicit city shading uses exactly the source city raster's packet selection.
+setenv("BOO_ORIGINAL_CITY","1",1);setenv("BOO_ORIGINAL_CITY_RAYS","1",1)
+setenv("BOO_ORIGINAL_FACADES","1",1);setenv("BOO_ORIGINAL_CITY_MOTION","1",1)
+let cityRay=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+unsetenv("BOO_ORIGINAL_CITY_RAYS")
+let cityBaseRay=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+unsetenv("BOO_ORIGINAL_RAY_DIR")
+let cityRaster=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+unsetenv("BOO_ORIGINAL_FACADES")
+let cityNoFacade=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+setenv("BOO_ORIGINAL_FACADES","1",1);unsetenv("BOO_ORIGINAL_CITY_MOTION")
+let cityNoMotion=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+setenv("BOO_ORIGINAL_RAY_DIR",rayDirectory,1);unsetenv("BOO_ORIGINAL_CITY");unsetenv("BOO_ORIGINAL_FACADES")
+for (seconds,sequence) in [(105,UInt64(8)),(250,UInt64(9))] {
+    let sample=UInt64(seconds*48000);director.beginSeek(sequence)
+    var state=director.updateFrame(sample,timelineSequence:sequence,timingValid:true,dtSeconds:0.016,paused:true,muted:true,reducedFlash:false,midnight:false,hasBands:false,bands:FilmAudioBandSnapshot(),width:320,height:180,motionScale:1,quality:1,effectsDetail:1,scalarTensor:true)
+    for g in [cityRay,cityBaseRay,cityRaster,cityNoFacade,cityNoMotion] { _ = try g.renderAndWait(to:target,seconds:Float(seconds),showParticles:false,filmSample:Int64(sample),filmTimeline:sequence,liveScene:state) }
+    guard !cityRay.originalRayEncoded else {throw PreviewError("City ray encoded during seek")}
+    state.seeking=false
+    _ = try cityRaster.renderAndWait(to:target,seconds:Float(seconds),showParticles:false,filmSample:Int64(sample),filmTimeline:sequence,liveScene:state);let raster=pixels()
+    func ready(_ g:TaipeiPipeline) throws -> [UInt8] {
+        let deadline=Date().addingTimeInterval(20)
+        repeat {
+            _ = try g.renderAndWait(to:target,seconds:Float(seconds),showParticles:false,filmSample:Int64(sample),filmTimeline:sequence,liveScene:state)
+            if g.originalRayEncoded {return pixels()};Thread.sleep(forTimeInterval:0.01)
+        } while Date()<deadline
+        throw PreviewError("City ray not ready: \(g.originalRayStatus)")
+    }
+    let base=try ready(cityBaseRay);let shaded=try ready(cityRay)
+    let changed=stride(from:0,to:shaded.count,by:4).filter { i in (0..<3).contains { shaded[i+$0] != base[i+$0] } }.count
+    guard cityRay.originalRayCityStatus.hasPrefix("Encoded"),cityRay.originalCityPackets>0,changed>8 else {throw PreviewError("City ray produced no source output: \(cityRay.originalRayCityStatus), \(changed) pixels")}
+    print("PASS city rays \(seconds)s: \(cityRay.originalRayCityStatus), \(changed) changed final pixels")
+    if seconds==250 {
+        for (label,control) in [("facades",cityNoFacade),("motion",cityNoMotion)] {
+            _ = try control.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(sample),filmTimeline:sequence,liveScene:state)
+            let absent=pixels();var signal=0,preserved=0
+            for i in stride(from:0,to:shaded.count,by:4) {
+                let delta=(0..<3).reduce(0){$0+abs(Int(raster[i+$1])-Int(absent[i+$1]))}
+                if delta<15 {continue};signal+=1
+                let a=(0..<3).reduce(0){$0+abs(Int(shaded[i+$1])-Int(raster[i+$1]))}
+                let b=(0..<3).reduce(0){$0+abs(Int(shaded[i+$1])-Int(absent[i+$1]))}
+                if a<b {preserved+=1}
+            }
+            guard signal>10 && preserved*10>=signal*9 else {throw PreviewError("City rays did not preserve \(label): \(preserved)/\(signal)")}
+            print("PASS city rays preserve \(label) signal: \(preserved)/\(signal) pixels")
+        }
+    }
+    cityRay.failRayCityCountForTesting=true
+    _ = try cityRay.renderAndWait(to:target,seconds:Float(seconds),showParticles:false,filmSample:Int64(sample),filmTimeline:sequence,liveScene:state)
+    guard !cityRay.originalRayEncoded,cityRay.originalRayCityStatus.contains("selections differ"),pixels()==raster else {throw PreviewError("City selection mismatch did not preserve raster: \(cityRay.originalRayCityStatus)")}
+    cityRay.failRayCityCountForTesting=false
+    _ = try ready(cityRay)
+}
+print("PASS city ray exact selection, seek, mismatch fallback and recovery")
+if let resolveDir=ProcessInfo.processInfo.environment["BOO_TEST_CITY_RESOLVE_DIR"], !resolveDir.isEmpty {
+    setenv("BOO_ORIGINAL_CITY","1",1);setenv("BOO_ORIGINAL_CITY_RAYS","1",1);setenv("BOO_ORIGINAL_RAY_RESOLVE_DIR",resolveDir,1)
+    let resolvedCity=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    unsetenv("BOO_ORIGINAL_CITY");unsetenv("BOO_ORIGINAL_CITY_RAYS");unsetenv("BOO_ORIGINAL_RAY_RESOLVE_DIR")
+    let sample=UInt64(250*48000),sequence=UInt64(10);director.beginSeek(sequence)
+    var state=director.updateFrame(sample,timelineSequence:sequence,timingValid:true,dtSeconds:0.016,paused:true,muted:true,reducedFlash:false,midnight:false,hasBands:false,bands:FilmAudioBandSnapshot(),width:320,height:180,motionScale:1,quality:1,effectsDetail:1,scalarTensor:true)
+    _ = try resolvedCity.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(sample),filmTimeline:sequence,liveScene:state)
+    state.seeking=false;let deadline=Date().addingTimeInterval(20)
+    repeat {
+        _ = try resolvedCity.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(sample),filmTimeline:sequence,liveScene:state)
+        if resolvedCity.originalRayEncoded && resolvedCity.sourceSpatialEncoded {break};Thread.sleep(forTimeInterval:0.01)
+    } while Date()<deadline
+    guard resolvedCity.originalRayEncoded,resolvedCity.sourceSpatialEncoded,resolvedCity.originalRayCityStatus.hasPrefix("Encoded") else {throw PreviewError("City plus source spatial resolve failed: \(resolvedCity.originalRayCityStatus); \(resolvedCity.sourceResolveStatus)")}
+    print("PASS source city rays plus spatial resolve: \(resolvedCity.originalRayCityStatus)")
+}
 print("PASS guarded graph seek, exact-frame publication, HDR presentation, missing-live fallback and backward seek")

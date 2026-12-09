@@ -81,7 +81,7 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
     std::optional<uint64_t> _timeline;
     BOOL _sourceSplitEnabled;
     NSString *_status;
-    NSUInteger _drawCount, _instanceCount;
+    NSUInteger _drawCount, _instanceCount, _cityDrawCount, _cityInstanceCount;
     BOOL _includesCityMotion;
 }
 - (instancetype)initWithCatalog:(std::shared_ptr<const boo::scene::Catalog>)catalog
@@ -133,6 +133,8 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
 - (NSString *)status {
     return _status;
 }
+- (NSUInteger)cityDrawCount { return _cityDrawCount; }
+- (NSUInteger)cityInstanceCount { return _cityInstanceCount; }
 - (NSUInteger)drawCount {
     return _drawCount;
 }
@@ -142,7 +144,7 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
 - (void)invalidate {
     _coordinator->reset(_timeline.value_or(0), 1);
     _timeline.reset();
-    _drawCount = _instanceCount = 0;
+    _drawCount = _instanceCount = _cityDrawCount = _cityInstanceCount = 0;
     _lastPathEvidence = nil;
     _status = @"Fallback — ray timing invalid";
 }
@@ -188,7 +190,7 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
                     storedDepth:(id<MTLTexture>)depth
                          tensor:(id<MTLTexture>)tensor
                     splitGuides:(NSArray<id<MTLTexture>> *)guides {
-    _drawCount = _instanceCount = 0;
+    _drawCount = _instanceCount = _cityDrawCount = _cityInstanceCount = 0;
     _lastPathEvidence = nil;
     try {
         auto d = request(sample, timeline, live, camera, partial, _sourceWetnessEnabled, _sampling);
@@ -199,13 +201,15 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
             require(_sourceSplitEnabled && guides.count == 4,"Incomplete split ray guide set");
             split={guides[0],guides[1],guides[2],guides[3]};
         }
-        auto r = _overlay->encode(*_coordinator, d, command, hdr, depth, _materials, tensor, _sampling, guides ? &split : nullptr);
+        auto r = _overlay->encode(*_coordinator, d, command, hdr, depth, _materials, tensor, _sampling, guides ? &split : nullptr, _sourceCityRasterCount);
         if (r.pathEvidence) _lastPathEvidence = [[FilmPathEvidence alloc] initWithBuffer:r.pathEvidence command:command];
         _drawCount = r.draws;
         _instanceCount = r.instances;
+        _cityDrawCount = r.cityDraws; _cityInstanceCount = r.cityInstances;
         _status = r.encoded
                       ? (_includesCityMotion ? @"Encoded original rays on authored opaque surfaces; scene geometry partial; vessel/buoy ray coverage configured, primary surfaces remain raster" : @"Encoded original rays on authored opaque surfaces; scene geometry partial")
                       : @(r.reason.c_str());
+        if (r.encoded && _cityInstanceCount) _status = [_status stringByAppendingFormat:@"; %lu source city instances encoded for ray shading", (unsigned long)_cityInstanceCount];
         return r.encoded;
     } catch (const std::exception &e) {
         [self invalidate];

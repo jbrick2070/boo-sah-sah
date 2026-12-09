@@ -14,6 +14,9 @@ NS_ASSUME_NONNULL_BEGIN
 @interface FilmRayPass : NSObject
 // Must mirror the corresponding original opaque renderer for both prefetch and draw.
 @property(nonatomic) BOOL sourceWetnessEnabled;
+// Zero disables city primary shading; otherwise the exact same-frame raster packet count is required.
+@property(nonatomic) NSUInteger sourceCityRasterCount;
+@property(nonatomic, readonly) NSUInteger cityDrawCount, cityInstanceCount;
 @property(nonatomic, readonly) NSString *status;
 @property(nonatomic, readonly) BOOL includesCityMotion;
 @property(nonatomic, readonly) NSUInteger drawCount, instanceCount;

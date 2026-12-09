@@ -232,6 +232,7 @@ struct Atlas::Impl {
             } else
                 priorGeometry = UINT32_MAX;
         }
+        priorGeometry = UINT32_MAX;
         auto &layout = catalog->cityModules();
         for (auto &p : e.cityPackets) {
             auto &m = layout.modules.at(p.module);
@@ -246,6 +247,18 @@ struct Atlas::Impl {
                     "City packet identity mismatch");
             add({true, p.rayOnly, p.module, p.submesh, p.placement, 0}, sub, city[p.module] + p.submesh,
                 p.firstIndex, p.indexCount, p.material, p.cutout, p.shaderPart, p.seed, p.world);
+            if (!p.rayOnly && !p.cutout && !p.glassCandidate) ++result->cityRasterPackets;
+            const uint32_t geometry = city[p.module] + p.submesh;
+            if (!p.rayOnly && rayMask(p.material) == 1 && !p.cutout && !p.glassCandidate) {
+                auto id = uint32_t(packed.size() - 1);
+                auto &draws = result->cityOpaque;
+                if (!draws.empty() && priorGeometry == geometry &&
+                    draws.back().firstInstance + draws.back().instanceCount == id)
+                    ++draws.back().instanceCount;
+                else
+                    draws.push_back({id, 1, sub.indexCount});
+                priorGeometry = geometry;
+            } else priorGeometry = UINT32_MAX;
         }
         for (const auto &p : extra) {
             require(provider && p.world && p.transformIssue == scene::TransformIssue::None,

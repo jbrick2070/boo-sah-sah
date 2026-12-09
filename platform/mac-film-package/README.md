@@ -92,3 +92,11 @@ At runtime select `BOO_USE_BUNDLED_ORIGINAL=1`, `BOO_ALLOW_PARTIAL_RAY_SCENE=1` 
 
 
 The same ray-enabled package can select the [original diffuse path levels](../mac-film-ray-player/#original-diffuse-path-controls) through Playback or `BOO_ORIGINAL_PATH_LEVEL`. It needs no additional metallib. The ray audit checks the original High marker on a completed Metal command, compares Off, Low, Medium and High on the same live scene, and verifies raster fallback when practical lights are active or the library is missing. A package assembled without `--ray-shaders` omits both optional ray and path support.
+
+## Optional original spatial resolve
+
+To include the [verified source spatial resolve](../mac-film-ray-resolve/), add `--resolve-shaders /path/to/history/build` alongside `--source-shaders /path/to/raster/build` and `--ray-shaders /path/to/ray/out`. [compile-wired.sh](../mac-film-history/compile-wired.sh) produces the history build. Only `history.metallib`, `bindings.json` and `translation.json` travel with the package. The builder checks source hashes, the reflected shader ABI, and the digest of each copied resource. The relocated package test renders offscreen before installation. The feature remains off by default.
+
+Select bundled spatial filtering by adding `BOO_USE_BUNDLED_RESOLVE=1` to the existing bundled-ray environment. This requires `BOO_USE_BUNDLED_ORIGINAL=1`, `BOO_ALLOW_PARTIAL_RAY_SCENE=1`, `BOO_ORIGINAL_LIVE_SCENE=1` and a live director, as ordinary source rays do. An explicit `BOO_ORIGINAL_RAY_RESOLVE_DIR` selects an external verified build instead. The player checks all three bundled resource digests against the package manifest before selecting its internal directory. An invalid resolve leaves fully lit original rays available. Existing geometry or timing guards can still require raster fallback.
+
+Run `python3 platform/mac-film-package/verify-bundle.py "/path/to/New.app" --resolve` to check the ad-hoc signature, digests and relocated shader output. The headless test exercises normal and High path modes, a seek, missing input, and damaged resolve files in a separate scratch directory. The player uses current-frame spatial filtering. Progressive sampling remains available only to an explicit frozen-frame graph caller. It is never enabled by this package option.

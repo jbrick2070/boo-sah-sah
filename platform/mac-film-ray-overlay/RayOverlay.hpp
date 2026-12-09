@@ -21,6 +21,7 @@ struct OverlayResult {
     Availability state = Availability::Invalid;
     std::string reason;
     id<MTLBuffer> pathEvidence = nil;
+    size_t cityDraws = 0, cityInstances = 0;
 };
 // This pass requires an already-encoded opaque fallback on the same command,
 // with its same-frame D32 stored. It loads and writes HDR only on equal depth.
@@ -38,6 +39,6 @@ class RayOverlay {
     OverlayResult encode(Coordinator &, const Demand &, id<MTLCommandBuffer>, id<MTLTexture> hdr,
                          id<MTLTexture> storedDepth, const Materials &,
                          id<MTLTexture> tensorOverride = nil, const macfilm::path::Sampling &sampling = {},
-                         const SplitGuides *split = nullptr);
+                         const SplitGuides *split = nullptr, size_t expectedCityRasterPackets = 0);
 };
 } // namespace macfilm::rays

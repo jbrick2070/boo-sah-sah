@@ -66,3 +66,47 @@ for level in [1,2] {
     precondition(path.pathMessage.contains("Per-pixel path execution is unverified"))
 }
 print("PASS path completion, absent/confirmed sparse marker, GPU failure, stale mode, prior-frame attribution and guarded Low/Medium")
+
+var spatial=RayPlayerStatus()
+let pendingSpatial=spatial.submit(sample:4,timeline:4,encoded:true,detail:"",pathLevel:3,spatial:.encoded)
+precondition(spatial.spatialMessage.contains("Awaiting GPU"))
+let fallbackNow=spatial.submit(sample:5,timeline:4,encoded:true,detail:"",spatial:.fallback("Fully lit original ray fallback"))
+spatial.finish(pendingSpatial,error:nil,pathMarker:1)
+spatial.finish(fallbackNow,error:nil)
+precondition(spatial.spatialMessage.contains("Fully lit") && spatial.spatialDescription.contains("Earlier spatial resolve completed at sample 4"))
+let failedSpatial=spatial.submit(sample:6,timeline:4,encoded:true,detail:"",spatial:.encoded)
+spatial.finish(failedSpatial,error:"Metal failure")
+precondition(spatial.spatialMessage.contains("failed at sample 6"))
+let staleSpatial=spatial.submit(sample:7,timeline:4,encoded:true,detail:"",spatial:.encoded)
+spatial.reset()
+spatial.finish(staleSpatial,error:nil)
+precondition(!spatial.spatialDescription.contains("completed"))
+precondition(spatial.submit(sample:8,timeline:nil,encoded:false,detail:"no time",spatial:.encoded)==nil && spatial.spatialMessage.contains("No submitted"))
+let latest=spatial.submit(sample:9,timeline:5,encoded:true,detail:"",pathLevel:3,spatial:.encoded)
+spatial.finish(latest,error:nil,pathMarker:1)
+precondition(spatial.spatialMessage.contains("GPU completed") && spatial.spatialMessage.contains("No temporal accumulation") && spatial.pathMessage.contains("four-path marker confirmed"))
+print("PASS independent spatial request, encoding, completion, fully-lit fallback, absent timing, GPU error and stale completion after seek")
+
+// Exercise the signed-resource manifest selection with synthetic payload bytes.
+// A separate relocated-package test executes the real Metal shaders.
+let resolveDir=scratch.appendingPathComponent("original-resolve-shaders")
+try FileManager.default.createDirectory(at:resolveDir,withIntermediateDirectories:true)
+let names=["history.metallib","bindings.json","translation.json"]
+let hashOfABC="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+var entries=[String:[String:Any]]()
+for name in names {try Data("abc".utf8).write(to:resolveDir.appendingPathComponent(name));entries[name]=["bytes":3,"sha256":hashOfABC]}
+try JSONSerialization.data(withJSONObject:["optional_resolve_shaders":entries]).write(to:scratch.appendingPathComponent("asset-manifest.json"))
+let selections=["BOO_USE_BUNDLED_RESOLVE":"1","BOO_USE_BUNDLED_ORIGINAL":"1","BOO_ALLOW_PARTIAL_RAY_SCENE":"1"]
+unsetenv("BOO_ORIGINAL_RAY_RESOLVE_DIR");configureBundledResolve(scratch,env:[:])
+precondition(getenv("BOO_ORIGINAL_RAY_RESOLVE_DIR")==nil)
+configureBundledResolve(scratch,env:selections)
+precondition(String(cString:getenv("BOO_ORIGINAL_RAY_RESOLVE_DIR"))==resolveDir.path)
+unsetenv("BOO_ORIGINAL_RAY_RESOLVE_DIR")
+try Data("bad".utf8).write(to:resolveDir.appendingPathComponent("history.metallib"))
+configureBundledResolve(scratch,env:selections);precondition(getenv("BOO_ORIGINAL_RAY_RESOLVE_DIR")==nil)
+try FileManager.default.removeItem(at:resolveDir.appendingPathComponent("history.metallib"))
+configureBundledResolve(scratch,env:selections);precondition(getenv("BOO_ORIGINAL_RAY_RESOLVE_DIR")==nil)
+setenv("BOO_ORIGINAL_RAY_RESOLVE_DIR","/external",1)
+configureBundledResolve(scratch,env:selections.merging(["BOO_ORIGINAL_RAY_RESOLVE_DIR":"/external"]){$1})
+precondition(String(cString:getenv("BOO_ORIGINAL_RAY_RESOLVE_DIR"))=="/external")
+print("PASS resolve disabled by default, explicit selection, rejected missing/corrupt resources, external override preserved")

@@ -20,6 +20,9 @@ struct Snapshot {
     // Visible authored packets whose source geometry is opaque for both raster
     // and ray purposes. firstInstance is also the TLAS user ID and never compacted.
     std::vector<OpaqueDraw> authoredOpaque;
+    // Eligible visible city packets retain their exact sparse TLAS instance IDs.
+    std::vector<OpaqueDraw> cityOpaque;
+    uint32_t cityRasterPackets = 0;
     uint32_t newlyBuilt = 0, cutouts = 0, glass = 0, rayOnly = 0;
     size_t blasBytes = 0, cachedBlasBytes = 0, tlasBytes = 0, sharedGeometryBytes = 0;
     void declareResidency(id<MTLComputeCommandEncoder>) const;

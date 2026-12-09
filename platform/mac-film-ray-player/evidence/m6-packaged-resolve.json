@@ -1,0 +1,31 @@
+{
+  "device": "Apple M6",
+  "target": [
+    320,
+    180
+  ],
+  "film_seconds": 105,
+  "scope": "Relocated ad-hoc signed app, headless GPU commands. No window, playback or timing measurement.",
+  "bundled_original_assets": 23,
+  "resolve_files": {
+    "history.metallib": {
+      "bytes": 35695,
+      "sha256": "e9a796ab0ad03e0debe138a24c0819f4632da78ea3b29f494b18e527b83208ed"
+    },
+    "bindings.json": {
+      "bytes": 482,
+      "sha256": "410353f01999b3d703741dc08e5b0dfa82e7da16ebef7a08067a8a3a67e6e14a"
+    },
+    "translation.json": {
+      "bytes": 1480,
+      "sha256": "89d36cba0d540f2ae5a8e4af567a11f80a5e1340ead58f48464dd2f1e888c0ed"
+    }
+  },
+  "resolve_bytes": 37657,
+  "checks": [
+    "PASS signature and 23 original asset digests; 2 source and 2 ray shader files; 3 resolve resources",
+    "PASS seek, missing-live and mode changes clear current path and spatial evidence.",
+    "PASS at 250s. Source practical lights active, ray fallback reported and all 57600 raster pixels unchanged.",
+    "PASS relocated spatial resolve, 18179/57600 changed RGB pixels against fully lit original rays. Missing and tampered resolve preserved every control pixel. GPU completed the original spatial resolve at sample 5040000, timeline 1. Authored ray surfaces only. No temporal accumulation or presentation evidence."
+  ]
+}

@@ -31,7 +31,8 @@ func verifyBundledRayPlayer(resources: URL, assets: URL) throws {
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
         try graph.encode(command,to:pass,seconds:Float(Double(frame)/48000),showParticles:false,filmSample:Int64(frame),filmTimeline:timeline,liveScene:live)
-        let token = status.submit(sample:frame,timeline:timeline,encoded:graph.originalRayEncoded,detail:graph.originalRayStatus,pathLevel:graph.originalPathLevel)
+        let token = status.submit(sample:frame,timeline:timeline,encoded:graph.originalRayEncoded,detail:graph.originalRayStatus,pathLevel:graph.originalPathLevel,
+            spatial:playerSpatialFrame(ProcessInfo.processInfo.environment,encoded:graph.sourceSpatialEncoded,rayEncoded:graph.originalRayEncoded,detail:graph.sourceResolveStatus,rayDetail:graph.originalRayStatus))
         let evidence=graph.originalPathEvidence
         guard (evidence?.fourPathMarker(for:command) ?? -1) == -1 else { throw PreviewError("Path marker visible before command completion") }
         let finished = DispatchSemaphore(value:0)
@@ -111,6 +112,39 @@ func verifyBundledRayPlayer(resources: URL, assets: URL) throws {
         return result
     }
     let result=try ready()
+    if env["BOO_USE_BUNDLED_RESOLVE"]=="1" {
+        let dir=resources.appendingPathComponent("original-resolve-shaders",isDirectory:true)
+        guard env["BOO_ORIGINAL_RAY_RESOLVE_DIR"]==dir.path,ray.sourceSpatialEncoded,status.spatialMessage.hasPrefix("GPU completed the original spatial resolve") else {throw PreviewError("Relocated source spatial resolve was not completed. "+status.spatialDescription)}
+        let verifiedStatus=status.spatialMessage
+        func control(_ path:String?)throws->[UInt8] {
+            if let path {setenv("BOO_ORIGINAL_RAY_RESOLVE_DIR",path,1)} else {unsetenv("BOO_ORIGINAL_RAY_RESOLVE_DIR")}
+            defer {setenv("BOO_ORIGINAL_RAY_RESOLVE_DIR",dir.path,1)}
+            let other=try graph();_=try render(other,seek)
+            let stop=Date().addingTimeInterval(25)
+            repeat {
+                let image=try render(other,live)
+                if other.originalRayEncoded {
+                    guard !other.sourceSpatialEncoded,!status.spatialMessage.hasPrefix("GPU completed"),
+                          path==nil || other.sourceResolveStatus.contains("Fully lit ray fallback") else {throw PreviewError("Bad spatial resource claimed execution")}
+                    return image
+                }
+                Thread.sleep(forTimeInterval:0.01)
+            } while Date()<stop
+            throw PreviewError("Ordinary packaged rays unavailable")
+        }
+        let original=try control(nil)
+        let difference=stride(from:0,to:result.count,by:4).filter{i in (0..<3).contains{j in original[i+j] != result[i+j]}}.count
+        guard difference>25 else {throw PreviewError("Packaged spatial resolve did not reach output")}
+        let scratch=FileManager.default.temporaryDirectory.appendingPathComponent("boo-resolve-rejection-"+UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:scratch,withIntermediateDirectories:false)
+        defer {try? FileManager.default.removeItem(at:scratch)}
+        guard try control(scratch.path)==original else {throw PreviewError("Missing resolve changed fully lit rays")}
+        for n in ["history.metallib","translation.json","bindings.json"] {try FileManager.default.copyItem(at:dir.appendingPathComponent(n),to:scratch.appendingPathComponent(n))}
+        let bin=scratch.appendingPathComponent("history.metallib");var corrupt=try Data(contentsOf:bin);corrupt[corrupt.count-1] ^= 1;try corrupt.write(to:bin)
+        guard try control(scratch.path)==original else {throw PreviewError("Tampered resolve changed fully lit rays")}
+        print("PASS relocated spatial resolve, \(difference)/57600 changed RGB pixels against fully lit original rays. Missing and tampered resolve preserved every control pixel. "+verifiedStatus)
+        _=try ready()
+    }
     let changed = stride(from:0,to:result.count,by:4).filter { i in (0..<3).contains { result[i+$0] != baseline[i+$0] } }.count
     guard changed > 8 else { throw PreviewError("Ray draw did not change the completed graph output") }
     guard status.message.hasPrefix("GPU completed") else { throw PreviewError("Ray completion was not attributed to its command") }
@@ -154,6 +188,7 @@ func verifyBundledRayPlayer(resources: URL, assets: URL) throws {
     guard ray.originalPathEvidence == nil && !status.pathMessage.contains("four-path marker confirmed") else { throw PreviewError("Missing live inputs inherited path evidence") }
     _ = try render(ray,seek)
     guard !ray.originalRayEncoded && ray.originalPathEvidence == nil else { throw PreviewError("High mode accepted a seek frame") }
-    print("PASS seek, missing-live and mode changes clear current path evidence.")
+    guard !ray.sourceSpatialEncoded,!status.spatialMessage.hasPrefix("GPU completed") else {throw PreviewError("Seek inherited source resolve completion")}
+    print("PASS seek, missing-live and mode changes clear current path and spatial evidence.")
 }
 #endif

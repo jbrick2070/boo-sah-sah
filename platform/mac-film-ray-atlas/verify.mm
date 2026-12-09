@@ -197,6 +197,28 @@ size_t packedCheck(const Catalog &c, const Evaluation &e, const Snapshot &s) {
         ok(raster[i] == unsigned(mask(e.packets[i].material) == 1 && !e.packets[i].cutout &&
                                  !e.packets[i].glassCandidate),
            "Wrong sparse draw coverage");
+    // Source city raster and ray draw identities must retain the same sparse
+    // TLAS IDs even across glass/cutout and offscreen ray-only gaps.
+    std::vector<unsigned> cityRaster(e.cityPackets.size());
+    for (const auto &b : s.cityOpaque) {
+        ok(b.instanceCount && b.firstInstance >= e.packets.size() &&
+           uint64_t(b.firstInstance) + b.instanceCount <= n, "City draw range");
+        for (unsigned i=0;i<b.instanceCount;++i) {
+            const auto id=b.firstInstance+i;
+            auto &p=e.cityPackets.at(id-e.packets.size());
+            ok(ins[id].meshId==ins[b.firstInstance].meshId && p.indexCount==b.indexCount &&
+               s.origins[id].city && !s.origins[id].rayOnly, "City draw identity");
+            ++cityRaster[id-e.packets.size()];
+        }
+    }
+    size_t visibleRaster=0;
+    for (size_t i=0;i<e.cityPackets.size();++i) {
+        auto &p=e.cityPackets[i];
+        visibleRaster+=!p.rayOnly && !p.cutout && !p.glassCandidate;
+        ok(cityRaster[i]==unsigned(!p.rayOnly && !p.cutout && !p.glassCandidate && mask(p.material)==1),
+           "City ray draw eligibility");
+    }
+    ok(s.cityRasterPackets==visibleRaster,"City raster selection count");
     ok(rayOnly == s.rayOnly && glass == s.glass && cut == s.cutouts &&
            checked.size() == s.referenced.count,
        "Origin counts");
