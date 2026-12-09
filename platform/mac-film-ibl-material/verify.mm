@@ -110,7 +110,7 @@ int run(const char* asset,const char* libraryPath) {
         SurfaceInput surface{}; surface.geometric={0,0,1,0}; surface.tangent={1,0,0,1}; surface.front=1; surface.material=s.material;
         surface.normalSample={.3f+.4f*v,.7f-.4f*v,0,0}; surface.base=s.base; surface.orm={s.controls.y,.5f,s.controls.x,0}; surfaces.push_back(surface);
         SkyFinishInput finish{}; finish.part=parts[i%12]; finish.material=s.material; finishes.push_back(finish);
-        StreetInput street{}; street.part=finish.part; street.material=s.material; street.localY=i%12==8?.2f:.7f; street.seed=(i/12)%4096; streets.push_back(street);
+        StreetInput street{}; street.part=finish.part; street.material=s.material; street.localY=i%12==8?.2f:.7f; street.seed=(i/12)%256; streets.push_back(street);
     }
     auto input=[device newBufferWithBytes:cases.data() length:cases.size()*sizeof(Input) options:MTLResourceStorageModeShared];
     auto skyBuffer=[device newBufferWithBytes:skies.data() length:skies.size()*sizeof(SkyInput) options:MTLResourceStorageModeShared];

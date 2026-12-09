@@ -1,14 +1,13 @@
 #include <metal_stdlib>
 using namespace metal;
-#pragma clang fp contract(off)
 struct StreetInput { float4 base,orm; float localY; uint part,material,seed; };
 struct StreetOutput { float4 base,orm; float hashValue; uint glows,padding0,padding1; };
 float streetHash(float2 p) {
     float3 p3=fract(float3(p.x,p.y,p.x)*float3(.1031f,.1030f,.0973f));
-    // Explicit scalar sum plus disabled contraction makes this discontinuous
-    // hash stable against the matching CPU reference on this device. Compare
-    // against Direct3D before claiming cross-platform seed identity.
-    float d=p3.x*(p3.y+33.33f)+p3.y*(p3.z+33.33f)+p3.z*(p3.x+33.33f);
+    // Keep the source dot and normal shader optimization: an all-seed D3D12
+    // GPU comparison matched this form, while a non-contracted scalar form
+    // produced different colors at discontinuous fract boundaries.
+    float d=dot(p3,p3.yzx+33.33f);
     p3+=d; return fract((p3.x+p3.y)*p3.z);
 }
 StreetOutput sourceStreetFinish(StreetInput s) {

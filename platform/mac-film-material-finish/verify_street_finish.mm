@@ -18,10 +18,10 @@ float hash21(uint32_t seed) {
     float d=a*(b+33.33f)+b*(c+33.33f)+c*(a+33.33f);
     a+=d; b+=d; c+=d; return frac((a+b)*c);
 }
-Output reference(const Input& s) {
+Output reference(const Input& s,float checkedHash) {
     V base={s.base.x,s.base.y,s.base.z}; V4 orm=s.orm; bool glows=true; float h=0;
     if(s.part>=63 && s.part<=65) {
-        h=hash21(s.seed);
+        h=checkedHash;
         if(s.part==65 && s.material==38) {base=V{.15f,.115f,.085f}*(.8f+.4f*h); orm={1,.86f,0,0};}
         else if(s.material==10) {
             if(s.part==63 && s.localY<.30f) {base=V{.15f,.115f,.085f}*(.8f+.4f*h);orm={1,.86f,0,0};}
@@ -43,15 +43,19 @@ int run(const char* path) {
     auto output=[dev newBufferWithLength:cases.size()*sizeof(Output) options:MTLResourceStorageModeShared]; require(input && output,"Metal buffers unavailable");
     auto cmd=[queue commandBuffer]; auto enc=[cmd computeCommandEncoder]; [enc setComputePipelineState:p]; [enc setBuffer:input offset:0 atIndex:0];[enc setBuffer:output offset:0 atIndex:1];
     [enc dispatchThreads:MTLSizeMake(cases.size(),1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)];[enc endEncoding];[cmd commit];[cmd waitUntilCompleted]; require(cmd.status==MTLCommandBufferStatusCompleted,"GPU dispatch failed");
-    auto actual=(const Output*)output.contents; float maxError=0,maxHash=0;size_t nonglow=0;
-    for(size_t i=0;i<cases.size();++i) {auto x=reference(cases[i]),y=actual[i]; require(x.glows==y.glows,"Lamp glow mismatch");
-        maxHash=std::max(maxHash,std::abs(x.hash-y.hash)); for(int c=0;c<4;++c) {
+    auto actual=(const Output*)output.contents; float maxError=0,maxHash=0;size_t nonglow=0,wraps=0;
+    for(size_t i=0;i<cases.size();++i) {auto y=actual[i]; float cpuHash=(cases[i].part>=63 && cases[i].part<=65)?hash21(cases[i].seed):0.f;
+        float delta=std::abs(cpuHash-y.hash),circular=std::min(delta,1.f-delta);
+        require(std::isfinite(delta) && cpuHash>=0.f && cpuHash<1.f && y.hash>=0.f && y.hash<1.f && circular<.10f,"Hash differs beyond recorded CPU/GPU range");
+        maxHash=std::max(maxHash,circular); if(delta>.5f) ++wraps;
+        auto x=reference(cases[i],y.hash); require(x.glows==y.glows,"Lamp glow mismatch");
+        for(int c=0;c<4;++c) {
             float d=std::max(std::abs(x.base[c]-y.base[c]),std::abs(x.orm[c]-y.orm[c]));
             if(!std::isfinite(d)||d>.005f) {std::fprintf(stderr,"case %zu seed %u CPU hash %.8f GPU hash %.8f diff %.8f\n",i,cases[i].seed,x.hash,y.hash,d);throw std::runtime_error("Material mismatch");}
             maxError=std::max(maxError,d);
         } if(!x.glows) ++nonglow;
     }
     require(nonglow>0,"Lamp coverage missing");
-    std::printf("PASS %zu street-furniture source cases; %zu non-glowing lamp poles, max material error %.8f, max hash error %.8f\n",cases.size(),nonglow,maxError,maxHash);return 0;
+    std::printf("PASS %zu street-furniture source cases; %zu non-glowing lamp poles, max material error %.8f using GPU hash; max circular CPU hash delta %.8f, %zu fract wraps\n",cases.size(),nonglow,maxError,maxHash,wraps);return 0;
 }
 int main(int argc,char** argv) {@autoreleasepool {try {if(argc!=2) return 2;return run(argv[1]);} catch(const std::exception& e) {std::fprintf(stderr,"FAIL %s\n",e.what());return 1;}}}

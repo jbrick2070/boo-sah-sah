@@ -41,15 +41,27 @@ is not connected to the player. Original geometry and other lighting and
 material behavior are still required.
 
 `FilmStreetFinish.metal` ports the original tree, shrub, grove and street-lamp
-base/ORM adjustments and the pole glow flag. Its 12-bit procedural color hash
-is sensitive to floating-point contraction: with the default GPU dot product,
-one tested seed moved across the `fract` boundary and changed material color
-substantially. The Metal implementation explicitly orders the scalar sum and
-disables contraction to match the scalar CPU reference. This does not establish
-that Direct3D uses identical seed colors; that still needs a Windows GPU
-comparison. `bash platform/mac-film-material-finish/verify_street_finish.sh`
-passed 573,440 source-equation fixtures across every 12-bit seed, part/material
-and height boundaries; on one M6 run the maximum material error was 0.00000018
-and the hash matched the CPU output. The isolated IBL fixture includes the
-surface adjustments; an actual player integration must also carry the glow
-flag to the source emissive calculation.
+base/ORM adjustments and the pole glow flag. Its 12-bit procedural hash is
+sensitive to contraction and `fract` boundaries. A wired hardware comparison
+on 2026-12-08 used the unmodified source functions in a compute shader compiled
+with DXC `-O3` and D3D12 on the NVIDIA RTX 5080 Laptop GPU, against source-style Metal `dot`
+with default optimization on the M6. All 4,096 hash values matched bit-for-bit;
+20,480 fixture outputs across five surface modes had maximum material error
+0.00000006 and identical glow flags. Both copies of the source HLSL had SHA-256
+`9e427b34f2282beb381f6c9aa2d70ee411734185b1e368877c8a0e5f554304c6`.
+An earlier non-contracted Metal version matched a scalar CPU hash but differed
+from D3D by as much as 0.10655 in foliage color. Compiler/driver or hardware
+changes can affect this sensitive hash; this is evidence for the tested devices,
+not universal bitwise parity or an actual film frame. Probe sources and the
+comparison script are in `d3d-compare/`.
+
+`bash platform/mac-film-material-finish/verify_street_finish.sh` separately
+checks 573,440 part/material/height/seed cases. It compares the GPU hash to an
+independent CPU hash as a circular quantity, counts discontinuity wraps, then
+checks the material calculation using the GPU hash. The M6 run found a maximum
+circular CPU/GPU hash delta of 0.09570312 and 5,376 wraps across repeated
+fixtures, and material error 0.00000012 when supplied the GPU hash. The CPU
+hash comparison is therefore a broad sanity check, not pixel-parity evidence.
+The IBL fixture includes
+these surface adjustments; an actual player integration must also carry the
+glow flag to the source emissive calculation.

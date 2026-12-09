@@ -31,10 +31,10 @@ bathroom GI, palette switching, material-20 sheen, mirror f0, AO and metalness.
 The CPU interpolates raw half-float environment texture bytes. The test uses
 selected source-table intervals and controlled part/material fixtures; it does not compare
 Direct3D sampler output or the actual film renderer. One M6 run passed 4,096
-coupled fixtures with maximum RGB error 0.00005305 and RMS 0.00000413 across
+coupled fixtures with maximum RGB error 0.00205255 and RMS 0.00002415 across
 irradiance, material response, diffuse and f0. The coupled fixture uses four
-sun overrides and controlled sampled normals, including sky-subject normal
-resets; broader sky and normal cases are
+sun overrides, the first 256 street-furniture seeds and controlled sampled
+normals, including sky-subject normal resets; broader sky and normal cases are
 checked separately below.
 
 `FilmSky.metal` ports the source ambient sky tables, sun direction, opening-dusk
