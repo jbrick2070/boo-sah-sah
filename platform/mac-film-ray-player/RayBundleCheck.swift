@@ -23,20 +23,23 @@ func verifyBundledRayPlayer(resources: URL, assets: URL) throws {
     let seconds: UInt64 = practical ? 250 : 105
     let sample = seconds * 48000, timeline: UInt64 = 1
     var status = RayPlayerStatus()
-    func render(_ graph: TaipeiPipeline, _ live: FilmLiveSceneResult?) throws -> [UInt8] {
+    func render(_ graph: TaipeiPipeline, _ live: FilmLiveSceneResult?, at presented: UInt64? = nil) throws -> [UInt8] {
+        let frame=presented ?? sample
         guard let command = graph.queue.makeCommandBuffer() else { throw PreviewError("No offscreen Metal command") }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
-        try graph.encode(command,to:pass,seconds:Float(seconds),showParticles:false,filmSample:Int64(sample),filmTimeline:timeline,liveScene:live)
-        let token = status.submit(sample:sample,timeline:timeline,encoded:graph.originalRayEncoded,detail:graph.originalRayStatus)
+        try graph.encode(command,to:pass,seconds:Float(Double(frame)/48000),showParticles:false,filmSample:Int64(frame),filmTimeline:timeline,liveScene:live)
+        let token = status.submit(sample:frame,timeline:timeline,encoded:graph.originalRayEncoded,detail:graph.originalRayStatus,pathLevel:graph.originalPathLevel)
+        let evidence=graph.originalPathEvidence
+        guard (evidence?.fourPathMarker(for:command) ?? -1) == -1 else { throw PreviewError("Path marker visible before command completion") }
         let finished = DispatchSemaphore(value:0)
         command.addCompletedHandler { _ in finished.signal() }
         command.commit()
         guard finished.wait(timeout:.now()+25) == .success else { throw PreviewError("GPU callback timed out") }
         let error = command.status == .completed ? nil : (command.error?.localizedDescription ?? "Metal command failed")
-        status.finish(token,error:error)
+        status.finish(token,error:error,pathMarker:evidence?.fourPathMarker(for:command))
         if let error { throw PreviewError(error) }
         var bytes = [UInt8](repeating:0,count:320*180*4)
         target.getBytes(&bytes,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
@@ -64,34 +67,93 @@ func verifyBundledRayPlayer(resources: URL, assets: URL) throws {
         guard raster.originalOpaqueStatus.hasPrefix("Encoded") else { throw PreviewError("Raster comparison lacked original opaque draws") }
         return image
     }
+    if !practical {
+        try autoreleasepool {
+            let dir=env["BOO_ORIGINAL_RAY_DIR"]!, old=env["BOO_ORIGINAL_PATH_LEVEL"]
+            let missing=resources.appendingPathComponent("unbundled-ray-test-library").path
+            setenv("BOO_ORIGINAL_RAY_DIR",missing,1);setenv("BOO_ORIGINAL_PATH_LEVEL","3",1)
+            defer {
+                setenv("BOO_ORIGINAL_RAY_DIR",dir,1)
+                if let old { setenv("BOO_ORIGINAL_PATH_LEVEL",old,1) } else { unsetenv("BOO_ORIGINAL_PATH_LEVEL") }
+            }
+            let fallback=try graph()
+            _ = try render(fallback,seek);let image=try render(fallback,live)
+            guard fallback.originalPathLevel==3, !fallback.originalRayEncoded, fallback.originalPathEvidence == nil,
+                  fallback.originalRayStatus.hasPrefix("Ray fallback:"), image==baseline else { throw PreviewError("Missing High shader did not preserve raster fallback") }
+            print("PASS missing High shader returned the exact 57600-pixel source raster control.")
+        }
+    }
     let ray = try graph()
     guard ray.originalRayStatus.contains("Waiting") else { throw PreviewError("Original ray pass unavailable. \(ray.originalRayStatus)") }
+    let initialLevel=Int(env["BOO_ORIGINAL_PATH_LEVEL"] ?? "0") ?? -1
+    guard ray.originalPathLevel == initialLevel else { throw PreviewError("Configured path level was not retained") }
     _ = try render(ray,seek)
-    guard !ray.originalRayEncoded else { throw PreviewError("Ray command encoded during seek") }
+    guard !ray.originalRayEncoded && ray.originalPathEvidence == nil else { throw PreviewError("Ray command encoded during seek") }
     if practical {
         let image = try render(ray,live)
         let detail = sourceRayConfiguration(env,directorEnabled:true,graphStatus:ray.originalRayStatus)
-        guard !ray.originalRayEncoded, ray.originalOpaqueStatus.contains("practical lights active"),
+        guard !ray.originalRayEncoded, ray.originalPathEvidence == nil, ray.originalOpaqueStatus.contains("practical lights active"),
               detail?.contains("source practical lights unavailable") == true, image == baseline else {
             throw PreviewError("Practical lights did not preserve the exact raster image. \(ray.originalRayStatus)")
         }
         print("PASS at 250s. Source practical lights active, ray fallback reported and all 57600 raster pixels unchanged.")
         return
     }
-    let deadline = ProcessInfo.processInfo.systemUptime + 25
-    var result = baseline
-    repeat {
-        result = try render(ray,live)
-        if ray.originalRayEncoded { break }
-        Thread.sleep(forTimeInterval:0.015)
-    } while ProcessInfo.processInfo.systemUptime < deadline
-    guard ray.originalRayEncoded && ray.originalRayStatus.contains("partial") else { throw PreviewError("Ray scene did not become available. \(ray.originalRayStatus)") }
+    func ready() throws -> [UInt8] {
+        let deadline = ProcessInfo.processInfo.systemUptime + 25
+        var result = baseline
+        repeat {
+            result = try render(ray,live)
+            if ray.originalRayEncoded { break }
+            Thread.sleep(forTimeInterval:0.015)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        guard ray.originalRayEncoded && ray.originalRayStatus.contains("partial") else { throw PreviewError("Ray scene did not become available. \(ray.originalRayStatus)") }
+        return result
+    }
+    let result=try ready()
     let changed = stride(from:0,to:result.count,by:4).filter { i in (0..<3).contains { result[i+$0] != baseline[i+$0] } }.count
     guard changed > 8 else { throw PreviewError("Ray draw did not change the completed graph output") }
     guard status.message.hasPrefix("GPU completed") else { throw PreviewError("Ray completion was not attributed to its command") }
     print("PASS relocated original ray shader at 105s. \(changed)/57600 RGB pixels changed. \(status.message)")
+    guard ray.setOriginalPathLevel(0) else { throw PreviewError("Ordinary ray mode unavailable") }
+    status.reset()
+    let ordinary=try ready()
+    guard ray.originalPathEvidence == nil, status.pathMessage == "Off." else { throw PreviewError("Ordinary ray draw reported path evidence") }
+    var high=[UInt8]()
+    for level in [1,2,3] {
+        guard ray.setOriginalPathLevel(level), !ray.setOriginalPathLevel(4), ray.originalPathLevel==level,
+              ray.originalPathEvidence == nil else { throw PreviewError("Invalid path mode transition") }
+        status.reset()
+        let image=try ready()
+        let changes=stride(from:0,to:image.count,by:4).filter { i in
+            (0..<3).contains { image[i+$0] != ordinary[i+$0] }
+        }.count
+        guard changes>8 else { throw PreviewError("Path mode did not reach output") }
+        guard level==3 ? status.pathMessage.contains("four-path marker confirmed") : status.pathMessage.contains("Per-pixel path execution is unverified") else { throw PreviewError("Inaccurate path status. \(status.pathMessage)") }
+        print("PASS source path level \(level), \(changes)/57600 RGB pixels differ from ordinary rays. \(status.pathMessage)")
+        if level==3 {high=image}
+    }
+    if initialLevel==3 && result != high { throw PreviewError("High mode did not reproduce its startup image") }
+    let next=sample+800
+    var upcoming=director.updateFrame(next,timelineSequence:timeline,timingValid:true,dtSeconds:1.0/60,paused:false,muted:true,
+        reducedFlash:false,midnight:false,hasBands:false,bands:FilmAudioBandSnapshot(),width:320,height:180,motionScale:1,quality:1,effectsDetail:1,scalarTensor:true)
+    let gate=FilmSharedCamera()
+    var anchor=seek, scratch=FilmSharedCameraSnapshot(), snapshot=FilmSharedCameraSnapshot()
+    try gate.resolve(&anchor,frame:sample,timeline:timeline,width:320,height:180,out:&scratch)
+    try gate.resolve(&upcoming,frame:next,timeline:timeline,width:320,height:180,out:&snapshot)
+    let until=ProcessInfo.processInfo.systemUptime+25
+    while !ray.prefetchOriginalRay(sample:Int64(next),timeline:timeline,live:upcoming,camera:snapshot) {
+        guard ProcessInfo.processInfo.systemUptime<until else { throw PreviewError("Future High scene did not become ready") }
+        Thread.sleep(forTimeInterval:0.01)
+    }
+    _ = try render(ray,upcoming,at:next)
+    guard ray.originalRayEncoded && status.pathMessage.contains("four-path marker confirmed") else { throw PreviewError("Future High scene missed its first draw") }
+    print("PASS prefetched next High sample confirmed the four-path GPU marker on its first draw.")
     _ = try render(ray,nil)
     guard !ray.originalRayEncoded else { throw PreviewError("Ray command accepted missing live source and camera") }
-    print("PASS seek and missing-live frames used raster fallback.")
+    guard ray.originalPathEvidence == nil && !status.pathMessage.contains("four-path marker confirmed") else { throw PreviewError("Missing live inputs inherited path evidence") }
+    _ = try render(ray,seek)
+    guard !ray.originalRayEncoded && ray.originalPathEvidence == nil else { throw PreviewError("High mode accepted a seek frame") }
+    print("PASS seek, missing-live and mode changes clear current path evidence.")
 }
 #endif

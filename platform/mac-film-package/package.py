@@ -105,7 +105,7 @@ def main():
   if rays:
    rayEnv=dict(sourceEnv,BOO_ALLOW_PARTIAL_RAY_SCENE='1',BOO_ORIGINAL_LIVE_SCENE='1',BOO_ORIGINAL_PRACTICAL_LIGHTS='0')
    run(executable,'--verify-bundled-rays',cwd='/',env=rayEnv)
-   run(executable,'--verify-bundled-rays',cwd='/',env=dict(rayEnv,BOO_ORIGINAL_PRACTICAL_LIGHTS='1'))
+   run(executable,'--verify-bundled-rays',cwd='/',env=dict(rayEnv,BOO_ORIGINAL_PRACTICAL_LIGHTS='1',BOO_ORIGINAL_PATH_LEVEL='3'))
   run('codesign','--verify','--deep','--strict',relocated)
   if os.path.lexists(output):raise RuntimeError('Output path appeared during build; refusing to replace it')
   install_new(relocated,output)

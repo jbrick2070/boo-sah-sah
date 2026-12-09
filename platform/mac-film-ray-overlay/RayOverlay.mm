@@ -104,14 +104,11 @@ std::unique_ptr<RayOverlay> RayOverlay::create(id<MTLDevice> d, const Path &rast
 }
 OverlayResult RayOverlay::encode(Coordinator &c, const Demand &demand, id<MTLCommandBuffer> cb,
                                  id<MTLTexture> hdr, id<MTLTexture> depth, const Materials &material,
-                                 id<MTLTexture> field) {
+                                 id<MTLTexture> field, const macfilm::path::Sampling &sampling) {
     try {
         const auto &scene = demand.scene;
         // Only unsplit HDR and deterministic camera are currently displayed by this graph.
-        constexpr uint32_t allowed = (3u << 12) | (1u << 14) | (1u << 20) | (1u << 21) | (1u << 24);
-        ok(!(scene.interFlags & ~allowed) && scene.jitter[0] == 0 && scene.jitter[1] == 0 &&
-               scene.accumFrame == 0 && scene.canonical == 1,
-           "Unsupported source render features or temporal guides");
+        ok(sampling.matches(scene), "Unsupported or mismatched source path settings, lighting or temporal guides");
         auto target = [&](id<MTLTexture> t, MTLPixelFormat fmt) {
             return t && t.device == p_->device && t.pixelFormat == fmt &&
                    t.textureType == MTLTextureType2D && t.sampleCount == 1 && t.width == scene.width &&
@@ -161,6 +158,14 @@ OverlayResult RayOverlay::encode(Coordinator &c, const Demand &demand, id<MTLCom
                "Invalid sparse original draw");
             instances += b.instanceCount;
         }
+        // Each high-quality command owns its evidence. A shared counter could
+        // attribute a previous draw's marker to a later seek or command.
+        id<MTLBuffer> evidence = nil;
+        if (sampling.level == 3 && sampling.benchmarkEvidence) {
+            uint32_t zero[3]{};
+            evidence = [p_->device newBufferWithBytes:zero length:sizeof zero options:MTLResourceStorageModeShared];
+            ok(evidence, "No command-local path evidence buffer");
+        }
         auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = hdr;
         pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
@@ -184,7 +189,7 @@ OverlayResult RayOverlay::encode(Coordinator &c, const Demand &demand, id<MTLCom
             [en setFragmentBuffer:buffers[i] offset:0 atIndex:i + 2];
         }
         [en setFragmentAccelerationStructure:s.scene atBufferIndex:6];
-        [en setFragmentBuffer:material.verified offset:0 atIndex:7];
+        [en setFragmentBuffer:(evidence ?: material.verified) offset:0 atIndex:7];
         [en setFragmentBuffer:material.cityLights offset:0 atIndex:8];
         [en setFragmentBuffer:material.cityLightCells offset:0 atIndex:9];
         for (unsigned i = 0; i < 8; i++)
@@ -201,7 +206,7 @@ OverlayResult RayOverlay::encode(Coordinator &c, const Demand &demand, id<MTLCom
                  instanceCount:b.instanceCount];
         }
         [en endEncoding];
-        return {true, s.authoredOpaque.size(), instances, Availability::Ready, {}};
+        return {true, s.authoredOpaque.size(), instances, Availability::Ready, {}, evidence};
     } catch (const std::exception &e) {
         return {false, 0, 0, Availability::Invalid, e.what()};
     }

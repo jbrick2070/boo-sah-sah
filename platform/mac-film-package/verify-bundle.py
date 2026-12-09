@@ -44,7 +44,7 @@ def main():
    mode='--verify-bundled-rays'
    env.update(BOO_ALLOW_PARTIAL_RAY_SCENE='1',BOO_ORIGINAL_LIVE_SCENE='1',BOO_ORIGINAL_PRACTICAL_LIGHTS='0')
   subprocess.run([str(app/'Contents/MacOS/FilmPlayer'),mode],cwd='/',env=env,check=True)
-  if args.rays:subprocess.run([str(app/'Contents/MacOS/FilmPlayer'),mode],cwd='/',env=dict(env,BOO_ORIGINAL_PRACTICAL_LIGHTS='1'),check=True)
+  if args.rays:subprocess.run([str(app/'Contents/MacOS/FilmPlayer'),mode],cwd='/',env=dict(env,BOO_ORIGINAL_PRACTICAL_LIGHTS='1',BOO_ORIGINAL_PATH_LEVEL='3'),check=True)
 if __name__=='__main__':
  try:main()
  except (OSError,ValueError,KeyError,RuntimeError,subprocess.CalledProcessError) as error:print('BUNDLE AUDIT FAILED:',error,file=sys.stderr);sys.exit(1)

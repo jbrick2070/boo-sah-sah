@@ -1,5 +1,6 @@
 #pragma once
 #include "../mac-film-ray-coordinator/Coordinator.hpp"
+#include "../mac-film-original-path/PathSampling.hpp"
 namespace macfilm::rays {
 // Resource tables are owned by the original raster material renderer. Each
 // invocation can substitute the graph's tensor texture. Keep the shader inputs
@@ -14,6 +15,7 @@ struct OverlayResult {
     size_t draws = 0, instances = 0;
     Availability state = Availability::Invalid;
     std::string reason;
+    id<MTLBuffer> pathEvidence = nil;
 };
 // This pass requires an already-encoded opaque fallback on the same command,
 // with its same-frame D32 stored. It loads and writes HDR only on equal depth.
@@ -29,6 +31,6 @@ class RayOverlay {
                                               const std::filesystem::path &ray, std::string &);
     OverlayResult encode(Coordinator &, const Demand &, id<MTLCommandBuffer>, id<MTLTexture> hdr,
                          id<MTLTexture> storedDepth, const Materials &,
-                         id<MTLTexture> tensorOverride = nil);
+                         id<MTLTexture> tensorOverride = nil, const macfilm::path::Sampling &sampling = {});
 };
 } // namespace macfilm::rays

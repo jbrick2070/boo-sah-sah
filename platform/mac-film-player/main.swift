@@ -236,8 +236,9 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             let submittedCodecEpoch=codecEpoch
 #if BOO_ORIGINAL_RAY_OVERLAY
             let rayTimeline: UInt64? = clockAvailable ? clockTimeline : nil
+            let pathReceipt=pipeline.originalPathEvidence
             let rayToken = rayPlayerStatus.submit(sample:submittedFrame,timeline:rayTimeline,encoded:pipeline.originalRayEncoded,
-                detail:"Raster fallback. \(pipeline.originalRayStatus)")
+                detail:"Raster fallback. \(pipeline.originalRayStatus)",pathLevel:pipeline.originalPathLevel)
 #endif
             command.addCompletedHandler { [weak self] result in
                 let elapsed = (result.gpuEndTime - result.gpuStartTime) * 1000
@@ -245,7 +246,8 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
                     guard let self else { return }
 #if BOO_ORIGINAL_RAY_OVERLAY
                     self.rayPlayerStatus.finish(rayToken,
-                        error:result.status == .completed ? nil : (result.error?.localizedDescription ?? "Metal command failed"))
+                        error:result.status == .completed ? nil : (result.error?.localizedDescription ?? "Metal command failed"),
+                        pathMarker:pathReceipt?.fourPathMarker(for:result))
 #endif
                     if result.status == .completed {
                         self.completedFrames += 1; self.lastCompletedFrame = submittedFrame
@@ -423,17 +425,19 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         case .hardware(_,let age): codec="H.264 codec — GPU-completed: hardware encoder and decoder returned a \(age)-frame-old image; onscreen presentation remains unverified."
         }
 #if BOO_ORIGINAL_RAY_OVERLAY
-        let sourceRay = sourceRayConfiguration(ProcessInfo.processInfo.environment,directorEnabled:directorEnabled,
-                                               graphStatus:pipeline.originalRayStatus) ?? rayPlayerStatus.description
+        let config = sourceRayConfiguration(ProcessInfo.processInfo.environment,directorEnabled:directorEnabled,graphStatus:pipeline.originalRayStatus)
+        let sourceRay = config ?? rayPlayerStatus.description
+        let sourcePath = pipeline.originalPathConfigurationError ?? (pipeline.originalPathLevel == 0 ? "Off." : (config ?? rayPlayerStatus.pathDescription))
 #else
         let sourceRay = "Unavailable in this build. The original ray renderer was omitted."
+        let sourcePath = "Unavailable in this build. Original ray support was omitted."
 #endif
         alert.informativeText = [
             completedFrames > 0 ? "Metal graph — Probe passed: GPU command completion observed in this session." : "Metal graph — Configured: no GPU completion observed yet.",
             background,
             rayShadowStatus,
             "Original ray shader — \(sourceRay)",
-            "Path tracing — Awaiting port: not active in this player.",
+            "Original diffuse path tracing — \(sourcePath)",
             caustics,
             particles,
             directorTechnologyStatus(),
@@ -472,6 +476,13 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         let scene=time>=150 && time<195 && pipeline.sanctuaryUnavailableReason == nil ? "sanctuary spotlight selected" : "no connected scene consumer at this time"
         return "Director pilot — \(source), \(audioSource); \(scene). \(directorPilot.statusDescription). ANE execution is unverified."
     }
+#if BOO_ORIGINAL_RAY_OVERLAY
+    @objc func selectSourcePath(_ sender: NSMenuItem) {
+        guard pipeline.setOriginalPathLevel(sender.tag) else { return }
+        rayPlayerStatus.reset()
+        for item in sender.menu?.items ?? [] { item.state = item.tag == sender.tag ? .on : .off }
+    }
+#endif
     func makeMenus() {
         let main = NSMenu(); NSApp.mainMenu = main
         let appItem = NSMenuItem(); main.addItem(appItem); let app = NSMenu(); appItem.submenu = app
@@ -488,6 +499,16 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         let directorItem = NSMenuItem(title: "Director Spotlight Pilot On / Off", action: #selector(toggleDirector(_:)), keyEquivalent: "d"); directorItem.keyEquivalentModifierMask = [.command, .shift]; directorItem.target=self; playback.addItem(directorItem)
         let back = NSMenuItem(title: "Back 5 seconds", action: #selector(stepBack(_:)), keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!)); back.keyEquivalentModifierMask = []; back.target = self; playback.addItem(back)
         let forward = NSMenuItem(title: "Forward 5 seconds", action: #selector(stepForward(_:)), keyEquivalent: String(UnicodeScalar(NSRightArrowFunctionKey)!)); forward.keyEquivalentModifierMask = []; forward.target = self; playback.addItem(forward)
+#if BOO_ORIGINAL_RAY_OVERLAY
+        if ProcessInfo.processInfo.environment["BOO_ALLOW_PARTIAL_RAY_SCENE"] == "1" {
+            let item=NSMenuItem(title:"Original Diffuse Path",action:nil,keyEquivalent:"")
+            let sub=NSMenu(title:item.title); item.submenu=sub; playback.addItem(item)
+            for (n,label) in ["Off","Low (1 path)","Medium (2 paths)","High (4 paths)"].enumerated() {
+                let option=NSMenuItem(title:label,action:#selector(selectSourcePath(_:)),keyEquivalent:"")
+                option.tag=n; option.target=self; option.state=pipeline.originalPathLevel == n ? .on : .off; sub.addItem(option)
+            }
+        }
+#endif
         let technology = NSMenuItem(title: "Technologies", action: #selector(showTechnologies(_:)), keyEquivalent: "t"); technology.target = self; playback.addItem(technology)
     }
     func runVerification() {

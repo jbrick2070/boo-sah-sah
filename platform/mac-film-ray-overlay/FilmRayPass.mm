@@ -9,7 +9,7 @@ void require(bool ok, const char *why) {
         throw std::runtime_error(why);
 }
 Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *live,
-               const FilmSharedCameraSnapshot *camera, BOOL partial, BOOL wetness) {
+               const FilmSharedCameraSnapshot *camera, BOOL partial, BOOL wetness, const macfilm::path::Sampling &sampling) {
     require(live && camera && live->valid && live->status == FilmLiveSceneReady && !live->seeking &&
                 sample < 360ull * 48000 && sample == live->frame && sequence == live->timeline &&
                 sample == camera->frame && sequence == camera->timeline,
@@ -49,10 +49,32 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
     // Mirror the graph's local source-material option only after shared live Scene validation.
     if (wetness && f.qualityPreset != boo::QualityPresetId::Lite)
         d.scene.interFlags |= 1u << 24;
+    require(sampling.apply(d.scene), "Unsupported original path settings, lighting or temporal guides");
     return d;
 }
 } // namespace
+@interface FilmPathEvidence ()
+- (instancetype)initWithBuffer:(id<MTLBuffer>)buffer command:(id<MTLCommandBuffer>)command;
+@end
+@implementation FilmPathEvidence {
+    id<MTLBuffer> _buffer;
+    __weak id<MTLCommandBuffer> _command;
+}
+- (instancetype)initWithBuffer:(id<MTLBuffer>)buffer command:(id<MTLCommandBuffer>)command {
+    if ((self = [super init])) { _buffer = buffer; _command = command; }
+    return self;
+}
+- (NSInteger)fourPathMarkerForCommand:(id<MTLCommandBuffer>)command {
+    if (!command || command != _command || command.status != MTLCommandBufferStatusCompleted) return -1;
+    return ((const uint32_t *)_buffer.contents)[2] & 1u;
+}
+- (NSUInteger)queryCountForCommand:(id<MTLCommandBuffer>)command {
+    return [self fourPathMarkerForCommand:command] < 0 ? 0 : ((const uint32_t *)_buffer.contents)[1];
+}
+@end
 @implementation FilmRayPass {
+    macfilm::path::Sampling _sampling;
+    FilmPathEvidence *_lastPathEvidence;
     std::unique_ptr<Coordinator> _coordinator;
     std::unique_ptr<RayOverlay> _overlay;
     Materials _materials;
@@ -88,6 +110,15 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
         return nil;
     }
 }
+- (FilmPathEvidence *)lastPathEvidence { return _lastPathEvidence; }
+- (BOOL)configurePathLevel:(NSUInteger)level varySeed:(BOOL)vary seed:(uint32_t)seed {
+    if (level > 3 || (vary && !level) || (!vary && seed)) return NO;
+    if (_sampling.level != level || _sampling.varySeed != bool(vary) || _sampling.seed != seed) {
+        [self invalidate];
+        _sampling = {unsigned(level),bool(vary),seed,level == 3};
+    }
+    return YES;
+}
 - (NSString *)status {
     return _status;
 }
@@ -101,6 +132,7 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
     _coordinator->reset(_timeline.value_or(0), 1);
     _timeline.reset();
     _drawCount = _instanceCount = 0;
+    _lastPathEvidence = nil;
     _status = @"Fallback — ray timing invalid";
 }
 - (BOOL)prefetchSample:(uint64_t)sample
@@ -109,7 +141,7 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
                 camera:(const FilmSharedCameraSnapshot *)camera
           allowPartial:(BOOL)partial {
     try {
-        auto d = request(sample, timeline, live, camera, partial, _sourceWetnessEnabled);
+        auto d = request(sample, timeline, live, camera, partial, _sourceWetnessEnabled, _sampling);
         if (!_timeline || *_timeline != timeline) {
             _coordinator->reset(timeline, 1);
             _timeline = timeline;
@@ -133,10 +165,12 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
                     storedDepth:(id<MTLTexture>)depth
                          tensor:(id<MTLTexture>)tensor {
     _drawCount = _instanceCount = 0;
+    _lastPathEvidence = nil;
     try {
-        auto d = request(sample, timeline, live, camera, partial, _sourceWetnessEnabled);
+        auto d = request(sample, timeline, live, camera, partial, _sourceWetnessEnabled, _sampling);
         require(_timeline && *_timeline == timeline, "No current ray preparation");
-        auto r = _overlay->encode(*_coordinator, d, command, hdr, depth, _materials, tensor);
+        auto r = _overlay->encode(*_coordinator, d, command, hdr, depth, _materials, tensor, _sampling);
+        if (r.pathEvidence) _lastPathEvidence = [[FilmPathEvidence alloc] initWithBuffer:r.pathEvidence command:command];
         _drawCount = r.draws;
         _instanceCount = r.instances;
         _status = r.encoded

@@ -1,6 +1,13 @@
 #import "../mac-film-shared-camera/FilmSharedCamera.h"
 #import <Metal/Metal.h>
 NS_ASSUME_NONNULL_BEGIN
+// Owns only the GPU counter buffer. The caller owns the Metal command.
+@interface FilmPathEvidence : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+// -1 means wrong command, incomplete or failed; 0 means not observed; 1 means observed.
+- (NSInteger)fourPathMarkerForCommand:(id<MTLCommandBuffer>)command NS_SWIFT_NAME(fourPathMarker(for:));
+- (NSUInteger)queryCountForCommand:(id<MTLCommandBuffer>)command;
+@end
 // Opt-in. Missing timing, source geometry, resources, or an exact ready build
 // returns NO and does not touch the existing HDR/D32. A request requiring the
 // entire film scene is always rejected by this partial packet implementation.
@@ -11,6 +18,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) NSUInteger drawCount, instanceCount;
 - (instancetype)init NS_UNAVAILABLE;
 - (void)invalidate;
+@property(nonatomic,readonly,nullable) FilmPathEvidence *lastPathEvidence;
+// Reconfiguration invalidates any old exact-scene publication. Levels are
+// Off, Low, Medium, High (0...3); the player uses a spatial sample and seed zero.
+- (BOOL)configurePathLevel:(NSUInteger)level varySeed:(BOOL)vary seed:(uint32_t)seed;
 - (BOOL)prefetchSample:(uint64_t)sample
               timeline:(uint64_t)timeline
                   live:(const FilmLiveSceneResult *)live

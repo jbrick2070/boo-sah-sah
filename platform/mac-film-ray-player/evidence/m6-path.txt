@@ -1,0 +1,11 @@
+PASS signature and 23 original asset digests; 2 source and 2 ray shader files
+PASS missing High shader returned the exact 57600-pixel source raster control.
+PASS relocated original ray shader at 105s. 39719/57600 RGB pixels changed. GPU completed the command containing the original ray draw at sample 5040000, timeline 1. Authored opaque surfaces only. Scene geometry is partial. Presentation is unverified.
+PASS source path level 1, 21657/57600 RGB pixels differ from ordinary rays. GPU completed the original draw with path level 1 at sample 5040000. Per-pixel path execution is unverified at this level.
+PASS source path level 2, 21090/57600 RGB pixels differ from ordinary rays. GPU completed the original draw with path level 2 at sample 5040000. Per-pixel path execution is unverified at this level.
+PASS source path level 3, 20589/57600 RGB pixels differ from ordinary rays. GPU completed original High diffuse path shading at sample 5040000, timeline 1; four-path marker confirmed. Scene geometry is partial. No denoising or presentation evidence.
+PASS prefetched next High sample confirmed the four-path GPU marker on its first draw.
+PASS seek, missing-live and mode changes clear current path evidence.
+PASS at 250s. Source practical lights active, ray fallback reported and all 57600 raster pixels unchanged.
+Startup High reproduced the same complete RGB image after Off, Low, Medium, High. Old commands and incomplete or failed commands cannot certify the current four-path marker.
+Feature-off package passed seven offscreen frames, had zero optional shader files and rejected the ray/path request before opening a window.

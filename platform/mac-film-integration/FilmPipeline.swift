@@ -105,6 +105,17 @@ final class TaipeiPipeline {
     private var originalRayPass: FilmRayPass?
     private(set) var originalRayStatus = "Off"
     private(set) var originalRayEncoded = false
+    private(set) var originalPathLevel = 0
+    private(set) var originalPathEvidence: FilmPathEvidence?
+    private(set) var originalPathConfigurationError: String?
+    @discardableResult func setOriginalPathLevel(_ level: Int) -> Bool {
+        guard (0...3).contains(level) else { return false }
+        if let pass=originalRayPass, !pass.configurePathLevel(UInt(level),varySeed:false,seed:0) { return false }
+        originalPathLevel=level; originalPathConfigurationError=nil
+        originalPathEvidence=nil; originalRayEncoded=false
+        if originalRayPass != nil { originalRayStatus="Waiting for an exact source ray scene" }
+        return true
+    }
     // An offline renderer or a caller that already owns the actual future
     // source inputs may prepare them without touching the active camera gate.
     // Unknown future live inputs must take the ordinary fallback.
@@ -161,6 +172,12 @@ final class TaipeiPipeline {
         let library = try device.makeLibrary(URL: libraryURL)
         self.library = library
         filmTensorCues = try? FilmTensorCueSheet(url: assetRoot.appendingPathComponent("cues/film_360s.json"))
+#if BOO_ORIGINAL_RAY_OVERLAY
+        if let raw=ProcessInfo.processInfo.environment["BOO_ORIGINAL_PATH_LEVEL"], !raw.isEmpty {
+            if let value=["0":0,"1":1,"2":2,"3":3][raw] { originalPathLevel=value }
+            else { originalPathConfigurationError="Invalid path level. Use 0, 1, 2 or 3. Ordinary shading selected." }
+        }
+#endif
         if let dir = ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"], !dir.isEmpty {
             do {
                 let renderer = try OriginalOpaqueRenderer(device:device, assetRoot:assetRoot,
@@ -175,6 +192,7 @@ final class TaipeiPipeline {
                         let pass = try renderer.makeRayPass(raster:URL(fileURLWithPath:dir,isDirectory:true),
                                                             rays:URL(fileURLWithPath:rayDir,isDirectory:true))
                         pass.sourceWetnessEnabled = renderer.sourceWetnessEnabled
+                        guard pass.configurePathLevel(UInt(originalPathLevel),varySeed:false,seed:0) else { throw PreviewError("Original path level unavailable") }
                         originalRayPass = pass
                         originalRayStatus = "Waiting for an exact source ray scene"
                     } catch { originalRayStatus = "Ray fallback: \(error.localizedDescription)" }
@@ -475,7 +493,7 @@ final class TaipeiPipeline {
             eligibleLive=live
         }
 #if BOO_ORIGINAL_RAY_OVERLAY
-        originalRayEncoded = false
+        originalRayEncoded = false; originalPathEvidence=nil
         if let ray = originalRayPass {
             if originalOpaque?.sourcePracticalEnabled == true && originalOpaque?.sourcePracticalReady == true {
                 ray.invalidate()
@@ -629,6 +647,7 @@ final class TaipeiPipeline {
                var camera = shared, let frame = filmSample, frame >= 0, let sequence = filmTimeline {
                 originalRayEncoded = ray.encode(afterSourceOpaque:command,sample:UInt64(frame),timeline:sequence,
                     live:&live,camera:&camera,allowPartial:true,hdr:targets.hdr,storedDepth:targets.depth,tensor:originalTensor)
+                originalPathEvidence = originalRayEncoded ? ray.lastPathEvidence : nil
                 originalRayStatus = ray.status
             }
 #endif
