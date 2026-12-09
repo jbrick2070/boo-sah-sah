@@ -8,4 +8,5 @@ typedef struct FilmAudioBandSnapshot {
     uint64_t hostTime;
     uint32_t frameCount;
     uint64_t sequence;
+    uint64_t timelineSequence;
 } FilmAudioBandSnapshot;

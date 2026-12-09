@@ -44,6 +44,8 @@ fi
 mkdir -p "$app/Contents/Frameworks"
 ditto "$frameworks/Syphon.framework" "$app/Contents/Frameworks/Syphon.framework"
 cp "$syphon_license" "$resources/Syphon-License.txt"
+xcrun coremlcompiler compile platform/mac-director-probe/madame_n_director.mlmodel "$build" >/dev/null
+ditto "$build/madame_n_director.mlmodelc" "$resources/madame_n_director.mlmodelc"
 stages=(fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment)
 objects=()
 python3 platform/mac-film-integration/make-scene-without-prototype-orchid.py "$build/scene-film.metal"
@@ -71,12 +73,12 @@ python3 platform/mac-film-core/translate-cues.py src/core/cues.cpp "$build/cues.
 python3 platform/mac-film-core/extract-support.py "$build/support.cpp"
 for source in "$build/cues.cpp" "$build/support.cpp" src/core/json.cpp platform/mac-film-city/CityLayout.cpp platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \
     platform/mac-taipei/caustics.cpp platform/mac-taipei/post.cpp src/render/m1_scene.cpp src/render/city_modules.cpp \
-    src/render/bmesh.cpp src/render/btex.cpp src/core/baked_physics.cpp src/audio/engine.cpp; do
+    src/render/bmesh.cpp src/render/btex.cpp src/core/baked_physics.cpp src/audio/engine.cpp src/inference/scripted_director.cpp platform/mac-film-director/FilmDirectorAdapter.cpp; do
     object="$build/$(basename "${source%.cpp}").o"
     xcrun clang++ -std=c++20 -O2 -ffp-contract=off -ffunction-sections -fdata-sections -Iinclude -Isrc/core -Isrc/render -Iplatform/mac-taipei -c "$source" -o "$object"
 done
 for source in platform/mac-film-rotor-wash/RotorWashRenderer.mm platform/mac-film-codec/FilmCodec.mm platform/mac-film-codec/CodecMailbox.mm platform/mac-film-particles/FilmParticleRenderer.mm platform/mac-film-mesh/FilmMeshRenderer.mm platform/mac-film-audio/ManualSoundtrack.mm platform/mac-film-audio/FilmAudioCoordinator.mm \
-    platform/mac-film-ray-shadow/FilmRayShadowRenderer.mm platform/mac-shadow-mask/FilmShadowMask.mm; do
+    platform/mac-film-ray-shadow/FilmRayShadowRenderer.mm platform/mac-shadow-mask/FilmShadowMask.mm platform/mac-film-director/Director.mm platform/mac-film-director/FilmDirectorPilot.mm; do
     object="$build/$(basename "${source%.mm}").o"
     xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -Isrc/core -c "$source" -o "$object"
 done
@@ -84,8 +86,8 @@ xcrun clang++ -std=c++20 -O2 -fobjc-arc -F"$frameworks" -c platform/mac-syphon-g
 xcrun swiftc -O -import-objc-header platform/mac-film-player/Bridging.h \
     platform/mac-film-player/main.swift platform/mac-film-player/SyphonOutput.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-taipei/RayProbe.swift \
     "$build/cues.o" "$build/support.o" "$build/json.o" "$build/RotorWashRenderer.o" "$build/FilmParticleRenderer.o" "$build/CityLayout.o" "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
-    "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/baked_physics.o" "$build/engine.o" "$build/FilmMeshRenderer.o" "$build/ManualSoundtrack.o" "$build/FilmAudioCoordinator.o" "$build/FilmRayShadowRenderer.o" "$build/FilmShadowMask.o" "$build/FilmCodec.o" "$build/CodecMailbox.o" "$build/Publisher.o" \
-    -lc++ -F"$frameworks" -framework Syphon -framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework CoreMedia -framework CoreVideo -framework VideoToolbox -Xlinker -rpath -Xlinker @executable_path/../Frameworks -Xlinker -dead_strip -o "$app/Contents/MacOS/FilmPlayer"
+    "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/baked_physics.o" "$build/engine.o" "$build/FilmMeshRenderer.o" "$build/ManualSoundtrack.o" "$build/FilmAudioCoordinator.o" "$build/FilmRayShadowRenderer.o" "$build/FilmShadowMask.o" "$build/FilmCodec.o" "$build/CodecMailbox.o" "$build/Publisher.o" "$build/scripted_director.o" "$build/FilmDirectorAdapter.o" "$build/Director.o" "$build/FilmDirectorPilot.o" \
+    -lc++ -F"$frameworks" -framework Syphon -framework CoreML -framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework CoreMedia -framework CoreVideo -framework VideoToolbox -Xlinker -rpath -Xlinker @executable_path/../Frameworks -Xlinker -dead_strip -o "$app/Contents/MacOS/FilmPlayer"
 cp platform/mac-film-player/Info.plist "$app/Contents/Info.plist"
 if [[ -L "$resources/assets" ]]; then unlink "$resources/assets"; fi
 printf '%s\n' "$root/assets" > "$resources/asset-root.txt"

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <mutex>
+#include <limits>
 #include <thread>
 
 namespace boo::mac {
@@ -47,6 +48,10 @@ struct Director::Impl {
     uint64_t revision=0, completed=0;
     DirectorFeatureVector features{};
     NeuralInferenceSample sample{};
+    std::chrono::steady_clock::time_point sampleTime{};
+#ifdef BOO_DIRECTOR_TESTING
+    bool freezeSampleForTest=false;
+#endif
     Status status=Status::Loading;
     std::string detail="Loading Core ML model";
     ScriptedDirector scripted;
@@ -87,7 +92,11 @@ struct Director::Impl {
                 lock.lock();
                 if (!ok) { status=Status::Failed; detail=why; haveSample=false; break; }
                 ++completed;
-                if (revision==currentRevision) { sample=result; haveSample=true; }
+                if (revision==currentRevision
+#ifdef BOO_DIRECTOR_TESTING
+                    && !freezeSampleForTest
+#endif
+                ) { sample=result; sampleTime=std::chrono::steady_clock::now(); haveSample=true; }
                 cv.wait_for(lock,std::chrono::milliseconds(200),[&]{ return stop; });
             }
             if (stop) status=Status::Stopped;
@@ -96,6 +105,13 @@ struct Director::Impl {
 };
 Director::Director(const std::string& path,uint64_t seed):impl_(std::make_unique<Impl>(path,seed)) {}
 Director::~Director()=default;
+#ifdef BOO_DIRECTOR_TESTING
+void Director::freezeAndExpireSampleForTest(bool freeze) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->freezeSampleForTest=freeze;
+    if (freeze && impl_->haveSample) impl_->sampleTime=std::chrono::steady_clock::now()-std::chrono::seconds(2);
+}
+#endif
 void Director::reset(uint64_t seed) {
     auto& p=*impl_;
     { std::lock_guard lock(p.mutex); ++p.revision; p.haveFeatures=false; p.haveSample=false; }
@@ -103,7 +119,8 @@ void Director::reset(uint64_t seed) {
 }
 Director::Telemetry Director::telemetry() const {
     std::lock_guard lock(impl_->mutex);
-    return {impl_->status,impl_->completed,impl_->sample.latencyMs,impl_->haveSample,impl_->detail};
+    const double age=impl_->haveSample ? std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-impl_->sampleTime).count() : std::numeric_limits<double>::infinity();
+    return {impl_->status,impl_->completed,impl_->sample.latencyMs,impl_->haveSample && age<=1000.0,age,impl_->detail};
 }
 DirectorMoodState Director::evaluate(const FrameContext& ctx,const SceneCue* cue) {
     auto& p=*impl_;
@@ -113,6 +130,8 @@ DirectorMoodState Director::evaluate(const FrameContext& ctx,const SceneCue* cue
         std::lock_guard lock(p.mutex);
         if (ctx.seeking) { ++p.revision; p.haveSample=false; }
         p.features=features; p.haveFeatures=true;
+        const double age=p.haveSample ? std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-p.sampleTime).count() : std::numeric_limits<double>::infinity();
+        if (p.haveSample && age>1000.0) p.haveSample=false;
         if (p.haveSample && p.status==Status::Ready) {
             target.category=p.sample.category; target.confidence=p.sample.confidence;
             target.bloomStrength=p.sample.controls[0]; target.irisAngle=p.sample.controls[1];

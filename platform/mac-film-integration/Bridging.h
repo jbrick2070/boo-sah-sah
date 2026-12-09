@@ -7,3 +7,4 @@
 #import "../mac-film-codec/CodecMailbox.h"
 
 #import "../mac-film-rotor-wash/RotorWashRenderer.h"
+#import "../mac-film-director/FilmDirectorPilot.h"

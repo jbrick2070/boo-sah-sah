@@ -24,6 +24,7 @@ private func particleSkipReason(_ sample: Int64) -> String {
     return "source cue excludes particles"
 }
 private struct OrbitalConstants { var time:Float; var aspect:Float; var height:UInt32; var flags:UInt32 }
+struct FilmDirectorMood { let lightTension:Float; let bloom:Float; let spectralShift:Float }
 
 // Where an authored scene/background is not yet ported, do not let unrelated
 // Taipei prototype geometry obscure the meshes that are present.
@@ -224,7 +225,7 @@ final class TaipeiPipeline {
         self.environmentSampler = environmentSampler
     }
 
-    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true) throws {
+    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil) throws {
         guard let destination = output.colorAttachments[0].texture else {
             throw PreviewError("The Taipei render needs an output texture.")
         }
@@ -261,8 +262,10 @@ final class TaipeiPipeline {
         } else if route == .sanctuarySky && showSanctuarySky, let sanctuaryPipeline {
             scenePass.colorAttachments[1].loadAction = .dontCare
             let sky = try renderEncoder(command,pass:scenePass,pipeline:sanctuaryPipeline)
-            // FrameContext defaults while film director modulation is unported.
-            sceneWords[16]=0.5; sceneWords[17]=0.35; sceneWords[18]=0.5
+            // Original spotlight inputs; nil preserves the prior neutral fallback.
+            sceneWords[16]=directorMood?.lightTension ?? 0.5
+            sceneWords[17]=directorMood?.bloom ?? 0.35
+            sceneWords[18]=directorMood?.spectralShift ?? 0.5
             sceneWords.withUnsafeBytes { sky.setFragmentBytes($0.baseAddress!,length:$0.count,index:0) }
             drawFullscreen(sky)
         } else if route == .shanghaiSky && showShanghaiSky, let shanghaiPipeline {
@@ -446,11 +449,11 @@ final class TaipeiPipeline {
         partialRayShadow?.supportsSeconds(seconds) ?? false
     }
 
-    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true) throws -> Double {
+    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil) throws -> Double {
         guard let command = queue.makeCommandBuffer() else {
             throw PreviewError("Could not create the Metal command buffer.")
         }
-        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass, showDawnClouds:showDawnClouds, showParticles:showParticles, filmSample:filmSample, showSanctuarySky:showSanctuarySky, showOrchidGlass:showOrchidGlass, showShenzhenSky:showShenzhenSky, showShanghaiSky:showShanghaiSky)
+        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass, showDawnClouds:showDawnClouds, showParticles:showParticles, filmSample:filmSample, showSanctuarySky:showSanctuarySky, showOrchidGlass:showOrchidGlass, showShenzhenSky:showShenzhenSky, showShanghaiSky:showShanghaiSky, directorMood:directorMood)
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else {

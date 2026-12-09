@@ -33,6 +33,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)seekFilmToFrame:(uint64_t)frame;
 - (void)seekFilmToFrame:(uint64_t)frame rephaseSynth:(BOOL)rephase;
 - (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame;
+- (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame timelineSequence:(uint64_t*)sequence;
 // Latest completed source block; returns NO during startup, underruns or stop.
 - (BOOL)copyBandSnapshot:(FilmAudioBandSnapshot*)snapshot;
 - (AVAudioEngineManualRenderingStatus)renderOffline:(AVAudioFrameCount)frames toBuffer:(AVAudioPCMBuffer*)buffer error:(NSError**)error;

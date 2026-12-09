@@ -75,6 +75,10 @@ int main(int argc, char** argv) {
         require(near(second.spectralShift, baseline.spectralShift + (expected[8]-baseline.spectralShift)*alpha), "Core ML spectral and source smoothing");
         require(near(second.cutAccent, baseline.cutAccent + (expected[9]-baseline.cutAccent)*alpha), "Core ML cut and source smoothing");
         require(near(second.confidence, *std::max_element(expected.begin(), expected.begin()+5)), "category confidence from model");
+        director.freezeAndExpireSampleForTest(true);
+        require(!director.telemetry().hasCurrentSample, "expired neural sample was reported current");
+        require(director.evaluate(frame,&cue).isScriptedFallback, "stalled inference did not fall back to scripted direction");
+        director.freezeAndExpireSampleForTest(false);
 
         frame.seeking = true;
         frame.filmTimeSeconds = 175;

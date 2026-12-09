@@ -12,9 +12,11 @@ category hold, and interpolation as the Windows async controller.
 The caller must serialize `evaluate` and `reset` on a single owner thread and
 provide a compiled `.mlmodelc`. `telemetry` may be called from another thread.
 Model loading and predictions do not run on the owner thread; destruction joins
-the worker and can wait for an in-flight Core ML call. A Core ML request timeout,
-failure injection, disable/retry controls, and age-based failure detection are
-not implemented. `Ready` means the model loaded, not that inference has executed;
+the worker and can wait for an in-flight Core ML call. A Core ML request timeout
+and production retry controls are not implemented. An inference sample older
+than one second is discarded in favor of the scripted fallback; a test-only
+stall fixture verifies that transition. This does not cancel a stalled
+Core ML call. `Ready` means the model loaded, not that inference has executed;
 `completed` and `hasCurrentSample` give separate evidence of actual work. The
 configuration permits CPU and Neural Engine, but **does not establish which
 device executed**. See `../mac-director-probe/README.md` for the converted model,
@@ -29,12 +31,11 @@ that actual worker inference completed. On this M6 mini the test passed. These
 checks are functional; they do not measure a frame-time budget, prove a runtime
 device, validate every possible input or exercise real film rendering.
 
-This controller is **not integrated into the experimental player or render
-graph**. The graph currently uses neutral director values in several places and
-its cameras and materials still need the original mood inputs wired through.
-Actual audio features, cue timing, lifecycle, technology status, real-time
-performance, output imagery and the Neural Engine route remain to be verified
-in the integrated player.
+The experimental player has an **opt-in limited pilot**: only the sanctuary
+spotlight haze from 150–195 seconds receives three source-derived mood values.
+The remainder of the renderer, including camera, mesh materials and bloom,
+does not consume this director. Onscreen behavior and performance of the pilot
+remain unverified, and this is not a full-film director port.
 
 ## Isolated film-timeline adapter
 
@@ -51,24 +52,29 @@ director state. Samples outside the film are clamped to its first or last
 sample; non-finite `dt` becomes zero and finite `dt` is bounded to 100 ms.
 
 Windows normally sends the current audio engine's **live mixed RMS** to the
-director and uses `computeAnalyticalAudioBands` only if its audio clock/device
-is unavailable. `FilmAudioCoordinator` exposes an estimate of the presented
-film sample, pause state and track selection, but **does not expose the live
-mixed RMS**. Its synth/track mixing, pre-volume analysis and reverb also differ
-from the Windows implementation, so deriving RMS from its final output would
-not establish source equivalence. Until a matching live analyzer is integrated,
-this adapter explicitly reports `AnalyticalFallback` and uses the original
-analytical function. It accepts an optional validated `liveRms` only for a
-future source-compatible producer; invalid or missing values fall back. This is
-not currently reactive to the selected FLAC soundtrack.
+director and uses `computeAnalyticalAudioBands` when audio is unavailable.
+The Mac coordinator now exposes a pre-volume source-block band snapshot; its
+FLAC and steady synth calculations were compared to the original source, while
+separate hall/reverb and overlapping synth transitions remain approximate.
+The pilot accepts it only when its seek sequence matches the presented segment,
+its source film position is between 100 ms behind and 500 ms ahead, and its
+host timestamp is within one second of the current host time. It otherwise
+uses and reports the original analytical fallback. The snapshot is a source
+render block, not a measurement of sound reaching the speakers.
 
-For eventual integration, call the adapter only with a valid estimate from
-`estimatePresentedFilmFrame`; do not substitute the render head in live mode.
-The player must identify the first *presented* frame after an explicit seek and
-pass `seeking=true` for that frame. The audio coordinator queues the seek, so
-marking the pre-seek estimate is insufficient. That handoff, discontinuity
-handling when a forward seek arrives asynchronously, and the case where
-presentation timing is temporarily unavailable are not wired or verified yet.
+`FilmDirectorPilot` rejects unavailable presentation timing and waits for the
+audio presentation map's requested seek sequence before accepting the new
+timeline. It discards old neural state on seek, timing loss or a changed
+timeline, and preserves the original neutral spotlight while waiting. These
+are software timing estimates; actual speaker latency, live route changes and
+onscreen switching have not been verified. The extra source-block comparison
+can legitimately select analytical fallback during buffering or a transition.
+
+`./platform/mac-film-director/verify-pilot.sh` exercises Core ML warmup and a
+completed sample, seek-sequence gating, mismatched/stale band fallback and cue
+protection. The graph verifier also feeds a completed Core ML sample and a
+synthetic live-band block into the actual spotlight shader. The pilot neither
+proves the executing Core ML device nor validates the complete film.
 
 Run `./platform/mac-film-director/verify-adapter.sh`. It builds the original
 cue parser's existing temporary CommonCrypto adaptation and exercises all

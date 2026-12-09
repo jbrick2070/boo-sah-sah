@@ -11,16 +11,17 @@ class BandSnapshotStore {
     static_assert(std::atomic<float>::is_always_lock_free);
     static_assert(std::atomic<uint32_t>::is_always_lock_free);
     static_assert(std::atomic<uint64_t>::is_always_lock_free);
-    std::atomic<uint64_t> seq_{0}, film_{0}, host_{0};
+    std::atomic<uint64_t> seq_{0}, film_{0}, host_{0}, timeline_{0};
     std::atomic<uint32_t> frames_{0}, valid_{0};
     std::atomic<float> rms_{0}, low_{0}, mid_{0}, high_{0};
 public:
     uint64_t sequence() const noexcept { return seq_.load(std::memory_order_acquire); }
-    void publish(float rms,float low,float mid,float high,uint64_t film,uint64_t host,uint32_t frames,bool valid) noexcept {
+    void publish(float rms,float low,float mid,float high,uint64_t film,uint64_t host,uint32_t frames,bool valid,uint64_t timeline=0) noexcept {
         seq_.fetch_add(1,std::memory_order_acq_rel);
         rms_.store(rms,std::memory_order_relaxed); low_.store(low,std::memory_order_relaxed);
         mid_.store(mid,std::memory_order_relaxed); high_.store(high,std::memory_order_relaxed);
         film_.store(film,std::memory_order_relaxed); host_.store(host,std::memory_order_relaxed);
+        timeline_.store(timeline,std::memory_order_relaxed);
         frames_.store(frames,std::memory_order_relaxed); valid_.store(valid,std::memory_order_relaxed);
         seq_.fetch_add(1,std::memory_order_release);
     }
@@ -32,6 +33,7 @@ public:
             s.rms=rms_.load(std::memory_order_relaxed); s.low=low_.load(std::memory_order_relaxed);
             s.mid=mid_.load(std::memory_order_relaxed); s.high=high_.load(std::memory_order_relaxed);
             s.filmFrameStart=film_.load(std::memory_order_relaxed); s.hostTime=host_.load(std::memory_order_relaxed);
+            s.timelineSequence=timeline_.load(std::memory_order_relaxed);
             s.frameCount=frames_.load(std::memory_order_relaxed);
             const bool valid=valid_.load(std::memory_order_relaxed)!=0;
             std::atomic_thread_fence(std::memory_order_acquire);
@@ -57,12 +59,12 @@ public:
         const float low=lp180_, mid=lp2400_-lp180_, high=mono-lp2400_;
         all_+=mono*mono; low_+=low*low; mid_+=mid*mid; high_+=high*high; ++count_;
     }
-    void publish(BandSnapshotStore& store,uint64_t film,uint64_t host,bool valid) noexcept {
+    void publish(BandSnapshotStore& store,uint64_t film,uint64_t host,bool valid,uint64_t timeline=0) noexcept {
         const float inv=count_ ? 1.0f/static_cast<float>(count_) : 0.0f;
         store.publish(std::clamp(std::sqrt(all_*inv)*2.2f,0.f,1.f),
                       std::clamp(std::sqrt(low_*inv)*3.2f,0.f,1.f),
                       std::clamp(std::sqrt(mid_*inv)*2.8f,0.f,1.f),
-                      std::clamp(std::sqrt(high_*inv)*4.5f,0.f,1.f),film,host,count_,valid && count_>0);
+                      std::clamp(std::sqrt(high_*inv)*4.5f,0.f,1.f),film,host,count_,valid && count_>0,timeline);
     }
 };
 }

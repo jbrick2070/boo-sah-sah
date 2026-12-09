@@ -15,6 +15,7 @@ public:
         uint64_t completed = 0;
         double lastInferenceMs = 0;
         bool hasCurrentSample = false;
+        double sampleAgeMs = 0;
         std::string detail;
     };
     Director(const std::string& modelPath, uint64_t seed);
@@ -24,6 +25,10 @@ public:
     DirectorMoodState evaluate(const FrameContext&, const SceneCue*);
     void reset(uint64_t seed);
     Telemetry telemetry() const;
+#ifdef BOO_DIRECTOR_TESTING
+    // Test-only deterministic stand-in for an indefinitely stalled request.
+    void freezeAndExpireSampleForTest(bool freeze);
+#endif
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

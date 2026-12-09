@@ -42,10 +42,10 @@ for provenance and limits.
 During `90 <= t < 245`, the graph uses the Family night-scattering sky and
 source procedural cloud layers. Two spotlight-haze formulas run only at
 `150 <= t < 195`, as in the source. The background
-writes the original 3200-unit far distance. The spotlight mood uses fixed source
-`FrameContext` defaults and the cloud tensor tint uses a neutral fallback;
-actual director modulation, cloud shadows on geometry and surface lighting are
-not integrated. If the sky shader is unavailable, the neutral fallback is
+writes the original 3200-unit far distance. The spotlight mood defaults to source
+`FrameContext` values and can receive the opt-in player's partial director
+pilot; cloud tensor tint uses a neutral fallback. Director effects on geometry,
+cloud shadows and surface lighting are not integrated. If the sky shader is unavailable, the neutral fallback is
 selected and reported. The standalone source/reference and graph tests cover
 route boundaries, far depth, missing-shader fallback and final image differences.
 

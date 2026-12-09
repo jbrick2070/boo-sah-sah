@@ -24,10 +24,13 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSUInteger)cycleBackward;
 // Scene seeks reposition the film and procedural score, never an active song.
 - (void)seekFilmToFrame:(uint64_t)frame;
+// The returned sequence identifies the requested seek in presented-time maps.
+- (uint64_t)requestFilmSeekToFrame:(uint64_t)frame;
 - (BOOL)seekTrackToFrame:(uint64_t)frame;
 - (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame;
+- (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame timelineSequence:(uint64_t*)sequence;
 // Snapshot belongs to the latest rendered source block, ahead of presentation.
-- (BOOL)copyBandSnapshot:(FilmAudioBandSnapshot*)snapshot;
+- (BOOL)copyBandSnapshot:(FilmAudioBandSnapshot*)snapshot NS_SWIFT_NAME(readBandSnapshot(_:));
 - (AVAudioEngineManualRenderingStatus)renderOffline:(AVAudioFrameCount)frames toBuffer:(AVAudioPCMBuffer*)buffer error:(NSError**)error;
 @end
 NS_ASSUME_NONNULL_END

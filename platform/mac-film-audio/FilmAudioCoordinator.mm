@@ -44,13 +44,16 @@ namespace { constexpr uint64_t kFilmFrames=360ull*48000; }
 }
 - (NSUInteger)cycleForward { NSUInteger next=(self.selectedSlot+1)%5; [self selectSlot:next]; return next; }
 - (NSUInteger)cycleBackward { NSUInteger next=(self.selectedSlot+4)%5; [self selectSlot:next]; return next; }
-- (void)seekFilmToFrame:(uint64_t)frame {
+- (void)seekFilmToFrame:(uint64_t)frame { [self requestFilmSeekToFrame:frame]; }
+- (uint64_t)requestFilmSeekToFrame:(uint64_t)frame {
     frame%=kFilmFrames; NSUInteger slot=self.selectedSlot;
     [_audio seekFilmToFrame:frame rephaseSynth:slot==0];
     if(slot==0) { _pending=YES; _expectedCommand=_audio.latestCommandSequence; }
+    return _audio.latestCommandSequence;
 }
 - (BOOL)seekTrackToFrame:(uint64_t)frame { return [_audio seekTrackToFrame:frame]; }
 - (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame { return [_audio estimatePresentedFilmFrame:frame]; }
+- (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame timelineSequence:(uint64_t*)sequence { return [_audio estimatePresentedFilmFrame:frame timelineSequence:sequence]; }
 - (BOOL)copyBandSnapshot:(FilmAudioBandSnapshot*)snapshot { return [_audio copyBandSnapshot:snapshot]; }
 - (AVAudioEngineManualRenderingStatus)renderOffline:(AVAudioFrameCount)n toBuffer:(AVAudioPCMBuffer*)buffer error:(NSError**)error { return [_audio renderOffline:n toBuffer:buffer error:error]; }
 #ifdef BOO_AUDIO_VERIFY

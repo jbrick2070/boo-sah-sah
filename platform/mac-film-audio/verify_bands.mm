@@ -1,6 +1,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import "FilmAudioCoordinator.h"
 #include "BandSnapshot.hpp"
+#include "PresentationClock.hpp"
 #include "boo/audio.hpp"
 #include <algorithm>
 #include <array>
@@ -101,6 +102,22 @@ static void concurrency() {
     std::printf("Snapshot concurrency: %llu coherent nonblocking reads\n",(unsigned long long)reads);
 }
 
+static void presentedSequence() {
+    PresentationClock clock;
+    require(clock.ticksPerSecond>0,"host timebase unavailable");
+    clock.invalid.store(false);
+    const uint64_t oldHost=1000000000000ULL;
+    const uint64_t newHost=oldHost+uint64_t(clock.ticksPerSecond*512.0/48000.0);
+    clock.publish(oldHost,1000,512,false,11);
+    clock.publish(newHost,150ULL*48000,512,false,17);
+    uint64_t frame=0,seq=0;
+    require(clock.estimate(oldHost,frame,&seq) && frame==1000 && seq==11,"old presented segment lost timeline sequence");
+    require(clock.estimate(newHost,frame,&seq) && frame==150ULL*48000 && seq==17,"seeked presented segment lost timeline sequence");
+    clock.invalid.store(true);
+    require(!clock.estimate(newHost,frame,&seq),"invalid presentation clock produced an estimate");
+    std::puts("Presentation clock: old and post-seek segments retain their respective timeline sequences");
+}
+
 // Independent reference for track-only PCM. While gain is 1, the offline
 // output is the same FLAC mix consumed before the Windows .336/channel scale.
 struct TrackReference {
@@ -152,6 +169,10 @@ static void coordinator(NSURL* root) {
         require(audio.activeSlot==slot,"track switch did not apply");
         for(int i=0;i<6;++i) renderAndCompare();
     }
+    const uint64_t previousTrack=audio.trackFrame;
+    const uint64_t seekSequence=[audio requestFilmSeekToFrame:150ULL*48000];
+    renderAndCompare();
+    require(seekSequence>0 && snapshot.timelineSequence==seekSequence && audio.trackFrame==previousTrack+512,"seek sequence did not reach source-band snapshot or changed track position");
     require([audio selectSlot:0],"synth selection");
     for(int i=0;i<150 && audio.activeSlot!=0;++i) {
         require([audio renderOffline:512 toBuffer:buffer error:&error]==AVAudioEngineManualRenderingStatusSuccess,"switch to synth render");
@@ -190,6 +211,6 @@ static void coordinator(NSURL* root) {
 int main(int argc,char** argv) { @autoreleasepool {
     require(argc==2,"asset root argument required");
     NSURL* root=[NSURL fileURLWithPath:@(argv[1]) isDirectory:YES];
-    synthReference(); trackSourceReference(root); concurrency(); coordinator(root);
+    synthReference(); trackSourceReference(root); concurrency(); presentedSequence(); coordinator(root);
     std::puts("PASS: original-band formulas, coherent snapshot and offline coordinator; live latency and full mix parity unverified");
 }}

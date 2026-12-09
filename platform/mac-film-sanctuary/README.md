@@ -18,8 +18,9 @@ RGBA16F HDR and the source's 3200-unit far scene distance before the shared mesh
 and particle passes. A GPU cue test verifies spotlight haze immediately before,
 at and after both boundaries.
 
-The spotlight mood uses fixed source `FrameContext` defaults (light tension
-0.5, bloom 0.35, spectral shift 0.5); the live director is not connected. The
+The spotlight mood defaults to source `FrameContext` values (light tension
+0.5, bloom 0.35, spectral shift 0.5). An opt-in experimental player pilot can
+feed the three corresponding director values to the haze. The
 cloud tensor tint uses neutral 0.5. Source cloud shadows and spotlight effects
 on geometry, full materials, atmospheric/froxel effects, other editions,
 interactive changes, and full-film visual parity remain unported or unverified.

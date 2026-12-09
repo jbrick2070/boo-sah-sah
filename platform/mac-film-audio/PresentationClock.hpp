@@ -8,7 +8,7 @@
 // An estimate, not measured speaker presentation. Invalidate on route changes.
 struct PresentationClock {
     static constexpr uint64_t duration=360ull*48000, countSlots=256;
-    struct Slot { std::atomic<uint64_t> version{0}, host{0}, frame{0}, count{0}, held{0}, epoch{0}; };
+    struct Slot { std::atomic<uint64_t> version{0}, host{0}, frame{0}, count{0}, held{0}, epoch{0}, timeline{0}; };
     std::array<Slot,countSlots> slots{};
     std::atomic<uint64_t> count{0}, epoch{1}, latency{0};
     std::atomic<bool> invalid{true};
@@ -18,25 +18,27 @@ struct PresentationClock {
         if(mach_timebase_info(&base)==KERN_SUCCESS && base.numer && base.denom)
             ticksPerSecond=1.0e9*base.denom/base.numer;
     }
-    void publish(uint64_t host,uint64_t frame,uint64_t frames,bool held) noexcept {
+    void publish(uint64_t host,uint64_t frame,uint64_t frames,bool held,uint64_t timeline=0) noexcept {
         if(!host || !frames || ticksPerSecond<=0) return;
         uint64_t i=count.fetch_add(1,std::memory_order_relaxed); auto& s=slots[i%countSlots];
         uint64_t v=i*2+1; s.version.store(v); s.host.store(host); s.frame.store(frame);
-        s.count.store(frames); s.held.store(held); s.epoch.store(epoch.load()); s.version.store(v+1);
+        s.count.store(frames); s.held.store(held); s.epoch.store(epoch.load()); s.timeline.store(timeline); s.version.store(v+1);
     }
-    bool estimate(uint64_t now,uint64_t& frame) const noexcept {
+    bool estimate(uint64_t now,uint64_t& frame,uint64_t* timeline=nullptr) const noexcept {
         if(invalid.load() || ticksPerSecond<=0) return false;
         uint64_t lag=latency.load(); if(now<lag) return false;
         uint64_t target=now-lag, n=count.load(), generation=epoch.load();
         for(uint64_t i=n;i>0 && n-i<countSlots;--i) {
             const auto& s=slots[(i-1)%countSlots]; uint64_t v=s.version.load();
             if(v!=(i-1)*2+2) continue;
-            uint64_t host=s.host.load(), start=s.frame.load(), frames=s.count.load(), held=s.held.load(), e=s.epoch.load();
+            uint64_t host=s.host.load(), start=s.frame.load(), frames=s.count.load(), held=s.held.load(), e=s.epoch.load(), t=s.timeline.load();
             if(s.version.load()!=v || e!=generation || target<host) continue;
             double elapsed=(target-host)*48000.0/ticksPerSecond;
             if(elapsed>=0 && elapsed<frames) {
                 frame=held?start:(start+static_cast<uint64_t>(elapsed))%duration;
-                return !invalid.load() && epoch.load()==generation;
+                if(invalid.load() || epoch.load()!=generation) return false;
+                if(timeline) *timeline=t;
+                return true;
             }
         }
         return false;

@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Metal
+import Darwin
 
 struct PreviewError: Error, CustomStringConvertible {
     let description: String
@@ -257,6 +258,46 @@ func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline
     var bytes=[UInt8](repeating:0,count:width*height*4)
     bytes.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow:width*4, from:MTLRegionMake2D(0,0,width,height), mipmapLevel:0) }
     return (bytes,ms)
+}
+func directorSky(_ seconds:Float,_ mood:FilmDirectorMood?) throws -> [UInt8] {
+    let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:width,height:height,mipmapped:false)
+    d.storageMode = .shared; d.usage = .renderTarget
+    guard let t=pipeline.device.makeTexture(descriptor:d) else { throw PreviewError("Director sky test allocation failed") }
+    _ = try pipeline.renderAndWait(to:t,seconds:seconds,showMesh:false,showParticles:false,directorMood:mood)
+    var bytes=[UInt8](repeating:0,count:width*height*4)
+    bytes.withUnsafeMutableBytes { t.getBytes($0.baseAddress!,bytesPerRow:width*4,from:MTLRegionMake2D(0,0,width,height),mipmapLevel:0) }
+    return bytes
+}
+let defaultHaze=try directorSky(175,nil)
+let controlledHaze=try directorSky(175,FilmDirectorMood(lightTension:0,bloom:1,spectralShift:1))
+let changedHaze=stride(from:0,to:defaultHaze.count,by:4).reduce(0) { count,i in
+    count + ((defaultHaze[i] != controlledHaze[i] || defaultHaze[i+1] != controlledHaze[i+1] || defaultHaze[i+2] != controlledHaze[i+2]) ? 1 : 0)
+}
+guard changedHaze>100, try directorSky(140,nil)==directorSky(140,FilmDirectorMood(lightTension:0,bloom:1,spectralShift:1)) else {
+    throw PreviewError("Director spotlight inputs did not affect only the sanctuary haze")
+}
+print("Director spotlight: \(changedHaze) pixels changed at 175s; 140s sky unchanged")
+if let model=ProcessInfo.processInfo.environment["BOO_DIRECTOR_MODEL"] {
+    let cues=URL(fileURLWithPath:CommandLine.arguments[2]).appendingPathComponent("cues/film_360s.json").path
+    let pilot=try FilmDirectorPilot(cuePath:cues,modelPath:model)
+    var bands=FilmAudioBandSnapshot(); bands.rms=0.4; bands.frameCount=512; bands.sequence=2
+    bands.filmFrameStart=175*48000; bands.hostTime=mach_absolute_time()
+    let first=pilot.updateFrame(175*48000,timelineSequence:0,dtSeconds:1.0/60,paused:false,hasBands:true,bands:bands)
+    guard first.valid.boolValue && !first.neural.boolValue && first.liveAudio.boolValue else { throw PreviewError("Director did not enter scripted warmup with the test audio block") }
+    let deadline=Date().addingTimeInterval(10)
+    while !pilot.statusDescription.contains("sample available") && Date()<deadline { Thread.sleep(forTimeInterval:0.01) }
+    bands.hostTime=mach_absolute_time()
+    let inference=pilot.updateFrame(175*48000,timelineSequence:0,dtSeconds:1.0/60,paused:false,hasBands:true,bands:bands)
+    guard inference.valid.boolValue && inference.neural.boolValue && inference.liveAudio.boolValue else { throw PreviewError("Core ML director sample unavailable") }
+    let actual=try directorSky(175,FilmDirectorMood(lightTension:inference.lightTension,bloom:inference.bloom,spectralShift:inference.spectralShift))
+    let pixels=stride(from:0,to:actual.count,by:4).reduce(0) { count,i in
+        count + ((actual[i] != defaultHaze[i] || actual[i+1] != defaultHaze[i+1] || actual[i+2] != defaultHaze[i+2]) ? 1 : 0)
+    }
+    guard pixels>100 else { throw PreviewError("Core ML sample did not affect the sanctuary spotlight") }
+    pilot.beginSeek(7)
+    let stale=pilot.updateFrame(175*48000,timelineSequence:0,dtSeconds:1.0/60,paused:false,hasBands:true,bands:bands)
+    guard !stale.valid.boolValue else { throw PreviewError("Old presented timeline was accepted after seek") }
+    print("Director pilot: Core ML sample and live-block fixture changed \(pixels) sanctuary pixels; pre-seek timeline rejected")
 }
 // Compare the film-only scene against the unchanged prototype translation.
 // 48s exercises the Taipei route; 95s and 105s use the sanctuary sky.

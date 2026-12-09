@@ -66,8 +66,8 @@ The coordinator's presentation map uses the callback's host timestamp and the so
 `FilmAudioCoordinator.copyBandSnapshot:` exposes the latest completed source
 callback's RMS, low, mid and high values plus its film-frame start, source host
 timestamp when available, frame count and monotonically increasing sequence.
-This is an optional input for the film director; **the player and director are
-not wired to it yet**. The source block is generally ahead of the presentation
+The opt-in player director pilot uses it only when its timeline and timing
+guards pass. The source block is generally ahead of the presentation
 estimate and is not synchronized to audible output. It may straddle a film
 loop or seek boundary. There is no stale-age cutoff, so a caller must also
 check the coordinator's presentation/device state and decide when to fall back.

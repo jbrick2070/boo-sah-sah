@@ -41,7 +41,7 @@ struct Mixer {
     std::atomic<uint64_t> command{0}, switchCount{0}, underruns{0}, failures{0}, oldFrame{0}, newFrame{0}, publishedFrame{0};
     std::atomic<uint64_t> appliedCommand{0}, failedCommand{0};
     std::atomic<uint32_t> activeSlot{1};
-    uint64_t requestCounter=0, handledCommand=0, pendingCommand=0, targetRequest=0;
+    uint64_t requestCounter=0, handledCommand=0, pendingCommand=0, targetRequest=0, timelineSequence=0;
     std::array<uint64_t,2> position{};
     std::array<uint32_t,2> voiceSlot{1,0};
     int active=0, target=1;
@@ -149,13 +149,14 @@ struct Mixer {
             if(streams[0].ready.load(std::memory_order_acquire)!=streams[0].request.load(std::memory_order_acquire)) {
                 std::fill_n(left,count,0.f); std::fill_n(right,count,0.f);
                 for(uint32_t i=0;i<count;++i) analyzer.add(0.f);
-                analyzer.publish(bands,filmHead.load(std::memory_order_relaxed),host,false); return noErr;
+                analyzer.publish(bands,filmHead.load(std::memory_order_relaxed),host,false,timelineSequence); return noErr;
             }
             initialized=true;
         }
         uint64_t film=filmHead.load(std::memory_order_relaxed);
         uint64_t seek=filmSeek.exchange(UINT64_MAX,std::memory_order_acq_rel);
         if(seek!=UINT64_MAX) {
+            timelineSequence=seek>>32;
             film=seek&0x7fffffffull;
             if(seek&0x80000000ull) {
                 uint64_t desired=(seek&0xffffffff00000000ull)|(film<<3);
@@ -168,7 +169,7 @@ struct Mixer {
         for(uint32_t off=0;off<count;) {
             uint32_t n=held?count-off:static_cast<uint32_t>(std::min<uint64_t>(count-off,kFilmFrames-film));
             if(timestamp && (timestamp->mFlags&kAudioTimeStampHostTimeValid))
-                clock.publish(timestamp->mHostTime+static_cast<uint64_t>(off*clock.ticksPerSecond/kRate),film,n,held);
+                clock.publish(timestamp->mHostTime+static_cast<uint64_t>(off*clock.ticksPerSecond/kRate),film,n,held,timelineSequence);
             if(!held) film=(film+n)%kFilmFrames;
             off+=n;
         }
@@ -199,7 +200,7 @@ struct Mixer {
             if(isPaused && gain==0.f && rampFrame>=576) {
                 std::fill_n(left+offset,count-offset,0.f); std::fill_n(right+offset,count-offset,0.f);
                 for(uint32_t i=offset;i<count;++i) analyzer.add(0.f);
-                analyzer.publish(bands,blockFilmStart,host,true); return noErr;
+                analyzer.publish(bands,blockFilmStart,host,true,timelineSequence); return noErr;
             }
             uint32_t n=std::min<uint32_t>(kChunk,count-offset);
             if(fading) n=std::min<uint32_t>(n,macsoundtrack::kCrossfadeSamples-fadeFrame);
@@ -213,13 +214,13 @@ struct Mixer {
             if(!available(active) || (fading && !available(target))) {
                 std::fill_n(left+offset,count-offset,0.f); std::fill_n(right+offset,count-offset,0.f);
                 for(uint32_t i=offset;i<count;++i) analyzer.add(0.f);
-                analyzer.publish(bands,blockFilmStart,host,false);
+                analyzer.publish(bands,blockFilmStart,host,false,timelineSequence);
                 underruns.fetch_add(count-offset); return noErr;
             }
             if(!fillVoice(active,n) || (fading && !fillVoice(target,n))) {
                 std::fill_n(left+offset,count-offset,0.f); std::fill_n(right+offset,count-offset,0.f);
                 for(uint32_t i=offset;i<count;++i) analyzer.add(0.f);
-                analyzer.publish(bands,blockFilmStart,host,false);
+                analyzer.publish(bands,blockFilmStart,host,false,timelineSequence);
                 underruns.fetch_add(count-offset); return noErr;
             }
             for(uint32_t i=0;i<n;++i) {
@@ -253,7 +254,7 @@ struct Mixer {
             publishedFrame.store(position[fading?target:active],std::memory_order_release);
             offset+=n;
         }
-        analyzer.publish(bands,blockFilmStart,host,true);
+        analyzer.publish(bands,blockFilmStart,host,true,timelineSequence);
         return noErr;
     }
 };
@@ -366,6 +367,9 @@ struct Mixer {
 - (BOOL)presentationTimingInvalid { return !_offline && _mixer->clock.invalid.load(); }
 - (NSTimeInterval)reportedOutputPresentationLatency { auto& c=_mixer->clock; return c.ticksPerSecond>0?c.latency.load()/c.ticksPerSecond:0; }
 - (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame { return frame && !_offline && _engine.isRunning && _mixer->clock.estimate(mach_absolute_time(),*frame); }
+- (BOOL)estimatePresentedFilmFrame:(uint64_t*)frame timelineSequence:(uint64_t*)sequence {
+    return frame && sequence && !_offline && _engine.isRunning && _mixer->clock.estimate(mach_absolute_time(),*frame,sequence);
+}
 - (BOOL)copyBandSnapshot:(FilmAudioBandSnapshot*)snapshot {
     return snapshot && _engine.isRunning && _mixer->bands.read(*snapshot,_startBandSequence);
 }
