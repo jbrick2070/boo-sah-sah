@@ -15,6 +15,7 @@ private struct CodecPresentConstants { var mode: UInt32; var hardware: UInt32 }
 final class FilmCodecView {
     private let device: MTLDevice
     private let library: MTLLibrary
+    private let replaceLeases: Bool
     private let fallback: MTLComputePipelineState
     private let scale: MTLComputePipelineState
     private let present: MTLRenderPipelineState
@@ -32,9 +33,11 @@ final class FilmCodecView {
     private var lastFilmFrame: Int64?
     private var active = false
     private(set) var status: FilmCodecStatus = .off
+    private(set) var acceptedReplacements=0
+    private(set) var busyReplacements=0
 
-    init(device: MTLDevice, library: MTLLibrary, forceFallback: Bool = false, readyMailbox: CodecMailbox? = nil) throws {
-        self.device=device; self.library=library
+    init(device: MTLDevice, library: MTLLibrary, forceFallback: Bool = false, readyMailbox: CodecMailbox? = nil, replaceLeases: Bool = true) throws {
+        self.device=device; self.library=library; self.replaceLeases=replaceLeases
         guard let fallbackFunc=library.makeFunction(name:"codecSubstitute"),
               let scaleFunc=library.makeFunction(name:"resample"),
               let vertex=library.makeFunction(name:"codecPresentVertex"),
@@ -140,7 +143,19 @@ final class FilmCodecView {
         render.setFragmentBytes(&constants,length:MemoryLayout<CodecPresentConstants>.stride,index:0)
         render.drawPrimitives(type:.triangle,vertexStart:0,vertexCount:3); render.endEncoding()
         if let frame, let box {
-            guard box.releaseFrame(onCompletion:frame,commandBuffer:command) else { throw PreviewError("Could not register codec output lease completion.") }
+            var replaced=false
+            if replaceLeases {
+                // The previous output→cache blit is earlier in this same command
+                // buffer. The mailbox retains that lease until all GPU use ends.
+                try compute(command,state:scale,source:canvas,destination:codecInput)
+                let submission=box.replace(frame,with:codecInput,commandBuffer:command,sequence:sequence)
+                if submission.rawValue==0 { replaced=true; submissionFailure=nil; acceptedReplacements += 1 }
+                else if submission.rawValue==1 { busyReplacements += 1 }
+                else if submission.rawValue>=2 { submissionFailure="Codec replacement failed (status \(submission.rawValue))" }
+            }
+            if !replaced {
+                guard box.releaseFrame(onCompletion:frame,commandBuffer:command) else { throw PreviewError("Could not register codec output lease completion.") }
+            }
             leased=false; cachedSequence=frame.sequence
         } else if let box {
             try compute(command,state:scale,source:canvas,destination:codecInput)

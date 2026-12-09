@@ -57,12 +57,14 @@ func verifyFilmCodec(pipeline:TaipeiPipeline, library:MTLLibrary) throws {
         Thread.sleep(forTimeInterval:0.008)
     }
     guard let hwBytes, mailbox.encoderHardwareVerified, mailbox.decoderHardwareVerified else { throw PreviewError("No verified hardware film frame was returned") }
+    guard hardware.acceptedReplacements>0 else { throw PreviewError("Hardware result did not schedule a same-buffer replacement") }
     var sum=0.0,n=0
     for i in stride(from:0,to:clean.count,by:4) { for c in 0..<3 { let diff=Double(Int(clean[i+c])-Int(hwBytes[i+c])); sum += diff*diff; n += 1 } }
     let psnr=10*log10(255.0*255.0*Double(n)/sum)
     guard psnr.isFinite && psnr>20 else { throw PreviewError("Hardware film-frame RGB PSNR \(psnr) too low") }
     let (cachedStatus,cachedBytes)=try render(hardware,sample,.fullscreen)
-    guard case .hardware(_,let cachedAge)=cachedStatus, cachedAge<=2, cachedBytes==hwBytes else { throw PreviewError("Recent hardware frame was not held consistently") }
+    guard case .hardware(_,let cachedAge)=cachedStatus, cachedAge<=2 else { throw PreviewError("Recent hardware frame was not held consistently") }
+    if cachedAge==2 && cachedBytes != hwBytes { throw PreviewError("Cached codec frame changed before replacement") }
     hardware.invalidate()
     let (afterSeek,_)=try render(hardware,Int64(86*48000),.fullscreen)
     guard case .fallback = afterSeek else { throw PreviewError("Codec reused a frame from before seek") }
@@ -74,12 +76,18 @@ func profileFilmCodec(pipeline:TaipeiPipeline, library:MTLLibrary) throws {
     d.storageMode = .private; d.usage = [.renderTarget,.shaderRead]
     guard let output=pipeline.device.makeTexture(descriptor:d) else { throw PreviewError("Codec profile output unavailable") }
     let mailbox=try CodecMailbox(device:pipeline.device,library:library,inputWidth:1280,inputHeight:720,pixelFormat:.bgra8Unorm)
+    let previousMailbox=try CodecMailbox(device:pipeline.device,library:library,inputWidth:1280,inputHeight:720,pixelFormat:.bgra8Unorm)
     let baseline=try FilmCodecView(device:pipeline.device,library:library,forceFallback:true)
     let hardware=try FilmCodecView(device:pipeline.device,library:library,readyMailbox:mailbox)
-    for (label,wrapper,mode) in [("off",baseline,FilmCodecMode.off),("shader fallback",baseline,FilmCodecMode.fullscreen),("hardware mailbox",hardware,FilmCodecMode.fullscreen)] {
+    let previous=try FilmCodecView(device:pipeline.device,library:library,readyMailbox:previousMailbox,replaceLeases:false)
+    let requested=Int(ProcessInfo.processInfo.environment["BOO_CODEC_SAMPLES"] ?? "30") ?? 30
+    let samples=max(30,min(240,requested)), warm=6
+    for (label,wrapper,mode) in [("off",baseline,FilmCodecMode.off),("shader fallback",baseline,FilmCodecMode.fullscreen),("previous mailbox",previous,FilmCodecMode.fullscreen),("replacement mailbox",hardware,FilmCodecMode.fullscreen)] {
         var gpu=[Double](),wall=[Double](), hardwareFrames=0, fallbackFrames=0
+        var acceptedStart=0,busyStart=0
         let anchor=DispatchTime.now().uptimeNanoseconds
-        for i in 0..<36 {
+        for i in 0..<(samples+warm) {
+            if i==warm { acceptedStart=wrapper.acceptedReplacements; busyStart=wrapper.busyReplacements }
             let deadline=anchor+UInt64(i)*1_000_000_000/60
             let now=DispatchTime.now().uptimeNanoseconds
             if deadline>now { Thread.sleep(forTimeInterval:Double(deadline-now)/1_000_000_000) }
@@ -92,7 +100,7 @@ func profileFilmCodec(pipeline:TaipeiPipeline, library:MTLLibrary) throws {
             }
             command.commit(); command.waitUntilCompleted()
             guard command.status == .completed else { throw PreviewError("Codec profile GPU failed") }
-            if i>=6 {
+            if i>=warm {
                 let t=(command.gpuEndTime-command.gpuStartTime)*1000
                 if t>0 && t.isFinite { gpu.append(t) }
                 wall.append(Double(DispatchTime.now().uptimeNanoseconds-start)/1_000_000)
@@ -101,7 +109,8 @@ func profileFilmCodec(pipeline:TaipeiPipeline, library:MTLLibrary) throws {
             }
         }
         gpu.sort(); wall.sort()
-        guard gpu.count==30 && wall.count==30 else { throw PreviewError("Missing codec profile timestamps") }
-        print(String(format:"Codec 1440p %@ 30 paced 60Hz frames: GPU p50 %.2f p95 %.2f ms, work wall p95 %.2f ms; hardware %d fallback %d",label,gpu[15],gpu[28],wall[28],hardwareFrames,fallbackFrames))
+        guard gpu.count==samples && wall.count==samples else { throw PreviewError("Missing codec profile timestamps") }
+        let p95=(samples*95+99)/100-1
+        print(String(format:"Codec 1440p %@ %d paced 60Hz frames: GPU p50 %.2f p95 %.2f ms, work wall p95 %.2f ms; hardware %d fallback %d; replacements %d accepted %d busy",label,samples,gpu[samples/2],gpu[p95],wall[p95],hardwareFrames,fallbackFrames,wrapper.acceptedReplacements-acceptedStart,wrapper.busyReplacements-busyStart))
     }
 }
