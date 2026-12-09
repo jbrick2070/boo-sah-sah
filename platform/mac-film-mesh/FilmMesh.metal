@@ -108,8 +108,8 @@ fragment FilmSceneOutput filmMeshOccludedFragment(FilmVarying in [[stage_in]], b
 }
 
 // Source crystal/celadon Beer absorption and body scattering from m2_mesh.hlsl.
-// The scene sample is unshifted; sky reflections, stage lighting, film
-// interference, dispersion and true 3D thickness remain approximations/omissions.
+// Sky reflections, stage lighting, film interference, dispersion and true
+// 3D thickness remain approximations/omissions.
 float3 filmOrchidGlassColor(float3 transmitted,float3 reflected,float ndotv,float thickness,float2 uv,uint material) {
     float u=saturate(uv.x), blade=uv.y<0 ? clamp(uv.y,-1.f,1.f) : clamp(uv.y*2.f-1.f,-1.f,1.f);
     float optical=clamp(thickness,material==4u ? .020f : .014f,.10f)/max(ndotv,.24f);
@@ -123,8 +123,45 @@ float3 filmOrchidGlassColor(float3 transmitted,float3 reflected,float ndotv,floa
     float fres=.04f+.96f*pow(1.f-ndotv,5.f), refl=clamp(.044f+.85f*fres,.044f,.92f);
     return mix(transmitted*beer+scatter*(1.f-beer)+nectar,reflected*float3(1.02f,1.04f,1.06f),refl)+rim;
 }
+// Translated from glassSceneSample / glassSceneRefraction in m2_mesh.hlsl.
+// The four depth taps are the bilinear color footprint, clamped at the edge.
+bool filmGlassSample(texture2d<float> color,texture2d<float> depth,float2 uv,float distance,float bias,thread float3& value) {
+    value=float3(0);
+    if (any(uv<0.f) || any(uv>=1.f)) return false;
+    int2 size=int2(depth.get_width(),depth.get_height());
+    int2 origin=int2(floor(uv*float2(size)-.5f));
+    for (int y=0;y<2;++y) for (int x=0;x<2;++x) {
+        uint2 p=uint2(clamp(origin+int2(x,y),int2(0),size-1));
+        if (depth.read(p).r<distance-bias) return false;
+    }
+    constexpr sampler bilinear(coord::normalized,address::clamp_to_edge,filter::linear);
+    value=color.sample(bilinear,uv,level(0)).rgb;
+    return true;
+}
+float2 filmGlassShift(float2 baseUv,float3 world,float3 refrDir,float thickness,float ndotv,
+                      float3 eye,float3 right,float3 up,float3 forward,float fov,float aspect,thread bool& valid) {
+    float thick=clamp(thickness,.008f,.12f)/max(ndotv,.28f);
+    float3 d=world+refrDir*thick-eye; float z=dot(d,forward);
+    valid=z>.12f; if (!valid) return baseUv;
+    float fy=1.f/tan(fov*.5f);
+    float2 ndc=float2(dot(d,right)*fy/aspect,dot(d,up)*fy)/z;
+    float2 delta=float2(.5f+.5f*ndc.x,.5f-.5f*ndc.y)-baseUv;
+    float len=length(delta*float2(aspect,1.f)); if (len>.10f) delta*=.10f/len;
+    return baseUv+delta;
+}
+bool filmGlassTransmit(texture2d<float> color,texture2d<float> depth,float2 baseUv,float2 refrUv,float distance,thread float3& result) {
+    float bias=max(.015f,distance*.0025f); float3 baseColor,refrColor;
+    bool baseValid=filmGlassSample(color,depth,baseUv,distance,bias,baseColor);
+    bool refrValid=filmGlassSample(color,depth,refrUv,distance,bias,refrColor);
+    result=baseColor;
+    if (!refrValid) return baseValid;
+    float2 edge=min(refrUv,1.f-refrUv);
+    float fade=smoothstep(0.f,.035f,min(edge.x,edge.y));
+    result=baseValid ? mix(baseColor,refrColor,fade) : refrColor;
+    return true;
+}
 fragment FilmSceneOutput filmOrchidGlass(FilmVarying in [[stage_in]],bool front [[front_facing]],constant FilmUniforms& u [[buffer(1)]],
-        texture2d<float,access::read> sceneColor [[texture(0)]],texture2d<float,access::read> sceneDistance [[texture(1)]],
+        texture2d<float> sceneColor [[texture(0)]],texture2d<float> sceneDistance [[texture(1)]],
         texture2d_array<float> environment [[texture(2)]],sampler equi [[sampler(0)]]) {
     float distance=length(in.world-u.eyeFov.xyz),behind=sceneDistance.read(uint2(in.position.xy)).r;
     if (behind<distance-max(.015f,distance*.0025f)) discard_fragment();
@@ -132,8 +169,38 @@ fragment FilmSceneOutput filmOrchidGlass(FilmVarying in [[stage_in]],bool front 
     float ndotv=saturate(dot(n,v)); float3 rd=normalize(reflect(-v,n));
     float2 uv=float2(atan2(rd.x,rd.z)/(2.f*M_PI_F)+.5f,acos(clamp(rd.y,-1.f,1.f))/M_PI_F);
     float3 reflected=environment.sample(equi,uv,0,level(.16f)).rgb;
-    float3 color=filmOrchidGlassColor(sceneColor.read(uint2(in.position.xy)).rgb,reflected,ndotv,in.thickness,in.uv,in.material);
+    float3 refrDir=normalize(mix(-v,refract(-v,n,1.f/1.5f),.65f));
+    float2 baseUv=in.position.xy/float2(sceneColor.get_width(),sceneColor.get_height()); bool projected;
+    float2 shifted=filmGlassShift(baseUv,in.world,refrDir,in.thickness,ndotv,u.eyeFov.xyz,u.rightAspect.xyz,u.up.xyz,u.forward.xyz,u.eyeFov.w,u.rightAspect.w,projected);
+    float3 transmitted;
+    if (!filmGlassTransmit(sceneColor,sceneDistance,baseUv,projected ? shifted : baseUv,distance,transmitted)) {
+        // Original source evaluates its procedural sky here; until that path is
+        // shared with this shader, use the original night IBL as a fallback.
+        float2 skyUv=float2(atan2(refrDir.x,refrDir.z)/(2.f*M_PI_F)+.5f,acos(clamp(refrDir.y,-1.f,1.f))/M_PI_F);
+        transmitted=environment.sample(equi,skyUv,0,level(.48f)).rgb;
+    }
+    float3 color=filmOrchidGlassColor(transmitted,reflected,ndotv,in.thickness,in.uv,in.material);
     return {float4(color,1),distance};
+}
+// Fixed fixture cases: individual depth-footprint samples and transmit fallback.
+kernel void filmGlassSampleReference(texture2d<float> color [[texture(0)]],texture2d<float> depth [[texture(1)]],device float4* out [[buffer(0)]],uint id [[thread_position_in_grid]]) {
+    float3 value; bool valid=false;
+    if (id==0) valid=filmGlassSample(color,depth,float2(.125f,.125f),10.f,.025f,value);
+    if (id==1) valid=filmGlassSample(color,depth,float2(.5f,.5f),10.f,.025f,value);
+    if (id==2) valid=filmGlassSample(color,depth,float2(-.01f,.5f),10.f,.025f,value);
+    if (id==3) valid=filmGlassTransmit(color,depth,float2(.375f,.125f),float2(.5f,.5f),10.f,value);
+    if (id==4) valid=filmGlassTransmit(color,depth,float2(.5f,.5f),float2(.375f,.125f),10.f,value);
+    if (id==5) valid=filmGlassTransmit(color,depth,float2(.5f,.5f),float2(1.01f,.5f),10.f,value);
+    if (id==6) valid=filmGlassSample(color,depth,float2(.25f,.25f),10.f,.025f,value);
+    if (id==7) valid=filmGlassTransmit(color,depth,float2(.125f,.125f),float2(.375f,.125f),10.f,value);
+    out[id]=float4(value,valid ? 1.f : 0.f);
+}
+kernel void filmGlassShiftReference(device float4* out [[buffer(0)]],uint id [[thread_position_in_grid]]) {
+    float2 uv=id==0 ? float2(.5f,.5f) : (id==1 ? float2(.85f,.5f) : float2(0));
+    float3 world=id==1 ? float3(1.4f,0,2) : (id==3 ? float3(0,0,.1f) : float3(0,0,2));
+    float3 ray=normalize(float3(.30f,0,-1)); bool valid;
+    float2 shifted=filmGlassShift(uv,world,ray,.08f,.8f,float3(0),float3(1,0,0),float3(0,1,0),float3(0,0,1),M_PI_F/2.f,1.f,valid);
+    out[id]=float4(shifted,0,valid ? 1.f : 0.f);
 }
 kernel void filmOrchidGlassReference(device float4* out [[buffer(0)]],uint id [[thread_position_in_grid]]) {
     if(id==0) out[0]=float4(filmOrchidGlassColor(float3(.8f,.6f,.4f),float3(.2f,.3f,.4f),.8f,.032f,float2(.45f,.7f),3),1);

@@ -76,6 +76,47 @@ static bool checkBC5(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLLibrar
     std::printf("BC5 original normal texture: %zu GPU samples vs CPU decode, max error %.6f\n",points.size(),maxError);
     return maxError<=1.f/255.f+1e-5f;
 }
+static bool checkGlassRefraction(id<MTLDevice> device,id<MTLCommandQueue> queue,id<MTLLibrary> library) {
+    NSError* error=nil;
+    id<MTLComputePipelineState> sample=[device newComputePipelineStateWithFunction:[library newFunctionWithName:@"filmGlassSampleReference"] error:&error];
+    id<MTLComputePipelineState> shift=[device newComputePipelineStateWithFunction:[library newFunctionWithName:@"filmGlassShiftReference"] error:&error];
+    MTLTextureDescriptor* td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA32Float width:4 height:4 mipmapped:NO];
+    td.storageMode=MTLStorageModeShared; td.usage=MTLTextureUsageShaderRead;
+    id<MTLTexture> color=[device newTextureWithDescriptor:td]; td.pixelFormat=MTLPixelFormatR32Float;
+    id<MTLTexture> depth=[device newTextureWithDescriptor:td];
+    id<MTLBuffer> sampleOut=[device newBufferWithLength:8*4*sizeof(float) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> shiftOut=[device newBufferWithLength:4*4*sizeof(float) options:MTLResourceStorageModeShared];
+    if (!sample || !shift || !color || !depth || !sampleOut || !shiftOut) return false;
+    float rgba[64], distances[16];
+    for(int y=0;y<4;++y) for(int x=0;x<4;++x) { int i=y*4+x; rgba[4*i]=.1f*x; rgba[4*i+1]=.1f*y; rgba[4*i+2]=.1f*(x+y); rgba[4*i+3]=1; distances[i]=20; }
+    distances[10]=1;
+    [color replaceRegion:MTLRegionMake2D(0,0,4,4) mipmapLevel:0 withBytes:rgba bytesPerRow:4*4*sizeof(float)];
+    auto run=[&]() -> bool {
+        [depth replaceRegion:MTLRegionMake2D(0,0,4,4) mipmapLevel:0 withBytes:distances bytesPerRow:4*sizeof(float)];
+        id<MTLCommandBuffer> cmd=[queue commandBuffer]; id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
+        [enc setComputePipelineState:sample]; [enc setTexture:color atIndex:0]; [enc setTexture:depth atIndex:1]; [enc setBuffer:sampleOut offset:0 atIndex:0];
+        [enc dispatchThreads:MTLSizeMake(8,1,1) threadsPerThreadgroup:MTLSizeMake(8,1,1)]; [enc endEncoding];
+        enc=[cmd computeCommandEncoder]; [enc setComputePipelineState:shift]; [enc setBuffer:shiftOut offset:0 atIndex:0];
+        [enc dispatchThreads:MTLSizeMake(4,1,1) threadsPerThreadgroup:MTLSizeMake(4,1,1)]; [enc endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
+        return cmd.status==MTLCommandBufferStatusCompleted;
+    };
+    if(!run()) return false;
+    const float expected[8][4]{{0,0,0,1},{0,0,0,0},{0,0,0,0},{.1f,0,.1f,1},{.1f,0,.1f,1},{0,0,0,0},{.05f,.05f,.1f,1},{.1f,0,.1f,1}};
+    const float* samples=static_cast<const float*>(sampleOut.contents);
+    for(int i=0;i<8;++i) for(int c=0;c<4;++c) if (!std::isfinite(samples[4*i+c]) || std::abs(samples[4*i+c]-expected[i][c])>2e-5f) {
+        std::fprintf(stderr,"Glass sample case %d component %d: %.8f expected %.8f\n",i,c,samples[4*i+c],expected[i][c]); return false;
+    }
+    // Scalar reference results calculated independently from source projection.
+    const float shifts[4][4]{{.507545039f,.5f,0,1},{.875150130f,.5f,0,1},{.07123820f,.07017919f,0,1},{0,0,0,0}};
+    const float* projected=static_cast<const float*>(shiftOut.contents);
+    for(int i=0;i<4;++i) for(int c=0;c<4;++c) if (!std::isfinite(projected[4*i+c]) || std::abs(projected[4*i+c]-shifts[i][c])>2e-5f) {
+        std::fprintf(stderr,"Glass projection case %d component %d: %.8f expected %.8f\n",i,c,projected[4*i+c],shifts[i][c]); return false;
+    }
+    distances[10]=9.98f; if (!run() || static_cast<const float*>(sampleOut.contents)[7]!=1.f) { std::fprintf(stderr,"Glass depth bias rejected valid sample\n"); return false; }
+    distances[10]=9.97f; if (!run() || static_cast<const float*>(sampleOut.contents)[7]!=0.f) { std::fprintf(stderr,"Glass depth bias accepted foreground sample\n"); return false; }
+    std::printf("Glass projection, 0.1 displacement cap, four-tap rejection, bias and shifted/base fallback matched independent references\n");
+    return true;
+}
 static Capture capture(id<MTLDevice> device, id<MTLCommandQueue> queue, FilmMeshRenderer* renderer, float seconds, uint32_t materialOptions, uint32_t sceneOptions=431) {
     constexpr NSUInteger w=640,h=360;
     MTLTextureDescriptor* cd=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB width:w height:h mipmapped:NO];
@@ -255,6 +296,7 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     macfilm::parcelTransform(boo::kParcelCase,170.f,noParcelTrack,fallback);
     const auto authored=boo::sanctuaryParcelPose(170.f,1.f);
     for (int i=0;i<3;++i) if (std::abs(fallback[i*4+3]-authored.center[i])>1e-5f) { std::fprintf(stderr,"Parcel fallback mismatch\n"); return 1; }
+    if (!checkGlassRefraction(device,queue,lib)) { std::fprintf(stderr,"Glass refraction reference failed\n"); return 1; }
     if (!checkBC5(device,queue,lib,argv[1])) { std::fprintf(stderr,"BC5 CPU/GPU comparison failed\n"); return 1; }
     id<MTLFunction> reference=[lib newFunctionWithName:@"filmMaterialReference"];
     id<MTLComputePipelineState> compute=[device newComputePipelineStateWithFunction:reference error:&error];
