@@ -37,6 +37,9 @@ continuous playback are separate checks.
 [Equal-distance paths and triangle geometry](evidence/m6.json)
 [Per-command receipts](evidence/m6-commands.jsonl)
 
+The [isolated Metal and DXR comparison](../surface-precedence/README.md)
+checks the same six rays against the captured triangle pairs on both GPUs.
+
 Build the trace fragment from the hash-pinned `PSRay.metal` from the
 [parent profile](../README.md), then run with the verified renderer inputs.
 The optional environment switches draw the traced frame first and add the

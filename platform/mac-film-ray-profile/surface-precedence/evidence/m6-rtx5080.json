@@ -1,0 +1,572 @@
+{
+  "captureSHA256": "aff4ffa35fec61876df7653138a52ed84335c5bbe6b27c2586be4c39969a10dc",
+  "packetSHA256": "75d05ca021ee962aca4336e107ba39036122c96046e2fed45c9fba4c2c0d47ee",
+  "metalDevice": "Metal on Apple M6 completed six triangle pairs and six variants each",
+  "dxrDevice": "Native DXR 1.1: NVIDIA GeForce RTX 5080 Laptop GPU",
+  "cases": [
+    {
+      "pixel": [
+        326,
+        491
+      ],
+      "pathIndex": 1,
+      "capturePrimitives": [
+        "299:0",
+        "240:36"
+      ],
+      "materials": [
+        16,
+        5
+      ],
+      "capturedDistanceBits": 1116168595,
+      "sameWinnerAcrossAPIsAndOrders": false,
+      "raisedSecondSameWinnerAcrossAPIsAndOrders": true,
+      "metal": {
+        "capturedOrder": {
+          "instance": 299,
+          "material": 16,
+          "distanceBits": 1116168597,
+          "distance": 67.69058990478516
+        },
+        "reversedOrder": {
+          "instance": 299,
+          "material": 16,
+          "distanceBits": 1116168597,
+          "distance": 67.69058990478516
+        },
+        "firstAlone": {
+          "instance": 299,
+          "material": 16,
+          "distanceBits": 1116168597,
+          "distance": 67.69058990478516
+        },
+        "secondAlone": {
+          "instance": 240,
+          "material": 5,
+          "distanceBits": 1116168598,
+          "distance": 67.69059753417969
+        },
+        "raisedSecond": {
+          "instance": 299,
+          "material": 16,
+          "distanceBits": 1116168597,
+          "distance": 67.69058990478516
+        },
+        "raisedSecondReversed": {
+          "instance": 299,
+          "material": 16,
+          "distanceBits": 1116168597,
+          "distance": 67.69058990478516
+        }
+      },
+      "dxr": {
+        "capturedOrder": {
+          "instance": 240,
+          "material": 5,
+          "distanceBits": 1116168596,
+          "distance": 67.69058227539062
+        },
+        "reversedOrder": {
+          "instance": 240,
+          "material": 5,
+          "distanceBits": 1116168596,
+          "distance": 67.69058227539062
+        },
+        "firstAlone": {
+          "instance": 299,
+          "material": 16,
+          "distanceBits": 1116168597,
+          "distance": 67.69058990478516
+        },
+        "secondAlone": {
+          "instance": 240,
+          "material": 5,
+          "distanceBits": 1116168596,
+          "distance": 67.69058227539062
+        },
+        "raisedSecond": {
+          "instance": 299,
+          "material": 16,
+          "distanceBits": 1116168597,
+          "distance": 67.69058990478516
+        },
+        "raisedSecondReversed": {
+          "instance": 299,
+          "material": 16,
+          "distanceBits": 1116168597,
+          "distance": 67.69058990478516
+        }
+      }
+    },
+    {
+      "pixel": [
+        423,
+        161
+      ],
+      "pathIndex": 3,
+      "capturePrimitives": [
+        "1683:134",
+        "1684:3"
+      ],
+      "materials": [
+        11,
+        38
+      ],
+      "capturedDistanceBits": 1071134916,
+      "sameWinnerAcrossAPIsAndOrders": true,
+      "raisedSecondSameWinnerAcrossAPIsAndOrders": true,
+      "metal": {
+        "capturedOrder": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1071134919,
+          "distance": 1.6892327070236206
+        },
+        "reversedOrder": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1071134919,
+          "distance": 1.6892327070236206
+        },
+        "firstAlone": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1071134921,
+          "distance": 1.6892329454421997
+        },
+        "secondAlone": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1071134919,
+          "distance": 1.6892327070236206
+        },
+        "raisedSecond": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1071133740,
+          "distance": 1.6890921592712402
+        },
+        "raisedSecondReversed": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1071133740,
+          "distance": 1.6890921592712402
+        }
+      },
+      "dxr": {
+        "capturedOrder": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1071134919,
+          "distance": 1.6892327070236206
+        },
+        "reversedOrder": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1071134919,
+          "distance": 1.6892327070236206
+        },
+        "firstAlone": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1071134919,
+          "distance": 1.6892327070236206
+        },
+        "secondAlone": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1071134919,
+          "distance": 1.6892327070236206
+        },
+        "raisedSecond": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1071133740,
+          "distance": 1.6890921592712402
+        },
+        "raisedSecondReversed": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1071133740,
+          "distance": 1.6890921592712402
+        }
+      }
+    },
+    {
+      "pixel": [
+        451,
+        188
+      ],
+      "pathIndex": 3,
+      "capturePrimitives": [
+        "1683:134",
+        "1684:3"
+      ],
+      "materials": [
+        11,
+        38
+      ],
+      "capturedDistanceBits": 1061815417,
+      "sameWinnerAcrossAPIsAndOrders": true,
+      "raisedSecondSameWinnerAcrossAPIsAndOrders": true,
+      "metal": {
+        "capturedOrder": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1061815417,
+          "distance": 0.7891307473182678
+        },
+        "reversedOrder": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1061815417,
+          "distance": 0.7891307473182678
+        },
+        "firstAlone": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1061815417,
+          "distance": 0.7891307473182678
+        },
+        "secondAlone": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1061815418,
+          "distance": 0.7891308069229126
+        },
+        "raisedSecond": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1061812579,
+          "distance": 0.7889615893363953
+        },
+        "raisedSecondReversed": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1061812579,
+          "distance": 0.7889615893363953
+        }
+      },
+      "dxr": {
+        "capturedOrder": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1061815417,
+          "distance": 0.7891307473182678
+        },
+        "reversedOrder": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1061815417,
+          "distance": 0.7891307473182678
+        },
+        "firstAlone": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1061815417,
+          "distance": 0.7891307473182678
+        },
+        "secondAlone": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1061815418,
+          "distance": 0.7891308069229126
+        },
+        "raisedSecond": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1061812580,
+          "distance": 0.78896164894104
+        },
+        "raisedSecondReversed": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1061812580,
+          "distance": 0.78896164894104
+        }
+      }
+    },
+    {
+      "pixel": [
+        517,
+        169
+      ],
+      "pathIndex": 2,
+      "capturePrimitives": [
+        "1683:134",
+        "1684:3"
+      ],
+      "materials": [
+        11,
+        38
+      ],
+      "capturedDistanceBits": 1073189398,
+      "sameWinnerAcrossAPIsAndOrders": true,
+      "raisedSecondSameWinnerAcrossAPIsAndOrders": true,
+      "metal": {
+        "capturedOrder": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1073189405,
+          "distance": 1.934146523475647
+        },
+        "reversedOrder": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1073189405,
+          "distance": 1.934146523475647
+        },
+        "firstAlone": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1073189405,
+          "distance": 1.934146523475647
+        },
+        "secondAlone": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1073189405,
+          "distance": 1.934146523475647
+        },
+        "raisedSecond": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1073187964,
+          "distance": 1.9339747428894043
+        },
+        "raisedSecondReversed": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1073187964,
+          "distance": 1.9339747428894043
+        }
+      },
+      "dxr": {
+        "capturedOrder": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1073189405,
+          "distance": 1.934146523475647
+        },
+        "reversedOrder": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1073189405,
+          "distance": 1.934146523475647
+        },
+        "firstAlone": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1073189405,
+          "distance": 1.934146523475647
+        },
+        "secondAlone": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1073189405,
+          "distance": 1.934146523475647
+        },
+        "raisedSecond": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1073187964,
+          "distance": 1.9339747428894043
+        },
+        "raisedSecondReversed": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1073187964,
+          "distance": 1.9339747428894043
+        }
+      }
+    },
+    {
+      "pixel": [
+        543,
+        170
+      ],
+      "pathIndex": 3,
+      "capturePrimitives": [
+        "1683:14",
+        "1684:15"
+      ],
+      "materials": [
+        11,
+        38
+      ],
+      "capturedDistanceBits": 1068052049,
+      "sameWinnerAcrossAPIsAndOrders": true,
+      "raisedSecondSameWinnerAcrossAPIsAndOrders": true,
+      "metal": {
+        "capturedOrder": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1068052064,
+          "distance": 1.3217277526855469
+        },
+        "reversedOrder": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1068052064,
+          "distance": 1.3217277526855469
+        },
+        "firstAlone": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1068052064,
+          "distance": 1.3217277526855469
+        },
+        "secondAlone": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068052064,
+          "distance": 1.3217277526855469
+        },
+        "raisedSecond": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068051092,
+          "distance": 1.3216118812561035
+        },
+        "raisedSecondReversed": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068051092,
+          "distance": 1.3216118812561035
+        }
+      },
+      "dxr": {
+        "capturedOrder": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1068052065,
+          "distance": 1.3217278718948364
+        },
+        "reversedOrder": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1068052065,
+          "distance": 1.3217278718948364
+        },
+        "firstAlone": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1068052065,
+          "distance": 1.3217278718948364
+        },
+        "secondAlone": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068052065,
+          "distance": 1.3217278718948364
+        },
+        "raisedSecond": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068051094,
+          "distance": 1.3216121196746826
+        },
+        "raisedSecondReversed": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068051094,
+          "distance": 1.3216121196746826
+        }
+      }
+    },
+    {
+      "pixel": [
+        550,
+        169
+      ],
+      "pathIndex": 3,
+      "capturePrimitives": [
+        "1683:135",
+        "1684:14"
+      ],
+      "materials": [
+        11,
+        38
+      ],
+      "capturedDistanceBits": 1068086174,
+      "sameWinnerAcrossAPIsAndOrders": true,
+      "raisedSecondSameWinnerAcrossAPIsAndOrders": true,
+      "metal": {
+        "capturedOrder": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068086178,
+          "distance": 1.3257944583892822
+        },
+        "reversedOrder": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068086178,
+          "distance": 1.3257944583892822
+        },
+        "firstAlone": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1068086178,
+          "distance": 1.3257944583892822
+        },
+        "secondAlone": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068086178,
+          "distance": 1.3257944583892822
+        },
+        "raisedSecond": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068085241,
+          "distance": 1.3256827592849731
+        },
+        "raisedSecondReversed": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068085241,
+          "distance": 1.3256827592849731
+        }
+      },
+      "dxr": {
+        "capturedOrder": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068086178,
+          "distance": 1.3257944583892822
+        },
+        "reversedOrder": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068086178,
+          "distance": 1.3257944583892822
+        },
+        "firstAlone": {
+          "instance": 1683,
+          "material": 11,
+          "distanceBits": 1068086178,
+          "distance": 1.3257944583892822
+        },
+        "secondAlone": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068086178,
+          "distance": 1.3257944583892822
+        },
+        "raisedSecond": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068085241,
+          "distance": 1.3256827592849731
+        },
+        "raisedSecondReversed": {
+          "instance": 1684,
+          "material": 38,
+          "distanceBits": 1068085241,
+          "distance": 1.3256827592849731
+        }
+      }
+    }
+  ]
+}
