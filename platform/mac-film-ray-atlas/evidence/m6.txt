@@ -1,0 +1,15 @@
+Apple M6: 3 original DXR fragment pipeline states; 2 hardware ray kernels × 2 masks on 7920 source triangles
+Apple M6: 3 original DXR fragment pipeline states; 2 hardware ray kernels × 2 masks on 17656 source triangles
+sample=105 instances=5930 distinctBLAS=225 newBLAS=225 mask2=25 alpha=2 rayOnly=2242 geometryBytes=152432404 usedBLASBytes=29146880 cachedBLASBytes=29146880 TLASBytes=1283648 validatedGPUHits=9
+sample=175 instances=4698 distinctBLAS=280 newBLAS=68 mask2=21 alpha=10 rayOnly=4230 geometryBytes=152432404 usedBLASBytes=41565312 cachedBLASBytes=42893376 TLASBytes=1017088 validatedGPUHits=9
+sample=250 instances=1682 distinctBLAS=143 newBLAS=143 mask2=1 alpha=0 rayOnly=631 geometryBytes=152432404 usedBLASBytes=7764928 cachedBLASBytes=50658304 TLASBytes=364416 validatedGPUHits=9
+sample=48 instances=6063 distinctBLAS=234 newBLAS=40 mask2=21 alpha=2 rayOnly=1620 geometryBytes=152432404 usedBLASBytes=31435584 cachedBLASBytes=54302720 TLASBytes=1312448 validatedGPUHits=9
+sample=86 instances=40 distinctBLAS=40 newBLAS=40 mask2=0 alpha=0 rayOnly=0 geometryBytes=152432404 usedBLASBytes=4859648 cachedBLASBytes=59162368 TLASBytes=9088 validatedGPUHits=8
+sample=275 instances=6120 distinctBLAS=291 newBLAS=0 mask2=25 alpha=10 rayOnly=2598 geometryBytes=152432404 usedBLASBytes=46393792 cachedBLASBytes=59162368 TLASBytes=1324672 validatedGPUHits=8
+sample=350 instances=5924 distinctBLAS=164 newBLAS=49 mask2=12 alpha=2 rayOnly=3235 geometryBytes=152432404 usedBLASBytes=25433728 cachedBLASBytes=68043328 TLASBytes=1282240 validatedGPUHits=9
+GPU-tested mask-2 source materials 3 4 18 21 35 40
+source=CSAmbient material=29 rays=2304 hits=340 referenceMaxError=0
+source=CSShadow material=29 rays=2304 hits=332 referenceMaxError=0
+source=CSAmbient material=36 rays=2304 hits=132 referenceMaxError=0
+source=CSShadow material=36 rays=2304 hits=94 referenceMaxError=0
+PASS animated iris, masks, ray-only city, backward seek, invalid inputs and detached snapshot
