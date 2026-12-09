@@ -57,15 +57,28 @@ change. A caller may tighten these bounds, but not loosen them. These are
 experimental gates, not proven perceptual thresholds.
 
 For an otherwise eligible older candidate, the scheduler returns `NeedsProof`.
-The synchronous `prove` operation reruns the shared source evaluator for the
-current request. It checks the exact ordered module, submesh, placement,
-material, seed, LOD and fallback classifications, and computes a conservative
-bound on the position change of each source module's vertices from its checked
-axis-aligned bounds. A difference in source selection or a bound above 0.05
-scene units returns `Incompatible` and requires the fallback. The cache validates
-those source bounds against every vertex before they can be used for proof.
-Matching selection and the displacement gate do not bound pixel differences,
-normal/lighting changes or all scene occlusion, and are not full visual parity.
+The synchronous `prove` operation replays only the source city chunk, frustum,
+LOD and detail-fade rules for the current request. It does not rebuild authored
+mesh packets, city packet arrays or GPU instance buffers. The copied selector and
+Taipei kit transform are generated from the canonical source; the generation
+check also pins the shared evaluator's source so a changed selection or emitter
+must be reviewed. Both the evaluator and certificate must be compiled with
+`-ffp-contract=off` and without fast-math. Source drift, invalid numerical input,
+unsupported detail tiers or uncertain data must fall back.
+
+The certificate compares exact ordered module, submesh, placement, material,
+seed, LOD and fallback classifications, and validates cached mesh references
+and batch ranges. It computes a conservative L1 bound on source-vertex
+position change from each module's checked axis-aligned bounds, widening each
+non-negative floating-point step upward. A different selection or a bound above
+0.05 scene units returns `Incompatible` and requires fallback. Frames retain and
+identify the exact immutable geometry they index; a frame from a different cache
+is rejected. The bound covers mathematical affine positions using the stored
+float coefficients, not GPU arithmetic, pixel differences, finite inverse
+changes, normal/lighting changes or all scene occlusion. It is not full visual
+parity, and callers must treat cache-produced frames as immutable. The city-only
+certificate by itself does not enforce the scheduler's age, camera or cue
+gates; direct users must enforce those separately.
 
 Requests include the exact viewport and must provide a `sceneEpoch` for seeks,
 resets or any external scene-state change and a `cueSerial` that changes at
@@ -83,11 +96,13 @@ because ordinary updates arrived while it ran. `RecentWorker` runs one preparati
 job at a time; it does not create a separate proof thread or queue, so its owner
 must schedule proof work on a separate non-render execution context. It does **not** guarantee useful
 playback progress: `RecentWorker::prove` is synchronous and must run off the
-render thread, and it currently reruns the entire evaluator. If either work or
-proof finishes after its token is superseded, the fallback may still remain
-active indefinitely. No faster selection certificate, prediction, cancellation
-of a running job, GPU upload/lifetime policy, real playback timing or 60 fps
-measurement has been implemented.
+render thread. It still evaluates the original city culling and LOD and checks
+selected transforms. If either work or proof finishes after its token is
+superseded, the fallback may still remain active indefinitely. The certificate
+avoids the full-scene and packet reconstruction work structurally, but no elapsed
+time improvement has been measured. No prediction, cancellation of a running
+job, GPU upload/lifetime policy, real playback timing or 60 fps measurement has
+been implemented.
 
 Run from the repository root:
 
@@ -108,6 +123,15 @@ scheduler test simulates a completion delayed by two frame updates and permits
 motion; bad inputs and preparation failure; resize, seek, external cue/epoch and
 16 source boundaries; stale proof; and the threaded wrapper. These checks are not
 a formal race-freedom proof or an uncontended performance measurement.
+
+The city-only certificate was compared to a separately compiled full-evaluator
+oracle over 1,360 finite test cases. The grid includes both sides of actual LOD
+and detail-omission thresholds (800 cases), left/right frustum planes (200),
+16 cue boundaries, ray-only selection and interactive overrides. It observed
+changed selections in 228 LOD-grid, 180 fade-grid and 112 frustum-grid cases.
+The certificate made no unsafe pass and no extra conservative fallback against
+the tested Euclidean oracle. This is exhaustive over that finite grid, not over
+all possible floating-point inputs or a formal machine-checked proof.
 
 A real source-selection edge was found at Taipei 30s: translating the camera
 only −0.020 scene units introduced one new city packet. The proof rejected the

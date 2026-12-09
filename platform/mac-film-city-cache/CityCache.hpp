@@ -11,21 +11,25 @@
 namespace macfilm::citycache {
 using Instance=macfilm::originalcity::InstanceData;
 using Batch=macfilm::originalcity::Batch;
+class Geometry;
 struct Identity { uint32_t module,submesh,placement; };
 struct Frame {
+    // A frame retains and identifies the exact immutable geometry it indexes.
+    std::shared_ptr<const Geometry> geometry;
     std::vector<Instance> instances;
     std::vector<Identity> identities;
     std::vector<Batch> batches;
     uint32_t skippedGlass=0,skippedCutout=0,skippedRay=0;
     float filmTime=0;
 };
-class Geometry {
+class Geometry : public std::enable_shared_from_this<Geometry> {
 public:
     // A single immutable packed geometry allocation bound to this catalog.
     static std::shared_ptr<const Geometry> create(std::shared_ptr<const boo::scene::Catalog>,std::string& error);
     const std::vector<boo::BmeshVertex>& vertices()const noexcept{return vertices_;}
     const std::vector<uint32_t>& indices()const noexcept{return indices_;}
     const std::vector<uint32_t>& firstIndices()const noexcept{return firstIndices_;}
+    bool references(uint32_t module,uint32_t submesh,uint32_t meshId)const noexcept;
     bool prepare(const boo::scene::Evaluation&,Frame&,std::string& error)const;
     const boo::scene::Catalog& catalog()const noexcept{return *catalog_;}
 private:

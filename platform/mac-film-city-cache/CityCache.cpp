@@ -26,9 +26,12 @@ std::shared_ptr<const Geometry> Geometry::create(std::shared_ptr<const boo::scen
         return out;
     }catch(const std::exception& e){error=e.what();return {};}
 }
+bool Geometry::references(uint32_t module,uint32_t submesh,uint32_t meshId)const noexcept {
+    return module<modules_.size()&&submesh<modules_[module].size()&&modules_[module][submesh].id==meshId;
+}
 bool Geometry::prepare(const boo::scene::Evaluation& evaluation,Frame& out,std::string& error)const {
     out={};error.clear();try {
-        out.filmTime=evaluation.filmTime;const auto& layout=catalog_->cityModules();
+        out.geometry=shared_from_this();out.filmTime=evaluation.filmTime;const auto& layout=catalog_->cityModules();
         for(const auto& p:evaluation.cityPackets){
             if(p.rayOnly){++out.skippedRay;continue;}if(p.glassCandidate){++out.skippedGlass;continue;}if(p.cutout){++out.skippedCutout;continue;}
             if(p.module>=modules_.size() || p.placement>=layout.placements.size() || p.submesh>=modules_[p.module].size())throw std::runtime_error("Invalid city source module, submesh or placement");

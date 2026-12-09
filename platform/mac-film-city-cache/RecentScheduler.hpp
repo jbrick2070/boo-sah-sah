@@ -1,5 +1,6 @@
 #pragma once
 #include "CityCache.hpp"
+#include "SelectionCertificate.hpp"
 namespace macfilm::citycache {
 // Experimental bounds; a recent result is never offered without an exact
 // source-selection proof for the current request.
@@ -25,7 +26,7 @@ private:
     friend class RecentSchedule;friend class RecentWorker;
     uint64_t requestToken=0,preparedToken=0,generation=0;
     RecentRequest request;std::shared_ptr<const Frame> candidate;
-    std::shared_ptr<const Geometry> geometry;RecentLimits limits;
+    std::shared_ptr<const SelectionCertificate> certificate;RecentLimits limits;
 };
 // Deterministic state machine; caller serializes all access. A single producer
 // takes/finishes jobs; requesters can coalesce updates while it is working.
@@ -36,16 +37,15 @@ public:
     bool hasWork()const noexcept{return pending_.has_value()&&!running_;}
     std::optional<RecentJob> take();
     bool finish(const RecentJob&,std::shared_ptr<const Frame>,std::string error={});
-    // Prove exact current source selection and conservative transform bounds.
-    // This evaluates the shared scene synchronously; do not call on a real-time
-    // thread. Returns null when the request/candidate is no longer eligible.
+    // Replay exact source city selection and conservative transform bounds.
+    // Run off the render thread; null means the request/candidate is ineligible.
     std::optional<RecentProofWork> captureProof(uint64_t token)const;
     static std::shared_ptr<const RecentProof> computeProof(const RecentProofWork&);
     std::shared_ptr<const RecentProof> prove(uint64_t token)const;
     RecentResult poll(uint64_t token,std::shared_ptr<const RecentProof> proof={})const;
 private:
     friend class RecentWorker;
-    std::shared_ptr<const Geometry> geometry_;RecentLimits limits_;
+    std::shared_ptr<const Geometry> geometry_;std::shared_ptr<const SelectionCertificate> certificate_;RecentLimits limits_;
     uint64_t latest_=0,generation_=0,runningToken_=0;
     bool running_=false;std::optional<RecentRequest> current_,previous_;
     std::optional<RecentJob> pending_,runningJob_,readyJob_;

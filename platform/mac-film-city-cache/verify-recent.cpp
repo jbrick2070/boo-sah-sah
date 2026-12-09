@@ -59,6 +59,10 @@ int main(int argc,char** argv){try{
         auto proof=transforms.prove(currentToken);auto decision=transforms.poll(currentToken,proof);check(decision.state==Availability::Incompatible&&!decision.frame&&decision.reason.find("displacement")!=std::string::npos,"Excessive source geometry displacement was accepted");
     }
     {
+        auto other=Geometry::create(catalog,error);check(bool(other),error.c_str());RecentSchedule cross(geometry);auto req=request(105*48000);auto t=cross.submit(req);auto work=cross.take();check(bool(work),"Geometry identity test missing job");
+        auto otherFrame=produce(other,*work);check(cross.finish(*work,otherFrame),"Geometry identity completion was not handled");check(cross.poll(t).state==Availability::Failed&&!cross.poll(t).frame,"Frame from another geometry cache was accepted");
+    }
+    {
         RecentSchedule failed(geometry);auto t=failed.submit(request(105*48000));auto work=failed.take();check(bool(work),"Failure test job missing");check(failed.finish(*work,{},"injected preparation failure"),"Failure not recorded");auto result=failed.poll(t);
         check(result.state==Availability::Failed&&!result.frame&&!result.reason.empty(),"Preparation failure did not retain fallback");
     }

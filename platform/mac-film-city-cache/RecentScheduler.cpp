@@ -47,6 +47,7 @@ bool discontinuity(const RecentRequest& a,const RecentRequest& b) {
 }
 RecentSchedule::RecentSchedule(std::shared_ptr<const Geometry> g,RecentLimits limits):geometry_(std::move(g)),limits_(limits){
     if(!geometry_||!std::isfinite(limits.maxAgeSeconds)||!std::isfinite(limits.maxEyeDistance)||!std::isfinite(limits.maxAngleRadians)||!std::isfinite(limits.maxFovDifference)||!std::isfinite(limits.maxWorldDisplacement)||limits.maxAgeSeconds<0||limits.maxEyeDistance<0||limits.maxAngleRadians<0||limits.maxFovDifference<0||limits.maxWorldDisplacement<0||limits.maxAgeSeconds>1.0/30.0||limits.maxEyeDistance>.05||limits.maxAngleRadians>.25*3.141592653589793/180.||limits.maxFovDifference>.0005||limits.maxWorldDisplacement>.05)throw std::invalid_argument("Recent city policy must be within the experimental limits");
+    std::string error;certificate_=SelectionCertificate::create(geometry_,error);if(!certificate_)throw std::runtime_error(error);
 }
 uint64_t RecentSchedule::submit(const RecentRequest& request){
     if(latest_==UINT64_MAX)throw std::overflow_error("City request token exhausted");auto token=++latest_;std::string why;
@@ -60,7 +61,7 @@ bool RecentSchedule::finish(const RecentJob& job,std::shared_ptr<const Frame> fr
     const auto original=*runningJob_;running_=false;runningToken_=0;runningJob_.reset();
     if(original.generation!=generation_)return true;
     const float expected=float(double(original.request.frame.samplePosition)/original.request.frame.sampleRate);
-    if(!frame||frame->filmTime!=expected||frame->identities.size()!=frame->instances.size()){
+    if(!frame||frame->geometry.get()!=geometry_.get()||frame->filmTime!=expected||frame->identities.size()!=frame->instances.size()){
         ready_.reset();readyJob_.reset();error_=error.empty()?"City preparation failed or returned the wrong frame":std::move(error);
     } else {ready_=std::move(frame);readyJob_=original;error_.clear();}
     return true;
@@ -82,29 +83,13 @@ RecentResult RecentSchedule::poll(uint64_t token,std::shared_ptr<const RecentPro
 }
 std::optional<RecentProofWork> RecentSchedule::captureProof(uint64_t token)const {
     if(poll(token).state!=Availability::NeedsProof)return {};
-    RecentProofWork w;w.requestToken=token;w.preparedToken=readyJob_->token;w.generation=generation_;w.request=*current_;w.candidate=ready_;w.geometry=geometry_;w.limits=limits_;return w;
+    RecentProofWork w;w.requestToken=token;w.preparedToken=readyJob_->token;w.generation=generation_;w.request=*current_;w.candidate=ready_;w.certificate=certificate_;w.limits=limits_;return w;
 }
 std::shared_ptr<const RecentProof> RecentSchedule::computeProof(const RecentProofWork& w){
     auto p=std::make_shared<RecentProof>();p->requestToken=w.requestToken;p->preparedToken=w.preparedToken;p->generation=w.generation;
     try {
-        boo::scene::Evaluation eval;boo::scene::EvaluationOptions opts;opts.aspect=float(w.request.width)/w.request.height;opts.traceCity=w.request.traceCity;std::string error;
-        if(!boo::scene::evaluate(w.geometry->catalog(),w.request.frame,w.request.camera,eval,error,opts)){p->reason=error;return p;}
-        const auto& candidate=*w.candidate;const auto& layout=w.geometry->catalog().cityModules();size_t i=0;uint32_t glass=0,cut=0,ray=0;
-        for(const auto& item:eval.cityPackets){
-            if(item.rayOnly){++ray;continue;}if(item.glassCandidate){++glass;continue;}if(item.cutout){++cut;continue;}
-            if(i>=candidate.instances.size()||i>=candidate.identities.size()){p->reason="City source selection changed";return p;}
-            const auto& id=candidate.identities[i];const auto& inst=candidate.instances[i];
-            if(id.module!=item.module||id.submesh!=item.submesh||id.placement!=item.placement||inst.materialSlice!=item.material||inst.buildingSeed!=item.seed||inst.flags!=item.shaderPart||item.module>=layout.modules.size()){p->reason="City source selection or LOD changed";return p;}
-            const auto& bounds=layout.modules[item.module].bounds;double sum=0;
-            for(int row=0;row<3;++row){double axis=std::abs(double(inst.world[4*row+3])-item.world[4*row+3]);
-                for(int k=0;k<3;++k){double extent=std::max(std::abs(double(bounds[k])),std::abs(double(bounds[k+3])));axis+=std::abs(double(inst.world[4*row+k])-item.world[4*row+k])*extent;}
-                sum+=axis*axis;
-            }
-            const double bound=std::sqrt(sum);if(!std::isfinite(bound)){p->reason="Non-finite city transform bound";return p;}p->maxDisplacement=std::max(p->maxDisplacement,bound);++i;
-        }
-        if(i!=candidate.instances.size()||i!=candidate.identities.size()||glass!=candidate.skippedGlass||cut!=candidate.skippedCutout||ray!=candidate.skippedRay){p->reason="City source selection or fallback classes changed";return p;}
-        if(p->maxDisplacement>w.limits.maxWorldDisplacement){p->reason="City transform displacement exceeds bound";return p;}
-        p->compatible=true;return p;
+        auto result=w.certificate->check(w.request.frame,w.request.camera,w.request.width,w.request.height,w.request.traceCity,*w.candidate,w.limits.maxWorldDisplacement);
+        p->maxDisplacement=result.maxDisplacement;p->compatible=result.compatible;p->reason=std::move(result.reason);return p;
     }catch(const std::exception& e){p->reason=e.what();return p;}
 }
 std::shared_ptr<const RecentProof> RecentSchedule::prove(uint64_t token)const {auto work=captureProof(token);return work?computeProof(*work):nullptr;}
