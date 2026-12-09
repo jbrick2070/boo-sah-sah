@@ -6,10 +6,14 @@ build=$(mktemp -d "${TMPDIR:-/tmp}/boo-film-integration.XXXXXX")
 trap 'rm -rf "$build"' EXIT
 stages=(fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment)
 objects=()
+python3 platform/mac-film-integration/make-scene-without-prototype-orchid.py "$build/scene-film.metal"
 for stage in "${stages[@]}"; do
-    xcrun metal -c "platform/mac-taipei/generated/$stage.metal" -o "$build/$stage.air"
+    source="platform/mac-taipei/generated/$stage.metal"
+    if [[ "$stage" == scene ]]; then source="$build/scene-film.metal"; fi
+    xcrun metal -c "$source" -o "$build/$stage.air"
     objects+=("$build/$stage.air")
 done
+xcrun metal -c platform/mac-taipei/generated/scene.metal -o "$build/scene-prototype.air"
 xcrun metal -std=metal4.0 -c platform/mac-taipei/SirenCaustics.metal -o "$build/siren.air"
 xcrun metal -std=metal4.0 -c platform/mac-taipei/RayProbe.metal -o "$build/ray.air"
 xcrun metal -c platform/mac-film-ray-shadow/FilmRayShadow.metal -o "$build/mesh.air"
@@ -24,6 +28,11 @@ xcrun metal -c platform/mac-film-codec/CodecKernels.metal -o "$build/codec.air"
 xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/particles.air" "$build/codec.air" -o "$build/no-rotor.metallib"
 xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-sanctuary.metallib"
 xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/film.metallib"
+original_objects=()
+for stage in "${stages[@]}"; do
+    if [[ "$stage" == scene ]]; then original_objects+=("$build/scene-prototype.air"); else original_objects+=("$build/$stage.air"); fi
+done
+xcrun metallib "${original_objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/prototype-scene.metallib"
 xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-shadow.metallib"
 xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-particles.metallib"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc platform/mac-film-dawn/verify.mm -framework Foundation -framework Metal -o "$build/verify-dawn"
@@ -50,7 +59,7 @@ xcrun swiftc -O -import-objc-header platform/mac-film-integration/Bridging.h \
     "$build/cues.o" "$build/support.o" "$build/json.o" "$build/RotorWashRenderer.o" "$build/FilmParticleRenderer.o" "$build/CityLayout.o" "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
     "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/baked_physics.o" "$build/FilmMeshRenderer.o" "$build/FilmRayShadowRenderer.o" "$build/FilmShadowMask.o" "$build/FilmCodec.o" "$build/CodecMailbox.o" \
     -lc++ -framework CoreMedia -framework CoreVideo -framework VideoToolbox -Xlinker -dead_strip -o "$build/verify"
-"$build/verify" "$build/film.metallib" assets "$output"
+BOO_ORCHID_REFERENCE_LIBRARY="$build/prototype-scene.metallib" "$build/verify" "$build/film.metallib" assets "$output"
 "$build/verify" "$build/no-shadow.metallib" assets "$build/fallback.png" --verify-shadow-fallback
 "$build/verify" "$build/no-particles.metallib" assets "$build/no-particles.png" --verify-particle-fallback
 "$build/verify" "$build/no-rotor.metallib" assets "$build/no-rotor.png" --verify-rotor-fallback

@@ -19,8 +19,9 @@ behind the procedural scene's ray distance, and writes surviving mesh distance
 to the copied target. Bloom and the film composite then consume the combined
 HDR and distance before producing the captured image.
 
-During `150 <= t < 195`, the sanctuary uses the Family night-scattering sky,
-source procedural cloud layers and two spotlight-haze formulas. The background
+During `90 <= t < 245`, the graph uses the Family night-scattering sky and
+source procedural cloud layers. Two spotlight-haze formulas run only at
+`150 <= t < 195`, as in the source. The background
 writes the original 3200-unit far distance. The spotlight mood uses fixed source
 `FrameContext` defaults and the cloud tensor tint uses a neutral fallback;
 actual director modulation, cloud shadows on geometry and surface lighting are
@@ -129,10 +130,18 @@ end-to-end playback speed.
 
 Outside those placeholder, sanctuary-sky, dawn-sky, and orbital windows, the background remains the old 60-second
 procedural Taipei slice, evaluated with a different camera; it is not the
-original seven-act scene. It also has
-its own procedural orchid, so the output can contain overlapping flowers and
-other mismatched geometry. The sanctuary and dawn routes remove previously
-observed Taipei background obstructions, but both scenes remain visually incomplete.
+original seven-act scene. A film-only build transformation removes the prototype
+flower SDF from all seven inlined scene queries, so it no longer overlaps the
+authored orchid mesh. The preview shader and verified preview are unchanged;
+the transformation pins and checks its input hash so translation changes require
+review. Other prototype geometry, including the stem and walls, remains and may
+not match the source film. At 48s the final graph differed in 49,267 pixels from
+the prototype-flower version at 640×360. The 95s and 105s graph checks confirm
+that the night-sky route is independent of that prototype shader and that the
+authored meshes remain visible. See `evidence/README.md` for the earlier 95s
+before/after and the Windows 105s comparison, including their limits. The night sky and dawn routes remove previously
+observed Taipei prototype background obstructions, but those scenes remain visually incomplete;
+the missing prototype walls are not a substitute for restoring any authored geometry.
 The meshes use albedo, normal and ORMT inputs, the
 original isotropic direct-GGX body and a diagnostic light, not the complete
 original lighting model, general glass, or complete animations and scene ray tracing. Missing

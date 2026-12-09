@@ -9,8 +9,11 @@ resources="$app/Contents/Resources"
 mkdir -p "$resources" "$app/Contents/MacOS"
 stages=(fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment)
 objects=()
+python3 platform/mac-film-integration/make-scene-without-prototype-orchid.py "$build/scene-film.metal"
 for stage in "${stages[@]}"; do
-    xcrun metal -c "platform/mac-taipei/generated/$stage.metal" -o "$build/$stage.air"
+    source="platform/mac-taipei/generated/$stage.metal"
+    if [[ "$stage" == scene ]]; then source="$build/scene-film.metal"; fi
+    xcrun metal -c "$source" -o "$build/$stage.air"
     objects+=("$build/$stage.air")
 done
 xcrun metal -std=metal4.0 -c platform/mac-taipei/SirenCaustics.metal -o "$build/siren.air"

@@ -11,8 +11,11 @@ cp platform/mac-clean-output/TestApp-Info.plist "$app/Contents/Info.plist"
 cp platform/mac-clean-output/Receiver-Info.plist "$service/Contents/Info.plist"
 stages=(fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment)
 objects=()
+python3 platform/mac-film-integration/make-scene-without-prototype-orchid.py "$tmp/scene-film.metal"
 for stage in "${stages[@]}"; do
-    xcrun metal -c "platform/mac-taipei/generated/$stage.metal" -o "$tmp/$stage.air"
+    source="platform/mac-taipei/generated/$stage.metal"
+    if [[ "$stage" == scene ]]; then source="$tmp/scene-film.metal"; fi
+    xcrun metal -c "$source" -o "$tmp/$stage.air"
     objects+=("$tmp/$stage.air")
 done
 xcrun metal -std=metal4.0 -c platform/mac-taipei/SirenCaustics.metal -o "$tmp/siren.air"

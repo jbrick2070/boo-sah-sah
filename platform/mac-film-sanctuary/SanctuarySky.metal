@@ -2,7 +2,7 @@
 using namespace metal;
 #include "SkyTables.metal"
 #include "SanctuaryClouds.metal"
-// 150–195s Family sky source: daylight=0, act 2, non-exterior, no sun
+// 90–245s Family sky source: daylight=0, act 2, non-exterior, no sun
 // override. Director inputs default to the source FrameContext values until
 // runtime director modulation is integrated; cloud neural tint is neutral.
 float3 sanctuaryUnpack(uint v) { return float3(v&511u,(v>>9u)&511u,(v>>18u)&511u)*exp2(float(v>>27u)-24.0f); }
@@ -53,6 +53,9 @@ float3 sanctuaryBeam(SanctuarySpot spot,float3 eye,float3 ray,float bloom) {
 float3 sanctuaryHaze(float3 eye,float3 ray,float3 mood) {
     return sanctuaryBeam(sanctuarySpot(-1,mood),eye,ray,mood.y)+sanctuaryBeam(sanctuarySpot(1,mood),eye,ray,mood.y);
 }
+float3 sanctuaryCueHaze(float3 eye,float3 ray,float3 mood,float time) {
+    return (time >= 150.0f && time < 195.0f) ? sanctuaryHaze(eye,ray,mood) : float3(0);
+}
 struct SanctuaryScene { float4 eyeFov,rightAspect,upTime,forwardReveal,mood; };
 struct SanctuaryIn { float2 uv [[user(locn0)]]; };
 struct SanctuaryOut { float4 hdr [[color(0)]]; float distance [[color(1)]]; };
@@ -61,7 +64,8 @@ fragment SanctuaryOut PSSanctuarySky(SanctuaryIn in [[stage_in]],constant Sanctu
     float3 d=normalize(c.forwardReveal.xyz+c.rightAspect.xyz*(p.x*c.rightAspect.w*t)+c.upTime.xyz*(p.y*t));
     float3 sky=sanctuaryNightSky(d);
     sky=sanctuaryCloudSky(sky,c.eyeFov.xyz,d,sanctuarySun(),c.upTime.w,0);
-    sky+=sanctuaryHaze(c.eyeFov.xyz,d,c.mood.xyz);
+    // Windows enables the sanctuary spotlights only during this cue.
+    sky+=sanctuaryCueHaze(c.eyeFov.xyz,d,c.mood.xyz,c.upTime.w);
     return {float4(sky,1),3200.0f};
 }
 struct SanctuaryProbe { float4 directionTime,eye; };
@@ -74,4 +78,8 @@ kernel void sanctuaryHazeReference(const device SanctuaryProbe* in [[buffer(0)]]
 kernel void sanctuaryCloudReference(const device SanctuaryProbe* in [[buffer(0)]],device float4* out [[buffer(1)]],uint id [[thread_position_in_grid]]) {
     float3 d=normalize(in[id].directionTime.xyz);
     out[id]=float4(sanctuaryCloudSky(float3(.3f,.4f,.6f),in[id].eye.xyz,d,sanctuarySun(),in[id].directionTime.w,0),1);
+}
+
+kernel void sanctuaryCueReference(const device SanctuaryProbe* in [[buffer(0)]],device float4* out [[buffer(1)]],uint id [[thread_position_in_grid]]) {
+    out[id]=float4(sanctuaryCueHaze(in[id].eye.xyz,normalize(in[id].directionTime.xyz),float3(.5f,.35f,.5f),in[id].directionTime.w),1);
 }

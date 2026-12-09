@@ -5,8 +5,9 @@ Metal sky; the experimental film graph also compiles and tests it through
 `platform/mac-film-integration/verify.sh`. The verified Taipei preview is not
 changed. Temporary build files are removed on exit.
 
-For the Family sanctuary interval, `150 <= t < 195`, the source renderer uses
-act 2, zero daylight, no sun override, and enabled sanctuary spots. The Metal
+For `90 <= t < 245`, the Family source renderer uses
+act 2, zero daylight, no sun override, and a non-exterior sky. The sanctuary
+spots are enabled only at `150 <= t < 195`. The Metal
 shader specializes the source night-scattering lookup to that sun: its actual
 normalized elevation is below the first -6.5° table knot. `SkyTables.metal`
 contains the first 72 packed Rayleigh and Mie entries from
@@ -14,7 +15,8 @@ contains the first 72 packed Rayleigh and Mie entries from
 the source. It translates the night haze, Family city glow, full-detail curved
 cloud layers, and the two source spotlight-haze functions. The fragment writes
 RGBA16F HDR and the source's 3200-unit far scene distance before the shared mesh
-and particle passes.
+and particle passes. A GPU cue test verifies spotlight haze immediately before,
+at and after both boundaries.
 
 The spotlight mood uses fixed source `FrameContext` defaults (light tension
 0.5, bloom 0.35, spectral shift 0.5); the live director is not connected. The
@@ -23,7 +25,9 @@ on geometry, full materials, atmospheric/froxel effects, other editions,
 interactive changes, and full-film visual parity remain unported or unverified.
 If the shader is absent, the graph retains its previous neutral fallback and
 reports it in Technologies. Shanghai, Shenzhen and early-dawn neutral routes
-are unchanged.
+are unchanged. Replacing the unrelated Taipei prototype background at 90–245s
+removes its false scene geometry, but does not restore missing authored architecture
+or complete scene lighting.
 
 The standalone test checks source-table drift and compares six sky directions,
 six spotlight-haze rays and four cloud samples against independent scalar

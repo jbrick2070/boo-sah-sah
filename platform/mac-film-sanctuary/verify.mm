@@ -23,6 +23,13 @@ int main(int argc,const char* argv[]) { @autoreleasepool {
         {{-.3f,.3f,.9f,194},{.2f,4.3f,5,0}},{{0,-.5f,1,175},{.2f,4.3f,5,0}}};
     const float cloudExpected[][3]{{.209981994f,.275782455f,.426699016f},{.286196179f,.381527673f,.586746437f},
         {.309752890f,.414062930f,.629258671f},{.3f,.4f,.6f}};
+    const Probe cueProbes[]{
+        {{-2.1565156203f,.2214985092f,7.8527370304f,149.999f},{0,5,-3,0}},
+        {{-2.1565156203f,.2214985092f,7.8527370304f,150.f},{0,5,-3,0}},
+        {{-2.1565156203f,.2214985092f,7.8527370304f,194.999f},{0,5,-3,0}},
+        {{-2.1565156203f,.2214985092f,7.8527370304f,195.f},{0,5,-3,0}}};
+    const float cueExpected[][3]{{0,0,0},{.055025558f,.388976102f,.486770970f},
+        {.055025558f,.388976102f,.486770970f},{0,0,0}};
     auto check=[&](NSString* name,const Probe* values,size_t count,const float expected[][3],float tolerance) {
         id<MTLComputePipelineState> state=[device newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&error];
         id<MTLBuffer> input=[device newBufferWithBytes:values length:count*sizeof(Probe) options:MTLResourceStorageModeShared];
@@ -37,7 +44,8 @@ int main(int argc,const char* argv[]) { @autoreleasepool {
         return cmd.status==MTLCommandBufferStatusCompleted && maxError<tolerance;
     };
     if(!check(@"sanctuarySkyReference",rays,6,skyExpected,3e-5f) || !check(@"sanctuaryHazeReference",rays,6,hazeExpected,3e-5f) ||
-       !check(@"sanctuaryCloudReference",cloudProbes,4,cloudExpected,3e-4f))return 1;
+       !check(@"sanctuaryCloudReference",cloudProbes,4,cloudExpected,3e-4f) ||
+       !check(@"sanctuaryCueReference",cueProbes,4,cueExpected,3e-5f))return 1;
     MTLRenderPipelineDescriptor* pd=[MTLRenderPipelineDescriptor new];pd.vertexFunction=[lib newFunctionWithName:@"previewVertex"];
     pd.fragmentFunction=[lib newFunctionWithName:@"PSSanctuarySky"];pd.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA16Float;pd.colorAttachments[1].pixelFormat=MTLPixelFormatR32Float;
     id<MTLRenderPipelineState> render=[device newRenderPipelineStateWithDescriptor:pd error:&error];if(!render)return 1;

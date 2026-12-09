@@ -87,10 +87,10 @@ let pipeline = try TaipeiPipeline(libraryURL: URL(fileURLWithPath: CommandLine.a
 let width=640, height=360
 let routeChecks: [(Float, FilmBackgroundRoute)] = [
     (81.999, .taipeiPrototype), (82, .neutralPlaceholder),
-    (89.999, .neutralPlaceholder), (90, .taipeiPrototype),
-    (149.999, .taipeiPrototype), (150, .sanctuarySky),
-    (194.999, .sanctuarySky), (195, .taipeiPrototype),
-    (244.999, .taipeiPrototype), (245, .neutralPlaceholder),
+    (89.999, .neutralPlaceholder), (90, .sanctuarySky),
+    (149.999, .sanctuarySky), (150, .sanctuarySky),
+    (194.999, .sanctuarySky), (195, .sanctuarySky),
+    (244.999, .sanctuarySky), (245, .neutralPlaceholder),
     (274.999, .neutralPlaceholder), (275, .taipeiPrototype),
     (294.999, .taipeiPrototype), (295, .orbital),
     (300.999, .orbital), (301, .taipeiPrototype),
@@ -105,7 +105,7 @@ for seconds: Float in [86, 250, 335.5, 338.499] {
     let depth = try pipeline.backgroundDepthForVerification(seconds: seconds, width: width, height: height)
     guard depth.allSatisfy({ $0 == 1000 }) else { throw PreviewError("Placeholder depth is not uniformly far at \(seconds)s") }
 }
-for seconds: Float in [150, 175, 194.999, 295, 298, 300.999, 338.5, 350, 359.999] {
+for seconds: Float in [90, 148, 150, 154, 175, 194.999, 195, 196, 244.999, 295, 298, 300.999, 338.5, 350, 359.999] {
     let depth = try pipeline.backgroundDepthForVerification(seconds: seconds, width: width, height: height)
     guard depth.allSatisfy({ $0 == 3200 }) else { throw PreviewError("Authored sky distance differs from the source shader at \(seconds)s") }
 }
@@ -215,6 +215,33 @@ func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline
     var bytes=[UInt8](repeating:0,count:width*height*4)
     bytes.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow:width*4, from:MTLRegionMake2D(0,0,width,height), mipmapLevel:0) }
     return (bytes,ms)
+}
+// Compare the film-only scene against the unchanged prototype translation.
+// 48s exercises the Taipei route; 95s and 105s use the sanctuary sky.
+if let refPath = ProcessInfo.processInfo.environment["BOO_ORCHID_REFERENCE_LIBRARY"] {
+    let reference = try TaipeiPipeline(libraryURL: URL(fileURLWithPath:refPath), useNeuralCaustics:true,
+                                      assetRoot: URL(fileURLWithPath:CommandLine.arguments[2]))
+    func pixelDifferences(_ a:[UInt8],_ b:[UInt8]) -> Int {
+        stride(from:0,to:a.count,by:4).reduce(0) { n,i in
+            n + ((a[i] != b[i] || a[i+1] != b[i+1] || a[i+2] != b[i+2]) ? 1 : 0)
+        }
+    }
+    let (old48,_) = try frame(48,true,reference)
+    let (new48,_) = try frame(48,true)
+    let (old95,_) = try frame(95,true,reference)
+    let (new95,_) = try frame(95,true)
+    let (old105,_) = try frame(105,true,reference)
+    let (new105,_) = try frame(105,true)
+    let (background95,_) = try frame(95,false)
+    let (background105,_) = try frame(105,false)
+    let (old175,_) = try frame(175,true,reference)
+    let (new175,_) = try frame(175,true)
+    let diff48=pixelDifferences(old48,new48), diff95=pixelDifferences(old95,new95), diff105=pixelDifferences(old105,new105)
+    let mesh95=pixelDifferences(new95,background95), mesh105=pixelDifferences(new105,background105)
+    guard diff48 > 1000 && mesh95 > 1000 && mesh105 > 1000 && old95 == new95 && old105 == new105 && old175 == new175 else {
+        throw PreviewError("Film-only flower suppression check failed: 48s \(diff48), 95s \(diff95), 105s \(diff105), mesh \(mesh95)/\(mesh105), sanctuary unchanged \(old175 == new175)")
+    }
+    print("Film-only flower suppression: \(diff48) pixels differ at 48s; 95/105s sky output and 175s sanctuary unchanged by shader; authored meshes change \(mesh95)/\(mesh105) pixels at 95/105s")
 }
 // Verify the original sample-level cue/scene boundaries through the actual
 // encoder, including the Shenzhen rotor-wash interval.
@@ -340,6 +367,12 @@ func save(_ bgra: [UInt8], to path: String) throws {
 try verifyFilmCodec(pipeline:pipeline,library:try pipeline.device.makeLibrary(URL:URL(fileURLWithPath:CommandLine.arguments[1])))
 if ProcessInfo.processInfo.environment["BOO_PROFILE_CODEC"] == "1" { try profileFilmCodec(pipeline:pipeline,library:try pipeline.device.makeLibrary(URL:URL(fileURLWithPath:CommandLine.arguments[1]))) }
 let path=CommandLine.arguments[3]
+if ProcessInfo.processInfo.environment["BOO_CAPTURE_ORCHID"] == "1" {
+    for t: Float in [48, 95, 105, 120, 145, 148, 154, 196] {
+        let (image, _) = try frame(t, true)
+        try save(image, to: path+".orchid-\(Int(t)).png")
+    }
+}
 try save(shenzhen,to:path)
 try save(microbial,to:path+".microbial.png")
 try save(dawn,to:path+".dawn.png")

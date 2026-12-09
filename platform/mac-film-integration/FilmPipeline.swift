@@ -27,7 +27,7 @@ private struct OrbitalConstants { var time:Float; var aspect:Float; var height:U
 // Taipei prototype geometry obscure the meshes that are present.
 func filmBackgroundRoute(at seconds: Float) -> FilmBackgroundRoute {
     if seconds >= 295 && seconds < 301 { return .orbital }
-    if seconds >= 150 && seconds < 195 { return .sanctuarySky }
+    if seconds >= 90 && seconds < 245 { return .sanctuarySky }
     if seconds >= 338.5 && seconds < 360 { return .dawnClearSky }
     return ((seconds >= 82 && seconds < 90) ||
      (seconds >= 245 && seconds < 275) ||

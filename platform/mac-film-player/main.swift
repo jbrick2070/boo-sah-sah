@@ -238,8 +238,8 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             background = "Dawn — Partial: clear sky, procedural clouds, \(environment), and \(window); cloud tint fallback, scene fog and full glass lighting await port."
         case .sanctuarySky:
             background = pipeline.sanctuaryUnavailableReason == nil
-                ? "Sanctuary sky — Partial: source night sky, clouds and spotlight haze; neutral director and cloud tint fallbacks."
-                : "Sanctuary sky — Fallback: neutral background; \(pipeline.sanctuaryUnavailableReason!)."
+                ? "Taipei night sky — Partial: source sky and clouds; sanctuary spotlight haze at 150–195s. Neutral director and cloud tint fallbacks."
+                : "Taipei night sky — Fallback: neutral background; \(pipeline.sanctuaryUnavailableReason!)."
         case .orbital: background = "Orbital scene — Selected: original screen-space station, Earth and stars; Windows image comparison pending."
         }
         let caustics = pipeline.usesNeuralCaustics
