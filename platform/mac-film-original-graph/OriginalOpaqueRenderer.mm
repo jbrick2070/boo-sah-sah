@@ -18,6 +18,7 @@
 #include "../mac-scene-evaluator/ScenePackets.hpp"
 #include "../mac-film-original-city/CityPacking.hpp"
 #include "../mac-film-city-cache/ExactCityController.hpp"
+#include "../mac-film-practical-lights/MetalLights.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <map>
@@ -170,12 +171,14 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     NSUInteger _opaquePacketCount, _skippedGlassCount, _skippedCutoutCount, _unresolvedCount, _opaqueTaipeiPoolPacketCount;
     NSUInteger _cityPacketCount, _cityBatchCount, _citySkippedGlassCount, _citySkippedCutoutCount;
     std::shared_ptr<const boo::scene::Catalog> _catalog;
+    macfilm::lights::MetalLights _practicalLights;
+    NSString *_sourcePracticalStatus;
     std::unique_ptr<macfilm::citycache::ExactCityController> _cityCache;
     NSString *_cityCacheStatus;
     std::string _cityCacheFailure;
     FilmLiveSceneResult _liveScene, _extendedLiveScene;
     bool _liveSceneValid, _extendedLiveValid;
-    BOOL _forceFullGlassCopyForTesting, _sourceWetnessEnabled, _sourceWetnessActive;
+    BOOL _forceFullGlassCopyForTesting, _sourceWetnessEnabled, _sourceWetnessActive, _sourcePracticalEnabled, _sourcePracticalActive;
 }
 @end
 @implementation OriginalOpaqueRenderer
@@ -185,6 +188,24 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 - (NSUInteger)cityBatchCount {return _cityBatchCount;}
 - (NSUInteger)citySkippedGlassCount {return _citySkippedGlassCount;}
 - (NSUInteger)citySkippedCutoutCount {return _citySkippedCutoutCount;}
+- (BOOL)sourcePracticalEnabled { return _sourcePracticalEnabled; }
+- (BOOL)sourcePracticalReady { return _practicalLights.lights && _practicalLights.cells; }
+- (BOOL)sourcePracticalActive { return _sourcePracticalActive; }
+- (NSString*)sourcePracticalStatus { return _sourcePracticalStatus ?: @"Off"; }
+- (void)setSourcePracticalEnabled:(BOOL)enabled {
+    _sourcePracticalEnabled=enabled;_sourcePracticalActive=NO;
+    if(!enabled){_sourcePracticalStatus=@"Off";return;}
+    if([self sourcePracticalReady]){_sourcePracticalStatus=@"Ready: validated source city light buffers";return;}
+    try {
+        std::string why;
+        if(macfilm::lights::MetalLights::create(_device,*_catalog,_practicalLights,why)) _sourcePracticalStatus=@"Ready: validated source city light buffers";
+        else _sourcePracticalStatus=[NSString stringWithFormat:@"Fallback: source city light buffers unavailable (%s)",why.c_str()];
+    } catch(const std::exception& ex){_sourcePracticalStatus=[NSString stringWithFormat:@"Fallback: source city light buffers unavailable (%s)",ex.what()];}
+}
+- (void)applySourcePractical:(Scene*)scene {
+    _sourcePracticalActive = _sourcePracticalEnabled && [self sourcePracticalReady] && macfilm::lights::enabled(scene->act,scene->show,scene->flags,_practicalLights.counts);
+    if(_sourcePracticalActive)scene->flags|=1u<<23;
+}
 - (BOOL)sourceWetnessEnabled { return _sourceWetnessEnabled; }
 - (void)setSourceWetnessEnabled:(BOOL)enabled { _sourceWetnessEnabled=enabled; }
 - (BOOL)sourceWetnessActive { return _sourceWetnessActive; }
@@ -352,12 +373,12 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         auto f=simd_normalize(xyz(camera.target)-xyz(camera.eye));auto r=simd_normalize(simd_cross(xyz(camera.up),f));auto u=simd_cross(f,r);
         set3(scene.eye,xyz(camera.eye));set3(scene.forward,f);set3(scene.right,r);set3(scene.up,u);
         if(_liveSceneValid){Scene actual{};std::memcpy(&actual,_liveScene.scene.bytes,sizeof(actual));need(actual.act==eval.activeKit,"Live city scene route mismatch");scene=actual;}
-        [self applySourceWetness:&scene];
+        [self applySourceWetness:&scene];[self applySourcePractical:&scene];
         [encoder setRenderPipelineState:_pipeline];[encoder setDepthStencilState:_depth];[encoder setCullMode:MTLCullModeNone];[encoder setFrontFacingWinding:MTLWindingClockwise];
         [encoder setVertexBytes:&scene length:sizeof(scene) atIndex:[self slot:@"VSMain" name:@"Scene" kind:@"buffer"]];
         [encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:[self slot:@"PSMain" name:@"Scene" kind:@"buffer"]];
         NSDictionary* vertexBuffers=@{@"vertices":vb,@"indices":ib,@"sceneInstances":instances,@"meshFirstIndices":first};
-        NSDictionary* fragmentBuffers=@{@"verified":_counter,@"gCityLights":_dummy,@"gCityLightCells":_dummy};
+        NSDictionary* fragmentBuffers=@{@"verified":_counter,@"gCityLights":(_practicalLights.lights ?: _dummy),@"gCityLightCells":(_practicalLights.cells ?: _dummy)};
         for(NSString* n in vertexBuffers)[encoder setVertexBuffer:vertexBuffers[n] offset:0 atIndex:[self slot:@"VSMain" name:n kind:@"buffer"]];
         for(NSString* n in fragmentBuffers)if(_bindings[@"PSMain"][n])[encoder setFragmentBuffer:fragmentBuffers[n] offset:0 atIndex:[self slot:@"PSMain" name:n kind:@"buffer"]];
         for(NSString* n in _textures)if(_bindings[@"PSMain"][n])[encoder setFragmentTexture:(field && [n isEqual:@"tensorField"])?field:_textures[n] atIndex:[self slot:@"PSMain" name:n kind:@"texture"]];
@@ -420,7 +441,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 }
 - (BOOL)encodeImpl:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height diagnostic:(BOOL)diagnostic glass:(BOOL)glass extended:(BOOL)extended dawn:(BOOL)dawn colorCopy:(id<MTLTexture>)colorCopy distanceCopy:(id<MTLTexture>)distanceCopy tensorField:(id<MTLTexture>)field error:(NSError **)error {
     try {
-        if(!glass){_opaquePacketCount=_skippedGlassCount=_skippedCutoutCount=_unresolvedCount=_opaqueTaipeiPoolPacketCount=0;_sourceWetnessActive=NO;}
+        if(!glass){_opaquePacketCount=_skippedGlassCount=_skippedCutoutCount=_unresolvedCount=_opaqueTaipeiPoolPacketCount=0;_sourceWetnessActive=NO;_sourcePracticalActive=NO;}
         if(field)need(field.device==_device && field.textureType==MTLTextureType2D && field.sampleCount==1 && (field.usage&MTLTextureUsageShaderRead),"Invalid original tensor texture");
         if(glass && !extended)need(dawn ? seconds>=335.5f&&seconds<360.f : seconds>=90.f&&seconds<245.f,"Original glass outside supported cue");
         need(width && height && (diagnostic ? seconds>=104 && seconds<106 : [OriginalOpaqueRenderer supportsSeconds:seconds]),"Original opaque overlay outside supported cue");
@@ -482,12 +503,12 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
             need(liveBytes.act==eval.activeKit,"Live Scene and authored packet route disagree");scene=liveBytes;
         }
         NSString* fs=glass?@"PSGlass":@"PSMain";
-        [self applySourceWetness:&scene];
+        [self applySourceWetness:&scene];[self applySourcePractical:&scene];
         [encoder setRenderPipelineState:glass?_glassPipeline:_pipeline]; [encoder setDepthStencilState:_depth]; [encoder setCullMode:glass?MTLCullModeBack:MTLCullModeNone]; [encoder setFrontFacingWinding:MTLWindingClockwise];
         [encoder setVertexBytes:&scene length:sizeof(scene) atIndex:[self slot:@"VSMain" name:@"Scene" kind:@"buffer"]];
         [encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:[self slot:fs name:@"Scene" kind:@"buffer"]];
         NSDictionary *vb=@{@"sceneInstances":buffer};
-        NSDictionary *fb=@{@"verified":_counter,@"gCityLights":_dummy,@"gCityLightCells":_dummy};
+        NSDictionary *fb=@{@"verified":_counter,@"gCityLights":(_practicalLights.lights ?: _dummy),@"gCityLightCells":(_practicalLights.cells ?: _dummy)};
         for(NSString *n in vb) [encoder setVertexBuffer:vb[n] offset:0 atIndex:[self slot:@"VSMain" name:n kind:@"buffer"]];
         for(NSString *n in fb) if(_bindings[fs][n]) [encoder setFragmentBuffer:fb[n] offset:0 atIndex:[self slot:fs name:n kind:@"buffer"]];
         for(NSString *n in _textures) if(_bindings[fs][n]) [encoder setFragmentTexture:(field&&[n isEqual:@"tensorField"])?field:_textures[n] atIndex:[self slot:fs name:n kind:@"texture"]];

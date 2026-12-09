@@ -111,6 +111,9 @@ final class TaipeiPipeline {
     func prefetchOriginalRay(sample: Int64, timeline: UInt64, live: FilmLiveSceneResult,
                              camera: FilmSharedCameraSnapshot) -> Bool {
         guard let ray = originalRayPass, sample >= 0, !live.seeking.boolValue else { return false }
+        if originalOpaque?.sourcePracticalEnabled == true && originalOpaque?.sourcePracticalReady == true {
+            ray.invalidate(); originalRayStatus = "Ray fallback: source practical lights unavailable to ray shading"; return false
+        }
         var value = live, snapshot = camera
         return ray.prefetchSample(UInt64(sample), timeline:timeline, live:&value, camera:&snapshot, allowPartial:true)
     }
@@ -161,6 +164,7 @@ final class TaipeiPipeline {
                 let renderer = try OriginalOpaqueRenderer(device:device, assetRoot:assetRoot,
                     shaderDirectory:URL(fileURLWithPath:dir,isDirectory:true))
                 renderer.sourceWetnessEnabled = ProcessInfo.processInfo.environment["BOO_ORIGINAL_WETNESS"] != "0"
+                renderer.sourcePracticalEnabled = ProcessInfo.processInfo.environment["BOO_ORIGINAL_PRACTICAL_LIGHTS"] == "1"
 #if BOO_ORIGINAL_RAY_OVERLAY
                 if let rayDir = ProcessInfo.processInfo.environment["BOO_ORIGINAL_RAY_DIR"], !rayDir.isEmpty,
                    ProcessInfo.processInfo.environment["BOO_ALLOW_PARTIAL_RAY_SCENE"] == "1" {
@@ -470,7 +474,10 @@ final class TaipeiPipeline {
 #if BOO_ORIGINAL_RAY_OVERLAY
         originalRayEncoded = false
         if let ray = originalRayPass {
-            if var live = eligibleLive, var camera = shared, let frame = filmSample, frame >= 0, let sequence = filmTimeline {
+            if originalOpaque?.sourcePracticalEnabled == true && originalOpaque?.sourcePracticalReady == true {
+                ray.invalidate()
+                originalRayStatus = "Ray fallback: source practical lights unavailable to ray shading"
+            } else if var live = eligibleLive, var camera = shared, let frame = filmSample, frame >= 0, let sequence = filmTimeline {
                 _ = ray.prefetchSample(UInt64(frame), timeline:sequence, live:&live, camera:&camera, allowPartial:true)
                 originalRayStatus = ray.status
             } else {
@@ -562,7 +569,7 @@ final class TaipeiPipeline {
                         }
                         if replaceTaipeiPool && (originalOpaque.opaqueTaipeiPoolPacketCount != 1 || failSourcePoolForTesting) { throw PreviewError("Source pool draw failed validation") }
                         sourceOpaqueEncoded = true
-                        originalOpaqueStatus="Encoded: \(originalOpaque.opaquePacketCount) source opaque packets\(replaceTaipeiPool ? "; reflecting pool replaced" : ""); wetness-v2 \(originalOpaque.sourceWetnessActive ? "active" : "off"); \(originalOpaque.skippedGlassCount) glass and \(originalOpaque.skippedCutoutCount) cutout packets excluded from opaque; \(originalOpaque.unresolvedCount) unresolved"
+                        originalOpaqueStatus="Encoded: \(originalOpaque.opaquePacketCount) source opaque packets\(replaceTaipeiPool ? "; reflecting pool replaced" : ""); wetness-v2 \(originalOpaque.sourceWetnessActive ? "active" : "off"); practical lights \(originalOpaque.sourcePracticalActive ? "active" : originalOpaque.sourcePracticalStatus); \(originalOpaque.skippedGlassCount) glass and \(originalOpaque.skippedCutoutCount) cutout packets excluded from opaque; \(originalOpaque.unresolvedCount) unresolved"
                     } catch {
                         if replaceTaipeiPool {
                             encoder.endEncoding()
@@ -607,7 +614,10 @@ final class TaipeiPipeline {
                 originalOpaqueStatus="Inactive for this background; using current renderer"
             }
 #if BOO_ORIGINAL_RAY_OVERLAY
-            if sourceOpaqueEncoded, let ray = originalRayPass, var live = eligibleLive,
+            if sourceOpaqueEncoded && originalOpaque?.sourcePracticalActive == true && originalRayPass != nil {
+                originalRayEncoded = false
+                originalRayStatus = "Ray fallback: source practical lights unavailable to ray shading"
+            } else if sourceOpaqueEncoded, let ray = originalRayPass, var live = eligibleLive,
                var camera = shared, let frame = filmSample, frame >= 0, let sequence = filmTimeline {
                 originalRayEncoded = ray.encode(afterSourceOpaque:command,sample:UInt64(frame),timeline:sequence,
                     live:&live,camera:&camera,allowPartial:true,hdr:targets.hdr,storedDepth:targets.depth,tensor:originalTensor)

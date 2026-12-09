@@ -14,10 +14,10 @@
                 if(field)need(field.device==_device && field.textureType==MTLTextureType2D && field.sampleCount==1 && (field.usage&MTLTextureUsageShaderRead),"Invalid cached city tensor texture");
                 Scene scene{};std::memcpy(&scene,live->scene.bytes,sizeof(scene));const float t=float(double(frame.samplePosition)/frame.sampleRate);
                 const uint32_t expectedKit=(t>=245.f&&t<275.f)?1u:2u;need(scene.act==expectedKit,"Cached city scene route mismatch");
-                [self applySourceWetness:&scene];
+                [self applySourceWetness:&scene];[self applySourcePractical:&scene];
                 [encoder setRenderPipelineState:_pipeline];[encoder setDepthStencilState:_depth];[encoder setCullMode:MTLCullModeNone];[encoder setFrontFacingWinding:MTLWindingClockwise];
                 [encoder setVertexBytes:&scene length:sizeof(scene) atIndex:[self slot:@"VSMain" name:@"Scene" kind:@"buffer"]];[encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:[self slot:@"PSMain" name:@"Scene" kind:@"buffer"]];
-                NSDictionary* fb=@{@"verified":_counter,@"gCityLights":_dummy,@"gCityLightCells":_dummy};
+                NSDictionary* fb=@{@"verified":_counter,@"gCityLights":(_practicalLights.lights ?: _dummy),@"gCityLightCells":(_practicalLights.cells ?: _dummy)};
                 for(NSString* n in fb)if(_bindings[@"PSMain"][n])[encoder setFragmentBuffer:fb[n] offset:0 atIndex:[self slot:@"PSMain" name:n kind:@"buffer"]];
                 for(NSString* n in _textures)if(_bindings[@"PSMain"][n])[encoder setFragmentTexture:(field&&[n isEqual:@"tensorField"])?field:_textures[n] atIndex:[self slot:@"PSMain" name:n kind:@"texture"]];
                 for(NSString* n in _samplers)if(_bindings[@"PSMain"][n])[encoder setFragmentSamplerState:_samplers[n] atIndex:[self slot:@"PSMain" name:n kind:@"sampler"]];

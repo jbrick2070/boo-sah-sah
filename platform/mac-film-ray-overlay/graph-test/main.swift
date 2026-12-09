@@ -74,4 +74,29 @@ for (seconds,seq) in [(105,UInt64(1)), (250,UInt64(2)), (105,UInt64(3))] {
     guard !graph.originalRayEncoded else { throw PreviewError("Ray pass used missing timing/camera") }
     print("Complete offscreen graph \(seconds)s, changed final pixels \(changed)/57600, \(counts)")
 }
+// The ray shader has not been wired to these light buffers. Requesting both
+// modes must retain the exact practically-lit raster frame and report fallback.
+let rayDirectory=ProcessInfo.processInfo.environment["BOO_ORIGINAL_RAY_DIR"]!
+setenv("BOO_ORIGINAL_PRACTICAL_LIGHTS","1",1)
+let litRay=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+unsetenv("BOO_ORIGINAL_RAY_DIR")
+let litRaster=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+setenv("BOO_ORIGINAL_RAY_DIR",rayDirectory,1);unsetenv("BOO_ORIGINAL_PRACTICAL_LIGHTS")
+let seq:UInt64=4,frame:UInt64=250*48000
+director.beginSeek(seq)
+var live=director.updateFrame(frame,timelineSequence:seq,timingValid:true,dtSeconds:0.016,paused:true,muted:true,reducedFlash:false,midnight:false,hasBands:false,bands:FilmAudioBandSnapshot(),width:320,height:180,motionScale:1,quality:1,effectsDetail:1,scalarTensor:true)
+guard live.valid.boolValue && live.seeking.boolValue else {throw PreviewError("Practical ray control input unavailable")}
+let seekAnchor=live
+_ = try litRaster.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),filmTimeline:seq,liveScene:seekAnchor)
+_ = try litRay.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),filmTimeline:seq,liveScene:seekAnchor)
+live.seeking=false
+_ = try litRaster.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),filmTimeline:seq,liveScene:live)
+let expectedLit=pixels()
+_ = try litRay.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),filmTimeline:seq,liveScene:live)
+guard !litRay.originalRayEncoded,litRay.originalRayStatus.contains("source practical lights unavailable"),litRay.originalOpaqueStatus.contains("practical lights active"),pixels()==expectedLit else {throw PreviewError("Ray did not preserve practically-lit source raster: \(litRay.originalRayStatus)")}
+let gate=FilmSharedCamera();var snapshot=FilmSharedCameraSnapshot(),anchor=seekAnchor
+try gate.resolve(&anchor,frame:frame,timeline:seq,width:320,height:180,out:&snapshot)
+try gate.resolve(&live,frame:frame,timeline:seq,width:320,height:180,out:&snapshot)
+guard !litRay.prefetchOriginalRay(sample:Int64(frame),timeline:seq,live:live,camera:snapshot) else {throw PreviewError("Practical light ray prefetch should fail closed")}
+print("PASS practical lights block ray replacement and preserve exact raster HDR output")
 print("PASS guarded graph seek, exact-frame publication, HDR presentation, missing-live fallback and backward seek")

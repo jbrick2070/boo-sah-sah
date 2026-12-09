@@ -29,6 +29,11 @@ NS_ASSUME_NONNULL_BEGIN
 // Direct diagnostic fixtures default to NO to preserve their recorded inputs.
 @property(nonatomic) BOOL sourceWetnessEnabled;
 @property(nonatomic,readonly) BOOL sourceWetnessActive;
+// Optional source-derived practical city lights. Failure leaves flags off and
+// the original zero buffer in use; active describes the latest source draw.
+@property(nonatomic) BOOL sourcePracticalEnabled;
+@property(nonatomic,readonly) BOOL sourcePracticalActive, sourcePracticalReady;
+@property(nonatomic,readonly) NSString* sourcePracticalStatus;
 // Exact, source-validated reflecting pool only; no fallback should be omitted
 // unless the corresponding opaque source draw subsequently succeeds.
 - (BOOL)canReplaceTaipeiPoolAtSeconds:(float)seconds;

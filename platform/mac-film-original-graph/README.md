@@ -22,7 +22,11 @@ as its fallback. In this graph, the original source wetness-v2 branch is
 active on non-Lite non-orbital source draws, matching the ordinary Windows
 raster condition. This also affects procedural building windows. Set
 `BOO_ORIGINAL_WETNESS=0` to disable it for diagnostics. Original practical-light
-inputs remain zero. A valid shared director scene is used when supplied;
+inputs remain zero unless `BOO_ORIGINAL_PRACTICAL_LIGHTS=1` is set. That
+optional path validates and binds the original static city-light and lookup
+tables, then enables the source lighting bit only for eligible raster draws.
+Its status distinguishes active, ready, off and fallback; original rays retain
+the source raster while those lights are active. A valid shared director scene is used when supplied;
 otherwise source draws use their existing fallback constants. The [separate glass switch](../mac-film-original-glass/README.md)
 can replace the existing orchid and dawn glass passes. Source opaque shading
 alone does not establish path tracing or complete scene parity.

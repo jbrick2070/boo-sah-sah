@@ -11,13 +11,15 @@ if CommandLine.arguments.contains("--verify-original-live") {
     let library=URL(fileURLWithPath:CommandLine.arguments[1]),assets=URL(fileURLWithPath:CommandLine.arguments[2])
     guard let shader=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"],!shader.isEmpty,
           let model=ProcessInfo.processInfo.environment["BOO_DIRECTOR_MODEL"] else { throw PreviewError("Live source graph needs shader and director model") }
-    unsetenv("BOO_ORIGINAL_CITY");unsetenv("BOO_ORIGINAL_GLASS");unsetenv("BOO_ORIGINAL_GLASS_EXTENDED");unsetenv("BOO_ORIGINAL_WETNESS")
+    unsetenv("BOO_ORIGINAL_CITY");unsetenv("BOO_ORIGINAL_GLASS");unsetenv("BOO_ORIGINAL_GLASS_EXTENDED");unsetenv("BOO_ORIGINAL_WETNESS");unsetenv("BOO_ORIGINAL_PRACTICAL_LIGHTS")
     let graph=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
     setenv("BOO_ORIGINAL_OPAQUE_DIR","/nonexistent-boo-shaders",1)
     let pureFallback=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
     setenv("BOO_ORIGINAL_OPAQUE_DIR",shader,1);setenv("BOO_ORIGINAL_WETNESS","0",1)
     let dryGraph=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
-    unsetenv("BOO_ORIGINAL_WETNESS")
+    unsetenv("BOO_ORIGINAL_WETNESS");setenv("BOO_ORIGINAL_PRACTICAL_LIGHTS","1",1)
+    let litGraph=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    unsetenv("BOO_ORIGINAL_PRACTICAL_LIGHTS")
     let director=try FilmLiveScene(cuePath:assets.appendingPathComponent("cues/film_360s.json").path,modelPath:model)
     let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
     desc.storageMode = .shared;desc.usage = .renderTarget
@@ -85,18 +87,20 @@ if CommandLine.arguments.contains("--verify-original-live") {
     guard graph.originalOpaqueStatus.contains("wetness-v2 off"),graph.originalLiveStatus.contains("validated camera") else {throw PreviewError("Lite source draw enabled wetness")}
     _ = try dryGraph.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(liteFrame),filmTimeline:liteSequence,liveScene:lite)
     guard pixels()==liteEnabled else {throw PreviewError("Lite source wetness differs from disabled control")}
-    print("PASS source wetness: Lite quality is disabled and matches dry control")
+    _ = try litGraph.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(liteFrame),filmTimeline:liteSequence,liveScene:lite)
+    guard litGraph.originalOpaqueStatus.contains("practical lights Ready"),pixels()==liteEnabled else {throw PreviewError("Lite source practical lights did not remain off")}
+    print("PASS source wetness and practical lights: Lite quality matches disabled controls")
     setenv("BOO_ORIGINAL_CITY","1",1);let city=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets);unsetenv("BOO_ORIGINAL_CITY")
     _ = try city.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),filmTimeline:3,liveScene:live250)
     guard city.originalLiveStatus.contains("validated camera"),city.originalCityStatus.hasPrefix("Encoded"),city.originalCityPackets>0 else {throw PreviewError("Shared source city did not encode: \(city.originalCityStatus)")}
     // Exercise actual graph scheduling with exact snapshots. The ordinary source
     // graph is the pixel reference while the cache warms, after seeks, and on
     // timeline changes. The recent-frame certificate is deliberately disabled.
-    setenv("BOO_ORIGINAL_CITY","1",1);setenv("BOO_ORIGINAL_CITY_CACHE","1",1)
+    setenv("BOO_ORIGINAL_CITY","1",1);setenv("BOO_ORIGINAL_CITY_CACHE","1",1);setenv("BOO_ORIGINAL_PRACTICAL_LIGHTS","1",1)
     let cachedCity=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
     unsetenv("BOO_ORIGINAL_CITY_CACHE")
     let exactCity=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
-    unsetenv("BOO_ORIGINAL_CITY")
+    unsetenv("BOO_ORIGINAL_CITY");unsetenv("BOO_ORIGINAL_PRACTICAL_LIGHTS")
     for (seconds,sequence,seekInput) in [(Float(105),UInt64(1),live105),(Float(250),UInt64(3),live250)] {
         let sample=Int64(seconds*48000)
         _ = try cachedCity.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:sample,filmTimeline:sequence,liveScene:seekInput)
@@ -104,7 +108,7 @@ if CommandLine.arguments.contains("--verify-original-live") {
         var stable=seekInput;stable.seeking=false
         _ = try exactCity.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:sample,filmTimeline:sequence,liveScene:seekInput)
         _ = try exactCity.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:sample,filmTimeline:sequence,liveScene:stable)
-        guard exactCity.originalCityStatus.hasPrefix("Encoded"),exactCity.originalLiveStatus.contains("validated camera") else {throw PreviewError("Uncached city reference rejected live input: \(exactCity.originalLiveStatus)")}
+        guard exactCity.originalCityStatus.hasPrefix("Encoded"),exactCity.originalLiveStatus.contains("validated camera"),exactCity.originalOpaqueStatus.contains("practical lights active") else {throw PreviewError("Uncached city reference rejected live input: \(exactCity.originalLiveStatus)")}
         let expected=pixels()
         var ready=false
         for _ in 0..<100 {
@@ -167,8 +171,11 @@ if CommandLine.arguments.contains("--verify-original-city") {
     let library=URL(fileURLWithPath:CommandLine.arguments[1]),assets=URL(fileURLWithPath:CommandLine.arguments[2])
     guard let shader=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"], !shader.isEmpty else {throw PreviewError("Original shader directory required")}
     setenv("BOO_ORIGINAL_GLASS","1",1);setenv("BOO_ORIGINAL_CITY","1",1);unsetenv("BOO_ORIGINAL_WETNESS")
+    unsetenv("BOO_ORIGINAL_PRACTICAL_LIGHTS")
     let city=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
-    setenv("BOO_ORIGINAL_WETNESS","0",1)
+    setenv("BOO_ORIGINAL_PRACTICAL_LIGHTS","1",1)
+    let litCity=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    unsetenv("BOO_ORIGINAL_PRACTICAL_LIGHTS");setenv("BOO_ORIGINAL_WETNESS","0",1)
     let dryCity=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
     unsetenv("BOO_ORIGINAL_WETNESS");setenv("BOO_ORIGINAL_CITY","0",1)
     let normal=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
@@ -196,6 +203,12 @@ if CommandLine.arguments.contains("--verify-original-city") {
             let changes=stride(from:0,to:actual.count,by:4).filter{actual[$0] != dry[$0] || actual[$0+1] != dry[$0+1] || actual[$0+2] != dry[$0+2]}.count
             guard changes>100 else {throw PreviewError("Source wetness changed only \(changes) pixels")}
             print("Source wetness on/off changed \(changes) pixels at 250s")
+            _ = try litCity.renderAndWait(to:target,seconds:seconds,showParticles:false)
+            guard litCity.originalOpaqueStatus.contains("practical lights active"),litCity.originalCityStatus.hasPrefix("Encoded") else {throw PreviewError("Source practical lights unavailable: \(litCity.originalOpaqueStatus)")}
+            var lit=[UInt8](repeating:0,count:actual.count);target.getBytes(&lit,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+            let lightChanges=stride(from:0,to:actual.count,by:4).filter{actual[$0] != lit[$0] || actual[$0+1] != lit[$0+1] || actual[$0+2] != lit[$0+2]}.count
+            guard lightChanges>10 else {throw PreviewError("Source practical lights changed only \(lightChanges) pixels")}
+            print("Source practical lights on/off changed \(lightChanges) pixels at 250s")
         }
         _ = try normal.renderAndWait(to:target,seconds:seconds,showParticles:false)
         var base=[UInt8](repeating:0,count:actual.count);target.getBytes(&base,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
