@@ -27,7 +27,8 @@ NS_ASSUME_NONNULL_BEGIN
 // Diagnostic scene bits: 1 = orchid, 2 = cathedral, 4 = Taipei and basin,
 // 8 = Shenzhen kit, 16 = hide its aircraft, 32 = Shanghai kit,
 // 64 = hide Shanghai helicopter, 128 = microbial sanctuary, 256 = dawn alcove,
-// 512 = disable generated city modules, 1024 = defer dawn material-40 window.
+// 512 = disable generated city modules, 1024 = defer dawn material-40 window,
+// 2048 = hide the parcel case, winch line and dock.
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect
  materialOptions:(uint32_t)options sceneOptions:(uint32_t)sceneOptions sceneDistance:(id<MTLTexture> _Nullable)sceneDistance;
 // Call after opaque meshes and sky with snapshots of their HDR and distance.
@@ -49,6 +50,6 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) NSUInteger shanghaiPoliceTriangleCount;
 @property(nonatomic, readonly) NSUInteger microbialTriangleCount;
 @property(nonatomic, readonly) NSUInteger dawnTriangleCount;
-@property(nonatomic, readonly) BOOL usesBakedIris;
+@property(nonatomic, readonly) BOOL usesBakedIris, usesBakedParcel;
 @end
 NS_ASSUME_NONNULL_END

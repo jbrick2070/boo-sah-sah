@@ -4,6 +4,7 @@
 #include "ShenzhenScene.hpp"
 #include "ShanghaiScene.hpp"
 #include "SanctuaryScene.hpp"
+#include "ParcelScene.hpp"
 #include "../mac-film-city/CityLayout.hpp"
 #include "boo/bmesh.hpp"
 #include "boo/btex.hpp"
@@ -55,7 +56,9 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     id<MTLTexture> _albedo, _normal, _ormt, _environment;
     NSUInteger _indexCount, _cathedralIndexCount, _taipeiIndexCount, _basinIndexCount, _replacedGroundSubmeshCount, _shenzhenIndexCount, _shanghaiIndexCount, _policeIndexCount, _microbialIndexCount, _dawnIndexCount;
     std::vector<boo::BmeshSubmesh> _cathedralSubmeshes, _taipeiSubmeshes, _shenzhenSubmeshes, _policeSubmeshes, _microbialSubmeshes, _dawnSubmeshes;
-    boo::BakedPhysics _irisPhysics;
+    boo::BakedPhysics _irisPhysics, _parcelPhysics;
+    NSMutableArray<id<MTLBuffer>> *_parcelVertices, *_parcelIndices;
+    std::array<std::vector<boo::BmeshSubmesh>,3> _parcelSubmeshes;
     BOOL _sceneOcclusion;
     bool _environmentFallback;
 }
@@ -131,6 +134,16 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     _dawnVertices=[device newBufferWithBytes:dawn.vertices.data() length:dawn.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
     _dawnIndices=[device newBufferWithBytes:dawn.indices.data() length:dawn.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     _dawnIndexCount=dawn.indices.size(); _dawnSubmeshes=std::move(dawn.submeshes);
+    _parcelVertices=[NSMutableArray new]; _parcelIndices=[NSMutableArray new];
+    for (uint32_t part=boo::kParcelCase;part<=boo::kParcelDock;++part) {
+        const auto parcel=boo::buildParcelHardware(part);
+        if (!boo::validateBmesh(parcel,&why)) { if (error) *error=failure([NSString stringWithUTF8String:why.c_str()]); return nil; }
+        id<MTLBuffer> v=[device newBufferWithBytes:parcel.vertices.data() length:parcel.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> i=[device newBufferWithBytes:parcel.indices.data() length:parcel.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        if (!v || !i) { if (error) *error=failure(@"Could not allocate parcel geometry"); return nil; }
+        [_parcelVertices addObject:v]; [_parcelIndices addObject:i]; _parcelSubmeshes[part-boo::kParcelCase]=parcel.submeshes;
+    }
+    (void)boo::loadBakedPhysics(base / "physics/parcel_winch.bphys",_parcelPhysics);
     // Matches the source renderer's neutral-iris fallback when baked data is missing.
     (void)boo::loadBakedPhysics(base / "physics/iris_mechanism.bphys",_irisPhysics);
     _albedo=loadMaterialTexture(device,base/"textures/pbr_albedo_alpha.btex",99,MTLPixelFormatBC7_RGBAUnorm_sRGB,error);
@@ -194,6 +207,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 - (NSUInteger)shanghaiPoliceTriangleCount { return _policeIndexCount/3; }
 - (NSUInteger)microbialTriangleCount { return _microbialIndexCount/3; }
 - (NSUInteger)dawnTriangleCount { return _dawnIndexCount/3; }
+- (BOOL)usesBakedParcel { return _parcelPhysics.find("parcel_case") != nullptr; }
 - (BOOL)usesBakedIris {
     for (int i=0;i<4;++i) if (!_irisPhysics.find("iris_vane_"+std::to_string(i))) return NO;
     return YES;
@@ -305,6 +319,16 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
             if ((sceneOptions&1024u) && part.part==237 && part.material==40) continue;
             [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32
                                indexBuffer:_dawnIndices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];
+        }
+    }
+    if ((sceneOptions&4u) && !(sceneOptions&2048u) && !river && macfilm::parcelActive(seconds)) {
+        for (uint32_t part=boo::kParcelCase;part<=boo::kParcelDock;++part) {
+            const auto index=part-boo::kParcelCase;
+            macfilm::parcelTransform(part,seconds,_parcelPhysics,uniform.rows);
+            [encoder setVertexBuffer:_parcelVertices[index] offset:0 atIndex:0];
+            [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
+            for (const auto& sub : _parcelSubmeshes[index])
+                [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:sub.indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_parcelIndices[index] indexBufferOffset:sub.firstIndex*sizeof(uint32_t)];
         }
     }
     // Original city instances share the current HDR/depth pass. They are not

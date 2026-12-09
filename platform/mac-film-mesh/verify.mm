@@ -6,6 +6,7 @@
 #include "ShenzhenScene.hpp"
 #include "ShanghaiScene.hpp"
 #include "SanctuaryScene.hpp"
+#include "ParcelScene.hpp"
 #include "boo/btex.hpp"
 #include <algorithm>
 #include <array>
@@ -229,6 +230,31 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     if (std::abs(irisRows[0]-unbakedRows[0])<.001f && std::abs(irisRows[2]-unbakedRows[2])<.001f) {
         std::fprintf(stderr,"baked vane did not change transform\n"); return 1;
     }
+    for (const auto& c : {std::array<float,2>{0,1}, {244.99f,1}, {245,0}, {274.99f,0}, {275,1}, {335.49f,1}, {335.5f,0}}) {
+        if (macfilm::parcelActive(c[0])!=bool(c[1])) { std::fprintf(stderr,"Parcel visibility mismatch at %.2f\n",c[0]); return 1; }
+    }
+    boo::BakedPhysics parcel; std::string parcelError;
+    if (!renderer.usesBakedParcel || !boo::loadBakedPhysics(std::filesystem::path(argv[1])/"physics/parcel_winch.bphys",parcel,&parcelError)) {
+        std::fprintf(stderr,"Parcel baked track missing: %s\n",parcelError.c_str()); return 1;
+    }
+    const auto* parcelTrack=parcel.find("parcel_case");
+    if (!parcelTrack || !parcelTrack->covers(170.f)) { std::fprintf(stderr,"Parcel delivery track does not cover 170s\n"); return 1; }
+    for (float t : {169.f,170.f,172.f,175.f,177.f}) {
+        float caseRows[12],lineRows[12]; macfilm::parcelTransform(boo::kParcelCase,t,parcel,caseRows); macfilm::parcelTransform(boo::kParcelLine,t,parcel,lineRows);
+        if (parcelTrack->covers(t)) {
+            const auto pose=parcelTrack->sample(t);
+            for (int axis=0;axis<3;++axis) {
+                if (std::abs(caseRows[axis*4+3]-pose.position[axis])>1e-5f) { std::fprintf(stderr,"Parcel case track mismatch\n"); return 1; }
+                const float latch=caseRows[axis*4+3]+caseRows[axis*4+1]*.26f;
+                const float lineEnd=lineRows[axis*4+3]-lineRows[axis*4+1];
+                if (std::abs(latch-lineEnd)>1e-4f) { std::fprintf(stderr,"Parcel line misses case latch\n"); return 1; }
+            }
+        }
+    }
+    float fallback[12]; const boo::BakedPhysics noParcelTrack;
+    macfilm::parcelTransform(boo::kParcelCase,170.f,noParcelTrack,fallback);
+    const auto authored=boo::sanctuaryParcelPose(170.f,1.f);
+    for (int i=0;i<3;++i) if (std::abs(fallback[i*4+3]-authored.center[i])>1e-5f) { std::fprintf(stderr,"Parcel fallback mismatch\n"); return 1; }
     if (!checkBC5(device,queue,lib,argv[1])) { std::fprintf(stderr,"BC5 CPU/GPU comparison failed\n"); return 1; }
     id<MTLFunction> reference=[lib newFunctionWithName:@"filmMaterialReference"];
     id<MTLComputePipelineState> compute=[device newComputePipelineStateWithFunction:reference error:&error];
@@ -285,6 +311,7 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     const auto nonShanghaiDuring=capture(device,queue,renderer,86,7,15);
     const auto microbial=capture(device,queue,renderer,175,7,128), microbialScene=capture(device,queue,renderer,175,7,431);
     const auto withoutMicrobial=capture(device,queue,renderer,175,7,303);
+    const auto noParcel=capture(device,queue,renderer,175,7,431|2048);
     const auto dawn=capture(device,queue,renderer,350,7,256), dawnScene=capture(device,queue,renderer,350,7,431);
     const auto withoutDawn=capture(device,queue,renderer,350,7,175);
     const auto orbitalMeshes=capture(device,queue,renderer,298,7,431);
@@ -294,7 +321,7 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     size_t drawn=0, different=0, moved=0, hiddenDrawn=0, normalChanged=0, ormtChanged=0, cathedralChanged=0, cathedralDrawn=0, taipeiChanged=0, taipeiDrawn=0;
     size_t shenzhenDrawn=0, aircraftChanged=0, shenzhenOutside=0;
     size_t shanghaiDrawn=0, helicopterChanged=0, shanghaiOutside=0, nonShanghaiDrawn=0;
-    size_t microbialDrawn=0,microbialChanged=0,dawnDrawn=0,dawnChanged=0,orbitalMeshDrawn=0;
+    size_t microbialDrawn=0,microbialChanged=0,dawnDrawn=0,dawnChanged=0,orbitalMeshDrawn=0,parcelChanged=0;
     for (size_t i=0;i<textured.pixels.size();i+=4) {
         if (std::memcmp(&textured.pixels[i],textured.pixels.data(),3)) ++drawn;
         if (std::memcmp(&textured.pixels[i],&plain.pixels[i],3)) ++different;
@@ -315,10 +342,13 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
         if (std::memcmp(&nonShanghaiDuring.pixels[i],nonShanghaiDuring.pixels.data(),3)) ++nonShanghaiDrawn;
         if (std::memcmp(&microbial.pixels[i],hidden.pixels.data(),3)) ++microbialDrawn;
         if (std::memcmp(&microbialScene.pixels[i],&withoutMicrobial.pixels[i],3)) ++microbialChanged;
+        if (std::memcmp(&microbialScene.pixels[i],&noParcel.pixels[i],3)) ++parcelChanged;
         if (std::memcmp(&dawn.pixels[i],hidden.pixels.data(),3)) ++dawnDrawn;
         if (std::memcmp(&dawnScene.pixels[i],&withoutDawn.pixels[i],3)) ++dawnChanged;
         if (std::memcmp(&orbitalMeshes.pixels[i],hidden.pixels.data(),3)) ++orbitalMeshDrawn;
     }
+    std::printf("Parcel 175s: %zu changed scene pixels; authored visibility, baked pose, line latch and fallback checked\n",parcelChanged);
+    if (parcelChanged<50) { std::fprintf(stderr,"Parcel not visible in scene\n"); return 1; }
     if (drawn<500 || different<500 || moved<500 || normalChanged<100 || ormtChanged<100 || cathedralChanged<100 || cathedralDrawn<100 || taipeiDrawn<100 || hiddenDrawn!=0 || shenzhenDrawn<500 || aircraftChanged<100 || shenzhenOutside!=0 || shanghaiDrawn<500 || helicopterChanged<20 || shanghaiOutside!=0 || nonShanghaiDrawn!=0 || microbialDrawn<100 || microbialChanged<100 || dawnDrawn<100 || dawnChanged<100 || orbitalMeshDrawn!=0) {
         std::fprintf(stderr,"Orbital interval drew %zu ordinary-mesh pixels\n",orbitalMeshDrawn);
         std::fprintf(stderr,"Sanctuary drawn=%zu changed=%zu dawn drawn=%zu changed=%zu\n",microbialDrawn,microbialChanged,dawnDrawn,dawnChanged);
