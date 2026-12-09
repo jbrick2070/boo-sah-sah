@@ -1,0 +1,225 @@
+{
+  "device_pair": [
+    "Apple M6",
+    "NVIDIA GeForce RTX 5080 Laptop GPU"
+  ],
+  "images": {
+    "hold0": {
+      "pixels": 2304,
+      "rgb_mean_abs": 0.0,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.0,
+      "alpha_max_abs": 0.0
+    },
+    "hold1": {
+      "pixels": 2304,
+      "rgb_mean_abs": 0.0,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.0,
+      "alpha_max_abs": 0.0
+    },
+    "hold2": {
+      "pixels": 2304,
+      "rgb_mean_abs": 0.0,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.0,
+      "alpha_max_abs": 0.0
+    },
+    "hold3": {
+      "pixels": 2304,
+      "rgb_mean_abs": 7.120768229166667e-05,
+      "rgb_p99_abs": 0.00390625,
+      "rgb_max_abs": 0.00390625,
+      "alpha_max_abs": 0.0
+    },
+    "seek": {
+      "pixels": 2304,
+      "rgb_mean_abs": 0.0,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.0,
+      "alpha_max_abs": 0.0
+    },
+    "advance": {
+      "pixels": 2304,
+      "rgb_mean_abs": 0.0,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.0,
+      "alpha_max_abs": 0.0
+    },
+    "view": {
+      "pixels": 2304,
+      "rgb_mean_abs": 0.0,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.0,
+      "alpha_max_abs": 0.0
+    },
+    "geometry": {
+      "pixels": 2304,
+      "rgb_mean_abs": 0.0,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.0,
+      "alpha_max_abs": 0.0
+    },
+    "mode": {
+      "pixels": 2304,
+      "rgb_mean_abs": 0.0,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.0,
+      "alpha_max_abs": 0.0
+    },
+    "resize": {
+      "pixels": 768,
+      "rgb_mean_abs": 0.0,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.0,
+      "alpha_max_abs": 0.0
+    },
+    "flat": {
+      "pixels": 2304,
+      "rgb_mean_abs": 9.04224537037037e-06,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.00390625,
+      "alpha_max_abs": 0.0
+    },
+    "depth": {
+      "pixels": 2304,
+      "rgb_mean_abs": 2.6137740523726854e-06,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.00390625,
+      "alpha_max_abs": 0.0
+    },
+    "normal": {
+      "pixels": 2304,
+      "rgb_mean_abs": 2.6137740523726854e-06,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.00390625,
+      "alpha_max_abs": 0.0
+    },
+    "mirror": {
+      "pixels": 2304,
+      "rgb_mean_abs": 4.591765227141204e-06,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.001953125,
+      "alpha_max_abs": 0.0
+    },
+    "center": {
+      "pixels": 2304,
+      "rgb_mean_abs": 9.04224537037037e-06,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.00390625,
+      "alpha_max_abs": 0.0
+    },
+    "protected": {
+      "pixels": 2304,
+      "rgb_mean_abs": 9.04224537037037e-06,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.00390625,
+      "alpha_max_abs": 0.0
+    },
+    "far": {
+      "pixels": 2304,
+      "rgb_mean_abs": 0.0,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.0,
+      "alpha_max_abs": 0.0
+    },
+    "bypass": {
+      "pixels": 2304,
+      "rgb_mean_abs": 0.0,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.0,
+      "alpha_max_abs": 0.0
+    },
+    "filmsp0": {
+      "pixels": 57600,
+      "rgb_mean_abs": 3.1391779581705726e-08,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.00048828125,
+      "alpha_max_abs": 0.0
+    },
+    "filmsp1": {
+      "pixels": 57600,
+      "rgb_mean_abs": 3.799244209572121e-08,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.000244140625,
+      "alpha_max_abs": 0.0
+    },
+    "filmsp2": {
+      "pixels": 57600,
+      "rgb_mean_abs": 3.150215855351201e-08,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.00048828125,
+      "alpha_max_abs": 0.0
+    },
+    "film0": {
+      "pixels": 57600,
+      "rgb_mean_abs": 3.1391779581705726e-08,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.00048828125,
+      "alpha_max_abs": 0.0
+    },
+    "film1": {
+      "pixels": 57600,
+      "rgb_mean_abs": 3.640298490171079e-08,
+      "rgb_p99_abs": 0.0,
+      "rgb_max_abs": 0.00048828125,
+      "alpha_max_abs": 0.0
+    },
+    "film2": {
+      "pixels": 57600,
+      "rgb_mean_abs": 4.6454977106165e-06,
+      "rgb_p99_abs": 0.0001220703125,
+      "rgb_max_abs": 0.00048828125,
+      "alpha_max_abs": 0.0
+    }
+  },
+  "controls": {
+    "metal": {
+      "flat_edge_red": 1.8291015625,
+      "depth_edge_red": 0.625,
+      "opposed_normal_edge_red": 0.625,
+      "clamped_hotspot_red": 1.9345703125,
+      "protected_hotspot_red": 7.15625,
+      "stale_stripe_old_new_blend_red": 5.25,
+      "current_stripe_red": 0.5,
+      "changed_pixels_between_samples_over_0.003": 178,
+      "third_sample_vs_history_pixels_over_0.003": 165
+    },
+    "d3d": {
+      "flat_edge_red": 1.8291015625,
+      "depth_edge_red": 0.625,
+      "opposed_normal_edge_red": 0.625,
+      "clamped_hotspot_red": 1.9345703125,
+      "protected_hotspot_red": 7.15625,
+      "stale_stripe_old_new_blend_red": 5.25,
+      "current_stripe_red": 0.5,
+      "changed_pixels_between_samples_over_0.003": 177,
+      "third_sample_vs_history_pixels_over_0.003": 165
+    }
+  },
+  "history": {
+    "metal": {
+      "cpu_half_reference_max_absolute": 0.0625,
+      "cpu_half_reference_max_ULP": 1.0
+    },
+    "d3d": {
+      "cpu_half_reference_max_absolute": 0.0625,
+      "cpu_half_reference_max_ULP": 1.0
+    }
+  },
+  "source": {
+    "m2_mesh_hlsl": "9e427b34f2282beb381f6c9aa2d70ee411734185b1e368877c8a0e5f554304c6",
+    "stage_outputs": {
+      "VSAccum.spv": "d614217e2b222ccc7c540c8c45cfc11acbecabccf0b426690811086106f72f38",
+      "PSAccumResolve.spv": "0e25135a9fbc6163feef723e1485dc94cae23bb747c8b5d5f61f51126084c0dc",
+      "PSAccumBlend.spv": "32e530860f7d45fb281ebabf05245bfaf0a3d42732a32b7784f9d6ac059ed9a2",
+      "PSDeterministicResolve.spv": "acca833fa0e4cd847b68a5cebcb64e54c9b5353eec582a17fb53be1af0ab35bd"
+    },
+    "metallib": "e9a796ab0ad03e0debe138a24c0819f4632da78ea3b29f494b18e527b83208ed",
+    "film_diffuse_inputs": [
+      "c7c551781e1750bb3b2be8ea9f0984540674c695255f7720e683b3d856691d25",
+      "44c9ce724d7b822495fee060a51d9473298d7bdae07ba8199e996a474d62c5c6",
+      "ec3e8a2cf07fdd1976c803457555b60f6ce89be3e8d97097e5f15279a9c7f4a2"
+    ]
+  }
+}
