@@ -292,6 +292,8 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     }
     @objc func toggleLoop(_ sender: Any?) { audio.isLooping.toggle(); refreshControls() }
     @objc func toggleMute(_ sender: Any?) { audio.isMuted.toggle(); refreshControls() }
+    @objc func volumeDown(_ sender: Any?) { audio.outputVolume=FilmPlaybackVolume.adjusting(audio.outputVolume,direction:-1); refreshControls() }
+    @objc func volumeUp(_ sender: Any?) { audio.outputVolume=FilmPlaybackVolume.adjusting(audio.outputVolume,direction:1); refreshControls() }
     @objc func selectSoundtrack(_ sender: NSPopUpButton) {
         guard sender.indexOfSelectedItem >= 0, audio.selectSlot(UInt(sender.indexOfSelectedItem)) else { refreshControls(); return }
         audio.isMuted = false; refreshControls()
@@ -370,7 +372,8 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
                 (clockAvailable ? (audio.filmEnded ? "Ended · Play Again" : (audio.isPaused ? "Paused" : "Playing · presentation time estimated")) : "Waiting for audio timing")
             let track = selected == active ? soundtrackNames[active] : "Preparing \(soundtrackNames[selected])"
             let failures = audio.decoderFailures > 0 || audio.underrunFrames > 0 ? " · audio errors \(audio.decoderFailures), underrun frames \(audio.underrunFrames)" : ""
-            status.stringValue = "\(timing) · \(audio.isLooping ? "loop on" : "one-shot") · \(track)\(audio.isMuted ? " · muted" : "")\(failures) · \(codecLabel(lastCompletedCodecStatus))"
+            let volume=Int((audio.outputVolume * 100).rounded())
+            status.stringValue = "\(timing) · \(audio.isLooping ? "loop on" : "one-shot") · \(track) · volume \(volume)%\(audio.isMuted ? " · muted" : "")\(failures) · \(codecLabel(lastCompletedCodecStatus))"
         }
     }
     @objc func showTechnologies(_ sender: Any?) {
@@ -512,6 +515,9 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         let pauseItem = NSMenuItem(title: "Play / Pause", action: #selector(togglePause(_:)), keyEquivalent: " "); pauseItem.keyEquivalentModifierMask = []; pauseItem.target = self; playback.addItem(pauseItem)
         let loopItem = NSMenuItem(title: "Film Loop On / Off", action: #selector(toggleLoop(_:)), keyEquivalent: "l"); loopItem.keyEquivalentModifierMask = []; loopItem.target=self; playback.addItem(loopItem)
         let muteItem = NSMenuItem(title: "Mute / Unmute", action: #selector(toggleMute(_:)), keyEquivalent: "m"); muteItem.keyEquivalentModifierMask = [.command, .shift]; muteItem.target = self; playback.addItem(muteItem)
+        for (title,action,key) in [("Volume Down",#selector(volumeDown(_:)),String(UnicodeScalar(NSDownArrowFunctionKey)!)),("Volume Up",#selector(volumeUp(_:)),String(UnicodeScalar(NSUpArrowFunctionKey)!)),("Volume Down (Minus)",#selector(volumeDown(_:)),"-"),("Volume Up (Equals)",#selector(volumeUp(_:)),"=")] {
+            let item=NSMenuItem(title:title,action:action,keyEquivalent:key); item.keyEquivalentModifierMask=[]; item.target=self; playback.addItem(item)
+        }
         let next = NSMenuItem(title: "Next Soundtrack", action: #selector(nextSoundtrack(_:)), keyEquivalent: "z"); next.keyEquivalentModifierMask = []; next.target = self; playback.addItem(next)
         let previous = NSMenuItem(title: "Previous Soundtrack", action: #selector(previousSoundtrack(_:)), keyEquivalent: "Z"); previous.keyEquivalentModifierMask = [.shift]; previous.target = self; playback.addItem(previous)
         let codecFull = NSMenuItem(title: "Codec Full-screen On / Off", action: #selector(toggleCodecFullscreen(_:)), keyEquivalent: "v"); codecFull.keyEquivalentModifierMask = []; codecFull.target=self; playback.addItem(codecFull)

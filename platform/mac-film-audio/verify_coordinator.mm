@@ -22,6 +22,21 @@ static void offline(NSURL* root) {
     auto render=[&] { require([a renderOffline:512 toBuffer:buf error:&error]==AVAudioEngineManualRenderingStatusSuccess,"offline render"); [NSThread sleepForTimeInterval:.003]; };
     for(int i=0;i<100 && a.filmFrame<4096;++i) render();
     require(a.filmFrame>=4096 && a.selectedSlot==1 && a.activeSlot==1,"startup clock/slot");
+    // Test the actual offline output mixer against original FLAC samples.
+    NSURL* volumeURL=[root URLByAppendingPathComponent:@"audio/01_neon_orchid.flac"];
+    AVAudioFile* volumeFile=[[AVAudioFile alloc] initForReading:volumeURL error:&error];
+    AVAudioPCMBuffer* volumeRef=[[AVAudioPCMBuffer alloc] initWithPCMFormat:volumeFile.processingFormat frameCapacity:512];
+    require(volumeFile && volumeRef,"volume reference file");
+    a.outputVolume=.5f;for(int i=0;i<4;++i)render();
+    const uint64_t volumeTrack=a.trackFrame,volumeFilm=a.filmFrame;
+    volumeFile.framePosition=volumeTrack;
+    require([volumeFile readIntoBuffer:volumeRef frameCount:512 error:&error]&&volumeRef.frameLength==512,"volume reference samples");
+    render();float volumeError=0.f;
+    for(uint32_t i=0;i<512;++i)for(unsigned c=0;c<2;++c)
+        volumeError=std::max(volumeError,std::abs(buf.floatChannelData[c][i]-volumeRef.floatChannelData[c][i]*macsoundtrack::seamGain(volumeTrack+i,volumeFile.length)*.5f));
+    require(volumeError<1e-5f && a.filmFrame==volumeFilm+512 && a.trackFrame==volumeTrack+512,"half volume output or transport");
+    a.outputVolume=0;for(int i=0;i<4;++i)render();for(uint32_t i=0;i<512;++i)require(buf.floatChannelData[0][i]==0 && buf.floatChannelData[1][i]==0,"zero volume output");
+    a.outputVolume=1;
     uint64_t oldTrack=a.trackFrame;
     [a seekFilmToFrame:150ull*48000]; render();
     require(a.filmFrame==150ull*48000+512 && a.trackFrame==oldTrack+512,"scene seek disrupted song");

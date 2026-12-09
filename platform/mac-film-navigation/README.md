@@ -10,6 +10,11 @@ director state and keeps the selected soundtrack at its current position. The
 latest requested seek is the base of any subsequent seek until its matching
 audio timeline is presented; stale acknowledgements do not cancel it.
 
+Up/down arrows and equals/minus adjust the player volume by five percentage
+points, clamped to 0–100%, as in the Windows controls. The status line displays
+the selected level; the existing mute control remains separate. This changes
+only this player's mixer and never the Mac's system volume.
+
 The act lookup follows `findSceneIndexAtSample` in `src/core/cues.cpp`, with
 cue starts and ends read from the original asset. The control intervals and
 paused-only step come from `src/app/main.cpp` and `src/core/clock.cpp`. The
@@ -29,7 +34,7 @@ python3 platform/mac-film-playback-audit/run.py build --allow-dirty --with-rays
 ```
 
 The navigation test exercises act boundaries and wraparound, seek intervals,
-frame steps, invalid cues and repeated pending seeks. The real audio coordinator
+frame steps, invalid cues, repeated pending seeks and volume boundaries. The real audio coordinator
 is exercised offline with seven cue seeks and two queued paused 800-sample
 steps, checking timeline selection, held soundtrack position and silence.
 The player is compiled in an isolated temporary bundle. Keyboard delivery,

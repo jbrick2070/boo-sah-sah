@@ -9,6 +9,10 @@ import Foundation
         func check(_ value: @autoclosure () -> Bool,_ label:String) {
             guard value() else { fputs("FAIL navigation: \(label)\n",stderr); exit(1) }
         }
+        check(abs(FilmPlaybackVolume.adjusting(0.5,direction:1)-0.55)<0.00001,"volume increase")
+        check(abs(FilmPlaybackVolume.adjusting(0.5,direction:-1)-0.45)<0.00001,"volume decrease")
+        check(FilmPlaybackVolume.adjusting(0,direction:-1)==0 && FilmPlaybackVolume.adjusting(1,direction:1)==1,"volume boundary clamp")
+        check(FilmPlaybackVolume.adjusting(.nan,direction:1)==0,"invalid volume")
         for (index,scene) in scenes.enumerated() {
             let previous=scenes[(index+scenes.count-1)%scenes.count].startSample
             let next=scenes[(index+1)%scenes.count].startSample

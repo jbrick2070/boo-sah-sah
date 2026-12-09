@@ -1,5 +1,13 @@
 import Foundation
 
+enum FilmPlaybackVolume {
+    // Windows adjusts by five percentage points and clamps to the unit range.
+    static func adjusting(_ value: Float, direction: Int) -> Float {
+        guard value.isFinite else { return 0 }
+        return min(1, max(0, value + (direction < 0 ? -0.05 : 0.05)))
+    }
+}
+
 struct NavigationSeekState {
     private(set) var pending: (frame: UInt64, timeline: UInt64)?
     func frame(presented: UInt64) -> UInt64 { pending?.frame ?? presented }
