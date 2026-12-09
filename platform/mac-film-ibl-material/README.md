@@ -10,8 +10,8 @@ occlusion, metallic response, and material-20 irradiance-dependent sheen.
 It samples the original RGBA16F HDR environment array with wrapped horizontal
 and clamped vertical trilinear sampling at the source mip of 7.52.
 
-The standalone test feeds evaluated source sky and initial surface terms into
-the diffuse calculation. It supplies sampled base, normal and ORMT values,
+The standalone test feeds evaluated source sky, sky-subject material overrides
+and initial surface terms into the diffuse calculation. It supplies sampled base, normal and ORMT values,
 geometry, stage trim, indoor classification, contact AO and optional bathroom
 GI. The current film mesh shader does not yet provide all original values.
 Original texture filtering, procedural material finishes and later wetness and
@@ -28,11 +28,12 @@ initial surface and diffuse results to an independent scalar CPU implementation,
 including original HDR samples, outdoor, dawn and bathroom branches, traced
 bathroom GI, palette switching, material-20 sheen, mirror f0, AO and metalness.
 The CPU interpolates raw half-float environment texture bytes. The test uses
-selected source-table intervals and a controlled fixture; it does not compare
+selected source-table intervals and controlled part/material fixtures; it does not compare
 Direct3D sampler output or the actual film renderer. One M6 run passed 4,096
-coupled fixtures with maximum RGB error 0.00005305 and RMS 0.00000516 across
+coupled fixtures with maximum RGB error 0.00003997 and RMS 0.00000346 across
 irradiance, material response, diffuse and f0. The coupled fixture uses four
-sun overrides and controlled sampled normals; broader sky and normal cases are
+sun overrides and controlled sampled normals, including sky-subject normal
+resets; broader sky and normal cases are
 checked separately below.
 
 `FilmSky.metal` ports the source ambient sky tables, sun direction, opening-dusk

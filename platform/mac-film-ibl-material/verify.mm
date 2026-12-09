@@ -14,8 +14,9 @@ struct Input { V4 normal,base,stageTrim,tracedBathGi,skyUp,skyAway,skySunward,sk
 struct Output { V4 irradiance,response,diffuse,f0; };
 struct SkyInput { V4 overrideDir; float time,daylight; uint32_t act,showFlags,interFlags,padding[3]; };
 struct SurfaceInput { V4 geometric,tangent,normalSample,base,orm; float distance; uint32_t material,front,aircraft,district,city,padding[2]; };
+struct SkyFinishInput { V4 base,orm; uint32_t part,material,padding[2]; };
 static_assert(sizeof(Input)==208 && sizeof(Output)==64);
-static_assert(sizeof(SkyInput)==48 && sizeof(SurfaceInput)==112);
+static_assert(sizeof(SkyInput)==48 && sizeof(SurfaceInput)==112 && sizeof(SkyFinishInput)==48);
 void require(bool ok,const char* message) { if(!ok) throw std::runtime_error(message); }
 float smooth(float a,float b,float x) { float t=std::clamp((x-a)/(b-a),0.f,1.f); return t*t*(3-2*t); }
 V mixv(V a,V b,float t) { return a+(b-a)*t; }
@@ -87,39 +88,53 @@ int run(const char* asset,const char* libraryPath) {
         [env replaceRegion:MTLRegionMake2D(0,0,sub.width,sub.height) mipmapLevel:mip slice:slice withBytes:b.payload.data()+sub.byteOffset bytesPerRow:sub.rowBytes bytesPerImage:sub.byteSize]; }
     MTLSamplerDescriptor* sd=[MTLSamplerDescriptor new]; sd.minFilter=MTLSamplerMinMagFilterLinear; sd.magFilter=MTLSamplerMinMagFilterLinear;
     sd.mipFilter=MTLSamplerMipFilterLinear; sd.sAddressMode=MTLSamplerAddressModeRepeat; sd.tAddressMode=MTLSamplerAddressModeClampToEdge; auto sampler=[device newSamplerStateWithDescriptor:sd];
-    std::vector<Input> cases; std::vector<SkyInput> skies; std::vector<SurfaceInput> surfaces; constexpr int count=4096;
+    std::vector<Input> cases; std::vector<SkyInput> skies; std::vector<SurfaceInput> surfaces; std::vector<SkyFinishInput> finishes; constexpr int count=4096;
     for(int i=0;i<count;++i) {
         float a=float(i)*.179f, y=-.99f+1.98f*float(i%157)/156.f, r=std::sqrt(1.f-y*y),v=float(i%101)/100.f;
         Input s{}; s.normal={r*std::sin(a),y,r*std::cos(a),0}; s.base={.15f+.7f*v,.3f,.75f-.5f*v,0};
         s.stageTrim={.11f,.08f,.16f,0}; s.tracedBathGi={.3f,.45f,.6f,0}; s.skyUp={.2f,.3f,.45f,0};
         s.skyAway={.08f,.12f,.17f,0}; s.skySunward={.35f,.21f,.1f,0}; s.skyGrade={1.1f,.9f,.8f,0}; s.sunDirection={.7f,.3f,-.4f,0};
         s.controls={float(i%5)*.24f,.3f+.7f*v,.2f+.8f*v,v}; s.ramps={v,1.f-v,v,0};
-        s.material=i%7==0?20u:(i%13==0?34u:1u); s.insideBath=(i%4==0); s.dawnFinale=(i%4==1);
+        static const uint32_t parts[]{210,0,191,172,86,160,88,185};
+        static const uint32_t materials[]{20,34,33,26,11,37,12,18};
+        s.material=materials[i%8]; s.insideBath=(i%4==0); s.dawnFinale=(i%4==1);
         s.sunOverride=(i/4)%2; s.tracedBath=(i/8)%2; s.alternatePalette=(i/16)%2; cases.push_back(s);
         static const float angles[]{-5.5f,-3.75f,.8f,8.f}; float angle=angles[i%4]*3.14159265358979323846f/180.f;
         SkyInput sky{}; sky.overrideDir={.6f*std::cos(angle),std::sin(angle),.8f*std::cos(angle),0}; sky.interFlags=1; skies.push_back(sky);
         SurfaceInput surface{}; surface.geometric={0,0,1,0}; surface.tangent={1,0,0,1}; surface.front=1; surface.material=s.material;
         surface.normalSample={.3f+.4f*v,.7f-.4f*v,0,0}; surface.base=s.base; surface.orm={s.controls.y,.5f,s.controls.x,0}; surfaces.push_back(surface);
+        SkyFinishInput finish{}; finish.part=parts[i%8]; finish.material=s.material; finishes.push_back(finish);
     }
     auto input=[device newBufferWithBytes:cases.data() length:cases.size()*sizeof(Input) options:MTLResourceStorageModeShared];
     auto skyBuffer=[device newBufferWithBytes:skies.data() length:skies.size()*sizeof(SkyInput) options:MTLResourceStorageModeShared];
     auto surfaceBuffer=[device newBufferWithBytes:surfaces.data() length:surfaces.size()*sizeof(SurfaceInput) options:MTLResourceStorageModeShared];
+    auto finishBuffer=[device newBufferWithBytes:finishes.data() length:finishes.size()*sizeof(SkyFinishInput) options:MTLResourceStorageModeShared];
     auto output=[device newBufferWithLength:cases.size()*sizeof(Output) options:MTLResourceStorageModeShared];
     auto skyFn=[library newFunctionWithName:@"filmAttachSourceSky"]; auto skyPipeline=skyFn?[device newComputePipelineStateWithFunction:skyFn error:&error]:nil;
     auto surfaceFn=[library newFunctionWithName:@"filmAttachSourceSurface"]; auto surfacePipeline=surfaceFn?[device newComputePipelineStateWithFunction:surfaceFn error:&error]:nil;
-    require(input && skyBuffer && surfaceBuffer && output && sampler && skyPipeline && surfacePipeline,"Metal input unavailable");
+    require(input && skyBuffer && surfaceBuffer && finishBuffer && output && sampler && skyPipeline && surfacePipeline,"Metal input unavailable");
     auto cmd=[queue commandBuffer]; auto skyEncoder=[cmd computeCommandEncoder]; [skyEncoder setComputePipelineState:skyPipeline];
     [skyEncoder setBuffer:input offset:0 atIndex:0]; [skyEncoder setBuffer:skyBuffer offset:0 atIndex:1];
     [skyEncoder dispatchThreads:MTLSizeMake(cases.size(),1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)]; [skyEncoder endEncoding];
     auto surfaceEncoder=[cmd computeCommandEncoder]; [surfaceEncoder setComputePipelineState:surfacePipeline];
     [surfaceEncoder setBuffer:input offset:0 atIndex:0]; [surfaceEncoder setBuffer:surfaceBuffer offset:0 atIndex:1];
+    [surfaceEncoder setBuffer:finishBuffer offset:0 atIndex:2];
     [surfaceEncoder dispatchThreads:MTLSizeMake(cases.size(),1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)]; [surfaceEncoder endEncoding];
     auto encoder=[cmd computeCommandEncoder]; [encoder setComputePipelineState:pipe];
     [encoder setBuffer:input offset:0 atIndex:0]; [encoder setBuffer:output offset:0 atIndex:1]; [encoder setTexture:env atIndex:0]; [encoder setSamplerState:sampler atIndex:0];
     [encoder dispatchThreads:MTLSizeMake(cases.size(),1,1) threadsPerThreadgroup:MTLSizeMake(64,1,1)]; [encoder endEncoding]; [cmd commit]; [cmd waitUntilCompleted];
     require(cmd.status==MTLCommandBufferStatusCompleted,"GPU dispatch failed"); auto actual=(const Output*)output.contents;
     float maxError=0; double sq=0; for(size_t i=0;i<cases.size();++i) { expectedSky(cases[i],int(i%4));
-        float x=2.f*surfaces[i].normalSample.x-1.f,y=2.f*surfaces[i].normalSample.y-1.f;
+        bool reset=i%8>=2; float x=reset?0.f:2.f*surfaces[i].normalSample.x-1.f,y=reset?0.f:2.f*surfaces[i].normalSample.y-1.f;
+        switch(i%8) {
+            case 2: cases[i].base={.62f,.07f,.035f,0}; cases[i].controls.x=0; break;
+            case 3: cases[i].base={.54f,.27f,.10f,0}; cases[i].controls.x=.56f; break;
+            case 4: cases[i].base={.60f*.63f,.72f*.63f,.72f*.63f,0}; cases[i].controls.x=.28f; break;
+            case 5: cases[i].base={.048f,.040f,.037f,0}; cases[i].controls.x=0; break;
+            case 6: cases[i].base={.54f,.40f,.21f,0}; cases[i].controls.x=.45f; break;
+            case 7: cases[i].base={.06f,.11f,.14f,0}; cases[i].controls.x=0; break;
+        }
+        if(reset) cases[i].controls.y=1;
         if(cases[i].material==34u) {x*=.03f; y*=.03f;}
         V normal=simd_normalize(V{x,y,std::sqrt(std::clamp(1.f-x*x-y*y,0.f,1.f))});
         cases[i].normal={normal.x,normal.y,normal.z,0}; Output expected=reference(cases[i],b);
@@ -129,7 +144,7 @@ int run(const char* asset,const char* libraryPath) {
             maxError=std::max(maxError,delta); sq+=double(delta)*delta;
         }
     }
-    std::printf("PASS %zu coupled source-sky/surface/diffuse IBL fixtures across outdoor, dawn and bathroom, original HDR texture: max error %.8f, RMS %.8f; sampled material inputs supplied\n",cases.size(),maxError,std::sqrt(sq/(cases.size()*12)));
+    std::printf("PASS %zu coupled source-sky/sky-finish/surface/diffuse IBL fixtures across outdoor, dawn and bathroom, original HDR texture: max error %.8f, RMS %.8f; sampled material inputs supplied\n",cases.size(),maxError,std::sqrt(sq/(cases.size()*12)));
     return 0;
 }
 int main(int argc,char** argv) { @autoreleasepool { try { if(argc!=3) return 2; return run(argv[1],argv[2]); } catch(const std::exception& e) {std::fprintf(stderr,"FAIL %s\n",e.what()); return 1;} } }

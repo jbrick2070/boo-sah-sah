@@ -2,6 +2,7 @@
 using namespace metal;
 #include "FilmSky.metal"
 #include "FilmMaterialInputs.metal"
+#include "../mac-film-material-finish/FilmSkyFinish.metal"
 
 // Inputs represent already-evaluated source material and sky-knot values.
 // No assumption is made that the unfinished film renderer computes them yet.
@@ -29,8 +30,12 @@ kernel void filmAttachSourceSky(device FilmIblMaterialInput* material [[buffer(0
 // Only valid when the caller has applied all source material modifications
 // needed for the chosen surface; later normal edits are not represented.
 kernel void filmAttachSourceSurface(device FilmIblMaterialInput* material [[buffer(0)]],
-                                    device const SurfaceInput* surfaces [[buffer(1)]], uint id [[thread_position_in_grid]]) {
-    SurfaceOutput surface=filmEvaluateSourceSurface(surfaces[id]);
+                                    device const SurfaceInput* surfaces [[buffer(1)]],
+                                    device const SkyFinishInput* finishInputs [[buffer(2)]], uint id [[thread_position_in_grid]]) {
+    SurfaceInput input=surfaces[id]; SkyFinishInput finish=finishInputs[id];
+    finish.base=input.base; finish.orm=input.orm; SkyFinishOutput result=sourceSkyFinish(finish);
+    input.base=result.base; input.orm=result.orm; input.citySkyFinish=result.normalReset;
+    SurfaceOutput surface=filmEvaluateSourceSurface(input);
     material[id].normal=surface.normal; material[id].base=surface.base;
     material[id].controls.x=surface.orm.z; material[id].controls.y=surface.orm.x;
 }

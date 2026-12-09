@@ -35,6 +35,7 @@ that tells the normal calculation to reset its tangent-space sample. Run
 `bash platform/mac-film-material-finish/verify_sky_finish.sh` to compare Metal
 output with an independently structured scalar reference across all 42
 material IDs and part IDs 0–250. One M6 run passed 10,542 combinations, including
-808 normal resets, with zero observed float difference. It is not yet attached
-to the separate normal/IBL experiment or the player; original geometry and
-other lighting and material behavior are still required.
+808 normal resets, with zero observed float difference. The separate
+normal/IBL fixture chains this override with source sky and diffuse terms; it
+is not connected to the player. Original geometry and other lighting and
+material behavior are still required.
