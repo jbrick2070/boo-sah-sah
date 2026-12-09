@@ -31,9 +31,9 @@ when each draw built a fresh TLAS. The differences affected 8 and 27
 BGRA bytes, each by one level. The largest policy-pair difference affected
 82 bytes with a maximum difference of 32 levels at sample 12,004,800.
 All six follow-up pairs that reused the same published TLAS matched
-every byte. The first divergent depth or color attachment still needs
-to be located. These offscreen differences are a reproduction target
-alongside the user's reported wall and texture artifacts during playback.
+every byte. A follow-up located the first differing attachment in the
+original diffuse guide. The reported wall and texture artifacts still
+need checks during playback. [Attachment trace](../stage-repeat/README.md)
 
 Use the verified ray, raster and spatial-closure directories from the
 [parent fixture](../README.md). Run from the repository root while the

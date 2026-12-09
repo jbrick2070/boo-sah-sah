@@ -1,0 +1,240 @@
+{
+  "device": "Apple M6 Mac mini",
+  "resolution": [
+    2560,
+    1440
+  ],
+  "provenance": {
+    "checkout": "3c9c07dc8c937da7b17871fdaaeb6225adbbf769",
+    "macOS": [
+      "ProductName:\t\tmacOS",
+      "ProductVersion:\t\t27.2.1",
+      "BuildVersion:\t\t26B131"
+    ],
+    "xcode": [
+      "Xcode 27.2",
+      "Build version 27B52"
+    ],
+    "sha256": {
+      "ray/PSRay.metallib": "9b490597338a913bf5571779f55e8a6bdb46925186f53ad44ec9d8828521968f",
+      "ray/slots.json": "9a57b804cd048ef131d979d35703adac0c66595aeb2546dbd17bb5a860ba3c59",
+      "raster/raster.metallib": "6f9963ef960ae735678797d09d57415cd2b69018bb19f76e557c2aaa099a48e8",
+      "raster/metal-bindings.json": "ed8f2f4a30e9883dbc58c610864d569459fba3771abde96c1cd9732803a81ef4",
+      "resolve/history.metallib": "e9a796ab0ad03e0debe138a24c0819f4632da78ea3b29f494b18e527b83208ed",
+      "resolve/bindings.json": "410353f01999b3d703741dc08e5b0dfa82e7da16ebef7a08067a8a3a67e6e14a",
+      "platform/mac-director-probe/madame_n_director.mlmodel": "c7a5594099c4e801e69dcbcaf3583d9e2ca7390b1ccb7322dac5aa5bf37acecb",
+      "platform/mac-film-integration/FilmPipeline.swift": "a11251f5d0d936539530e169e78cfa9d47bfabe606d6eec9ad0e7d5a9569d61f",
+      "platform/mac-film-quality-sweep/main.swift": "a694b877ac733197ac6e8edd250f75d98bd3b3990a0f57ca9bb6b1b0c353ccc3",
+      "assets/cues/film_360s.json": "7f5a6d0d3921a3c3dd74383aa29b8c30392ad17985cb36d462912ab1cd14552f"
+    }
+  },
+  "fixtureSHA256": {
+    "main.swift.inc": "cbba3741cdf625fe38c164027c340edb6b0ed06dfa924e971f8cf7331ffeff4a",
+    "prepare.py": "edb73e559973bb62a7ede467c0fa95d75cb5ab52558b1189de3b82f19220c2e9",
+    "run.sh": "f289a58665167d7398cd63d82cb54fefa69ae1509ff3fb629c686e9e9de8bc16"
+  },
+  "controlsPerRun": {
+    "fresh-default-reference": 3,
+    "fresh-prefer": 12,
+    "fresh-default": 12,
+    "published-default-reference": 3,
+    "published-default": 9
+  },
+  "firstRun": {
+    "method": "Attachment readbacks before adding scene-input digests and per-channel diffuse witnesses.",
+    "nonidenticalTrials": [
+      {
+        "delta": [
+          {
+            "bounds": [
+              442,
+              4,
+              2256,
+              612
+            ],
+            "bytes": 82,
+            "format": 115,
+            "pixels": 14,
+            "stage": "ray.diffuse"
+          },
+          {
+            "bounds": [
+              434,
+              1,
+              2257,
+              621
+            ],
+            "bytes": 310,
+            "format": 115,
+            "pixels": 151,
+            "stage": "resolve.hdr"
+          },
+          {
+            "bounds": [
+              434,
+              1,
+              2257,
+              621
+            ],
+            "bytes": 310,
+            "format": 115,
+            "pixels": 151,
+            "stage": "glass.hdr"
+          },
+          {
+            "bounds": [
+              434,
+              1,
+              2257,
+              621
+            ],
+            "bytes": 310,
+            "format": 115,
+            "pixels": 151,
+            "stage": "pre-particles.hdr"
+          },
+          {
+            "bounds": [
+              434,
+              1,
+              2257,
+              621
+            ],
+            "bytes": 310,
+            "format": 115,
+            "pixels": 151,
+            "stage": "particles.hdr"
+          },
+          {
+            "bounds": [
+              444,
+              149,
+              2221,
+              621
+            ],
+            "bytes": 29,
+            "format": 80,
+            "maxChannelDifference": 1,
+            "pixels": 29,
+            "stage": "final.bgra"
+          }
+        ],
+        "finalHash": "SHA256 digest: b201c2ea0c67b0acb46b1bc5fac7e8629c49accfa05c9da618f54040a0e92915",
+        "frame": 12002400,
+        "queries": 20027572,
+        "repeat": 2,
+        "trial": "fresh-default"
+      },
+      {
+        "delta": [
+          {
+            "bounds": [
+              326,
+              73,
+              2096,
+              491
+            ],
+            "bytes": 52,
+            "format": 115,
+            "pixels": 9,
+            "stage": "ray.diffuse"
+          },
+          {
+            "bounds": [
+              317,
+              63,
+              2106,
+              496
+            ],
+            "bytes": 192,
+            "format": 115,
+            "pixels": 109,
+            "stage": "resolve.hdr"
+          },
+          {
+            "bounds": [
+              317,
+              63,
+              2106,
+              496
+            ],
+            "bytes": 192,
+            "format": 115,
+            "pixels": 109,
+            "stage": "glass.hdr"
+          },
+          {
+            "bounds": [
+              317,
+              63,
+              2106,
+              496
+            ],
+            "bytes": 192,
+            "format": 115,
+            "pixels": 109,
+            "stage": "pre-particles.hdr"
+          },
+          {
+            "bounds": [
+              317,
+              63,
+              2106,
+              496
+            ],
+            "bytes": 192,
+            "format": 115,
+            "pixels": 109,
+            "stage": "particles.hdr"
+          },
+          {
+            "bounds": [
+              1011,
+              117,
+              1016,
+              123
+            ],
+            "bytes": 8,
+            "format": 115,
+            "pixels": 8,
+            "stage": "bloom.0"
+          },
+          {
+            "bounds": [
+              506,
+              60,
+              506,
+              60
+            ],
+            "bytes": 1,
+            "format": 115,
+            "pixels": 1,
+            "stage": "bloom.1"
+          },
+          {
+            "bounds": [
+              320,
+              74,
+              2021,
+              496
+            ],
+            "bytes": 14,
+            "format": 80,
+            "maxChannelDifference": 1,
+            "pixels": 14,
+            "stage": "final.bgra"
+          }
+        ],
+        "finalHash": "SHA256 digest: 62535de5de4ed29fb1acf62177f981d165c8d02a21c669d778a0b454f4cb2234",
+        "frame": 12003200,
+        "queries": 20012964,
+        "repeat": 0,
+        "trial": "fresh-default"
+      }
+    ]
+  },
+  "secondRun": {
+    "method": "Same comparison with descriptor, instance, source Scene and draw-batch digests, tensor readback, and RGBA16F diffuse channel witnesses.",
+    "trace": "m6-frames.jsonl"
+  }
+}
