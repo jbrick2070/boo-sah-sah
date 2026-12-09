@@ -1,6 +1,7 @@
 // Resource loading and shader ABI follow mac-film-shader-batch/mesh-fixture.mm.
 #import "OriginalOpaqueRenderer.h"
 #include <initializer_list>
+#include <cstring>
 #import "../mac-film-original-glass/OriginalGlassPass.inc"
 #include <simd/simd.h>
 #include "boo/bmesh.hpp"
@@ -131,6 +132,8 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     NSUInteger _opaquePacketCount, _skippedGlassCount, _skippedCutoutCount, _unresolvedCount;
     NSUInteger _cityPacketCount, _cityBatchCount, _citySkippedGlassCount, _citySkippedCutoutCount;
     std::optional<boo::scene::Catalog> _catalog;
+    FilmLiveSceneResult _liveScene;
+    bool _liveSceneValid;
 }
 @end
 @implementation OriginalOpaqueRenderer
@@ -231,6 +234,30 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 - (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(id<MTLTexture>)field error:(NSError **)error {
     return [self encodeImpl:encoder seconds:seconds width:width height:height diagnostic:NO glass:NO extended:NO dawn:NO colorCopy:nil distanceCopy:nil tensorField:field error:error];
 }
+- (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)live error:(NSError **)error {
+    try {
+        need(live && live->valid && live->status==FilmLiveSceneReady,"Live source Scene is unavailable");
+        need(std::isfinite(seconds) && seconds>=0 && seconds<360 && live->frame<360ULL*48000 &&
+             std::abs(double(live->frame)/48000.0-double(seconds))<0.0001,"Invalid or mismatched live source time");
+        need(live->quality<=4 && live->effectsDetail<=2 && std::isfinite(live->motionScale) && live->motionScale>=0 && live->motionScale<=1,"Invalid live source options");
+        const auto neutralA=macfilm::filmCamera(static_cast<int64_t>(double(seconds)*48000));
+        const auto neutralB=macfilm::filmCamera(static_cast<int64_t>(seconds*48000));
+        auto same=[&](const boo::M1CameraState& c) {
+            for(int k=0;k<3;++k) if(live->camera.eye[k]!=c.eye[k] || live->camera.target[k]!=c.target[k] || live->camera.up[k]!=c.up[k])return false;
+            return live->camera.fovYRadians==c.fovYRadians && live->camera.reveal==c.revealOpen01 && live->camera.pulse==c.emissivePulse && live->camera.shotIndex==c.shotIndex;
+        };
+        need(same(neutralA) && same(neutralB),"Live camera differs from the shared neutral graph camera");
+        Scene bytes{};static_assert(sizeof(bytes)==sizeof(live->scene.bytes));std::memcpy(&bytes,live->scene.bytes,sizeof(bytes));
+        need(bytes.width==width && bytes.height==height && bytes.fov==live->camera.fovYRadians && bytes.reveal==live->camera.reveal &&
+             std::memcmp(bytes.eye,live->camera.eye,sizeof(bytes.eye))==0,"Live Scene and viewport or camera disagree");
+        need((bytes.flags & ~((3u<<12u)|(1u<<14u)|(1u<<20u)|(1u<<21u)))==0,"Live Scene requests unsupported renderer resources");
+        _liveScene=*live;_liveSceneValid=true;
+        const BOOL ok=[self encodeImpl:encoder seconds:seconds width:width height:height diagnostic:NO glass:NO extended:NO dawn:NO colorCopy:nil distanceCopy:nil tensorField:field error:error];
+        _liveSceneValid=false;return ok;
+    } catch(const std::exception& ex) {
+        _liveSceneValid=false;if(error)*error=[NSError errorWithDomain:@"OriginalLiveScene" code:1 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}];return NO;
+    }
+}
 - (BOOL)encodeCity:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(id<MTLTexture>)field error:(NSError **)error {
     _cityPacketCount=_cityBatchCount=_citySkippedGlassCount=_citySkippedCutoutCount=0;
     try {
@@ -315,7 +342,18 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         if(glass && !extended)need(dawn ? seconds>=335.5f&&seconds<360.f : seconds>=90.f&&seconds<245.f,"Original glass outside supported cue");
         need(width && height && (diagnostic ? seconds>=104 && seconds<106 : [OriginalOpaqueRenderer supportsSeconds:seconds]),"Original opaque overlay outside supported cue");
         boo::FrameContext frame{}; frame.samplePosition=int64_t(double(seconds)*48000); frame.motionScale=1;
-        auto camera=macfilm::filmCamera(frame.samplePosition); boo::scene::Evaluation eval; std::string why;
+        auto camera=macfilm::filmCamera(frame.samplePosition);
+        if(_liveSceneValid) {
+            frame.samplePosition=static_cast<int64_t>(_liveScene.frame);frame.reducedFlash=_liveScene.reducedFlash;frame.motionScale=_liveScene.motionScale;
+            frame.edition=_liveScene.midnight?boo::Edition::Midnight:boo::Edition::Family;
+            frame.qualityPreset=static_cast<boo::QualityPresetId>(_liveScene.quality);frame.effectsDetail=_liveScene.effectsDetail;
+            frame.moodIrisAngle=_liveScene.irisAngle;frame.moodIntensity=_liveScene.lightTension;frame.moodPaletteAccent=_liveScene.spectralShift;
+            frame.moodBloomStrength=_liveScene.bloom;frame.moodCutAccent=_liveScene.cutAccent;
+            frame.audioReactive={_liveScene.low,_liveScene.mid,_liveScene.high,_liveScene.beat,_liveScene.level};
+            for(int k=0;k<3;++k) { camera.eye[k]=_liveScene.camera.eye[k];camera.target[k]=_liveScene.camera.target[k];camera.up[k]=_liveScene.camera.up[k]; }
+            camera.fovYRadians=_liveScene.camera.fovYRadians;camera.revealOpen01=_liveScene.camera.reveal;camera.emissivePulse=_liveScene.camera.pulse;camera.shotIndex=_liveScene.camera.shotIndex;
+        }
+        boo::scene::Evaluation eval; std::string why;
         boo::scene::EvaluationOptions options; options.aspect=float(width)/height;
         if(extended){
             eval.activeKit=_extendedAct;eval.sceneTime=_extendedSceneTime;eval.river=_extendedRiver;
@@ -363,6 +401,10 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         } else scene.time=eval.sceneTime;
         auto f=simd_normalize(xyz(camera.target)-xyz(camera.eye)); auto r=simd_normalize(simd_cross(xyz(camera.up),f)); auto u=simd_cross(f,r);
         set3(scene.eye,xyz(camera.eye)); set3(scene.forward,f); set3(scene.right,r); set3(scene.up,u);
+        if(_liveSceneValid) {
+            Scene liveBytes{};std::memcpy(&liveBytes,_liveScene.scene.bytes,sizeof(liveBytes));
+            need(liveBytes.act==eval.activeKit,"Live Scene and authored packet route disagree");scene=liveBytes;
+        }
         NSString* fs=glass?@"PSGlass":@"PSMain";
         [encoder setRenderPipelineState:glass?_glassPipeline:_pipeline]; [encoder setDepthStencilState:_depth]; [encoder setCullMode:glass?MTLCullModeBack:MTLCullModeNone]; [encoder setFrontFacingWinding:MTLWindingClockwise];
         [encoder setVertexBytes:&scene length:sizeof(scene) atIndex:[self slot:@"VSMain" name:@"Scene" kind:@"buffer"]];

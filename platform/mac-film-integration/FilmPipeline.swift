@@ -101,6 +101,7 @@ final class TaipeiPipeline {
     private var targets: TaipeiTargets?
     private let originalOpaque: OriginalOpaqueRenderer?
     private(set) var originalOpaqueStatus = "Off: using the current experimental mesh renderer"
+    private(set) var originalLiveStatus = "Inactive: no valid live input"
     private let originalCityRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_CITY"] == "1"
     private(set) var originalCityStatus = "Off"
     private(set) var originalCityPackets = 0
@@ -253,12 +254,12 @@ final class TaipeiPipeline {
         self.environmentSampler = environmentSampler
     }
 
-    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil) throws {
+    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil) throws {
         try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,showDawnClouds:showDawnClouds,
             showParticles:showParticles,filmSample:filmSample,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
-            showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,allowExtended:true)
+            showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:liveScene,allowExtended:true)
     }
-    private func encodeFrame(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, allowExtended: Bool) throws {
+    private func encodeFrame(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil, allowExtended: Bool) throws {
         guard let destination = output.colorAttachments[0].texture else {
             throw PreviewError("The Taipei render needs an output texture.")
         }
@@ -387,6 +388,13 @@ final class TaipeiPipeline {
         }
         let legacyGlass = useDawnWindow || useOrchidGlass
         let useGlass = legacyGlass || useExtended
+        originalLiveStatus = liveScene == nil ? "Inactive: no valid live input" : "Fallback: source glass, city or camera alignment unavailable"
+        var eligibleLive: FilmLiveSceneResult?
+        if let live=liveScene, live.valid.boolValue, showMesh, useOriginalDiagnostic,
+           !originalGlassRequested, !extendedGlassRequested, !originalCityRequested, !useGlass,
+           let sample=filmSample, sample>=0, live.frame==UInt64(sample) {
+            eligibleLive=live
+        }
         var focusDistance: MTLTexture?
         originalGlassPackets = 0
         originalGlassStatus = !originalGlassRequested ? "Off" : originalOpaque == nil
@@ -428,7 +436,19 @@ final class TaipeiPipeline {
                     meshPass.depthAttachment.storeAction = useGlass ? .store : .dontCare
                     guard let encoder = command.makeRenderCommandEncoder(descriptor:meshPass) else { throw PreviewError("Could not start original opaque overlay.") }
                     do {
-                        try originalOpaque.encode(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor)
+                        if var live=eligibleLive {
+                            do {
+                                try withUnsafePointer(to:&live) {
+                                    try originalOpaque.encode(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor,liveScene:$0)
+                                }
+                                originalLiveStatus="Encoded: live source Scene and authored packets share the graph camera; GPU completion not separately tracked"
+                            } catch {
+                                originalLiveStatus="Fallback: \(error.localizedDescription)"
+                                try originalOpaque.encode(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor)
+                            }
+                        } else {
+                            try originalOpaque.encode(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor)
+                        }
                         sourceOpaqueEncoded = true
                         originalOpaqueStatus="Encoded: \(originalOpaque.opaquePacketCount) source opaque packets; \(originalOpaque.skippedGlassCount) glass and \(originalOpaque.skippedCutoutCount) cutout packets excluded from opaque; \(originalOpaque.unresolvedCount) unresolved"
                     } catch { originalOpaqueStatus="Fallback: original opaque overlay failed (\(error)); using current renderer" }
@@ -469,7 +489,7 @@ final class TaipeiPipeline {
                     // coincident surfaces and original-versus-legacy depth ties in original order.
                     try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,showDawnClouds:showDawnClouds,
                         showParticles:showParticles,filmSample:filmSample,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
-                        showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,allowExtended:false)
+                        showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:liveScene,allowExtended:false)
                     extendedGlassStatus="Fallback after omission: restored prior frame (\(error.localizedDescription))"
                     return
                 }
@@ -592,11 +612,11 @@ final class TaipeiPipeline {
         partialRayShadow?.supportsSeconds(seconds) ?? false
     }
 
-    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil) throws -> Double {
+    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil) throws -> Double {
         guard let command = queue.makeCommandBuffer() else {
             throw PreviewError("Could not create the Metal command buffer.")
         }
-        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass, showDawnClouds:showDawnClouds, showParticles:showParticles, filmSample:filmSample, showSanctuarySky:showSanctuarySky, showOrchidGlass:showOrchidGlass, showShenzhenSky:showShenzhenSky, showShanghaiSky:showShanghaiSky, directorMood:directorMood)
+        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass, showDawnClouds:showDawnClouds, showParticles:showParticles, filmSample:filmSample, showSanctuarySky:showSanctuarySky, showOrchidGlass:showOrchidGlass, showShenzhenSky:showShenzhenSky, showShanghaiSky:showShanghaiSky, directorMood:directorMood, liveScene:liveScene)
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else {

@@ -37,6 +37,9 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     var clockTimeline: UInt64 = 0
     var clockAvailable = false
     var directorPilot: FilmDirectorPilot?
+    var liveScenePilot: FilmLiveScene?
+    let sourceLiveRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_LIVE_SCENE"] == "1"
+    var lastLiveScene = FilmLiveSceneResult()
     var directorEnabled = false
     var directorInitFailure: String?
     var lastDirectorResult = FilmDirectorPilotResult()
@@ -141,7 +144,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         if audio.estimatePresentedFilmFrame(&estimate,timelineSequence:&timeline) {
             clockFrame = estimate; clockTimeline = timeline; clockAvailable = true; clockSamples += 1
         } else { clockAvailable = false }
-        if !clockAvailable && directorEnabled { directorPilot?.invalidateTiming(); lastDirectorResult=FilmDirectorPilotResult() }
+        if !clockAvailable && directorEnabled { directorPilot?.invalidateTiming(); liveScenePilot?.invalidateTiming(); lastDirectorResult=FilmDirectorPilotResult(); lastLiveScene=FilmLiveSceneResult() }
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let command = pipeline.queue.makeCommandBuffer() else { return }
         do {
@@ -149,10 +152,19 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             let dt=lastDirectorTick.map { max(0,now-$0) } ?? 0
             lastDirectorTick=now
             var mood: FilmDirectorMood?
-            if directorEnabled, let directorPilot {
-                if clockAvailable {
-                    var bands=FilmAudioBandSnapshot()
-                    let hasBands=audio.readBandSnapshot(&bands)
+            var liveScene: FilmLiveSceneResult?
+            if directorEnabled {
+                var bands=FilmAudioBandSnapshot()
+                let hasBands=clockAvailable && audio.readBandSnapshot(&bands)
+                if let liveScenePilot, let target=pass.colorAttachments[0].texture {
+                    lastLiveScene=liveScenePilot.updateFrame(clockFrame,timelineSequence:clockTimeline,timingValid:clockAvailable,
+                        dtSeconds:dt,paused:audio.isPaused,muted:audio.isMuted,reducedFlash:false,midnight:false,hasBands:hasBands,bands:bands,
+                        width:UInt32(target.width),height:UInt32(target.height),motionScale:1,quality:1,effectsDetail:1,scalarTensor:!pipeline.usesNeuralCaustics)
+                    if lastLiveScene.valid.boolValue {
+                        liveScene=lastLiveScene
+                        mood=FilmDirectorMood(lightTension:lastLiveScene.lightTension,bloom:lastLiveScene.bloom,spectralShift:lastLiveScene.spectralShift)
+                    }
+                } else if let directorPilot, clockAvailable {
                     lastDirectorResult=directorPilot.updateFrame(clockFrame,timelineSequence:clockTimeline,
                                                                  dtSeconds:dt,paused:audio.isPaused,hasBands:hasBands,bands:bands)
                     if lastDirectorResult.valid.boolValue {
@@ -168,11 +180,11 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             var cleanTexture: MTLTexture?
             if let codecView {
                 submittedCodecStatus=try codecView.encode(command,destination:pass,filmFrame:Int64(clamping:clockFrame),mode:codecMode) { cleanPass in
-                    try pipeline.encode(command,to:cleanPass,seconds:Float(clockFrame)/48000,filmSample:Int64(clamping:clockFrame),directorMood:mood)
+                    try pipeline.encode(command,to:cleanPass,seconds:Float(clockFrame)/48000,filmSample:Int64(clamping:clockFrame),directorMood:mood,liveScene:liveScene)
                     cleanTexture=cleanPass.colorAttachments[0].texture
                 }
             } else {
-                try pipeline.encode(command,to:pass,seconds:Float(clockFrame)/48000,filmSample:Int64(clamping:clockFrame),directorMood:mood)
+                try pipeline.encode(command,to:pass,seconds:Float(clockFrame)/48000,filmSample:Int64(clamping:clockFrame),directorMood:mood,liveScene:liveScene)
                 cleanTexture=pass.colorAttachments[0].texture
                 submittedCodecStatus=codecMode == .off ? .off : .fallback(codecInitFailure ?? "Codec view unavailable; clean canvas displayed")
             }
@@ -223,7 +235,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         syphon.invalidateForSeek()
         lastCompletedCodecStatus = codecMode == .off ? .off : .fallback("Waiting for a frame after seek")
         let sequence=audio.requestFilmSeek(toFrame: UInt64(max(0, min(359.999, seconds)) * 48000))
-        directorPilot?.beginSeek(sequence); lastDirectorResult=FilmDirectorPilotResult()
+        directorPilot?.beginSeek(sequence); liveScenePilot?.beginSeek(sequence); lastDirectorResult=FilmDirectorPilotResult(); lastLiveScene=FilmLiveSceneResult()
     }
     func setCodecMode(_ mode:FilmCodecMode) {
         codecEpoch &+= 1; codecView?.invalidate(); codecMode=mode
@@ -235,14 +247,16 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     @objc func toggleSyphon(_ sender:Any?) { syphon.setEnabled(!syphon.enabled); refreshControls() }
     @objc func toggleDirector(_ sender:Any?) {
         if directorEnabled {
-            directorEnabled=false; directorPilot?.invalidateTiming(); lastDirectorResult=FilmDirectorPilotResult()
+            directorEnabled=false; directorPilot?.invalidateTiming(); liveScenePilot?.invalidateTiming(); lastDirectorResult=FilmDirectorPilotResult(); lastLiveScene=FilmLiveSceneResult()
         } else {
             do {
-                if directorPilot == nil {
+                if (sourceLiveRequested && liveScenePilot == nil) || (!sourceLiveRequested && directorPilot == nil) {
                     guard let resources=Bundle.main.resourceURL else { throw PreviewError("Resources unavailable") }
                     let assetPath=try String(contentsOf:resources.appendingPathComponent("asset-root.txt"),encoding:.utf8).trimmingCharacters(in:.whitespacesAndNewlines)
-                    directorPilot=try FilmDirectorPilot(cuePath:URL(fileURLWithPath:assetPath).appendingPathComponent("cues/film_360s.json").path,
-                                                       modelPath:resources.appendingPathComponent("madame_n_director.mlmodelc").path)
+                    let cue=URL(fileURLWithPath:assetPath).appendingPathComponent("cues/film_360s.json").path
+                    let model=resources.appendingPathComponent("madame_n_director.mlmodelc").path
+                    if sourceLiveRequested { liveScenePilot=try FilmLiveScene(cuePath:cue,modelPath:model) }
+                    else { directorPilot=try FilmDirectorPilot(cuePath:cue,modelPath:model) }
                 }
                 directorEnabled=true; directorInitFailure=nil; lastDirectorTick=nil
             } catch { directorInitFailure=String(describing:error); directorEnabled=false }
@@ -288,8 +302,10 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             let window = pipeline.dawnWindowActive ? "window transmission active" : "opaque window fallback"
             background = "Dawn — Partial: clear sky, procedural clouds, \(environment), and \(window); cloud tint fallback, scene fog and full glass lighting await port."
         case .sanctuarySky:
+            let hasDirector = directorEnabled && (sourceLiveRequested ? lastLiveScene.valid.boolValue : lastDirectorResult.valid.boolValue)
+            let hazeInput = hasDirector ? "director haze inputs selected" : "neutral director fallback"
             background = pipeline.sanctuaryUnavailableReason == nil
-                ? "Taipei night sky — Partial: source sky and clouds; sanctuary spotlight haze at 150–195s. Neutral director and cloud tint fallbacks."
+                ? "Taipei night sky — Partial: source sky and clouds; sanctuary spotlight haze at 150–195s; \(hazeInput); neutral cloud tint."
                 : "Taipei night sky — Fallback: neutral background; \(pipeline.sanctuaryUnavailableReason!)."
         case .shanghaiSky:
             background = pipeline.shanghaiUnavailableReason == nil
@@ -351,6 +367,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             caustics,
             particles,
             directorTechnologyStatus(),
+            sourceLiveRequested ? "Original live Scene — \(pipeline.originalLiveStatus)." : "Original live Scene — Off: optional source-scene pilot disabled.",
             codec,
             syphon.technologyStatus,
             "MetalFX upscaling — Awaiting integration: not active in this graph.",
@@ -369,6 +386,12 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     }
     func directorTechnologyStatus() -> String {
         if let directorInitFailure { return "Director pilot — Unavailable: \(directorInitFailure)." }
+        if sourceLiveRequested && directorEnabled, liveScenePilot != nil {
+            guard lastLiveScene.valid.boolValue else { return "Director pilot — Waiting for valid film timing; ANE execution is unverified." }
+            let source=lastLiveScene.modelSample.boolValue ? "Core ML sample" : "scripted fallback"
+            let audioSource=lastLiveScene.liveBands.boolValue ? "source-block audio" : "analytical audio fallback"
+            return "Director pilot — \(source), \(audioSource); source-scene integration is guarded by shared-camera compatibility. ANE execution is unverified."
+        }
         guard directorEnabled, let directorPilot else { return "Director pilot — Off: optional Core ML sanctuary-spotlight pilot is disabled; ANE execution is unverified." }
         guard lastDirectorResult.valid.boolValue else { return "Director pilot — Waiting: \(directorPilot.statusDescription); neutral spotlight selected. ANE execution is unverified." }
         let source=lastDirectorResult.neural.boolValue ? "Core ML sample" : "scripted fallback"

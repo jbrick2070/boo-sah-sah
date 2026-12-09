@@ -7,6 +7,48 @@ struct PreviewError: Error, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }
 }
+if CommandLine.arguments.contains("--verify-original-live") {
+    let library=URL(fileURLWithPath:CommandLine.arguments[1]),assets=URL(fileURLWithPath:CommandLine.arguments[2])
+    guard let shader=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"],!shader.isEmpty,
+          let model=ProcessInfo.processInfo.environment["BOO_DIRECTOR_MODEL"] else { throw PreviewError("Live source graph needs shader and director model") }
+    unsetenv("BOO_ORIGINAL_CITY");unsetenv("BOO_ORIGINAL_GLASS");unsetenv("BOO_ORIGINAL_GLASS_EXTENDED")
+    let graph=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    let director=try FilmLiveScene(cuePath:assets.appendingPathComponent("cues/film_360s.json").path,modelPath:model)
+    let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
+    desc.storageMode = .shared;desc.usage = .renderTarget
+    guard let target=graph.device.makeTexture(descriptor:desc) else {throw PreviewError("Live graph target unavailable")}
+    func pixels() -> [UInt8] {var p=[UInt8](repeating:0,count:320*180*4);target.getBytes(&p,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0);return p}
+    func render(_ time:Float,_ result:FilmLiveSceneResult?,_ sample:Int64) throws -> [UInt8] {
+        _ = try graph.renderAndWait(to:target,seconds:time,showParticles:false,filmSample:sample,showOrchidGlass:false,liveScene:result)
+        return pixels()
+    }
+    func update(_ frame:UInt64,_ sequence:UInt64,_ bands:FilmAudioBandSnapshot) -> FilmLiveSceneResult {
+        director.updateFrame(frame,timelineSequence:sequence,timingValid:true,dtSeconds:0.016,paused:false,muted:false,
+            reducedFlash:false,midnight:false,hasBands:true,bands:bands,width:320,height:180,motionScale:1,quality:1,effectsDetail:1,scalarTensor:true)
+    }
+    var bands=FilmAudioBandSnapshot();bands.rms=0.4;bands.low=0.6;bands.mid=0.4;bands.high=0.2;bands.frameCount=512;bands.sequence=2
+    let frame:UInt64=250*48000;bands.filmFrameStart=frame;bands.timelineSequence=1;bands.hostTime=mach_absolute_time()
+    director.beginSeek(1);_ = update(frame,1,bands);let live=update(frame,1,bands)
+    guard live.valid.boolValue && live.liveBands.boolValue else {throw PreviewError("Live test inputs unavailable")}
+    let baseline=try render(250,nil,Int64(frame));let changed=try render(250,live,Int64(frame))
+    guard graph.originalLiveStatus.hasPrefix("Encoded"),graph.originalOpaqueStatus.hasPrefix("Encoded") else {throw PreviewError("Shared-camera live scene did not encode: \(graph.originalLiveStatus)")}
+    let changedPixels=stride(from:0,to:baseline.count,by:4).filter { baseline[$0] != changed[$0] || baseline[$0+1] != changed[$0+1] || baseline[$0+2] != changed[$0+2] }.count
+    guard changedPixels>0 else {throw PreviewError("Live source Scene changed no output pixels")}
+    let mismatched=try render(250,live,Int64(frame)+1)
+    guard graph.originalLiveStatus.hasPrefix("Fallback"),mismatched==baseline else {throw PreviewError("Wrong-sample input did not preserve baseline")}
+    director.beginSeek(2)
+    guard !update(frame,1,bands).valid.boolValue else {throw PreviewError("Old seek sequence accepted")}
+    bands.timelineSequence=2;bands.filmFrameStart=105*48000;bands.hostTime=mach_absolute_time()
+    let cameraShift=update(105*48000,2,bands)
+    guard cameraShift.valid.boolValue else {throw PreviewError("105s live input unavailable")}
+    let base105=try render(105,nil,105*48000),rejected105=try render(105,cameraShift,105*48000)
+    guard graph.originalLiveStatus.contains("camera differs"),base105==rejected105 else {throw PreviewError("Mismatched live camera did not preserve baseline: \(graph.originalLiveStatus)")}
+    setenv("BOO_ORIGINAL_CITY","1",1);let city=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets);unsetenv("BOO_ORIGINAL_CITY")
+    _ = try city.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),liveScene:live)
+    guard city.originalLiveStatus.hasPrefix("Fallback") else {throw PreviewError("Live scene was used with unsynchronized city overlay")}
+    print("Original live Scene GPU-completed: shared-camera 250s changed \(changedPixels) pixels; wrong sample, shifted camera, city conflict and seek gates preserved fallback")
+    setenv("BOO_ORIGINAL_OPAQUE_DIR",shader,1);exit(0)
+}
 if CommandLine.arguments.contains("--verify-original-city") {
     let library=URL(fileURLWithPath:CommandLine.arguments[1]),assets=URL(fileURLWithPath:CommandLine.arguments[2])
     guard let shader=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"], !shader.isEmpty else {throw PreviewError("Original shader directory required")}

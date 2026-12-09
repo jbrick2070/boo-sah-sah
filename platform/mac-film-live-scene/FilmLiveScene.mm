@@ -39,6 +39,7 @@ static_assert(sizeof(FilmShaderSceneBytes)==sizeof(boo::mac::FilmSceneConstants)
     const auto o=_scene->update(i);FilmLiveSceneResult r{};r.status=static_cast<FilmLiveSceneStatus>(o.status);if(!o.valid)return r;
     r.valid=YES;r.liveBands=o.controls.liveBands;r.modelSample=o.controls.neural;r.seeking=o.controls.seeking;
     r.river=o.scene.river;r.orbital=o.scene.orbital;r.frame=frame;r.timeline=sequence;r.omissions=o.scene.omissions;
+    r.reducedFlash=reducedFlash;r.midnight=midnight;r.motionScale=motionScale;r.quality=quality;r.effectsDetail=effectsDetail;
     r.irisAngle=o.controls.mood.irisAngle;r.lightTension=o.controls.mood.lightTension;r.spectralShift=o.controls.mood.spectralShift;
     r.bloom=o.controls.mood.bloomStrength;r.cutAccent=o.controls.mood.cutAccent;
     const auto a=o.controls.frame.audioReactive;r.low=a.low;r.mid=a.mid;r.high=a.high;r.beat=a.beat;r.level=a.level;

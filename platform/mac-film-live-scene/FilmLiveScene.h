@@ -14,6 +14,9 @@ typedef struct FilmLiveSceneResult {
     FilmLiveSceneStatus status;
     BOOL valid,liveBands,modelSample,seeking,river,orbital;
     uint64_t frame,timeline;
+    BOOL reducedFlash,midnight;
+    float motionScale;
+    uint32_t quality,effectsDetail;
     float irisAngle,lightTension,spectralShift,bloom,cutAccent;
     float low,mid,high,beat,level;
     uint32_t omissions;
