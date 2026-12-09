@@ -1,0 +1,53 @@
+Full log SHA-256 8ecbc0504ad10f90f85edb262f096de6ac049a31f85711530eb2646842983b2c
+RTX host iDream; Mac source ae0eb050b9e347d7f1af6a370f4f8479b318a977; Windows base b01f460a85df60ea32804bd19f8d7fabfe68e814; scratch D:\boo-sah-sah\mac-port-gate-35787734ef
+df446685dd2bab30cef0f28b40a92c18f82d1451bbf2926721be99d022a46fe7 CMakeLists.txt
+35626dd332bf2dda2062ab58b9711f1489e8454c45fccb109e4abd8e8d1a3118 include/boo/baked_cloth.hpp
+9ba2035a4870b5944b256b34b13edb4f4144d3be497e5c7a1093bfb4d2af68bc src/audio/engine.cpp
+8cd9bfb9042160050e502afdef682dce40da21fdda3366a043d9001a5638b5bc src/core/cue_seed.hpp
+fefa953f783f6bb79afe30c48b4d08630910ce3c9359326c14abbef63a7ab401 src/core/cues.cpp
+0e8bb1643edf9e3d27e5c77b778c0201be640c5fbdcb35de3fa977aaf9b23543 src/render/baked_cloth.cpp
+58adf89de38942a3c276d6a18e05fdb88f774d7b8afde1b01fed03faf4cfad1b src/render/live_accelerators.cpp
+bb74627a19d30683992494b7ca724132825f865eef1027e6cd3f11c47372b89b src/render/m1_post.hpp
+1a1c94e6d1b9febaa0dcee7ea0c8d22602646b317e0f599db7ba7e1160246474 src/render/m1_taipei_slice.cpp
+ff2ce1789b122b8afd7f3c69a1d40aca60726e446a32ffc3d629ae2f9eb5bd59 src/render/siren_weights.hpp
+e40dbf4faac7cd7a880c45a8acac25ca0d1bb376e710b647b7fe65caa1fa1709 src/render/trilogy_renderer.cpp
+6da44c802b0d20b380713ad342047c1bcd9d79d1ce8463ef1cf2fca2b7ebb0c4 tests/integration/results_reset_fixture.cpp
+[232/232] Linking CXX executable boo_sah_sah.exe
+1/6 Test  #3: BooWorkerIsolation ...............   Passed    0.99 sec
+2/6 Test  #4: BooResultsWorker .................   Passed   34.60 sec
+3/6 Test  #8: BooResultsModelTests .............   Passed    0.52 sec
+4/6 Test  #9: BooUnitTests .....................   Passed   26.28 sec
+5/6 Test #10: BooCompareCapturesTool ...........   Passed    4.32 sec
+6/6 Test #11: BooCueValidation .................   Passed    0.65 sec
+100% tests passed out of 6
+PASS unit
+100% tests passed out of 1
+PASS results-card
+PASS warp-benchmark
+PASS cue-validation
+warp state=3 reason=4 outcome=3 protocol=4 power=1 warmup=0 measured=0 vendor=1414 device=008c driver=0 canvas=0x0 input=0x0 median_ms=0.0000 worst_ms=0.0000 evidence= 0 0 0 0 0 0 0
+[PASS] film_360s.json | film_id=boo-sah-sah-glass-orchid | scenes=7 | samples=17280000
+[PASS] m2_trilogy_180s.json | film_id=boo-sah-sah-m2-trilogy-180s | scenes=3 | samples=8640000
+[PASS] m1_taipei_60s.json | film_id=boo-sah-sah-m1-taipei-60s | scenes=3 | samples=2880000
+[PASS] solo_rt.json | film_id=boo-sah-sah-solo-rt | scenes=1 | samples=2640000
+[PASS] solo_cuda.json | film_id=boo-sah-sah-solo-cuda | scenes=1 | samples=2400000
+[PASS] solo_tensor.json | film_id=boo-sah-sah-solo-tensor | scenes=1 | samples=2400000
+[PASS] solo_npu.json | film_id=boo-sah-sah-solo-npu | scenes=1 | samples=2160000
+Integration adapter: NVIDIA GeForce RTX 5080 Laptop GPU
+Captured film_family_20s (native 1440p, repeat + clean-feed checks passed)
+Captured film_family_82s (native 1440p, repeat + clean-feed checks passed)
+Captured film_family_105s (native 1440p, repeat + clean-feed checks passed)
+Captured film_family_125s (native 1440p, repeat + clean-feed checks passed)
+Captured film_family_154s (native 1440p, repeat + clean-feed checks passed)
+Captured film_family_250s (native 1440p, repeat + clean-feed checks passed)
+Captured film_family_330s (native 1440p, repeat + clean-feed checks passed)
+Captured film_family_350s (native 1440p, repeat + clean-feed checks passed)
+[PASS] FullFilmCapturesAndMontage
+PASS rtx-film-captures
+Interactive Windows session 1
+1/2 Test  #2: BooResultsDialog .................   Passed   13.21 sec
+2/2 Test #12: BooWarpPlayback ..................   Passed    5.43 sec
+100% tests passed out of 2
+PASS software (interactive)
+Removed one-time Windows desktop QA task.
+Removed isolated Windows source, build, and temporary captures.

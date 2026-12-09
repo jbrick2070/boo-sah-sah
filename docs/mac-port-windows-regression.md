@@ -48,3 +48,17 @@ did not run Windows installer, upgrade or distribution checks.
 The isolated source, build and captures were removed. The successful run
 log is at `/tmp/boo-windows-wired-regression-ninja-final-fa1ceca.log`, with
 SHA-256 `e39674073bf7b776f931c5c0de604ca874d0cc176db949441a5d74d106a0ec93`.
+
+## Baked-cloth extraction retest
+
+On 2026-12-09 the same isolated Ninja Release workflow built the source tree
+`ae0eb050b9e347d7f1af6a370f4f8479b318a977` over wired SSH. The tree contains
+the shared baked-cloth pose implementation and the Windows renderer changes.
+All six unit checks, Results Card, WARP benchmark protocol, cue validation
+and both interactive software tests passed. WARP reported zero benchmark
+samples in the protocol receipt. The RTX 5080 captured eight native 1440p
+frames with repeat and clean-feed checks at 20, 82, 105, 125, 154, 250, 330 and
+350 seconds. The additional 20, 125 and 330 second samples cover the banner
+and both canopy spans. The temporary Windows checkout, build, captures
+and interactive task were removed.
+[Windows Release receipt](../platform/mac-film-cloth/evidence/windows-release.txt)

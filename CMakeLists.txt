@@ -572,6 +572,7 @@ add_library(boo_core STATIC
     src/render/m0_test_visual.cpp
     src/render/m1_scene.cpp
     src/render/bmesh.cpp
+    src/render/baked_cloth.cpp
     src/render/btex.cpp
     src/render/nrd_bridge.cpp
     src/render/trilogy_renderer.cpp

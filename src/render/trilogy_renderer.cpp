@@ -10,6 +10,7 @@
 #include "bird_flight.hpp"
 #include "boo/wind_field.hpp"
 #include "boo/baked_physics.hpp"
+#include "boo/baked_cloth.hpp"
 #include "boo/canopy_cloth.hpp"
 #include "boo/last_light.hpp"
 #include "boo/wind_banner.hpp"
@@ -639,22 +640,13 @@ struct TrilogyMeshRenderer::Impl {
         static constexpr uint32_t kRing = 8;
         // What it is.
         const char* name = "";
-        uint32_t kit = 0, firstPart = 0, ribbons = 0, material = 0;
-        int gridU = 0, gridV = 0;
+        uint32_t kit = 0;
+        const BakedClothLayout* layout = nullptr;
         bool rebuild = false; // rebuild the structures each frame (motion of metres); otherwise refit from rest
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAGS buildFlags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_NONE;
-        std::array<float,3> (*restPoint)(int ribbon, float u, float v) = nullptr; // u, v in 0..1
-        int gridNodes() const noexcept { return gridU * gridV; }
-        int trackNodes() const noexcept { return int(ribbons) * gridNodes(); }
-        // State.
         bool ready = false;
         std::vector<uint32_t> partIndices;           // its submeshes in `parts`
-        uint32_t first = 0, count = 0;               // the vertex range that is rewritten
-        std::vector<BmeshVertex> rest, current;
-        struct Moving { uint32_t local, ribbon; float gu, gv; };
-        std::vector<Moving> moving;
-        std::vector<float> restNodes;                // trackNodes x xyz, the rest mid-surface
-        std::vector<float> offsets, deformedNodes, restNormals, deformedNormals;
+        BakedClothPose pose;
         std::vector<float> lastPositions, positions; // xyz per vertex in range
         bool haveLast = false;
         uint32_t ring = 0;
@@ -672,8 +664,6 @@ struct TrilogyMeshRenderer::Impl {
         std::vector<std::array<ComPtr<ID3D12Resource>,kRing>> blases; // per part, per ring slot
         std::vector<ComPtr<ID3D12Resource>> restBlases;  // per part: the rest shape, refitted from each frame
         uint64_t scratchStride = 0;                      // one scratch region per part, so builds overlap
-        float lastOffset = 0.f;                          // widest node offset this frame, metres
-        float keyRate = 0.f;                             // of the track that played this frame
     };
     DeformingSurface canopy, banner;
     const DeformingSurface* activeDeforming = nullptr; // the surface playing this frame, for the dashboard
@@ -681,38 +671,22 @@ struct TrilogyMeshRenderer::Impl {
 
     void configureDeformingSurfaces() {
         canopy = DeformingSurface{};
-        canopy.name = "canopy ribbons"; canopy.kit = 4; canopy.firstPart = uint32_t(kCanopyFirstPart);
-        canopy.ribbons = uint32_t(kCanopyRibbons); canopy.material = kCanopyMaterial;
-        canopy.gridU = kCanopyGridU; canopy.gridV = kCanopyGridV; canopy.rebuild = false;
+        canopy.name = "canopy ribbons"; canopy.kit = 4; canopy.layout = &canopyClothLayout();
         // Fast trace: the ribbons are glass that fills the frame, so their rays matter more than the build.
         canopy.buildFlags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
-        canopy.restPoint = [](int ribbon, float u, float v) { return canopyRibbonPoint(ribbon, u, v * 2.f - 1.f); };
         banner = DeformingSurface{};
-        banner.name = "banner"; banner.kit = 2; banner.firstPart = kBannerCloth; banner.ribbons = 1; banner.material = kBannerClothMaterial;
-        banner.gridU = kBannerGridU; banner.gridV = kBannerGridV;
+        banner.name = "banner"; banner.kit = 2; banner.layout = &bannerClothLayout();
         // The banner swings through tens of degrees: a refit from the hanging shape would degrade, so it
         // is rebuilt each frame (one small mesh).
         banner.rebuild = true;
         banner.buildFlags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
-        banner.restPoint = [](int, float u, float v) { return bannerRestPoint(u, v); };
     }
 
     // The track a surface plays at `time`, the time to sample it at, and the scale for its offsets.
-    const BakedGridTrack* deformTrack(const DeformingSurface& c, float time, float motion, float& sampleTime, float& scale) const {
-        if (&c == &banner) {
-            sampleTime = time;
-            scale = 1.f;
-            const auto* g = filmBakedPhysics().findGrid(bannerTrackFor(motion));
-            return g && g->nodes == uint32_t(c.trackNodes()) ? g : nullptr;
-        }
-        sampleTime = canopyBakeTime(time, visualMode == ShowVisualMode::SoloTensor);
-        scale = motion;
-        const BakedGridTrack* track = nullptr;
-        for (const auto& span : kCanopySpans)
-            if (const auto* g = filmBakedPhysics().findGrid(span.track); g && g->nodes == uint32_t(c.trackNodes()) &&
-                                                                          sampleTime >= g->firstTime - 0.5f && sampleTime <= g->lastTime() + 0.5f)
-                track = g;
-        return track;
+    BakedClothSample deformSample(const DeformingSurface& c, float time, float motion) const {
+        const auto& physics = filmBakedPhysics();
+        if (&c == &banner) return bannerClothSample(physics, time, motion);
+        return canopyClothSample(physics, time, motion, visualMode == ShowVisualMode::SoloTensor);
     }
 
     // Finds a surface's vertices and the rest shape they sample. Called with the assembled vertex array,
@@ -723,80 +697,19 @@ struct TrilogyMeshRenderer::Impl {
             if (!why.empty()) BOO_LOG_WARN("Cloth", std::string(config.name) + ": " + why + "; it stays still");
             c = config;
         };
-        float unusedTime = 0.f, unusedScale = 1.f;
-        if (!deformTrack(c, &c == &banner ? 1.f : 120.f, 1.f, unusedTime, unusedScale) &&
-            !(&c == &canopy && filmBakedPhysics().findGrid(kCanopySpans[0].track))) return off("");
-        const int nodesPerRibbon = c.gridNodes();
-        uint32_t lo = UINT32_MAX, hi = 0;
-        std::vector<bool> seen(c.ribbons, false);
+        if (!deformSample(c, &c == &banner ? 1.f : 120.f, 1.f).track &&
+            !(&c == &canopy && filmBakedPhysics().findGrid(kCanopySpans[0].track))) return;
+        std::vector<BmeshSubmesh> submeshes;
+        const auto& layout = *c.layout;
         for (uint32_t i = 0; i < parts.size(); ++i) {
             const auto& p = parts[i];
-            if (p.kit != c.kit || p.sub.material != c.material || p.sub.part < c.firstPart || p.sub.part >= c.firstPart + c.ribbons || !p.sub.vertexCount) continue;
+            if (p.kit != c.kit || p.sub.material != layout.material || p.sub.part < layout.firstPart ||
+                p.sub.part - layout.firstPart >= layout.ribbons || !p.sub.vertexCount) continue;
             c.partIndices.push_back(i);
-            seen[p.sub.part - c.firstPart] = true;
-            lo = std::min(lo, p.sub.firstVertex);
-            hi = std::max(hi, p.sub.firstVertex + p.sub.vertexCount);
+            submeshes.push_back(p.sub);
         }
-        if (std::find(seen.begin(), seen.end(), false) != seen.end()) return off("its mesh was not found");
-        c.first = lo;
-        c.count = hi - lo;
-        c.rest.assign(vertices.begin() + lo, vertices.begin() + hi);
-        // The rest node at a grid point is the mean of the vertices there (both faces of the fabric),
-        // which is the mid-surface.
-        std::vector<double> sums(size_t(c.trackNodes()) * 3u, 0.0);
-        std::vector<uint32_t> nodeHits(size_t(c.trackNodes()), 0u);
-        for (uint32_t index : c.partIndices) {
-            const auto& p = parts[index];
-            const uint32_t ribbon = p.sub.part - c.firstPart;
-            for (uint32_t v = p.sub.firstVertex; v < p.sub.firstVertex + p.sub.vertexCount; ++v) {
-                const auto& vertex = vertices[v];
-                const float gu = std::clamp(vertex.uvThicknessRoughness[0], 0.f, 1.f) * float(c.gridU - 1);
-                const float gv = std::clamp(vertex.uvThicknessRoughness[1], 0.f, 1.f) * float(c.gridV - 1);
-                c.moving.push_back({v - lo, ribbon, gu, gv});
-                const float ru = std::round(gu), rv = std::round(gv);
-                if (std::fabs(gu - ru) < 0.02f && std::fabs(gv - rv) < 0.02f) {
-                    const size_t node = size_t(ribbon) * nodesPerRibbon + size_t(ru) * c.gridV + size_t(rv);
-                    for (int axis = 0; axis < 3; ++axis) sums[node * 3 + axis] += vertex.positionMaterial[axis];
-                    ++nodeHits[node];
-                }
-            }
-        }
-        if (std::find(nodeHits.begin(), nodeHits.end(), 0u) != nodeHits.end()) return off("its texture coordinates do not cover the cloth grid");
-        c.restNodes.resize(sums.size());
-        for (size_t n = 0; n < nodeHits.size(); ++n)
-            for (int axis = 0; axis < 3; ++axis) c.restNodes[n * 3 + axis] = float(sums[n * 3 + axis] / nodeHits[n]);
-        // The bake's grid is laid out with the shared rest formula. Check the mesh agrees with it and in
-        // which sense its texture coordinates run.
-        double best = 1e30; int bestFlip = 0;
-        for (int flip = 0; flip < 4; ++flip) {
-            double error = 0.0;
-            for (int r = 0; r < int(c.ribbons); ++r)
-                for (int i = 0; i < c.gridU; ++i)
-                    for (int j = 0; j < c.gridV; ++j) {
-                        const int mi = (flip & 1) ? c.gridU - 1 - i : i, mj = (flip & 2) ? c.gridV - 1 - j : j;
-                        const auto f = c.restPoint(r, float(i) / float(c.gridU - 1), float(j) / float(c.gridV - 1));
-                        const float* m = &c.restNodes[(size_t(r) * nodesPerRibbon + size_t(mi) * c.gridV + size_t(mj)) * 3];
-                        for (int axis = 0; axis < 3; ++axis) error += double(m[axis] - f[size_t(axis)]) * double(m[axis] - f[size_t(axis)]);
-                    }
-            if (error < best) { best = error; bestFlip = flip; }
-        }
-        const double rms = std::sqrt(best / double(c.trackNodes()));
-        if (rms > 0.05) return off("its mesh does not match the cloth grid (" + std::to_string(rms) + " m)");
-        if (bestFlip) {
-            for (auto& m : c.moving) {
-                if (bestFlip & 1) m.gu = float(c.gridU - 1) - m.gu;
-                if (bestFlip & 2) m.gv = float(c.gridV - 1) - m.gv;
-            }
-            std::vector<float> nodes(c.restNodes.size());
-            for (int r = 0; r < int(c.ribbons); ++r)
-                for (int i = 0; i < c.gridU; ++i)
-                    for (int j = 0; j < c.gridV; ++j) {
-                        const int mi = (bestFlip & 1) ? c.gridU - 1 - i : i, mj = (bestFlip & 2) ? c.gridV - 1 - j : j;
-                        std::copy_n(&c.restNodes[(size_t(r) * nodesPerRibbon + size_t(mi) * c.gridV + size_t(mj)) * 3], 3,
-                                    &nodes[(size_t(r) * nodesPerRibbon + size_t(i) * c.gridV + size_t(j)) * 3]);
-                    }
-            c.restNodes = std::move(nodes);
-        }
+        std::string error;
+        if (!c.pose.prepare(layout, vertices, submeshes, error)) return off(error);
         for (uint32_t index : c.partIndices) {
             const auto& sub = parts[index].sub;
             c.partIndexStart.push_back(static_cast<uint32_t>(c.localIndices.size()));
@@ -804,104 +717,41 @@ struct TrilogyMeshRenderer::Impl {
             for (uint32_t i = 0; i < sub.indexCount; ++i) c.localIndices.push_back(indices[sub.firstIndex + i] - sub.firstVertex);
             c.rayVertices += sub.vertexCount;
         }
-        c.current = c.rest;
-        c.offsets.resize(c.restNodes.size());
-        c.deformedNodes.resize(c.restNodes.size());
-        c.restNormals.resize(c.restNodes.size());
-        c.deformedNormals.resize(c.restNodes.size());
-        gridNormals(c, c.restNodes, c.restNormals);
-        c.positions.resize(size_t(c.count) * 3u);
-        c.lastPositions.resize(size_t(c.count) * 3u);
+        const auto count = c.pose.vertices().size();
+        c.positions.resize(count * 3u);
+        c.lastPositions.resize(count * 3u);
         c.ready = true;
-        BOO_LOG_INFO("Cloth", std::string(c.name) + " on baked PhysX cloth: " + std::to_string(c.moving.size()) + " vertices in a range of " +
-                     std::to_string(c.count) + ", mesh matches the cloth grid to " + std::to_string(int(std::lround(rms * 1000.0))) + " mm");
-    }
-    static void gridNormals(const DeformingSurface& c, const std::vector<float>& nodes, std::vector<float>& normals) {
-        const int perRibbon = c.gridNodes();
-        for (int r = 0; r < int(c.ribbons); ++r)
-            for (int i = 0; i < c.gridU; ++i)
-                for (int j = 0; j < c.gridV; ++j) {
-                    auto at = [&](int a, int b) {
-                        return &nodes[(size_t(r) * perRibbon + size_t(std::clamp(a, 0, c.gridU - 1)) * c.gridV + size_t(std::clamp(b, 0, c.gridV - 1))) * 3];
-                    };
-                    const float* a = at(i + 1, j); const float* b = at(i - 1, j); const float* cc = at(i, j + 1); const float* e = at(i, j - 1);
-                    const float du[3] = {a[0] - b[0], a[1] - b[1], a[2] - b[2]}, dv[3] = {cc[0] - e[0], cc[1] - e[1], cc[2] - e[2]};
-                    float n[3] = {du[1] * dv[2] - du[2] * dv[1], du[2] * dv[0] - du[0] * dv[2], du[0] * dv[1] - du[1] * dv[0]};
-                    const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-                    float* out = &normals[(size_t(r) * perRibbon + size_t(i) * c.gridV + size_t(j)) * 3];
-                    for (int axis = 0; axis < 3; ++axis) out[axis] = len > 1e-9f ? n[axis] / len : 0.f;
-                }
-    }
-    // Rotates v by the shortest rotation taking unit vector a onto unit vector b.
-    static void rotateBetween(const float a[3], const float b[3], float* v) {
-        const float c[3] = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
-        const float d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        if (d < -0.999f) return; // a half turn has no unique axis; cloth never folds that far between nodes
-        const float k = 1.f / (1.f + d);
-        const float vc[3] = {c[1] * v[2] - c[2] * v[1], c[2] * v[0] - c[0] * v[2], c[0] * v[1] - c[1] * v[0]};
-        const float cvc[3] = {c[1] * vc[2] - c[2] * vc[1], c[2] * vc[0] - c[0] * vc[2], c[0] * vc[1] - c[1] * vc[0]};
-        for (int axis = 0; axis < 3; ++axis) v[axis] += vc[axis] + k * cvc[axis];
+        BOO_LOG_INFO("Cloth", std::string(c.name) + " on baked PhysX cloth: " + std::to_string(c.rayVertices) +
+                     " vertices in a range of " + std::to_string(count) + ", mesh matches the cloth grid to " +
+                     std::to_string(int(std::lround(c.pose.restRms() * 1000.0))) + " mm");
     }
     // Poses a surface at `time`, copies it into the vertex buffer, rebuilds or refits its acceleration
     // structures and points its parts at them. Returns the motion pass's previous-position view.
     D3D12_GPU_VIRTUAL_ADDRESS updateDeforming(DeformingSurface& c, ID3D12GraphicsCommandList* cmd, float time, float motion, bool rebuildRays) {
-        float sampleTime = time, scale = 1.f;
-        const BakedGridTrack* track = deformTrack(c, time, motion, sampleTime, scale);
-        if (track) track->sample(sampleTime, c.offsets.data());
-        else std::fill(c.offsets.begin(), c.offsets.end(), 0.f);
-        c.keyRate = track ? track->keyRate : 0.f;
-        c.lastOffset = 0.f;
-        for (size_t n = 0; n < c.offsets.size(); n += 3) {
-            for (int axis = 0; axis < 3; ++axis) c.offsets[n + axis] *= scale;
-            c.lastOffset = std::max(c.lastOffset, std::sqrt(c.offsets[n] * c.offsets[n] + c.offsets[n + 1] * c.offsets[n + 1] + c.offsets[n + 2] * c.offsets[n + 2]));
-        }
-        for (size_t n = 0; n < c.offsets.size(); ++n) c.deformedNodes[n] = c.restNodes[n] + c.offsets[n];
-        gridNormals(c, c.deformedNodes, c.deformedNormals);
-        const int perRibbon = c.gridNodes();
-        for (const auto& m : c.moving) {
-            const int i0 = std::min(int(m.gu), c.gridU - 2), j0 = std::min(int(m.gv), c.gridV - 2);
-            const float fu = m.gu - float(i0), fv = m.gv - float(j0);
-            const size_t base = size_t(m.ribbon) * perRibbon;
-            const size_t n00 = (base + size_t(i0) * c.gridV + size_t(j0)) * 3, n10 = n00 + size_t(c.gridV) * 3, n01 = n00 + 3, n11 = n10 + 3;
-            const float w00 = (1.f - fu) * (1.f - fv), w10 = fu * (1.f - fv), w01 = (1.f - fu) * fv, w11 = fu * fv;
-            float d[3], nr[3], nd[3];
-            for (int axis = 0; axis < 3; ++axis) {
-                d[axis] = w00 * c.offsets[n00 + axis] + w10 * c.offsets[n10 + axis] + w01 * c.offsets[n01 + axis] + w11 * c.offsets[n11 + axis];
-                nr[axis] = w00 * c.restNormals[n00 + axis] + w10 * c.restNormals[n10 + axis] + w01 * c.restNormals[n01 + axis] + w11 * c.restNormals[n11 + axis];
-                nd[axis] = w00 * c.deformedNormals[n00 + axis] + w10 * c.deformedNormals[n10 + axis] + w01 * c.deformedNormals[n01 + axis] + w11 * c.deformedNormals[n11 + axis];
-            }
-            const float lr = std::sqrt(nr[0] * nr[0] + nr[1] * nr[1] + nr[2] * nr[2]), ld = std::sqrt(nd[0] * nd[0] + nd[1] * nd[1] + nd[2] * nd[2]);
-            const BmeshVertex& rest = c.rest[m.local];
-            BmeshVertex& out = c.current[m.local];
-            out = rest;
-            for (int axis = 0; axis < 3; ++axis) out.positionMaterial[axis] = rest.positionMaterial[axis] + d[axis];
-            if (lr > 1e-6f && ld > 1e-6f) {
-                for (int axis = 0; axis < 3; ++axis) { nr[axis] /= lr; nd[axis] /= ld; }
-                rotateBetween(nr, nd, out.normalPart);
-                rotateBetween(nr, nd, out.tangentSign);
-            }
-        }
-        for (uint32_t v = 0; v < c.count; ++v)
-            std::copy_n(c.current[v].positionMaterial, 3, &c.positions[size_t(v) * 3]);
+        if (!c.pose.sample(deformSample(c, time, motion))) c.pose.sample({nullptr, 0.f, 1.f});
+        const auto vertices = c.pose.vertices();
+        const uint32_t first = c.pose.firstVertex(), count = static_cast<uint32_t>(vertices.size());
+        for (uint32_t v = 0; v < count; ++v)
+            std::copy_n(vertices[v].positionMaterial, 3, &c.positions[size_t(v) * 3]);
         const uint32_t slot = c.ring++ % DeformingSurface::kRing;
-        const size_t bytes = size_t(c.count) * sizeof(BmeshVertex);
+        const size_t bytes = size_t(count) * sizeof(BmeshVertex);
         // Only the fabric's own vertices move; anything between its parts keeps its loaded copy.
         for (uint32_t index : c.partIndices) {
             const auto& sub = parts[index].sub;
-            const size_t offset = slot * bytes + size_t(sub.firstVertex - c.first) * sizeof(BmeshVertex);
+            const size_t offset = slot * bytes + size_t(sub.firstVertex - first) * sizeof(BmeshVertex);
             const size_t size = size_t(sub.vertexCount) * sizeof(BmeshVertex);
             if (BOO_MAPPED_WRITE_OK(c.upload.Get(), "deforming vertex upload", offset, size))
-                std::memcpy(c.uploadMapped + offset, c.current.data() + (sub.firstVertex - c.first), size);
+                std::memcpy(c.uploadMapped + offset, vertices.data() + (sub.firstVertex - first), size);
         }
         // Last frame's positions for motion vectors, then this frame's.
-        const size_t previousBytes = (size_t(c.count) + 1u) * 16u;
+        const size_t previousBytes = (size_t(count) + 1u) * 16u;
         const size_t previousOffset = slot * previousBytes;
         uint8_t* previous = BOO_MAPPED_WRITE_OK(c.previous.Get(), "deforming previous positions", previousOffset, previousBytes)
             ? c.previousMapped + previousOffset : nullptr;
-        const uint32_t header[4] = {c.first, c.count, 0u, 0u};
+        const uint32_t header[4] = {first, count, 0u, 0u};
         if (previous) std::memcpy(previous, header, 16);
         const auto& prior = (c.haveLast && !dlssReset) ? c.lastPositions : c.positions;
-        for (uint32_t v = 0; v < c.count; ++v) {
+        for (uint32_t v = 0; v < count; ++v) {
             const float pp[4] = {prior[size_t(v) * 3], prior[size_t(v) * 3 + 1], prior[size_t(v) * 3 + 2], 1.f};
             if (previous) std::memcpy(previous + 16u * (v + 1u), pp, 16);
         }
@@ -913,7 +763,7 @@ struct TrilogyMeshRenderer::Impl {
         for (uint32_t index : c.partIndices) {
             const auto& sub = parts[index].sub;
             cmd->CopyBufferRegion(vb.Get(), uint64_t(sub.firstVertex) * sizeof(BmeshVertex), c.upload.Get(),
-                                  uint64_t(slot) * bytes + uint64_t(sub.firstVertex - c.first) * sizeof(BmeshVertex), uint64_t(sub.vertexCount) * sizeof(BmeshVertex));
+                                  uint64_t(slot) * bytes + uint64_t(sub.firstVertex - first) * sizeof(BmeshVertex), uint64_t(sub.vertexCount) * sizeof(BmeshVertex));
         }
         transition(cmd, vb.Get(), D3D12_RESOURCE_STATE_COPY_DEST, srvState);
         if (rebuildRays && !c.blases.empty()) {
@@ -958,7 +808,7 @@ struct TrilogyMeshRenderer::Impl {
             const auto& sub = parts[c.partIndices[k]].sub;
             float* dst = out + size_t(c.partPositionStart[k]) * 3u;
             for (uint32_t v = 0; v < sub.vertexCount; ++v)
-                std::copy_n(c.current[sub.firstVertex - c.first + v].positionMaterial, 3, dst + size_t(v) * 3u);
+                std::copy_n(c.pose.vertices()[sub.firstVertex - c.pose.firstVertex() + v].positionMaterial, 3, dst + size_t(v) * 3u);
         }
     }
     // Triangles in the same order as the part's own indices, so a hit's primitive index still finds
@@ -2508,9 +2358,9 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             if (!surface->ready) continue;
             auto& c=*surface;
             constexpr uint32_t ring=Impl::DeformingSurface::kRing;
-            c.upload=buffer(d,uint64_t(c.count)*sizeof(BmeshVertex)*ring,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+            c.upload=buffer(d,uint64_t(c.pose.vertices().size())*sizeof(BmeshVertex)*ring,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
             c.uploadMapped=mapForWriting(c.upload.Get());
-            c.previous=buffer(d,(uint64_t(c.count)+1u)*16u*ring,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+            c.previous=buffer(d,(uint64_t(c.pose.vertices().size())+1u)*16u*ring,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
             c.previousMapped=mapForWriting(c.previous.Get());
             if (s.rtReady) {
                 // One small acceleration structure per part per ring slot, each built from the rest shape
@@ -2833,9 +2683,9 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     auto accumulateGlassBounds = [&](const Impl::Part& part, const float* rows) {
         if (glassFullCopy) return;
         if (!part.glassBoundsValid) { glassFullCopy=true; return; }
-        if (s.activeDeforming && part.kit==s.activeDeforming->kit &&
-            part.sub.part>=s.activeDeforming->firstPart &&
-            part.sub.part<s.activeDeforming->firstPart+s.activeDeforming->ribbons) {
+        const auto* cloth = s.activeDeforming ? s.activeDeforming->layout : nullptr;
+        if (cloth && part.kit==s.activeDeforming->kit && part.sub.part>=cloth->firstPart &&
+            part.sub.part-cloth->firstPart<cloth->ribbons) {
             glassFullCopy=true;
             return;
         }
@@ -4506,10 +4356,10 @@ BakedClothInfo TrilogyMeshRenderer::bakedCloth() const noexcept {
     BakedClothInfo info;
     if (!impl_ || !impl_->activeDeforming) return info;
     const auto& c = *impl_->activeDeforming;
-    info.active = c.keyRate > 0.f;
-    info.nodes = uint32_t(c.trackNodes());
-    info.keyRate = c.keyRate;
-    info.widestOffset = c.lastOffset;
+    info.active = c.pose.keyRate() > 0.f;
+    info.nodes = uint32_t(c.layout->trackNodes());
+    info.keyRate = c.pose.keyRate();
+    info.widestOffset = c.pose.widestOffset();
     return info;
 }
 const std::vector<CityCollisionBox>& TrilogyMeshRenderer::cityCollision(uint32_t* act) const noexcept {

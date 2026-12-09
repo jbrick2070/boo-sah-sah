@@ -1,0 +1,39 @@
+Metal API Validation Enabled
+banner t=0.000 motion=1.000 solo=0 vertices=2106 bytes=134784 rate=30.0 widest=4.180099 match=exact
+Metal cloth device: Apple M6
+Metal part=191 t=0.000 motion=1.000 shared=4096 coverageDiff=0 normalDiff=0 maxDepth=0.0000032 maxNormal=0.0000118 gpuMs=1.953
+banner t=0.157 motion=1.000 solo=0 vertices=2106 bytes=134784 rate=30.0 widest=4.149265 match=exact
+banner t=20.230 motion=1.000 solo=0 vertices=2106 bytes=134784 rate=30.0 widest=4.822403 match=exact
+banner t=44.992 motion=1.000 solo=0 vertices=2106 bytes=134784 rate=30.0 widest=4.583426 match=exact
+Metal part=191 t=44.992 motion=1.000 shared=4096 coverageDiff=0 normalDiff=0 maxDepth=0.0000035 maxNormal=0.0000053 gpuMs=0.848
+banner t=20.230 motion=0.749 solo=0 vertices=2106 bytes=134784 rate=15.0 widest=1.947811 match=exact
+Metal part=191 t=20.230 motion=0.749 shared=4096 coverageDiff=0 normalDiff=0 maxDepth=0.0000006 maxNormal=0.0000004 gpuMs=0.818
+banner t=20.230 motion=0.750 solo=0 vertices=2106 bytes=134784 rate=30.0 widest=4.822403 match=exact
+banner t=0.156 motion=0.450 solo=0 vertices=2106 bytes=134784 rate=15.0 widest=1.127437 match=exact
+banner t=20.230 motion=1.000 solo=0 vertices=2106 bytes=134784 rate=30.0 widest=4.822403 match=exact
+banner parts=1 restRms=0.000000000 animated=8/8 rest=exact-values
+canopy t=100.000 motion=1.000 solo=0 vertices=37416 bytes=2394624 rate=10.0 widest=0.149954 match=exact
+canopy t=128.733 motion=1.000 solo=0 vertices=37416 bytes=2394624 rate=10.0 widest=0.149568 match=exact
+canopy t=149.995 motion=0.450 solo=0 vertices=37416 bytes=2394624 rate=10.0 widest=0.067251 match=exact
+canopy t=150.510 motion=1.000 solo=0 vertices=37416 bytes=2394624 rate=0.0 widest=0.000000 match=exact
+canopy t=274.510 motion=0.450 solo=0 vertices=37416 bytes=2394624 rate=10.0 widest=0.067413 match=exact
+canopy t=330.050 motion=1.000 solo=0 vertices=37416 bytes=2394624 rate=10.0 widest=0.150187 match=exact
+Metal part=216 t=330.050 motion=1.000 shared=4096 coverageDiff=0 normalDiff=0 maxDepth=0.0000044 maxNormal=0.0000236 gpuMs=0.883
+Metal part=217 t=330.050 motion=1.000 shared=4096 coverageDiff=0 normalDiff=0 maxDepth=0.0000036 maxNormal=0.0000184 gpuMs=0.865
+Metal part=218 t=330.050 motion=1.000 shared=4096 coverageDiff=0 normalDiff=0 maxDepth=0.0000017 maxNormal=0.0000382 gpuMs=1.189
+Metal part=219 t=330.050 motion=1.000 shared=4096 coverageDiff=0 normalDiff=0 maxDepth=0.0000018 maxNormal=0.0000159 gpuMs=0.860
+canopy t=330.050 motion=0.450 solo=0 vertices=37416 bytes=2394624 rate=10.0 widest=0.067584 match=exact
+Metal part=216 t=330.050 motion=0.450 shared=4096 coverageDiff=0 normalDiff=0 maxDepth=0.0000012 maxNormal=0.0000077 gpuMs=2.956
+Metal part=217 t=330.050 motion=0.450 shared=4096 coverageDiff=0 normalDiff=0 maxDepth=0.0000007 maxNormal=0.0000056 gpuMs=0.877
+Metal part=218 t=330.050 motion=0.450 shared=4096 coverageDiff=0 normalDiff=0 maxDepth=0.0000012 maxNormal=0.0000556 gpuMs=0.839
+Metal part=219 t=330.050 motion=0.450 shared=4096 coverageDiff=0 normalDiff=0 maxDepth=0.0000008 maxNormal=0.0000102 gpuMs=0.858
+canopy t=338.500 motion=1.000 solo=0 vertices=37416 bytes=2394624 rate=10.0 widest=0.150217 match=exact
+canopy t=339.010 motion=1.000 solo=0 vertices=37416 bytes=2394624 rate=0.0 widest=0.000000 match=exact
+canopy t=28.733 motion=1.000 solo=1 vertices=37416 bytes=2394624 rate=10.0 widest=0.149568 match=exact
+Metal part=216 t=28.733 motion=1.000 shared=4096 coverageDiff=0 normalDiff=0 maxDepth=0.0000055 maxNormal=0.0000301 gpuMs=0.527
+Metal part=217 t=28.733 motion=1.000 shared=4096 coverageDiff=0 normalDiff=0 maxDepth=0.0000055 maxNormal=0.0000286 gpuMs=0.514
+Metal part=218 t=28.733 motion=1.000 shared=4096 coverageDiff=0 normalDiff=0 maxDepth=0.0000014 maxNormal=0.0000121 gpuMs=0.605
+Metal part=219 t=28.733 motion=1.000 shared=4096 coverageDiff=0 normalDiff=0 maxDepth=0.0000057 maxNormal=0.0000316 gpuMs=0.533
+canopy t=78.733 motion=0.450 solo=1 vertices=37416 bytes=2394624 rate=10.0 widest=0.067306 match=exact
+canopy t=128.733 motion=1.000 solo=0 vertices=37416 bytes=2394624 rate=10.0 widest=0.149568 match=exact
+canopy parts=4 restRms=0.000311595 animated=10/12 rest=exact-values
