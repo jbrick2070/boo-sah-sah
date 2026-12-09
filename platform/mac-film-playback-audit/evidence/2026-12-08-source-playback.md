@@ -27,8 +27,9 @@ not establish audible output or acoustic synchronization. Other workloads cannot
 be ruled out, the instrumented result is not performance qualification, and
 this run is not a 1440p measurement or whole-film visual-parity verification.
 
-Raw trace, build and player logs remain at `/tmp/boo-playback-source-full-20261208`
-while that temporary directory survives. The adjacent compact JSON records the
-trace hash and complete generated analysis/provenance without copying soundtrack
-or full-frame data. The temporary player closed and its display-wake assertion
+The adjacent compressed raw trace preserves the per-frame evidence; build and
+player logs remain at `/tmp/boo-playback-source-full-20261208` while that
+temporary directory survives. The adjacent compact JSON records the trace hash
+and complete generated analysis/provenance without copying soundtrack or
+full-frame data. The temporary player closed and its display-wake assertion
 ended after the run.
