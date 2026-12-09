@@ -13,6 +13,10 @@ static void check(bool ok,const char* s){if(!ok)throw std::runtime_error(s);}
 static void equivalent(const citycache::Geometry& g,const boo::scene::Evaluation& eval,const citycache::Frame& actual) {
     originalcity::Packed expected;std::string error;check(originalcity::pack(g.catalog(),eval,expected,error),error.c_str());
     check(expected.instances.size()==actual.instances.size()&&expected.batches.size()==actual.batches.size()&&expected.skippedGlass==actual.skippedGlass&&expected.skippedCutout==actual.skippedCutout&&expected.skippedRay==actual.skippedRay,"Cached packet counts differ");
+    check(actual.identities.size()==actual.instances.size(),"Cached identity count differs");
+    size_t identityIndex=0;
+    for(const auto& packet:eval.cityPackets)if(!packet.rayOnly&&!packet.glassCandidate&&!packet.cutout){const auto& id=actual.identities.at(identityIndex++);check(id.module==packet.module&&id.submesh==packet.submesh&&id.placement==packet.placement,"Cached source identity/order differs");}
+    check(identityIndex==actual.identities.size(),"Unexpected cached identities");
     for(size_t i=0;i<actual.instances.size();++i) {
         const auto& a=actual.instances[i];const auto& b=expected.instances[i];
         check(!std::memcmp(a.world,b.world,sizeof(a.world))&&!std::memcmp(a.worldToObject,b.worldToObject,sizeof(a.worldToObject))&&a.materialSlice==b.materialSlice&&a.buildingSeed==b.buildingSeed&&a.flags==b.flags,"Cached transform/material/seed differs");

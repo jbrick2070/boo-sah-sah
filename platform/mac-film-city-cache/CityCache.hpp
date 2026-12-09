@@ -11,8 +11,10 @@
 namespace macfilm::citycache {
 using Instance=macfilm::originalcity::InstanceData;
 using Batch=macfilm::originalcity::Batch;
+struct Identity { uint32_t module,submesh,placement; };
 struct Frame {
     std::vector<Instance> instances;
+    std::vector<Identity> identities;
     std::vector<Batch> batches;
     uint32_t skippedGlass=0,skippedCutout=0,skippedRay=0;
     float filmTime=0;

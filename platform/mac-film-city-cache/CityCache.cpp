@@ -11,6 +11,8 @@ std::shared_ptr<const Geometry> Geometry::create(std::shared_ptr<const boo::scen
         const auto& layout=out->catalog_->cityModules();out->modules_.resize(layout.modules.size());
         for(size_t m=0;m<layout.modules.size();++m) {
             const auto& mesh=layout.modules[m];
+            for(int axis=0;axis<3;++axis)if(!std::isfinite(mesh.bounds[axis])||!std::isfinite(mesh.bounds[axis+3])||mesh.bounds[axis]>mesh.bounds[axis+3])throw std::runtime_error("Invalid city geometry bounds");
+            for(const auto& vertex:mesh.vertices)for(int axis=0;axis<3;++axis)if(!std::isfinite(vertex.positionMaterial[axis])||vertex.positionMaterial[axis]<mesh.bounds[axis]||vertex.positionMaterial[axis]>mesh.bounds[axis+3])throw std::runtime_error("City vertex exceeds geometry bounds");
             if(out->vertices_.size()+mesh.vertices.size()>UINT32_MAX || out->indices_.size()+mesh.indices.size()>UINT32_MAX || out->firstIndices_.size()+mesh.submeshes.size()>UINT32_MAX) throw std::runtime_error("City geometry exceeds 32-bit indices");
             const uint32_t vb=uint32_t(out->vertices_.size()),ib=uint32_t(out->indices_.size());
             out->vertices_.insert(out->vertices_.end(),mesh.vertices.begin(),mesh.vertices.end());
@@ -36,7 +38,7 @@ bool Geometry::prepare(const boo::scene::Evaluation& evaluation,Frame& out,std::
             macfilm::originalcity::DrawConstants dc{};std::copy(p.world.begin(),p.world.end(),dc.rows);dc.mat=p.material;dc.part=p.shaderPart;
             Instance inst{};if(!macfilm::originalcity::fillInstanceData(dc,sub.id,p.seed,inst))throw std::runtime_error("City transform cannot be inverted");
             if(out.instances.size()>=UINT32_MAX)throw std::runtime_error("Too many city instances");
-            uint32_t position=uint32_t(out.instances.size());out.instances.push_back(inst);
+            uint32_t position=uint32_t(out.instances.size());out.instances.push_back(inst);out.identities.push_back({p.module,p.submesh,p.placement});
             if(!out.batches.empty()&&out.batches.back().module==p.module&&out.batches.back().submesh==p.submesh&&out.batches.back().first+out.batches.back().count==position)++out.batches.back().count;
             else out.batches.push_back({position,1,sub.indexCount,p.module,p.submesh});
         }

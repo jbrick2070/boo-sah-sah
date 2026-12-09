@@ -16,8 +16,9 @@ overhead and any future GPU buffers. A renderer could upload these arrays once
 and retain them while that catalog is valid. A new catalog needs a new cache.
 `Geometry::prepare` consumes the existing evaluator's city packets and emits
 only changing 112-byte shader instances and adjacent batches. It preserves
-source order, world/inverse transforms, material, seed and LOD flags. Its stable
-mesh IDs differ from the old per-frame IDs but refer to identical source
+source order, world/inverse transforms, material, seed and LOD flags. Each dynamic frame also retains a 12-byte source
+identity per instance (plus vector allocation overhead) for recent-frame
+verification. Its stable mesh IDs differ from the old per-frame IDs but refer to identical source
 vertices and indices. Ray-only, glass and cutout packets stay excluded and are
 counted for fallback; invalid ranges, mismatched source metadata or singular
 transforms clear the output and return an error.
@@ -37,15 +38,56 @@ latest token immediately before use, and discard any previously retained
 returned shared pointer. Destruction joins the worker and may wait for its
 current CPU job.
 
-This freshness rule can discard work during continuous playback. If preparation
-is slower than submissions, the fallback may remain active indefinitely; no
-prediction, deadline, cache warming, thread priority, cancellation of a running
-job, GPU buffer lifetime or measured playback policy is implemented. The worker
+This exact-token freshness rule can discard work during continuous playback. If
+preparation is slower than submissions, the fallback may remain active
+indefinitely. The worker
 currently evaluates the whole shared scene before extracting city packets and
 still performs the time-dependent selection, transforms and instance packing
 for each accepted job. Existing scene inputs with caller-owned pointers need a
 safe ownership design before this path can support them. It also does not build
 ray-tracing structures or port missing glass, cutouts, city lights or particles.
+
+`RecentSchedule` and `RecentWorker` are a **separate experimental** strategy;
+they leave the strict `Worker` unchanged. They can retain a completed job even
+when newer ordinary frames have been submitted. They never expose that older
+frame for rendering until a proof for the exact current request is supplied.
+The default policy permits at most 1/30s of film-time age, 0.05 scene units of
+camera-eye movement, 0.25° of camera-basis rotation and 0.0005 radians of FOV
+change. A caller may tighten these bounds, but not loosen them. These are
+experimental gates, not proven perceptual thresholds.
+
+For an otherwise eligible older candidate, the scheduler returns `NeedsProof`.
+The synchronous `prove` operation reruns the shared source evaluator for the
+current request. It checks the exact ordered module, submesh, placement,
+material, seed, LOD and fallback classifications, and computes a conservative
+bound on the position change of each source module's vertices from its checked
+axis-aligned bounds. A difference in source selection or a bound above 0.05
+scene units returns `Incompatible` and requires the fallback. The cache validates
+those source bounds against every vertex before they can be used for proof.
+Matching selection and the displacement gate do not bound pixel differences,
+normal/lighting changes or all scene occlusion, and are not full visual parity.
+
+Requests include the exact viewport and must provide a `sceneEpoch` for seeks,
+resets or any external scene-state change and a `cueSerial` that changes at
+every cue. The scheduler additionally invalidates on explicit seek, backward or
+large timeline jumps, viewport, relevant state and known source cue boundaries.
+The owner must propagate the actual camera used for rendering. A small forward
+seek without a seek flag or changed epoch cannot be inferred reliably. The owner
+must serialize submit/poll/encode, retain the fallback underneath and recheck the
+latest token immediately before use. An already returned pointer cannot be
+revoked. A proof is bound to both the current request and prepared candidate;
+an old proof cannot authorize a newer frame or a replaced result.
+
+The new mechanism prevents an older successful job from being discarded merely
+because ordinary updates arrived while it ran. `RecentWorker` runs one preparation
+job at a time; it does not create a separate proof thread or queue, so its owner
+must schedule proof work on a separate non-render execution context. It does **not** guarantee useful
+playback progress: `RecentWorker::prove` is synchronous and must run off the
+render thread, and it currently reruns the entire evaluator. If either work or
+proof finishes after its token is superseded, the fallback may still remain
+active indefinitely. No faster selection certificate, prediction, cancellation
+of a running job, GPU upload/lifetime policy, real playback timing or 60 fps
+measurement has been implemented.
 
 Run from the repository root:
 
@@ -60,8 +102,20 @@ referenced vertex/index, world and inverse transform, material, seed, LOD flag
 and batch, plus invalid LOD and singular failure clearing. It verifies retained
 catalog lifetime; distinct camera/seek/trace requests; bad-time and borrowed
 pointer, camera and aspect fallback; 120 rapid and 80 concurrent submissions; exact latest-token
-publication; and worker destruction with a request in flight. These checks
-exercise the implementation but are not a formal race-freedom proof.
+publication; and worker destruction with a request in flight. The additional
+scheduler test simulates a completion delayed by two frame updates and permits
+1/30s reuse only after proof. It tests rejected over-age, camera, FOV and world
+motion; bad inputs and preparation failure; resize, seek, external cue/epoch and
+16 source boundaries; stale proof; and the threaded wrapper. These checks are not
+a formal race-freedom proof or an uncontended performance measurement.
+
+A real source-selection edge was found at Taipei 30s: translating the camera
+only −0.020 scene units introduced one new city packet. The proof rejected the
+older candidate. With the camera held constant and time advanced by 1/60s, five
+of seven sampled cues (30, 105, 175, 250 and 350s) passed, while 337 and 340s
+fell back because the conservative dawn transform displacement exceeded the
+limit. These are targeted correctness samples, not a film-wide visual-quality
+study.
 
 The GPU test adapts the existing source-shader fixture to consume cached arrays
 and compares raw RGB and distance byte for byte with the previous packer, at
