@@ -80,3 +80,13 @@ fragment float4 codecPresentFragment(CodecPresentVertex in [[stage_in]],
     }
     return float4(clean.sample(s,in.uv).rgb,1);
 }
+// Synthetic, configurable GPU work for a paced loaded-mailbox experiment.
+kernel void codecLoadedFixture(texture2d<float,access::write> dst [[texture(0)]],constant uint2& params [[buffer(0)]],uint2 p [[thread_position_in_grid]]) {
+    if(p.x>=dst.get_width() || p.y>=dst.get_height()) return;
+    float2 uv=(float2(p)+0.5)/float2(dst.get_width(),dst.get_height());
+    float v=uv.x*3.0+uv.y*2.0+float(params.x)*0.01;
+    for(uint i=0;i<params.y;++i) v=sin(v*1.11+0.12)+cos(v*0.73-0.31);
+    float detail=0.03*v;
+    float checker=float((p.x/160+p.y/120+params.x/4)%2)*0.12;
+    dst.write(float4(clamp(float3(uv.x*.7+checker+detail,uv.y*.65+detail,(1-uv.x)*.55+checker-detail),0.0,1.0),1),p);
+}

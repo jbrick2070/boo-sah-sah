@@ -44,7 +44,7 @@ int main(int argc,const char** argv) { @autoreleasepool {
     require(mseA>0 && mseB>mseA*4,@"output did not preserve submitted snapshot");
     id<MTLCommandBuffer> consume=[queue commandBuffer]; id<MTLBlitCommandEncoder> blit=[consume blitCommandEncoder];
     [blit copyFromTexture:frame.texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(1280,720,1) toTexture:held destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)]; [blit endEncoding];
-    require([box releaseFrameOnCompletion:frame commandBuffer:consume],@"lease release registration");
+    require([box replaceFrame:frame withTexture:input commandBuffer:consume sequence:2]==CodecSubmitAccepted,@"lease replacement submission");
     require([box submitTexture:input commandBuffer:rejected sequence:2]==CodecSubmitBusy,@"slot reused before consumer completion");
     [consume commit]; [consume waitUntilCompleted];
     [held getBytes:changed.data() bytesPerRow:1280*4 fromRegion:MTLRegionMake2D(0,0,1280,720) mipmapLevel:0];
@@ -54,8 +54,8 @@ int main(int argc,const char** argv) { @autoreleasepool {
             if(s==CodecSubmitAccepted) return cb; require(s==CodecSubmitBusy,@"unexpected submit status"); [NSThread sleepForTimeInterval:.002]; }
         return nil;
     };
-    id<MTLCommandBuffer> second=submitEventually(2); require(second!=nil,@"slot did not become available"); [second commit];
     CodecFrame* secondFrame=acquire(2); require(secondFrame!=nil,@"second frame missing");
+    require(secondFrame.sequence==2,@"replacement returned wrong sequence");
     double firstMs=frame.elapsedMilliseconds, secondMs=secondFrame.elapsedMilliseconds;
     require([box releaseFrame:secondFrame afterCommandBuffer:nil],@"discard unused frame");
     id<MTLCommandBuffer> stale=submitEventually(3); require(stale!=nil,@"submit stale candidate"); [stale commit]; [stale waitUntilCompleted];
@@ -70,17 +70,25 @@ int main(int argc,const char** argv) { @autoreleasepool {
     [invalidated commit]; [invalidated waitUntilCompleted];
     id<MTLCommandBuffer> after=submitEventually(5); require(after!=nil,@"invalidated copy did not drain"); [after commit];
     CodecFrame* fresh=acquire(5); require(fresh && fresh.sequence==5 && fresh.generation==newGeneration,@"stale generation returned");
-    uint64_t afterInvalidate=[box invalidate];
-    id<MTLCommandBuffer> attempt=[queue commandBuffer]; require([box submitTexture:input commandBuffer:attempt sequence:6]==CodecSubmitBusy,@"invalidated lease reused while outstanding");
-    require(fresh.generation!=afterInvalidate && [box releaseFrame:fresh afterCommandBuffer:nil],@"invalidated lease release");
-    require([box submitTexture:input commandBuffer:attempt sequence:5]==CodecSubmitInvalid,@"duplicate sequence accepted");
+    id<MTLCommandBuffer> replacing=[queue commandBuffer];
+    id<MTLBlitCommandEncoder> oldUse=[replacing blitCommandEncoder];
+    [oldUse copyFromTexture:fresh.texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(1280,720,1) toTexture:held destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)]; [oldUse endEncoding];
+    require([box replaceFrame:fresh withTexture:input commandBuffer:replacing sequence:6]==CodecSubmitAccepted,@"replace before invalidation");
+    uint64_t afterInvalidate=[box invalidate]; [replacing commit];
+    id<MTLCommandBuffer> afterReplacement=submitEventually(7); require(afterReplacement!=nil,@"invalidated replacement did not drain"); [afterReplacement commit];
+    CodecFrame* next=acquire(7); require(next && next.sequence==7 && next.generation==afterInvalidate,@"invalidated replacement exposed stale frame");
+    uint64_t newest=[box invalidate];
+    id<MTLCommandBuffer> attempt=[queue commandBuffer];
+    require([box replaceFrame:next withTexture:input commandBuffer:attempt sequence:8]==CodecSubmitInvalid,@"invalidated lease accepted for replacement");
+    require(next.generation!=newest && [box releaseFrame:next afterCommandBuffer:nil],@"invalidated lease release");
+    require([box submitTexture:input commandBuffer:attempt sequence:7]==CodecSubmitInvalid,@"duplicate sequence accepted");
     [box forceNextWorkerFailureForTest];
-    require([box submitTexture:input commandBuffer:attempt sequence:6]==CodecSubmitAccepted,@"submit injected failure");
+    require([box submitTexture:input commandBuffer:attempt sequence:8]==CodecSubmitAccepted,@"submit injected failure");
     [attempt commit]; NSError* failure=nil;
     for(int i=0;i<2500 && !failure;++i) { failure=[box tryFailure]; [NSThread sleepForTimeInterval:.002]; }
-    require(failure && failure.code==99 && ![box tryAcquireAtLeastSequence:6],@"injected failure not reported or stale result exposed");
+    require(failure && failure.code==99 && ![box tryAcquireAtLeastSequence:8],@"injected failure not reported or stale result exposed");
     id<MTLCommandBuffer> failedRetry=[queue commandBuffer];
-    require([box submitTexture:input commandBuffer:failedRetry sequence:7]==CodecSubmitFailed,@"failed mailbox did not fail closed");
-    std::printf("Codec mailbox: PASS; snapshot ownership, busy drops, GPU lease, stale sequence, invalidation, injected worker failure\n");
+    require([box submitTexture:input commandBuffer:failedRetry sequence:9]==CodecSubmitFailed,@"failed mailbox did not fail closed");
+    std::printf("Codec mailbox: PASS; same-buffer lease replacement, snapshot ownership, busy drops, GPU lease, stale sequence, invalidation, injected worker failure\n");
     std::printf("Render-thread submit %.2f us; sample submit-to-ready %.2f / %.2f ms (not a performance benchmark)\n",submitUs,firstMs,secondMs);
 } }

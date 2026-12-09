@@ -15,6 +15,9 @@ typedef NS_ENUM(NSInteger, CodecSubmitStatus) {
 @property(nonatomic, readonly) uint64_t sequence;
 @property(nonatomic, readonly) uint64_t generation;
 @property(nonatomic, readonly) double elapsedMilliseconds;
+@property(nonatomic, readonly) double snapshotMilliseconds;
+@property(nonatomic, readonly) double workerQueueMilliseconds;
+@property(nonatomic, readonly) double workerMilliseconds;
 @end
 
 // All submission/acquisition/invalidation/release calls are made by the same
@@ -34,6 +37,12 @@ typedef NS_ENUM(NSInteger, CodecSubmitStatus) {
 // caller MUST commit that buffer and must not mutate source before the copy.
 // Sequence numbers must increase across the entire mailbox lifetime.
 - (CodecSubmitStatus)submitTexture:(id<MTLTexture>)texture commandBuffer:(id<MTLCommandBuffer>)commandBuffer sequence:(uint64_t)sequence;
+// After encoding the lease's last GPU use earlier in this SAME uncommitted
+// command buffer, atomically retire that lease and snapshot the next input.
+// On acceptance the mailbox retains the old frame through command completion,
+// then starts the worker. On rejection the caller still owns the lease and must
+// release it normally. A lease invalidated by a seek cannot be replaced.
+- (CodecSubmitStatus)replaceFrame:(CodecFrame*)frame withTexture:(id<MTLTexture>)texture commandBuffer:(id<MTLCommandBuffer>)commandBuffer sequence:(uint64_t)sequence;
 // Nil means no ready current result. Rejects/discards any result older than the
 // supplied minimum sequence or from a previous generation. This leases the slot.
 - (nullable CodecFrame*)tryAcquireAtLeastSequence:(uint64_t)minimumSequence;

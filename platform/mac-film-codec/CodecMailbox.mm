@@ -8,13 +8,17 @@ enum class State { idle, copying, processing, ready, leased, releasing, failed }
 using Clock=std::chrono::steady_clock;
 }
 @interface CodecFrame ()
-- (instancetype)initWithTexture:(id<MTLTexture>)texture sequence:(uint64_t)sequence generation:(uint64_t)generation elapsed:(double)elapsed;
+- (instancetype)initWithTexture:(id<MTLTexture>)texture sequence:(uint64_t)sequence generation:(uint64_t)generation elapsed:(double)elapsed snapshot:(double)snapshot queue:(double)queue worker:(double)worker;
 @end
 @implementation CodecFrame
-- (instancetype)initWithTexture:(id<MTLTexture>)texture sequence:(uint64_t)sequence generation:(uint64_t)generation elapsed:(double)elapsed {
-    if((self=[super init])) { _texture=texture; _sequence=sequence; _generation=generation; _elapsedMilliseconds=elapsed; }
+- (instancetype)initWithTexture:(id<MTLTexture>)texture sequence:(uint64_t)sequence generation:(uint64_t)generation elapsed:(double)elapsed snapshot:(double)snapshot queue:(double)queue worker:(double)worker {
+    if((self=[super init])) { _texture=texture; _sequence=sequence; _generation=generation; _elapsedMilliseconds=elapsed; _snapshotMilliseconds=snapshot; _workerQueueMilliseconds=queue; _workerMilliseconds=worker; }
     return self;
 }
+@end
+
+@interface CodecMailbox ()
+- (CodecSubmitStatus)submitTexture:(id<MTLTexture>)texture commandBuffer:(id<MTLCommandBuffer>)commandBuffer sequence:(uint64_t)sequence replacing:(nullable CodecFrame*)oldFrame;
 @end
 
 @implementation CodecMailbox {
@@ -27,6 +31,7 @@ using Clock=std::chrono::steady_clock;
     State _state;
     uint64_t _lastSequence, _workGeneration, _workSequence;
     Clock::time_point _workStart;
+    Clock::time_point _snapshotDone;
     CodecFrame* _frame;
     NSError* _failure;
 #ifdef BOO_CODEC_VERIFY
@@ -58,6 +63,13 @@ using Clock=std::chrono::steady_clock;
     if(![_lock tryLock]) return nil; NSError* result=_failure; [_lock unlock]; return result;
 }
 - (CodecSubmitStatus)submitTexture:(id<MTLTexture>)texture commandBuffer:(id<MTLCommandBuffer>)cb sequence:(uint64_t)sequence {
+    return [self submitTexture:texture commandBuffer:cb sequence:sequence replacing:nil];
+}
+- (CodecSubmitStatus)replaceFrame:(CodecFrame*)frame withTexture:(id<MTLTexture>)texture commandBuffer:(id<MTLCommandBuffer>)cb sequence:(uint64_t)sequence {
+    if(!frame) return CodecSubmitInvalid;
+    return [self submitTexture:texture commandBuffer:cb sequence:sequence replacing:frame];
+}
+- (CodecSubmitStatus)submitTexture:(id<MTLTexture>)texture commandBuffer:(id<MTLCommandBuffer>)cb sequence:(uint64_t)sequence replacing:(CodecFrame*)oldFrame {
     if(!texture || !cb || texture.device!=_device || cb.commandQueue.device!=_device ||
        cb.status!=MTLCommandBufferStatusNotEnqueued || texture.textureType!=MTLTextureType2D || texture.sampleCount!=1 ||
        texture.width!=_staging.width || texture.height!=_staging.height || texture.pixelFormat!=_staging.pixelFormat || texture.framebufferOnly || !sequence) return CodecSubmitInvalid;
@@ -65,7 +77,10 @@ using Clock=std::chrono::steady_clock;
     uint64_t epoch=_generation.load(std::memory_order_acquire);
     if(_state==State::ready && _workGeneration!=epoch) { _frame=nil; _state=State::idle; }
     if(_state==State::failed) { [_lock unlock]; return CodecSubmitFailed; }
-    if(_state!=State::idle) { [_lock unlock]; return CodecSubmitBusy; }
+    if(oldFrame) {
+        if(_state!=State::leased || _frame!=oldFrame) { [_lock unlock]; return CodecSubmitBusy; }
+        if(oldFrame.generation!=epoch) { [_lock unlock]; return CodecSubmitInvalid; }
+    } else if(_state!=State::idle) { [_lock unlock]; return CodecSubmitBusy; }
     if(sequence<=_lastSequence) { [_lock unlock]; return CodecSubmitInvalid; }
     id<MTLBlitCommandEncoder> encoder=[cb blitCommandEncoder];
     if(!encoder) { [_lock unlock]; return CodecSubmitInvalid; }
@@ -75,13 +90,15 @@ using Clock=std::chrono::steady_clock;
     [encoder endEncoding];
     [cb addCompletedHandler:^(id<MTLCommandBuffer> completed) {
         [self->_lock lock];
+        if(oldFrame && self->_frame==oldFrame) self->_frame=nil;
         if(completed.status!=MTLCommandBufferStatusCompleted) {
             self->_failure=completed.error?:[NSError errorWithDomain:@"BooCodecMailbox" code:3 userInfo:@{NSLocalizedDescriptionKey:@"GPU snapshot failed"}];
             self->_state=State::failed; [self->_lock unlock]; return;
         }
         if(self->_workGeneration!=self->_generation.load(std::memory_order_acquire)) { self->_state=State::idle; [self->_lock unlock]; return; }
-        self->_state=State::processing; [self->_lock unlock];
+        self->_snapshotDone=Clock::now(); self->_state=State::processing; [self->_lock unlock];
         dispatch_async(self->_worker, ^{ @autoreleasepool {
+            auto workerStart=Clock::now();
             NSError* error=nil;
             id<MTLTexture> result=nil;
 #ifdef BOO_CODEC_VERIFY
@@ -93,8 +110,9 @@ using Clock=std::chrono::steady_clock;
             if(!result) { self->_failure=error?:[NSError errorWithDomain:@"BooCodecMailbox" code:4 userInfo:@{NSLocalizedDescriptionKey:@"Codec worker failed"}]; self->_state=State::failed; }
             else if(self->_workGeneration!=self->_generation.load(std::memory_order_acquire)) { self->_state=State::idle; }
             else {
-                double elapsed=std::chrono::duration<double,std::milli>(Clock::now()-self->_workStart).count();
-                self->_frame=[[CodecFrame alloc] initWithTexture:result sequence:self->_workSequence generation:self->_workGeneration elapsed:elapsed];
+                auto finished=Clock::now();
+                auto ms=[](auto duration) { return std::chrono::duration<double,std::milli>(duration).count(); };
+                self->_frame=[[CodecFrame alloc] initWithTexture:result sequence:self->_workSequence generation:self->_workGeneration elapsed:ms(finished-self->_workStart) snapshot:ms(self->_snapshotDone-self->_workStart) queue:ms(workerStart-self->_snapshotDone) worker:ms(finished-workerStart)];
                 self->_state=State::ready;
             }
             [self->_lock unlock];
