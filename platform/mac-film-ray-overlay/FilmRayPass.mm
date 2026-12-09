@@ -1,6 +1,7 @@
 #import "FilmRayPassPrivate.hpp"
 #include "../mac-film-shared-camera/CameraInterop.hpp"
 #include "../mac-film-ray-vehicles/Vehicles.hpp"
+#include "../mac-film-ray-parcel/Parcel.hpp"
 #include <cstring>
 using namespace macfilm::rays;
 namespace {
@@ -90,6 +91,7 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
                       materials:(Materials)materials
                          raster:(NSURL *)raster
                            rays:(NSURL *)rays
+                      assetRoot:(NSURL *)assetRoot
                      cityMotion:(BOOL)cityMotion
                           error:(NSError **)error {
     if (!(self = [super init]))
@@ -102,7 +104,9 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
         auto vehicles = makeFilmVehicles("en-US", true, bool(cityMotion), why);
         _includesCityMotion = cityMotion;
         require(bool(vehicles), why.c_str());
-        _coordinator = Coordinator::create(device, std::move(catalog), std::move(vehicles), 3, why);
+        auto geometry = appendParcel(std::move(vehicles), assetRoot.fileSystemRepresentation, why);
+        require(bool(geometry), why.c_str());
+        _coordinator = Coordinator::create(device, std::move(catalog), std::move(geometry), 3, why);
         require(bool(_coordinator), why.c_str());
         if ([[NSProcessInfo processInfo].environment[@"BOO_ORIGINAL_RAY_PIPELINE"] isEqualToString:@"1"]) _coordinator->enableCurrentPipeline();
         _materials = materials;

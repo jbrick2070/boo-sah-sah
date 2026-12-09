@@ -15,13 +15,16 @@ parcel=take('        if(p.kit==2 && p.sub.part==kParcelDock) {','        const f
 matrix=take('        const float position[3] = {x, y, z};','        if(p.kit==2 && p.sub.part==kTaipeiDamperPart) {')
 baked=take('        if(p.kit==2 && (p.sub.part==kParcelCase || p.sub.part==kParcelLine)) {\n            // Baked PhysX swing','        if (police && p.sub.part!=kShanghaiPoliceCabin) {')
 text='''// Generated unchanged source branches from src/render/trilogy_renderer.cpp.
-'''+flight+'''
+'''+('inline '+flight)+'''
 struct ParcelPart { boo::BmeshSubmesh sub; uint32_t kit; };
 struct ParcelDraw { float rows[12]{}; };
 struct ParcelPoseSource {
     const boo::BakedPhysics& physics;
     const boo::BakedPhysics& filmBakedPhysics() const { return physics; }
     ParcelDraw transform(const ParcelPart& p,const boo::FrameContext& f,float time) const {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
         ParcelDraw dc{};float scale=1,x=0,y=0,z=0,yaw=0,pitch=0,roll=0,lineLength=1;
 '''+parcel+matrix+baked+'''        return dc;
     }

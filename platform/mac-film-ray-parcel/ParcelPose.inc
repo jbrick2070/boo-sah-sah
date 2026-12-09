@@ -1,5 +1,5 @@
 // Generated unchanged source branches from src/render/trilogy_renderer.cpp.
-float cityFlightMotion(const FrameContext& f) {
+inline float cityFlightMotion(const FrameContext& f) {
     return boo::cityFlightMotion(f.reducedFlash, f.motionScale);
 }
 
@@ -9,6 +9,9 @@ struct ParcelPoseSource {
     const boo::BakedPhysics& physics;
     const boo::BakedPhysics& filmBakedPhysics() const { return physics; }
     ParcelDraw transform(const ParcelPart& p,const boo::FrameContext& f,float time) const {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
         ParcelDraw dc{};float scale=1,x=0,y=0,z=0,yaw=0,pitch=0,roll=0,lineLength=1;
         if(p.kit==2 && p.sub.part==kParcelDock) {
             x=kParcelDockPosition[0]; y=kParcelDockPosition[1]; z=kParcelDockPosition[2]; scale=1.f;

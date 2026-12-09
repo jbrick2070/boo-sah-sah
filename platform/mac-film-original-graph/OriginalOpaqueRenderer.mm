@@ -153,6 +153,9 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 
 @interface OriginalOpaqueRenderer () {
     id<MTLDevice> _device;
+#ifdef BOO_ORIGINAL_RAY_OVERLAY
+    NSURL *_assetRoot;
+#endif
     id<MTLRenderPipelineState> _pipeline, _glassPipeline;
     // Only the result crosses threads. The render owner adopts it and creates
     // the glass pass, which owns per-frame scratch textures.
@@ -312,6 +315,9 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     if (!(self=[super init])) return nil;
     try {
         _device=device; NSError *why=nil;
+#ifdef BOO_ORIGINAL_RAY_OVERLAY
+        _assetRoot=assetRoot;
+#endif
         auto lib=[device newLibraryWithURL:[shaderDirectory URLByAppendingPathComponent:@"raster.metallib"] error:&why];
         need(lib, why.localizedDescription.UTF8String);_originalLibrary=lib;
         NSData *data=[NSData dataWithContentsOfURL:[shaderDirectory URLByAppendingPathComponent:@"metal-bindings.json"]];

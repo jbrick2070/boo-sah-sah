@@ -24,7 +24,7 @@ func render(_ seconds: Int, _ seq: UInt64, _ live: FilmLiveSceneResult?) throws 
                                 filmSample: Int64(seconds)*48000, filmTimeline: seq, liveScene: live)
     return pixels()
 }
-for (seconds,seq) in [(105,UInt64(1)), (250,UInt64(2)), (105,UInt64(3))] {
+for (seconds,seq) in [(105,UInt64(1)), (250,UInt64(2)), (170,UInt64(3))] {
     let frame = UInt64(seconds)*48000
     director.beginSeek(seq)
     let onSeek = director.updateFrame(frame,timelineSequence: seq,timingValid: true,dtSeconds: 0.016,paused: true,

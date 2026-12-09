@@ -50,7 +50,9 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 }
 @implementation FilmMeshRenderer {
     std::optional<boo::M1CameraState> _sharedCamera;
-    float _sharedIrisAngle;
+    float _sharedIrisAngle, _sharedMotionScale;
+    int64_t _sharedFrame;
+    BOOL _sharedReducedFlash;
     id<MTLRenderPipelineState> _pipeline, _cityPipeline, _windowPipeline, _orchidGlassPipeline;
     id<MTLDevice> _device;
     std::unique_ptr<macfilm::city::Scene> _city;
@@ -215,6 +217,9 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     if(!macfilm::shared::matches(snapshot,seconds,width,height))return NO;
     _sharedCamera=macfilm::shared::camera(*snapshot);
     _sharedIrisAngle=snapshot->irisAngle;
+    _sharedMotionScale=snapshot->motionScale;
+    _sharedReducedFlash=snapshot->reducedFlash;
+    _sharedFrame=static_cast<int64_t>(snapshot->frame);
     return YES;
 }
 - (NSUInteger)triangleCount { return _indexCount/3; }
@@ -260,7 +265,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect materialOptions:(uint32_t)options sceneOptions:(uint32_t)sceneOptions sceneDistance:(id<MTLTexture>)sceneDistance {
     NSCAssert(!_sceneOcclusion || sceneDistance, @"Occlusion-enabled film mesh requires scene distance");
     _cityVisible=0; _cityDraws=0; _cityBatches=0;
-    const auto sample=static_cast<int64_t>(seconds*48000);
+    const auto sample=_sharedCamera ? _sharedFrame : static_cast<int64_t>(seconds*48000);
     // The original cutaway is screen-space: no city or hero meshes are drawn.
     if (macfilm::orbitalActive(sample)) return;
     const bool river=macfilm::shanghaiActive(sample);
@@ -372,10 +377,13 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
                                indexBuffer:_dawnIndices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];
         }
     }
-    if ((sceneOptions&4u) && !(sceneOptions&2048u) && !river && macfilm::parcelActive(seconds)) {
+    const float parcelSeconds = _sharedCamera ? float(double(sample)/48000.0) : seconds;
+    if ((sceneOptions&4u) && !(sceneOptions&2048u) && !river && macfilm::parcelActive(parcelSeconds)) {
+        const float motionScale = _sharedCamera ? _sharedMotionScale : 1.f;
+        const bool reducedFlash = _sharedCamera && _sharedReducedFlash;
         for (uint32_t part=boo::kParcelCase;part<=boo::kParcelDock;++part) {
             const auto index=part-boo::kParcelCase;
-            macfilm::parcelTransform(part,seconds,_parcelPhysics,uniform.rows);
+            macfilm::parcelTransform(part,parcelSeconds,_parcelPhysics,uniform.rows,motionScale,reducedFlash);
             [encoder setVertexBuffer:_parcelVertices[index] offset:0 atIndex:0];
             [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
             for (const auto& sub : _parcelSubmeshes[index])

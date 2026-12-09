@@ -1,4 +1,5 @@
 #include "Parcel.hpp"
+#include "../mac-film-mesh/ParcelScene.hpp"
 #define BOO_VEHICLE_TEST_LIBRARY
 #include "../mac-film-ray-vehicles/verify.mm"
 #include <limits>
@@ -15,10 +16,12 @@ int main(int argc,char**argv) { @autoreleasepool { try {
     for(double seconds:times)for(float motion:{0.f,.5f,1.f})for(bool reduced:{false,true}){
         auto s=state(*cat,*parcel,int64_t(seconds*48000),motion,reduced);
         float t=float(double(s.frame.samplePosition)/s.frame.sampleRate);
-        size_t expected=0;
-        for(const auto& mesh:parcel->meshes())for(const auto& sub:mesh.data.submeshes)
+        size_t expected=0, visible=0;
+        for(const auto& mesh:parcel->meshes())for(const auto& sub:mesh.data.submeshes) {
             expected+=!s.eval.river && !s.eval.orbital && sourceSelectionReference(2,sub.part,t);
-        ok(s.gen.size()==expected,"Parcel source selection mismatch");
+            visible+=!s.eval.river && !s.eval.orbital && macfilm::parcelActive(t);
+        }
+        ok(s.gen.size()==expected && visible==expected,"Parcel source and fallback visibility mismatch");
         for(const auto& p:s.gen){
             const auto& sub=parcel->meshes().at(p.mesh).data.submeshes.at(p.submesh);
             float ref[12]{};sourceTransformReference(2,sub.part,s.frame,s.eval.sceneTime,physics,ref,false);

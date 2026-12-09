@@ -27,3 +27,21 @@ f80e11e86832a27b5868d732c46f0e49efeeeb4ecdadedf3ee77186800a11de2
 
 No visible player integration, rendered frame comparison, full-scene coverage,
 frame-time, ray scheduling or performance claim is implied by these tests.
+
+2026-12-09 production graph retest on the M6
+The shared raster visibility agreed with the independent Windows selector in
+168 frame/motion/reduced-flash cases. The exact Windows affine comparison
+passed for all 960 packets. All 24 isolated Metal hit/miss/mask cases passed.
+The composed atlas at 170s contained 29 aircraft/city packets and 8 parcel
+packets. At 250s it contained 48 aircraft/city packets and no parcel packets.
+
+The complete Mac graph passed with Metal API validation enabled. It rendered
+the 105s, 250s, and 170s samples in that order, including a backward seek into
+the baked winch cue. At 170s the source-ray and spatial resolve pass changed
+32,556 of 57,600 final pixels compared with the raster fallback. This count
+covers the entire ray contribution. The test also passed practical-light
+fallback, façade preservation, city-motion rollback and exact seek checks.
+The ray-enabled instrumented player compiled without launching a window.
+The fallback mesh suite also passed with Metal API validation enabled. The
+175s parcel control changed 8,673 visible scene pixels and checked the
+authored visibility, baked case pose, winch latch and procedural fallback.

@@ -1,4 +1,5 @@
 #include "Parcel.hpp"
+#include "../mac-film-mesh/ParcelScene.hpp"
 #include "boo/baked_physics.hpp"
 #include "boo/city_modules.hpp"
 #include "boo/m1_scene.hpp"
@@ -8,7 +9,6 @@
 namespace macfilm::rays {
 namespace {
 using namespace boo;
-#include "ParcelPose.inc"
 class Parcel final : public GeneratedGeometry {
     std::vector<scene::Mesh> models;
     BakedPhysics physics;
@@ -50,8 +50,8 @@ class Parcel final : public GeneratedGeometry {
             for(uint32_t j=0;j<mesh.submeshes.size();++j){
                 const auto& sub=mesh.submeshes[j];
                 if(!scene::sourceFullFilmPartActive(2,sub.part,t))continue;
-                auto pose=ParcelPoseSource{physics}.transform({sub,2},f,sceneTime);
-                std::array<float,12> rows;std::copy_n(pose.rows,12,rows.begin());
+                std::array<float,12> rows;
+                parcelTransform(sub.part, sceneTime, physics, rows.data(), f.motionScale, f.reducedFlash);
                 if(!std::all_of(rows.begin(),rows.end(),[](float x){return std::isfinite(x);})){out.clear();why="Invalid parcel transform";return false;}
                 const auto mat=sub.material;
                 out.push_back({i,j,2,sub.part,mat,0,sub.firstIndex,sub.indexCount,mat==29||mat==36,

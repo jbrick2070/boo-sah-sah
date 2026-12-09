@@ -18,13 +18,20 @@ camera and child errors without returning partial packet lists. Provider meshes
 are immutable. The composite copies mesh data on creation; GPU buffers and
 acceleration structures have the existing atlas costs.
 
-This module is not wired into the player. The current native renderer does not
-yet draw these generated parcel objects as matching visible raster geometry;
-enabling their secondary ray intersections alone could create invisible
-shadow-casters. Integrate the matching source raster objects, camera, frame,
-quality and failure lifecycle before enabling the combined provider in a live
-scene. Birds, loose petals, dynamic physics actors and deforming cloth remain
-outside this isolated increment. No frame-time or full-scene claim is made.
+The Mac film graph uses the same extracted pose for its visible parcel,
+winch line and dock and for their intersections in the partial ray atlas.
+Both read the source motion and reduced-flash controls from the validated
+live frame. The mesh renderer uses the corresponding original kit meshes.
+The graph skips both draws and intersections in river and orbital inserts
+and at the same kit and act boundaries. The ray provider adds these objects
+as secondary-ray geometry. The visible raster pass still owns their
+primary surfaces. Asset lookup uses the open film's asset root, and
+missing or invalid baked data prevents initializing the partial ray
+overlay while the fallback renderer remains available.
+
+Birds, loose petals, dynamic physics actors and deforming cloth still
+need integration. This test covers geometry and rendering identity.
+Frame time and presented playback require their own checks.
 
 Run the source, hardware and original ambient shader checks with the converted
 original ray shader directory:
