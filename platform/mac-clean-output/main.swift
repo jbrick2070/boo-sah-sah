@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import Darwin
 
 struct PreviewError: Error, CustomStringConvertible { let description:String; init(_ description:String){self.description=description} }
 func require(_ condition:@autoclosure () -> Bool,_ message:String) throws { if !condition() { throw PreviewError(message) } }
@@ -10,23 +11,25 @@ func waitFor(_ predicate:() -> Bool,seconds:Double=5) -> Bool {
 }
 
 do {
-    guard CommandLine.arguments.count==5 else { throw PreviewError("Usage: clean-graph <metallib> <assets> <receiver> <dump-dir>") }
+    guard CommandLine.arguments.count==4 else { throw PreviewError("Usage: clean-graph <metallib> <assets> <dump-dir>") }
     let libURL=URL(fileURLWithPath:CommandLine.arguments[1]), root=URL(fileURLWithPath:CommandLine.arguments[2],isDirectory:true)
-    let receiver=URL(fileURLWithPath:CommandLine.arguments[3]), dump=URL(fileURLWithPath:CommandLine.arguments[4],isDirectory:true)
+    let dump=URL(fileURLWithPath:CommandLine.arguments[3],isDirectory:true)
+    let serviceName="org.boosahsah.cleangraph.receiver"
+    guard let portsBefore=CleanRegisteredPortsSnapshot() else { throw PreviewError("Could not audit registered ports") }
     let width=Int(ProcessInfo.processInfo.environment["BOO_CLEAN_WIDTH"] ?? "640") ?? 640
     try require(width>=640 && width<=2560 && width%16==0,"Unsupported verification width")
     let height=width*9/16, rowBytes=width*4, frameBytes=width*height*4
     let graph=try TaipeiPipeline(libraryURL:libURL,useNeuralCaustics:true,assetRoot:root)
     let library=try graph.device.makeLibrary(URL:libURL)
     let codec=try FilmCodecView(device:graph.device,library:library,forceFallback:true)
-    var missingReceiverRejected=false
-    do { _=try CleanFramePublisher(device:graph.device,width:UInt(width),height:UInt(height),receiverExecutable:receiver.deletingLastPathComponent().appendingPathComponent("missing-clean-receiver"),receiverArguments:[]) }
-    catch { missingReceiverRejected=true }
-    try require(missingReceiverRejected,"Missing receiver executable was accepted")
+    let missing=try CleanFramePublisher(device:graph.device,width:UInt(width),height:UInt(height),serviceName:"org.boosahsah.cleangraph.missing",receiverConfiguration:[:])
+    try require(waitFor({missing.failureReason != nil}),"Missing XPC service did not fail closed")
+    missing.stop()
     guard let overlay=library.makeFunction(name:"cleanTestOverlay") else { throw PreviewError("Overlay fixture missing") }
     let overlayPipeline=try graph.device.makeComputePipelineState(function:overlay)
-    let publisher=try CleanFramePublisher(device:graph.device,width:UInt(width),height:UInt(height),receiverExecutable:receiver,receiverArguments:["--dump-dir",dump.path,"--stall-ms","80"])
+    let publisher=try CleanFramePublisher(device:graph.device,width:UInt(width),height:UInt(height),serviceName:serviceName,receiverConfiguration:["dumpDir":dump.path,"stallMs":80])
     try require(waitFor({publisher.connected}),"Receiver did not connect: \(publisher.failureReason ?? "unknown")")
+    try require(publisher.receiverPID>0 && publisher.receiverPID != getpid(),"Receiver did not run in a distinct process")
     let td=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:width,height:height,mipmapped:false)
     td.storageMode = .shared; td.usage = [.renderTarget,.shaderRead,.shaderWrite]
     guard let output=graph.device.makeTexture(descriptor:td),
@@ -134,17 +137,8 @@ do {
     try require(FileManager.default.fileExists(atPath:dump.appendingPathComponent("frame_\(newSequence)_\(nextGeneration)_123.bgra").path),"Post-seek generation was not delivered")
     try FileManager.default.removeItem(at:dump.appendingPathComponent("frame_\(newSequence)_\(nextGeneration)_123.bgra"))
     publisher.stop()
-    try require(waitFor({publisher.receiverExited}),"Normal receiver did not exit after publisher stop")
-    let bad=try CleanFramePublisher(device:graph.device,width:UInt(width),height:UInt(height),receiverExecutable:receiver,receiverArguments:["--disconnect-before-ack"])
-    try require(waitFor({bad.connected}),"Disconnect-test receiver did not start")
-    guard let command=graph.queue.makeCommandBuffer() else { throw PreviewError("Missing disconnect test command") }
-    try require(bad.publishTexture(output,commandBuffer:command,sequence:1,filmSample:0).rawValue==0,"Disconnect test submission failed")
-    command.commit(); command.waitUntilCompleted()
-    try require(waitFor({bad.receiverExited && !bad.connected}),"Receiver exit was not detected")
-    guard let retry=graph.queue.makeCommandBuffer() else { throw PreviewError("Missing retry command") }
-    try require(bad.publishTexture(output,commandBuffer:retry,sequence:2,filmSample:0).rawValue==3,"Disconnected surface could be reused")
-    bad.stop()
-    let stalled=try CleanFramePublisher(device:graph.device,width:UInt(width),height:UInt(height),receiverExecutable:receiver,receiverArguments:["--stall-ms","3500"])
+    try require(!publisher.connected,"Normal publisher did not stop")
+    let stalled=try CleanFramePublisher(device:graph.device,width:UInt(width),height:UInt(height),serviceName:serviceName,receiverConfiguration:["stallMs":3500])
     try require(waitFor({stalled.connected}),"Timeout-test receiver did not start")
     guard let timeoutCommand=graph.queue.makeCommandBuffer() else { throw PreviewError("Missing timeout test command") }
     try require(stalled.publishTexture(output,commandBuffer:timeoutCommand,sequence:1,filmSample:0).rawValue==0,"Timeout test submission failed")
@@ -152,15 +146,26 @@ do {
     try require(waitFor({!stalled.connected},seconds:5),"Stalled receiver was not retired")
     guard let afterTimeout=graph.queue.makeCommandBuffer() else { throw PreviewError("Missing timeout retry command") }
     try require(stalled.publishTexture(output,commandBuffer:afterTimeout,sequence:2,filmSample:0).rawValue==3,"Timed-out surface could be reused")
-    stalled.stop(); try require(waitFor({stalled.receiverExited},seconds:5),"Stalled receiver did not exit")
-    let stopped=try CleanFramePublisher(device:graph.device,width:UInt(width),height:UInt(height),receiverExecutable:receiver,receiverArguments:[])
+    stalled.stop(); try require(!stalled.connected,"Stalled publisher did not stop")
+    let stopped=try CleanFramePublisher(device:graph.device,width:UInt(width),height:UInt(height),serviceName:serviceName,receiverConfiguration:[:])
     try require(waitFor({stopped.connected}),"Stop-test receiver did not start")
     guard let pending=graph.queue.makeCommandBuffer() else { throw PreviewError("Missing stop test command") }
     try require(stopped.publishTexture(output,commandBuffer:pending,sequence:1,filmSample:0).rawValue==0,"Stop test submission failed")
     stopped.stop(); pending.commit(); pending.waitUntilCompleted()
-    try require(waitFor({stopped.receiverExited && !stopped.connected}),"Stop during GPU copy did not retire receiver")
+    try require(waitFor({!stopped.connected}),"Stop during GPU copy did not retire receiver")
+    let bad=try CleanFramePublisher(device:graph.device,width:UInt(width),height:UInt(height),serviceName:serviceName,receiverConfiguration:["disconnectBeforeAck":true])
+    try require(waitFor({bad.connected}),"Disconnect-test receiver did not start")
+    guard let command=graph.queue.makeCommandBuffer() else { throw PreviewError("Missing disconnect test command") }
+    try require(bad.publishTexture(output,commandBuffer:command,sequence:1,filmSample:0).rawValue==0,"Disconnect test submission failed")
+    command.commit(); command.waitUntilCompleted()
+    try require(waitFor({!bad.connected && bad.failureReason != nil}),"Receiver exit was not detected")
+    guard let retry=graph.queue.makeCommandBuffer() else { throw PreviewError("Missing retry command") }
+    try require(bad.publishTexture(output,commandBuffer:retry,sequence:2,filmSample:0).rawValue==3,"Disconnected surface could be reused")
+    bad.stop()
+    guard let portsAfter=CleanRegisteredPortsSnapshot(), portsBefore==portsAfter else { throw PreviewError("Task registered ports changed") }
+    print("Registered Mach ports unchanged across XPC lifecycle")
     print("CLEAN GRAPH PASS: 3 actual \(width)×\(height) scene frames, \(totalBytes) BGRA bytes identical across processes; codec/UI fixture changed \(totalVisualDifferences) final pixels; hardware codec plus UI excluded; backpressure, pending-copy seek, reset, stop, receiver disconnect and timeout passed")
-    print("Private spawned receiver only; onscreen presentation, third-party sharing and full-film behavior not tested")
+    print("Private bundled XPC receiver only; onscreen presentation, third-party sharing and full-film behavior not tested")
 } catch {
     fputs("CLEAN GRAPH FAIL: \(error)\n",stderr); exit(1)
 }

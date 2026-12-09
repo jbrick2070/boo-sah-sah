@@ -5,23 +5,22 @@ NS_ASSUME_NONNULL_BEGIN
 typedef NS_ENUM(NSInteger, CleanPublishStatus) {
     CleanPublishAccepted=0, CleanPublishBusy=1, CleanPublishInvalid=2, CleanPublishDisconnected=3
 };
-// Private, opt-in producer for its explicitly spawned receiver. Construct on a
-// worker/control thread; submit is a try-lock operation and never waits for IPC.
+// Private, opt-in producer for a bundled XPC receiver. Construct on a control
+// thread; submission uses a try-lock and never waits for IPC or GPU completion.
 @interface CleanFramePublisher : NSObject
 @property(nonatomic,readonly) BOOL connected;
-@property(nonatomic,readonly) BOOL receiverExited;
+@property(nonatomic,readonly) int receiverPID;
 @property(nonatomic,readonly) uint64_t acknowledgedFrames;
 @property(nonatomic,readonly) uint64_t generation;
 @property(nonatomic,readonly,nullable) NSString* failureReason;
-- (nullable instancetype)initWithDevice:(id<MTLDevice>)device width:(NSUInteger)width height:(NSUInteger)height receiverExecutable:(NSURL*)receiver receiverArguments:(NSArray<NSString*>*)arguments error:(NSError**)error;
-// Appends a copy of completed earlier commands' BGRA8 clean canvas to this same
-// uncommitted command buffer. Caller must commit it. One slot; busy means drop.
-// Sequence must increase for the publisher lifetime. Source must be non-framebuffer-only.
+- (nullable instancetype)initWithDevice:(id<MTLDevice>)device width:(NSUInteger)width height:(NSUInteger)height serviceName:(NSString*)serviceName receiverConfiguration:(NSDictionary<NSString*,id>*)configuration error:(NSError**)error;
+// Copies the BGRA8 clean canvas after earlier commands into this uncommitted
+// command buffer. Caller must commit it. One slot; busy means drop.
 - (CleanPublishStatus)publishTexture:(id<MTLTexture>)texture commandBuffer:(id<MTLCommandBuffer>)command sequence:(uint64_t)sequence filmSample:(int64_t)filmSample;
-// Signals a generation change after prior receiver work is acknowledged. The
-// receiver must clear its displayed frame on reset; no already displayed image can be retracted.
+// Sends a generation reset. Receiver must clear its displayed frame; an already
+// displayed image cannot be retracted before it receives the reset.
 - (uint64_t)invalidate;
-// Stops this publisher and its own child; never waits on the render thread.
+// Invalidates the private XPC connection without waiting on the render thread.
 - (void)stop;
 @end
 NS_ASSUME_NONNULL_END

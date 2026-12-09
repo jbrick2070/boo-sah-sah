@@ -55,8 +55,8 @@ handoff's shared support changes are reconciled in the common source tree.
   two-process GPU texture handoff using an IOSurface and a Mach right. It is a
   synthetic test, not the film's clean-output feature.
 - `bash platform/mac-clean-output/verify.sh` checks actual graph frames through
-  a private receiver before codec/UI. It is not yet player-integrated; the
-  task-wide Mach-port bootstrap must be replaced or coordinated first.
+  a private bundled XPC receiver before codec/UI. It is not yet player-integrated
+  and does not establish third-party application interoperability.
 - `platform/mac-director-probe` converts the original director model to Core ML
   and checks sampled outputs against OpenVINO CPU. Neural Engine execution and
   film integration are not established.

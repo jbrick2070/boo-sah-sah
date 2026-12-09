@@ -4,6 +4,11 @@ cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/boo-clean-graph.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/dumps"
+app="$tmp/CleanGraph.app"
+service="$app/Contents/XPCServices/org.boosahsah.cleangraph.receiver.xpc"
+mkdir -p "$app/Contents/MacOS" "$service/Contents/MacOS"
+cp platform/mac-clean-output/TestApp-Info.plist "$app/Contents/Info.plist"
+cp platform/mac-clean-output/Receiver-Info.plist "$service/Contents/Info.plist"
 stages=(fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment)
 objects=()
 for stage in "${stages[@]}"; do
@@ -30,14 +35,16 @@ for source in "$tmp/cues.cpp" "$tmp/support.cpp" src/core/json.cpp platform/mac-
     object="$tmp/$(basename "${source%.cpp}").o"
     xcrun clang++ -std=c++20 -O2 -ffp-contract=off -ffunction-sections -fdata-sections -Iinclude -Isrc/core -Isrc/render -Iplatform/mac-taipei -c "$source" -o "$object"
 done
-for source in platform/mac-film-rotor-wash/RotorWashRenderer.mm platform/mac-film-codec/FilmCodec.mm platform/mac-film-codec/CodecMailbox.mm platform/mac-film-particles/FilmParticleRenderer.mm platform/mac-film-mesh/FilmMeshRenderer.mm platform/mac-film-ray-shadow/FilmRayShadowRenderer.mm platform/mac-shadow-mask/FilmShadowMask.mm platform/mac-clean-output/CleanFramePublisher.mm; do
+for source in platform/mac-film-rotor-wash/RotorWashRenderer.mm platform/mac-film-codec/FilmCodec.mm platform/mac-film-codec/CodecMailbox.mm platform/mac-film-particles/FilmParticleRenderer.mm platform/mac-film-mesh/FilmMeshRenderer.mm platform/mac-film-ray-shadow/FilmRayShadowRenderer.mm platform/mac-shadow-mask/FilmShadowMask.mm platform/mac-clean-output/CleanFramePublisher.mm platform/mac-clean-output/PortAudit.mm; do
     object="$tmp/$(basename "${source%.mm}").o"
     xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -Isrc/core -c "$source" -o "$object"
 done
-xcrun clang++ -std=c++20 -O2 -fobjc-arc platform/mac-clean-output/receiver.mm -framework Foundation -framework Metal -framework IOSurface -o "$tmp/receiver"
+xcrun clang++ -std=c++20 -O2 -fobjc-arc -DBOO_CLEAN_VERIFY platform/mac-clean-output/xpc_receiver.mm -framework Foundation -framework Metal -framework IOSurface -o "$service/Contents/MacOS/receiver"
 xcrun swiftc -O -import-objc-header platform/mac-clean-output/Bridging.h \
     platform/mac-clean-output/main.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-taipei/RayProbe.swift \
     "$tmp/cues.o" "$tmp/support.o" "$tmp/json.o" "$tmp/RotorWashRenderer.o" "$tmp/FilmParticleRenderer.o" "$tmp/CityLayout.o" "$tmp/FilmCamera.o" "$tmp/Progress.o" "$tmp/caustics.o" "$tmp/post.o" "$tmp/m1_scene.o" \
-    "$tmp/city_modules.o" "$tmp/bmesh.o" "$tmp/btex.o" "$tmp/baked_physics.o" "$tmp/FilmMeshRenderer.o" "$tmp/FilmRayShadowRenderer.o" "$tmp/FilmShadowMask.o" "$tmp/FilmCodec.o" "$tmp/CodecMailbox.o" "$tmp/CleanFramePublisher.o" \
-    -lc++ -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework IOSurface -Xlinker -dead_strip -o "$tmp/verify"
-"$tmp/verify" "$tmp/film.metallib" "$PWD/assets" "$tmp/receiver" "$tmp/dumps"
+    "$tmp/city_modules.o" "$tmp/bmesh.o" "$tmp/btex.o" "$tmp/baked_physics.o" "$tmp/FilmMeshRenderer.o" "$tmp/FilmRayShadowRenderer.o" "$tmp/FilmShadowMask.o" "$tmp/FilmCodec.o" "$tmp/CodecMailbox.o" "$tmp/CleanFramePublisher.o" "$tmp/PortAudit.o" \
+    -lc++ -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework IOSurface -Xlinker -dead_strip -o "$app/Contents/MacOS/verify"
+codesign --force --sign - --timestamp=none "$service"
+codesign --force --sign - --timestamp=none "$app"
+"$app/Contents/MacOS/verify" "$tmp/film.metallib" "$PWD/assets" "$tmp/dumps"
