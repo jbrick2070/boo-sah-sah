@@ -12,6 +12,8 @@ typedef struct {
     uint8_t endCard;
 } FilmCaption;
 void FilmCaptionEvaluate(uint64_t frame, uint8_t enabled, FilmCaption *out);
+// Explicit-edition evaluator for a future player-wide edition snapshot.
+void FilmCaptionEvaluateEdition(uint64_t frame, uint8_t enabled, uint8_t midnight, FilmCaption *out);
 #ifdef __cplusplus
 }
 #endif

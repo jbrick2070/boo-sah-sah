@@ -23,6 +23,13 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) NSTimeInterval reportedOutputPresentationLatency;
 @property(nonatomic, getter=isPaused) BOOL paused;
 @property(nonatomic, getter=isMuted) BOOL muted;
+// Prepared for an eventual coherent player-wide edition selection; Family is
+// the default. The renderer and captions must use the same edition snapshot.
+@property(nonatomic) BOOL midnightEdition;
+// Low bit is Midnight; upper bits are a monotonically increasing generation.
+@property(nonatomic, readonly) uint64_t editionToken;
+// Callback has applied this target to the synths, not necessarily presented it.
+@property(nonatomic, readonly) uint64_t appliedEditionToken;
 @property(nonatomic) float outputVolume;
 - (nullable instancetype)initWithAssetRoot:(NSURL*)root offline:(BOOL)offline error:(NSError**)error;
 - (BOOL)start:(NSError**)error;

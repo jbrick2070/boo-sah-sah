@@ -12,7 +12,8 @@ The caption is an AppKit subview over the Metal player view. Its layout and
 font approximate the original HUD instead of reproducing the Windows glyph
 shader. The original source's Midnight edition captions are not exposed: the
 Mac film still uses Family and does not yet implement the complete Midnight
-visual/audio behavior. Localization and other Windows HUD controls are also
+visual/audio behavior. An explicit-edition source bridge is available for a
+future coherent player-wide switch, but is not used by current playback. Localization and other Windows HUD controls are also
 unported. No real-window readability, clipping, frame presentation or human
 visual comparison has been performed. A clean Syphon texture is supplied to
 the publisher before AppKit composition, so the caption is not intentionally
@@ -20,8 +21,8 @@ part of that output. The code/wiring check covers this separation; the actual
 caption's exclusion has not been tested in a live player capture.
 
 Run `bash platform/mac-film-captions/verify.sh` without a player window. It
-compares the Mac C bridge against the shared original evaluator at 14,402
-on/off timestamps, checks disabled dialogue and the always-on final card, and
+compares the Mac C bridge against the shared original evaluator at 28,804
+on/off and Family/Midnight timestamp combinations, checks disabled dialogue and the always-on final card, and
 fails closed if the player's default, toggle, clock or clean-texture wiring
 changes. `bash platform/mac-film-core/run-tests.sh` and
 `bash platform/mac-film-playback-audit/verify.sh` cover the shared cues and

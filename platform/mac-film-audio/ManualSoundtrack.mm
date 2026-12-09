@@ -6,6 +6,7 @@
 #include "FilmEndEnvelope.hpp"
 #include "SoundtrackCrossfade.hpp"
 #include "BandSnapshot.hpp"
+#include "../mac-film-edition/EditionState.hpp"
 #include "boo/audio.hpp"
 #include <algorithm>
 #include <array>
@@ -37,6 +38,8 @@ struct Mixer {
     std::array<std::array<float,kChunk*2>,2> temp{};
     std::atomic<bool> stopping{false};
     std::atomic<bool> paused{false}, muted{false}, looping{true}, ended{false};
+    macfilm::EditionState edition;
+    std::atomic<uint64_t> appliedEditionToken{0};
     std::atomic<uint64_t> streamHead{0};
     std::atomic<float> masterVolume{1.f};
     macsoundtrack::BandAnalyzer analyzer;
@@ -176,6 +179,10 @@ struct Mixer {
     OSStatus render(AudioBufferList* output,uint32_t count,const AudioTimeStamp* timestamp) noexcept {
         if(!output || output->mNumberBuffers!=2 || !output->mBuffers[0].mData || !output->mBuffers[1].mData ||
            output->mBuffers[0].mDataByteSize<count*sizeof(float) || output->mBuffers[1].mDataByteSize<count*sizeof(float)) return kAudio_ParamError;
+        const auto token=edition.snapshot();
+        const auto chosen=macfilm::EditionState::midnight(token)?boo::Edition::Midnight:boo::Edition::Family;
+        for(auto& synth:synths)synth.setEdition(chosen);
+        appliedEditionToken.store(token,std::memory_order_release);
         float* left=static_cast<float*>(output->mBuffers[0].mData), *right=static_cast<float*>(output->mBuffers[1].mData);
         const uint64_t host=timestamp && (timestamp->mFlags&kAudioTimeStampHostTimeValid) ? timestamp->mHostTime : 0;
         const uint64_t streamStart=streamHead.fetch_add(count,std::memory_order_relaxed);
@@ -444,6 +451,10 @@ struct Mixer {
 - (void)setPaused:(BOOL)value { _mixer->paused.store(value,std::memory_order_relaxed); }
 - (BOOL)isMuted { return _mixer->muted.load(std::memory_order_relaxed); }
 - (void)setMuted:(BOOL)value { _mixer->muted.store(value,std::memory_order_relaxed); }
+- (BOOL)midnightEdition { return macfilm::EditionState::midnight(_mixer->edition.snapshot()); }
+- (void)setMidnightEdition:(BOOL)value { _mixer->edition.set(value); }
+- (uint64_t)editionToken { return _mixer->edition.snapshot(); }
+- (uint64_t)appliedEditionToken { return _mixer->appliedEditionToken.load(std::memory_order_acquire); }
 - (NSUInteger)activeSlot { [self refreshCustomCandidate]; return _mixer->activeSlot.load(); }
 - (uint64_t)activeFrame { return _mixer->publishedFrame.load(std::memory_order_acquire); }
 - (uint64_t)switchCount { return _mixer->switchCount.load(); }

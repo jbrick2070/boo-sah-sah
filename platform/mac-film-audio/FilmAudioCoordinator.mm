@@ -52,6 +52,10 @@ namespace { constexpr uint64_t kFilmFrames=360ull*48000; }
 - (void)setPaused:(BOOL)value { _audio.paused=value; }
 - (BOOL)isMuted { return _audio.isMuted; }
 - (void)setMuted:(BOOL)value { _audio.muted=value; }
+- (BOOL)midnightEdition { return _audio.midnightEdition; }
+- (void)setMidnightEdition:(BOOL)value { _audio.midnightEdition=value; }
+- (uint64_t)editionToken { return _audio.editionToken; }
+- (uint64_t)appliedEditionToken { return _audio.appliedEditionToken; }
 - (float)outputVolume { return _audio.outputVolume; }
 - (void)setOutputVolume:(float)value { _audio.outputVolume=value; }
 - (BOOL)selectSlot:(NSUInteger)slot {

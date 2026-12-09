@@ -61,6 +61,10 @@ The coordinator is connected to the experimental film player, which remains an i
 
 The coordinator's presentation map uses the callback's host timestamp and the source node's reported maximum downstream latency in the same manner as `FilmAudio` below. Each slot now also records a non-wrapping output-stream sample count, timeline and route epoch. The control-thread gate rejects backwards stream estimates, stale seek timelines and older epochs; it reports the ended state when that source segment is estimated to reach presentation. A callback loop counter identifies natural wraps even if rendering skips over the boundary; the player resets its codec, Syphon and director temporal state when that event reaches the estimate. It invalidates the estimate on engine-configuration or default-output notifications, returns unavailable while stopped, stale, offline, or when route tracking cannot be registered, and requires stop/start to re-enable it. This is a conservative software estimate rather than measured audible presentation. Route changes not represented by those notifications and device/acoustic latency remain limitations. Apple API references are listed below.
 
+## Edition target foundation
+
+The current player remains Family; it does not expose a Midnight switch. The coordinator and mixer now accept an internal Family/Midnight target and report requested and callback-applied generation tokens. The callback applies the target to the original procedural synths, which smooth their own edition transition. This does not prove audible timing or coherent edition selection across the film. See `../mac-film-edition/README.md`.
+
 ## Experimental source-block audio bands
 
 `FilmAudioCoordinator.copyBandSnapshot:` exposes the latest completed source
