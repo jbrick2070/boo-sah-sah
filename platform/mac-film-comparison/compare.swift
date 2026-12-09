@@ -13,9 +13,16 @@ struct Result: Codable {
     let seconds:Int; let windowsPath:String; let windowsSHA256:String; let macSource:String; let macSHA256:String
     let provenance:String; let mae:Double; let rmse:Double; let p95ChannelError:Int; let pixelsOver32Percent:Double; let hotspots:[Tile]
 }
+struct CaptureMetadata: Codable {
+    let device:String; let renderMode:String; let width:Int; let height:Int; let directorMode:String; let model:String; let audio:String; let codec:String; let particleMode:String
+    let shaderLibrarySHA256:String; let bindingMapSHA256:String; let filmLibrarySHA256:String; let operatingSystem:String; let shaderDirectory:String; let shaderProvenance:String; let sourceRevision:String; let frames:[CaptureStatus]
+}
+struct CaptureStatus: Codable {
+    let seconds:Int; let frame:UInt64; let timeline:UInt64; let file:String; let director:String; let audio:String; let opaque:String; let city:String; let glass:String; let extendedGlass:String; let caustics:String; let sharedCamera:String; let cityPackets:Int; let glassPackets:Int; let extendedCopiedPixels:Int
+}
 struct Report: Codable {
     let mode:String; let repositoryRevision:String; let sourceState:String; let width:Int; let height:Int
-    let interpretation:String; let workflowSHA256:[String:String]; let records:[Result]
+    let interpretation:String; let workflowSHA256:[String:String]; let capture:CaptureMetadata?; let records:[Result]
 }
 struct CompareError: Error, CustomStringConvertible { let description:String; init(_ s:String){description=s} }
 let width=640,height=360
@@ -105,32 +112,40 @@ func writeContact(_ pairs:[([UInt8],[UInt8])],to url:URL) throws {
 
 do {
     if CommandLine.arguments.count==2 && CommandLine.arguments[1]=="--self-test" { try selfTest(); exit(0) }
-    guard CommandLine.arguments.count==7 else { throw CompareError("usage: compare <root> <fresh|historical> <capture-prefix> <output-dir> <revision> <source-state>") }
+    guard CommandLine.arguments.count==7 else { throw CompareError("usage: compare <root> <fresh|historical|source> <capture-prefix> <output-dir> <revision> <source-state>") }
     let root=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true),mode=CommandLine.arguments[2]
-    guard mode=="fresh" || mode=="historical" else { throw CompareError("Expected fresh or historical mode") }
+    guard mode=="fresh" || mode=="historical" || mode=="source" else { throw CompareError("Expected fresh, historical or source mode") }
     let prefix=CommandLine.arguments[3],out=URL(fileURLWithPath:CommandLine.arguments[4],isDirectory:true)
     let captures=try JSONDecoder().decode([Capture].self,from:Data(contentsOf:root.appendingPathComponent("platform/mac-film-comparison/manifest.json")))
+    let capture:CaptureMetadata? = mode == "source" ? try JSONDecoder().decode(CaptureMetadata.self,from:Data(contentsOf:out.appendingPathComponent("capture.json"))) : nil
+    if let capture {
+        guard capture.sourceRevision == CommandLine.arguments[5], capture.width == width, capture.height == height, capture.frames.map(\.seconds) == captures.map(\.seconds) else { throw CompareError("Capture metadata does not match revision, dimensions or manifest") }
+    }
     var records=[Result](),pairs=[([UInt8],[UInt8])]()
     for c in captures {
         let windowsURL=root.appendingPathComponent(c.windows)
-        let macURL=mode=="fresh" ? URL(fileURLWithPath:prefix+c.freshSuffix) : root.appendingPathComponent(c.historicalMac)
+        let macURL=mode != "historical" ? URL(fileURLWithPath:prefix+c.freshSuffix) : root.appendingPathComponent(c.historicalMac)
         let reference=try load(windowsURL),actual=try load(macURL)
         let (mae,rmse,p95,over,hotspots)=measure(reference.pixels,actual.pixels)
         records.append(Result(seconds:c.seconds,windowsPath:c.windows,windowsSHA256:reference.hash,
-                              macSource:mode=="fresh" ? "generated 640×360 offscreen graph at \(c.seconds)s" : c.historicalMac,
+                              macSource:mode != "historical" ? "generated 640×360 offscreen \(mode) graph at \(c.seconds)s" : c.historicalMac,
                               macSHA256:actual.hash,provenance:c.provenance,mae:mae,rmse:rmse,p95ChannelError:p95,pixelsOver32Percent:over,hotspots:hotspots))
         pairs.append((reference.pixels,actual.pixels))
     }
     let caveat="Windows 1440p raster references were downsampled to 640×360; Mac frames were rendered at 640×360. Capture binary provenance, antialiasing, lighting, director and effects are not fully matched. RGB errors are triage signals, not perceptual scores or proof of parity."
-    let workflowNames=["manifest.json","compare.swift","run.sh"]
+    let workflowNames=["manifest.json","compare.swift","run.sh","source-capture/main.swift","source-capture/build-and-capture.sh"]
     var workflowHashes=[String:String]()
     for name in workflowNames { workflowHashes[name]=try digest(root.appendingPathComponent("platform/mac-film-comparison/"+name)) }
-    let report=Report(mode:mode,repositoryRevision:CommandLine.arguments[5],sourceState:CommandLine.arguments[6],width:width,height:height,interpretation:caveat,workflowSHA256:workflowHashes,records:records)
+    let report=Report(mode:mode,repositoryRevision:CommandLine.arguments[5],sourceState:CommandLine.arguments[6],width:width,height:height,interpretation:caveat,workflowSHA256:workflowHashes,capture:capture,records:records)
     let encoder=JSONEncoder(); encoder.outputFormatting=[.prettyPrinted,.sortedKeys]
     try encoder.encode(report).write(to:out.appendingPathComponent("metrics.json"),options:.atomic)
     try writeContact(pairs,to:out.appendingPathComponent("contact.png"))
     var text="# Film comparison: \(mode)\n\nRepository revision: `\(report.repositoryRevision)`. Source state: \(report.sourceState).\n\n\(caveat)\n\n"
     text += "Workflow input SHA-256 hashes are recorded in `metrics.json`.\n\n"
+    if let capture {
+        text += "Capture on \(capture.device), \(capture.operatingSystem): \(capture.renderMode). Director: \(capture.directorMode); \(capture.model); audio: \(capture.audio); codec: \(capture.codec). Source city is unavailable at 86s; the graph reports actual per-frame passes in `capture.json`.\n\n"
+        text += "Prebuilt shader SHA-256: `\(capture.shaderLibrarySHA256)`; binding map SHA-256: `\(capture.bindingMapSHA256)`; compiled film library SHA-256: `\(capture.filmLibrarySHA256)`. \(capture.shaderProvenance). Comparing this result to older default captures also changes source revision and director inputs, so it does not isolate the effect of the source shaders.\n\n"
+    }
     if mode=="historical" { text += "The Mac images come from different earlier builds; this is not a single current baseline.\n\n" }
     text += "Contact sheet rows follow ascending time; columns are Windows, Mac, and 3× amplified absolute RGB difference.\n\n![Windows, Mac and amplified difference](contact.png)\n\n"
     text += "| Time | RGB MAE | RGB RMSE | 95th percentile channel error | Pixels with any channel >32 | Largest 160×120 tiles by MAE (top-left x,y) |\n|---:|---:|---:|---:|---:|:---|\n"
