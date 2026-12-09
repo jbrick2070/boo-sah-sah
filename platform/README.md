@@ -39,6 +39,8 @@ handoff's shared support changes are reconciled in the common source tree.
 - `bash platform/mac-film-sanctuary/verify.sh` checks the source-derived
   sanctuary sky. Its evidence folder records a single-frame Windows comparison
   and the substantial remaining whole-scene differences.
+- `platform/mac-film-parcel` records the original case, dock and winch-line
+  integration and a single-frame Windows comparison; materials remain partial.
 - `bash platform/mac-film-player/build.sh` builds a local, experimental
   audio-driven player using the current graph. It is not a distributable
   release; onscreen playback and controls remain unverified while the Mac is
@@ -50,6 +52,9 @@ handoff's shared support changes are reconciled in the common source tree.
 - `bash platform/mac-texture-probe/run.sh` checks a synchronized, private
   two-process GPU texture handoff using an IOSurface and a Mach right. It is a
   synthetic test, not the film's clean-output feature.
+- `bash platform/mac-clean-output/verify.sh` checks actual graph frames through
+  a private receiver before codec/UI. It is not yet player-integrated; the
+  task-wide Mach-port bootstrap must be replaced or coordinated first.
 - `platform/mac-director-probe` converts the original director model to Core ML
   and checks sampled outputs against OpenVINO CPU. Neural Engine execution and
   film integration are not established.
