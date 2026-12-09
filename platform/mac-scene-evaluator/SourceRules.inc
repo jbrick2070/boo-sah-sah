@@ -100,4 +100,47 @@ struct Selector {
         return p.kit==3||(hero&&((pt>=210&&pt<=215&&time<341.8f)||(pt>=230&&pt<=249)));
     }
 };
+// Scoped adapter: exact source iris initialization and baked-pivot blocks.
+std::array<float,12> irisTransform(uint32_t pt,const FrameContext& f,float time,const BakedPhysics& physics) {
+    Part p{}; p.kit=5; p.sub.part=pt;
+    float x=0,y=0,z=0,yaw=0,pitch=0,roll=0,scale=1;
+    auto filmBakedPhysics=[&]() -> const BakedPhysics& { return physics; };
+                const float iris=std::clamp(f.moodIrisAngle,0.f,1.f);
+                const float dir=(pt&1u)?-1.f:1.f;
+                x=0.f; y=5.75f; z=5.50f;
+                scale=0.96f+0.08f*iris;
+                // With the baked mechanism the director's iris value turns the vanes on their pivots
+                // (below); without it, the old lean stands in for the opening.
+                const bool geared=filmBakedPhysics().find("iris_vane_0")!=nullptr;
+                roll=dir*(0.04f*std::sin(time*.32f)+(geared ? 0.f : (iris-.5f)*.12f));
+                yaw=.018f*std::sin(time*.4f+float(pt-220));
+    const float position[3]={x,y,z};
+    float rows[12];
+    writeModelTransform(rows,position,yaw,pitch,roll,scale);
+    DrawConstants dc{};
+    std::copy_n(rows,12,dc.rows);
+        if(p.kit>=4 && p.sub.part>=220 && p.sub.part<=223) {
+            // Madame N's iris as a geared mechanism (assets/physics/iris_mechanism.bphys, baked by PhysX):
+            // each vane turns about its knuckle by the angle the gear train gives for the director's
+            // current iris opening.
+            if (const BakedTrack* vane=filmBakedPhysics().find("iris_vane_"+std::to_string(p.sub.part-220))) {
+                const BakedPose turn=vane->sample(std::clamp(f.moodIrisAngle,0.f,1.f));
+                const float qx=turn.rotation[0],qy=turn.rotation[1],qz=turn.rotation[2],qw=turn.rotation[3];
+                const float r[9]={1.f-2.f*(qy*qy+qz*qz),2.f*(qx*qy-qz*qw),2.f*(qx*qz+qy*qw),
+                                  2.f*(qx*qy+qz*qw),1.f-2.f*(qx*qx+qz*qz),2.f*(qy*qz-qx*qw),
+                                  2.f*(qx*qz-qy*qw),2.f*(qy*qz+qx*qw),1.f-2.f*(qx*qx+qy*qy)};
+                const float* pv=turn.position.data();
+                // T(pivot) * R * T(-pivot), in the iris's own model space.
+                float local[12];
+                for (int row=0;row<3;++row) {
+                    local[row*4]=r[row*3]; local[row*4+1]=r[row*3+1]; local[row*4+2]=r[row*3+2];
+                    local[row*4+3]=pv[row]-(r[row*3]*pv[0]+r[row*3+1]*pv[1]+r[row*3+2]*pv[2]);
+                }
+                float composed[12];
+                composeAffine(dc.rows,local,composed);
+                std::copy_n(composed,12,dc.rows);
+            }
+        }
+    std::array<float,12> result{}; std::copy_n(dc.rows,12,result.begin()); return result;
+}
 }

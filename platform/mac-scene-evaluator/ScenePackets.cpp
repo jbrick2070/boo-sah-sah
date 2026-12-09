@@ -22,11 +22,33 @@ std::optional<Catalog> Catalog::load(const std::filesystem::path& assets,std::st
         }
         result.meshes_.push_back(std::move(mesh));
     }
+    BakedPhysics iris; std::string why;
+    if (!loadBakedPhysics(assets/"physics/iris_mechanism.bphys",iris,&why)) {
+        result.irisDiagnostic_="Iris mechanism unavailable (physics/iris_mechanism.bphys): "+why;
+    } else {
+        for (uint32_t i=0;i<4 && why.empty();++i) {
+            const std::string name="iris_vane_"+std::to_string(i);
+            const auto* track=iris.find(name);
+            const auto duplicate=std::count_if(iris.tracks.begin(),iris.tracks.end(),[&](const auto& candidate){ return candidate.name==name; });
+            if (!track || duplicate!=1 || track->keys.empty() || !std::isfinite(track->firstTime) ||
+                !std::isfinite(track->keyRate) || !(track->keyRate>0) || !std::isfinite(track->lastTime())) {
+                why="missing or invalid track "+name; break;
+            }
+            for(const auto& key:track->keys) {
+                if(!std::all_of(key.position.begin(),key.position.end(),[](float x){return std::isfinite(x);}) ||
+                   !std::all_of(key.rotation.begin(),key.rotation.end(),[](float x){return std::isfinite(x);})) {
+                    why="non-finite pose in "+name; break;
+                }
+            }
+        }
+        if(why.empty()) result.iris_=std::move(iris);
+        else result.irisDiagnostic_="Iris mechanism unavailable (physics/iris_mechanism.bphys): "+why;
+    }
     return result;
 }
 namespace {
 float smoother(float v) { v=std::clamp(v,0.f,1.f);return v*v*v*(v*(v*6.f-15.f)+10.f); }
-std::optional<std::array<float,12>> world(const Mesh& mesh,const BmeshSubmesh& sub,const FrameContext& frame,float filmTime,float sceneTime,float reveal,uint32_t actor,float gust) {
+std::optional<std::array<float,12>> world(const Mesh& mesh,const BmeshSubmesh& sub,const FrameContext& frame,float filmTime,float sceneTime,float reveal,uint32_t actor,float gust,const BakedPhysics* iris) {
     std::array<float,12> rows{}; const uint32_t kit=mesh.kit,part=sub.part;
     if(kit==3) {
         source::DrawConstants draw{};
@@ -61,6 +83,10 @@ std::optional<std::array<float,12>> world(const Mesh& mesh,const BmeshSubmesh& s
     if(kit==4 && part>=200 && part<=219) {
         const float pos[]{0,macfilm::cathedralPartY(part,sceneTime),0}; writeModelTransform(rows.data(),pos,0,0,0,1); return rows;
     }
+    if(kit==5 && part>=220 && part<=223) {
+        if(!iris) return std::nullopt;
+        return source::irisTransform(part,frame,sceneTime,*iris);
+    }
     if(kit==5 && part>=224 && part<=227) {
         const float pos[]{0,0,0}; writeModelTransform(rows.data(),pos,0,0,0,1); return rows;
     }
@@ -78,8 +104,8 @@ bool sourceFullFilmPartActive(uint32_t kit,uint32_t part,float filmTime) noexcep
 bool evaluate(const Catalog& catalog,const FrameContext& f,const M1CameraState& camera,Evaluation& out,std::string& error) {
     out={}; error.clear();
     if(f.sampleRate<=0 || f.samplePosition<0 || f.samplePosition>=360LL*f.sampleRate ||
-       !std::isfinite(f.motionScale) || !std::isfinite(camera.revealOpen01)) {
-        error="Invalid full-film time, motion or camera reveal"; return false;
+       !std::isfinite(f.motionScale) || !std::isfinite(f.moodIrisAngle) || !std::isfinite(camera.revealOpen01)) {
+        error="Invalid full-film time, motion, director iris or camera reveal"; return false;
     }
     out.filmTime=float(double(f.samplePosition)/f.sampleRate);
     const auto riverSample=shanghaiRiverSample(ShowVisualMode::FullFilm360s,f);
@@ -110,8 +136,14 @@ bool evaluate(const Catalog& catalog,const FrameContext& f,const M1CameraState& 
                 Packet p{uint32_t(m),uint32_t(subIndex),mesh.kit,sub.part,sub.material,actor,sub.firstIndex,sub.indexCount,
                          sub.material==29u || sub.material==36u,
                          sub.material==3u || sub.material==4u || sub.material==18u || sub.material==35u || sub.material==40u,
-                         world(mesh,sub,f,out.filmTime,out.sceneTime,camera.revealOpen01,actor,actor ? gust[actor-1] : 0.f)};
-                if(!p.world) ++out.unresolvedTransforms;
+                         world(mesh,sub,f,out.filmTime,out.sceneTime,camera.revealOpen01,actor,actor ? gust[actor-1] : 0.f,catalog.irisMechanism())};
+                if(!p.world) {
+                    ++out.unresolvedTransforms;
+                    if(mesh.kit==5 && sub.part>=220 && sub.part<=223 && !catalog.irisMechanism()) {
+                        p.transformIssue=TransformIssue::IrisMechanismUnavailable;
+                        out.irisDiagnostic=catalog.irisDiagnostic();
+                    } else p.transformIssue=TransformIssue::Unimplemented;
+                }
                 out.packets.push_back(p);
             }
         }

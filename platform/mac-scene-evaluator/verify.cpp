@@ -2,6 +2,7 @@
 #include "../mac-film-mesh/FilmCamera.hpp"
 #include "../mac-film-mesh/OrchidPlanters.hpp"
 #include "../mac-film-mesh/ShenzhenScene.hpp"
+#include "../mac-film-mesh/SanctuaryScene.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -15,6 +16,7 @@ namespace boo {
 void startupReading(const std::filesystem::path&) {}
 void startupAssetLoaded(const std::filesystem::path&) {}
 bool sourceSelectionReference(uint32_t,uint32_t,float);
+void sourceTransformReference(uint32_t,uint32_t,const FrameContext&,float,const BakedPhysics&,float*);
 }
 void sourceOrchidPose(const float*,uint32_t,float,float,float,float,float,float*);
 namespace {
@@ -25,11 +27,12 @@ bool same(const std::array<float,12>& a,const float* b) {
 }
 }
 int main(int argc,char** argv) { try {
-    check(argc==2,"Usage: verify assets"); std::string error;
+    check(argc==6,"Usage: verify assets missing corrupt incomplete nonfinite"); std::string error;
     auto invalid=boo::scene::Catalog::load(std::filesystem::path(argv[1])/"missing-dir",error);
     check(!invalid && !error.empty(),"Missing original assets did not fail");
     auto catalog=boo::scene::Catalog::load(argv[1],error); check(catalog.has_value(),error.c_str());
     check(catalog->meshes().size()==7,"Wrong source mesh count");
+    check(catalog->irisMechanism() && catalog->irisDiagnostic().empty(),"Original baked iris mechanism did not load");
     boo::FrameContext f{}; f.sampleRate=48000; boo::scene::Evaluation result; size_t cases=0,total=0,unresolved=0,merged=0,compared=0;
     std::set<std::pair<uint32_t,uint32_t>> unresolvedKinds;
     const int64_t rate=f.sampleRate;
@@ -61,7 +64,8 @@ int main(int argc,char** argv) { try {
                     check(p.mesh==m && p.submesh==s && p.kit==mesh.kit && p.part==sub.part && p.material==sub.material && p.actor==actor && p.firstIndex==sub.firstIndex && p.indexCount==sub.indexCount,"Packet source mapping or order differs");
                     check(p.cutout==(sub.material==29 || sub.material==36),"Cutout classification mismatch");
                     check(p.glassCandidate==(sub.material==3||sub.material==4||sub.material==18||sub.material==35||sub.material==40),"Glass classification mismatch");
-                    if(!p.world) { ++unresolved; unresolvedKinds.emplace(p.kit,p.part); continue; }
+                    if(!p.world) { check(p.transformIssue!=boo::scene::TransformIssue::None,"Unresolved packet lacks reason"); ++unresolved; unresolvedKinds.emplace(p.kit,p.part); continue; }
+                    check(p.transformIssue==boo::scene::TransformIssue::None,"Resolved packet carries a failure");
                     if(mesh.kit==3) {
                         float ref[12];
                         if(actor==0) macfilm::heroOrchidTransform(sub.part,t,camera.revealOpen01,ref);
@@ -133,6 +137,77 @@ int main(int argc,char** argv) { try {
     f.interactive.exploreActive=false; f.interactive.aovMode=1;
     check(boo::scene::evaluate(*catalog,f,liveCamera,result,error) && !result.orbital,"AOV mode must suppress orbital cutaway");
     f=boo::FrameContext{}; f.sampleRate=rate;
+    // Compare live director-controlled iris packets with the complete original
+    // Windows transform method, compiled separately with the same baked data.
+    size_t irisChecks=0,neutralChecks=0; float maximumIrisError=0;
+    for(float t : {150.f,175.f,194.999f,275.f,320.f,335.5f}) for(float iris : {-1.f,0.f,.25f,.5f,.75f,1.f,2.f}) {
+        f.samplePosition=static_cast<int64_t>(t*rate); f.moodIrisAngle=iris;
+        auto camera=macfilm::filmCamera(f.samplePosition);
+        check(boo::scene::evaluate(*catalog,f,camera,result,error),"Iris evaluation failed");
+        size_t found=0;
+        for(const auto& packet:result.packets) if(packet.kit==5 && packet.part>=220 && packet.part<=223) {
+            check(packet.world && packet.transformIssue==boo::scene::TransformIssue::None,"Valid iris packet unresolved");
+            float expected[12];
+            boo::sourceTransformReference(5,packet.part,f,result.sceneTime,*catalog->irisMechanism(),expected);
+            for(int i=0;i<12;++i) maximumIrisError=std::max(maximumIrisError,std::abs((*packet.world)[i]-expected[i]));
+            check(same(*packet.world,expected),"Iris packet differs from full Windows source transform"); ++irisChecks; ++found;
+            if(iris==.5f) {
+                float mac[12]; macfilm::microbialTransform(packet.part,t,*catalog->irisMechanism(),mac);
+                check(same(*packet.world,mac),"Neutral iris differs from existing Mac mesh adapter"); ++neutralChecks;
+            }
+        }
+        check(found>=4,"Missing expected iris vane packets");
+    }
+    check(irisChecks>100 && neutralChecks>10,"Insufficient iris source/reference coverage");
+    f.samplePosition=175*rate; f.moodIrisAngle=0.f; auto irisCamera=macfilm::filmCamera(f.samplePosition);
+    check(boo::scene::evaluate(*catalog,f,irisCamera,result,error),"Closed iris evaluation failed");
+    std::array<float,12> closed{}; bool haveClosed=false;
+    for(const auto& p:result.packets) if(p.kit==5 && p.part==220 && p.world) { closed=*p.world; haveClosed=true; break; }
+    f.moodIrisAngle=1.f; check(boo::scene::evaluate(*catalog,f,irisCamera,result,error),"Open iris evaluation failed");
+    float movement=0;
+    for(const auto& p:result.packets) if(p.kit==5 && p.part==220 && p.world) {
+        for(int i=0;i<12;++i) movement=std::max(movement,std::abs((*p.world)[i]-closed[i])); break;
+    }
+    check(haveClosed && movement>.001f,"Director iris did not move the baked vane");
+    // Construct partial and nonfinite fixtures from the real BPHY using the
+    // shared writer; all test files live in a caller-owned temporary directory.
+    auto incomplete=*catalog->irisMechanism();
+    std::erase_if(incomplete.tracks,[](const auto& track){return track.name=="iris_vane_3";});
+    check(boo::saveBakedPhysics(std::filesystem::path(argv[4])/"physics/iris_mechanism.bphys",incomplete,&error),"Could not create incomplete test mechanism");
+    auto nonfinite=*catalog->irisMechanism();
+    for(auto& track:nonfinite.tracks) if(track.name=="iris_vane_2") track.keys[0].rotation[0]=std::numeric_limits<float>::quiet_NaN();
+    check(boo::saveBakedPhysics(std::filesystem::path(argv[5])/"physics/iris_mechanism.bphys",nonfinite,&error),"Could not create invalid pose fixture");
+    for(int arg=2;arg<=5;++arg) {
+        auto bad=boo::scene::Catalog::load(argv[arg],error);
+        check(bad && !bad->irisMechanism() && !bad->irisDiagnostic().empty(),"Invalid or missing mechanism not reported");
+        const char* expectedReason = arg==2 ? "missing" : (arg==3 ? "not a .bphys file" : (arg==4 ? "iris_vane_3" : "non-finite pose in iris_vane_2"));
+        check(bad->irisDiagnostic().find(expectedReason)!=std::string::npos,"Iris diagnostic lost the specific load/validation reason");
+        f.moodIrisAngle=.5f; f.samplePosition=175*rate;
+        auto camera=macfilm::filmCamera(f.samplePosition);
+        check(boo::scene::evaluate(*bad,f,camera,result,error),"Partial scene should still evaluate");
+        size_t missing=0;
+        for(const auto& packet:result.packets) if(packet.kit==5 && packet.part>=220 && packet.part<=223) {
+            check(!packet.world && packet.transformIssue==boo::scene::TransformIssue::IrisMechanismUnavailable,"Missing mechanism emitted guessed vane transform"); ++missing;
+        }
+        check(missing>=4 && result.unresolvedTransforms>=missing && result.irisDiagnostic==bad->irisDiagnostic(),"Missing iris diagnostic was not propagated");
+        f.samplePosition=48*rate;
+        check(boo::scene::evaluate(*bad,f,camera,result,error) && result.irisDiagnostic.empty(),"Inactive iris reported a per-frame failure");
+    }
+    f.samplePosition=175*rate; f.moodIrisAngle=.25f;
+    check(boo::scene::evaluate(*catalog,f,irisCamera,result,error),"Seek baseline failed");
+    std::array<float,12> seekBaseline{}; bool haveSeek=false;
+    for(const auto& p:result.packets) if(p.kit==5 && p.part==222 && p.world) { seekBaseline=*p.world; haveSeek=true; break; }
+    f.samplePosition=320*rate; f.moodIrisAngle=.75f;
+    check(boo::scene::evaluate(*catalog,f,macfilm::filmCamera(f.samplePosition),result,error),"Seek destination failed");
+    f.samplePosition=175*rate; f.moodIrisAngle=.25f;
+    check(boo::scene::evaluate(*catalog,f,irisCamera,result,error),"Seek return failed");
+    bool seekMatch=false;
+    for(const auto& p:result.packets) if(p.kit==5 && p.part==222 && p.world) { seekMatch=(*p.world==seekBaseline); break; }
+    check(haveSeek && seekMatch,"Iris transform was not seek-deterministic");
+    f.samplePosition=175*rate; f.moodIrisAngle=std::numeric_limits<float>::quiet_NaN();
+    check(!boo::scene::evaluate(*catalog,f,irisCamera,result,error) && result.packets.empty() && !error.empty(),"Non-finite director input was accepted");
+    std::printf("PASS %zu full Windows iris-transform comparisons and %zu neutral Mac comparisons; max error %.8f; missing/corrupt/incomplete/nonfinite data reported\n",irisChecks,neutralChecks,maximumIrisError);
+    f=boo::FrameContext{}; f.sampleRate=rate;
     // Source's special Taipei generated-part rules are checked explicitly,
     // including rules absent from the seven raw authored mesh files.
     for(auto c : {std::array<int,4>{2,172,44,0}, {2,172,45,1}, {2,190,44,1}, {2,190,45,0},
@@ -146,7 +221,7 @@ int main(int argc,char** argv) { try {
     check(!boo::scene::evaluate(*catalog,f,camera,result,error) && result.packets.empty() && !error.empty(),"Invalid time kept stale packets");
     f.samplePosition=0; f.motionScale=std::numeric_limits<float>::quiet_NaN();
     check(!boo::scene::evaluate(*catalog,f,camera,result,error) && result.packets.empty(),"Nonfinite motion accepted");
-    check(total>100 && compared>100 && merged>100 && unresolved>0,"Insufficient coverage or hidden unsupported transforms");
+    check(total>100 && compared>100 && merged>100 && unresolved==0,"Insufficient coverage or unexpected unresolved transforms");
     std::printf("PASS %zu sample/cue cases, %zu ordered source packets, %zu resolved transform comparisons, %zu adjacent merges, %zu explicit unresolved instances\n",cases,total,compared,merged,unresolved);
     std::printf("Unresolved (kit:part) in sampled original assets:");
     for(auto [kit,part]:unresolvedKinds) std::printf(" %u:%u",kit,part);
