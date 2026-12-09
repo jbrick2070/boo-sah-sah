@@ -50,6 +50,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 }
 @implementation FilmMeshRenderer {
     std::optional<boo::M1CameraState> _sharedCamera;
+    float _sharedIrisAngle;
     id<MTLRenderPipelineState> _pipeline, _cityPipeline, _windowPipeline, _orchidGlassPipeline;
     id<MTLDevice> _device;
     std::unique_ptr<macfilm::city::Scene> _city;
@@ -211,7 +212,9 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     _sharedCamera.reset();
     if(!snapshot)return YES;
     if(!macfilm::shared::matches(snapshot,seconds,width,height))return NO;
-    _sharedCamera=macfilm::shared::camera(*snapshot);return YES;
+    _sharedCamera=macfilm::shared::camera(*snapshot);
+    _sharedIrisAngle=snapshot->irisAngle;
+    return YES;
 }
 - (NSUInteger)triangleCount { return _indexCount/3; }
 - (NSUInteger)cathedralTriangleCount { return _cathedralIndexCount/3; }
@@ -334,7 +337,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
         [encoder setVertexBuffer:_microbialVertices offset:0 atIndex:0];
         for (const auto& part : _microbialSubmeshes) {
             if (!macfilm::microbialActive(part.part,seconds)) continue;
-            macfilm::microbialTransform(part.part,seconds,_irisPhysics,uniform.rows);
+            macfilm::microbialTransform(part.part,seconds,_irisPhysics,uniform.rows,_sharedCamera ? _sharedIrisAngle : .5f);
             [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
             [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32
                                indexBuffer:_microbialIndices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];

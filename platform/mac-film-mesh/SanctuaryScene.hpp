@@ -18,10 +18,9 @@ inline void dawnTransform(float t,float rows[12]) noexcept {
     const float position[3]{0,-4.8f*(1.f-smooth((t-335.5f)/6.f)),0};
     boo::writeModelTransform(rows,position,0,0,0,1);
 }
-// This experimental renderer currently uses the neutral director value 0.5.
-// The original baked vane's pivot/quaternion is applied when available.
-inline void microbialTransform(uint32_t part,float t,const boo::BakedPhysics& physics,float rows[12]) noexcept {
-    const float iris=.5f;
+// The baked mechanism drives the vane around its authored pivot.
+inline void microbialTransform(uint32_t part,float t,const boo::BakedPhysics& physics,float rows[12],float irisAngle=.5f) noexcept {
+    const float iris = std::isfinite(irisAngle) ? std::clamp(irisAngle,0.f,1.f) : .5f;
     float position[3]{0,0,0}, yaw=0,roll=0,scale=1;
     const boo::BakedTrack* vane=nullptr;
     if (part>=220 && part<=223) {

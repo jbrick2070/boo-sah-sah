@@ -25,6 +25,8 @@ patch(p,'#include <cmath>','#include <cmath>\n#include <cstdlib>')
 patch(p,'if ((sceneOptions&4u) && !river) {','if ((sceneOptions&4u) && !(sceneOptions&262144u) && !river) {')
 patch(p,'for (const auto& part : _taipeiSubmeshes) {','for (const auto& part : _taipeiSubmeshes) {\n            if (const char* selected=getenv("BOO_ATTRIBUTION_TAIPEI_PART")) if (part.part!=uint32_t(atoi(selected))) continue;')
 patch(p,'if (_basinIndices && macfilm::taipeiPartActive(6,seconds)) {','if (_basinIndices && (!getenv("BOO_ATTRIBUTION_TAIPEI_PART") || atoi(getenv("BOO_ATTRIBUTION_TAIPEI_PART"))==6) && macfilm::taipeiPartActive(6,seconds)) {')
+patch(p,'for (const auto& part : _microbialSubmeshes) {',
+      'for (const auto& part : _microbialSubmeshes) {\n            if (const char* selected=getenv("BOO_ATTRIBUTION_MICROBIAL_PART")) if (part.part!=uint32_t(atoi(selected))) continue;')
 p='platform/mac-film-integration/FilmPipeline.swift'
 helper='''        let attributionDirectory = ProcessInfo.processInfo.environment["BOO_DEPTH_ATTRIBUTION_DIR"]
         let attributionFrame = attributionDirectory != nil && width == 640 && height == 360 && filmSample == 7_392_000
@@ -51,8 +53,14 @@ extra='''            try attributionSnapshot(targets.depth,"fallback-all")
                   ("parcel",4|262144|512,nil), ("city",4|262144|2048,nil),
                   ("microbial",128,nil), ("dawn",256,nil)]
                 for part in 0..<9 { flags.append(("taipei-part-"+String(part),4|512|2048,part)) }
+                for part in 220...227 { flags.append(("microbial-part-"+String(part),128,part)) }
                 for (name,category,part) in flags {
-                    if let part=part { setenv("BOO_ATTRIBUTION_TAIPEI_PART",String(part),1) } else { unsetenv("BOO_ATTRIBUTION_TAIPEI_PART") }
+                    unsetenv("BOO_ATTRIBUTION_TAIPEI_PART")
+                    unsetenv("BOO_ATTRIBUTION_MICROBIAL_PART")
+                    if let part {
+                        let key = category == 128 ? "BOO_ATTRIBUTION_MICROBIAL_PART" : "BOO_ATTRIBUTION_TAIPEI_PART"
+                        setenv(key,String(part),1)
+                    }
                     let c=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:targets.hdr.pixelFormat,width:width,height:height,mipmapped:false)
                     c.storageMode = .private; c.usage = [.renderTarget,.shaderRead]
                     let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.depth32Float,width:width,height:height,mipmapped:false)
@@ -71,6 +79,7 @@ extra='''            try attributionSnapshot(targets.depth,"fallback-all")
                     try attributionSnapshot(depth,name)
                 }
                 unsetenv("BOO_ATTRIBUTION_TAIPEI_PART")
+                unsetenv("BOO_ATTRIBUTION_MICROBIAL_PART")
             }
 '''
 patch(p,'            base.endEncoding()\n','            base.endEncoding()\n'+extra)

@@ -1,0 +1,127 @@
+{
+  "provenance": {
+    "checkout": "3c4e030d4e6154732710aad1367b2c82f41f189a",
+    "macOS": [
+      "ProductName:\t\tmacOS",
+      "ProductVersion:\t\t27.2.1",
+      "BuildVersion:\t\t26B131"
+    ],
+    "xcode": [
+      "Xcode 27.2",
+      "Build version 27B52"
+    ],
+    "sha256": {
+      "ray/PSRay.metallib": "9b490597338a913bf5571779f55e8a6bdb46925186f53ad44ec9d8828521968f",
+      "ray/slots.json": "9a57b804cd048ef131d979d35703adac0c66595aeb2546dbd17bb5a860ba3c59",
+      "raster/raster.metallib": "6f9963ef960ae735678797d09d57415cd2b69018bb19f76e557c2aaa099a48e8",
+      "raster/metal-bindings.json": "ed8f2f4a30e9883dbc58c610864d569459fba3771abde96c1cd9732803a81ef4",
+      "resolve/history.metallib": "e9a796ab0ad03e0debe138a24c0819f4632da78ea3b29f494b18e527b83208ed",
+      "resolve/bindings.json": "410353f01999b3d703741dc08e5b0dfa82e7da16ebef7a08067a8a3a67e6e14a",
+      "platform/mac-director-probe/madame_n_director.mlmodel": "c7a5594099c4e801e69dcbcaf3583d9e2ca7390b1ccb7322dac5aa5bf37acecb",
+      "platform/mac-film-integration/FilmPipeline.swift": "99d2212b335bdc7b3d3bcabee73358aa45fa82943405a6628a2b59ce149a29f1",
+      "platform/mac-film-quality-sweep/main.swift": "ed12898ca335e9550bf02e6b78d4ee40fea95f06349fbb90f44ea748d1860f72",
+      "assets/cues/film_360s.json": "7f5a6d0d3921a3c3dd74383aa29b8c30392ad17985cb36d462912ab1cd14552f"
+    },
+    "fixtureSourceSha256": [
+      "708b7621048b9339e0cca7fd6de5a07f04cf7bf665e04a48df55d054660adc4e  platform/mac-film-depth-attribution/prepare-replacement.py",
+      "a959336d0cbc042dcbfc9fc904b3843ace395e8198a7864bde016c1d7c8af98f  platform/mac-film-depth-attribution/replacement.swift.inc"
+    ]
+  },
+  "frames": [
+    {
+      "depthChangedPixels": 61560,
+      "exactRecovery": true,
+      "finalChangedPixels": 143626,
+      "frame": 7392000,
+      "height": 1440,
+      "liveIrisAngle": 0.31812453269958496,
+      "newLiveColor": "7949d36655fb0ae65dbe0663369399c4b2f5d79daf5fe798cdebf4199620177b",
+      "newLiveDepth": "32481d338a68b7ed52ec2222868b3473e418e614cff32d133f45441f53448b6c",
+      "oldIrisAngle": 0.5,
+      "oldNeutralColor": "bb28a63ddb84a989596e5a6c95736b8f3f5f76f0653d42af17b032e051a8bc2c",
+      "oldNeutralDepth": "e6e5cfe2be3cf63726862573e9abcf3d8bc41ecc3f3381925e15f1cc17184b82",
+      "seconds": 154,
+      "sourceRayPixelsGained": 28792,
+      "sourceRayPixelsGainedWithChangedDepth": 28792,
+      "sourceRayPixelsLost": 3739,
+      "timeline": 1,
+      "width": 2560
+    },
+    {
+      "depthChangedPixels": 0,
+      "exactRecovery": true,
+      "finalChangedPixels": 0,
+      "frame": 12000000,
+      "height": 1440,
+      "liveIrisAngle": 0.5,
+      "newLiveColor": "2da4c698bb33d9e8a632dc1bd139988ff616a87d70383742e3f93626b139846c",
+      "newLiveDepth": "138b44f5683ac94fb01c1e2a806c9445b77a1b26162e0d1312e34656cba4e962",
+      "oldIrisAngle": 0.5,
+      "oldNeutralColor": "2da4c698bb33d9e8a632dc1bd139988ff616a87d70383742e3f93626b139846c",
+      "oldNeutralDepth": "138b44f5683ac94fb01c1e2a806c9445b77a1b26162e0d1312e34656cba4e962",
+      "seconds": 250,
+      "sourceRayPixelsGained": 0,
+      "sourceRayPixelsGainedWithChangedDepth": 0,
+      "sourceRayPixelsLost": 0,
+      "timeline": 2,
+      "width": 2560
+    },
+    {
+      "depthChangedPixels": 0,
+      "exactRecovery": true,
+      "finalChangedPixels": 0,
+      "frame": 5040000,
+      "height": 1440,
+      "liveIrisAngle": 0.5492799282073975,
+      "newLiveColor": "11d0975290354d3a1207a13649f7fbde2468847d3d0be9d0f178b56a0f81b379",
+      "newLiveDepth": "1f4437b72baacb810b9d5c2985edcb6ced844ca9f61723e0a6bc9ea495b866e8",
+      "oldIrisAngle": 0.5,
+      "oldNeutralColor": "11d0975290354d3a1207a13649f7fbde2468847d3d0be9d0f178b56a0f81b379",
+      "oldNeutralDepth": "1f4437b72baacb810b9d5c2985edcb6ced844ca9f61723e0a6bc9ea495b866e8",
+      "seconds": 105,
+      "sourceRayPixelsGained": 0,
+      "sourceRayPixelsGainedWithChangedDepth": 0,
+      "sourceRayPixelsLost": 0,
+      "timeline": 3,
+      "width": 2560
+    },
+    {
+      "depthChangedPixels": 2896,
+      "exactRecovery": true,
+      "finalChangedPixels": 4743,
+      "frame": 8400000,
+      "height": 1440,
+      "liveIrisAngle": 0.6718607544898987,
+      "newLiveColor": "d0545052877f16118164101a1e2428d4c463ef020febcb5151547227c673358b",
+      "newLiveDepth": "32476edf3e8af3a0599038534c57ccf41cb6789fd1169a2365540847117e6ec1",
+      "oldIrisAngle": 0.5,
+      "oldNeutralColor": "2571910405ccc33aaa54524287e0af221f14ae3d21bbbb76ba53af9144d968cd",
+      "oldNeutralDepth": "7c00797af379cc57b0a1094cbe4144010eeea42b30cc491b0562be99206bc36c",
+      "seconds": 175,
+      "sourceRayPixelsGained": 1891,
+      "sourceRayPixelsGainedWithChangedDepth": 1891,
+      "sourceRayPixelsLost": 0,
+      "timeline": 4,
+      "width": 2560
+    },
+    {
+      "depthChangedPixels": 58850,
+      "exactRecovery": true,
+      "finalChangedPixels": 156871,
+      "frame": 7392000,
+      "height": 1440,
+      "liveIrisAngle": 0.3182027041912079,
+      "newLiveColor": "36c7d994c89d5e7708039f501195bcf21551f1b05ad3ce5eb00c5742bf141ee9",
+      "newLiveDepth": "d392e763f12887139b2f584f241e1f7ef76ec2b16a7438e35f54abded19201ae",
+      "oldIrisAngle": 0.5,
+      "oldNeutralColor": "cd58c8ecb6d75c14411163b1074d550be53b77d63d8e36ca3c635ad925e4ae04",
+      "oldNeutralDepth": "cd19a21df4fb34f99d4d0648b93029be2f4d6ae1800f95da86cbeef16f6aa888",
+      "seconds": 154,
+      "sourceRayPixelsGained": 29467,
+      "sourceRayPixelsGainedWithChangedDepth": 29467,
+      "sourceRayPixelsLost": 1030,
+      "timeline": 5,
+      "width": 2560
+    }
+  ]
+}

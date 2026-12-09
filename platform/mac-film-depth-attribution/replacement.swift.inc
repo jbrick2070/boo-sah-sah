@@ -23,11 +23,12 @@ graph.rayBaseReceipt = rayBase
 
 func render(_ pipeline: TaipeiPipeline, frame: UInt64, timeline: UInt64,
             live: FilmLiveSceneResult?, candidate: Bool = false, corrupt: Bool = false, fail: Bool = false,
-            moodOverride: FilmDirectorMood? = nil)
+            moodOverride: FilmDirectorMood? = nil, neutralIris: Bool = false)
     throws -> (color: Data, depth: Data, coverage: Data?, status: String, marker: Int) {
     pipeline.comparePart7 = candidate
     pipeline.corruptPart7 = corrupt
     pipeline.failPart7 = fail
+    pipeline.useNeutralIrisForTesting = neutralIris
     let mood = moodOverride ?? live.map { FilmDirectorMood(lightTension: $0.lightTension, bloom: $0.bloom, spectralShift: $0.spectralShift) }
     guard let command = pipeline.queue.makeCommandBuffer() else { throw PreviewError("Missing depth test command") }
     try pipeline.encode(command, to: pass, seconds: Float(Double(frame) / 48000), filmSample: Int64(frame), filmTimeline: live == nil ? nil : timeline,
@@ -127,6 +128,32 @@ for (index, seconds) in [154, 250, 105, 175, 154].enumerated() {
         let repeatFrame = try render(graph, frame: frame, timeline: timeline, live: live)
         guard baseline.color == repeatFrame.color && baseline.depth == repeatFrame.depth && baseline.coverage == repeatFrame.coverage && baseline.marker == 1 else {
             throw PreviewError("Original control was not repeatable at \(seconds)s (four-path marker \(baseline.marker))")
+        }
+        if env["BOO_PART7_COMPARE_IRIS"] == "1" {
+            let neutral = try render(graph, frame: frame, timeline: timeline, live: live, neutralIris: true)
+            let recovered = try render(graph, frame: frame, timeline: timeline, live: live)
+            guard neutral.marker == 1, baseline.marker == 1, !graph.originalRayStatus.contains("exact current TLAS"),
+                  recovered.color == baseline.color, recovered.depth == baseline.depth, recovered.coverage == baseline.coverage else {
+                throw PreviewError("The fixed-camera iris comparison did not recover its live baseline")
+            }
+            let coverage = try coverageChanges(neutral.coverage, baseline.coverage,
+                                               oldDepth: neutral.depth, newDepth: baseline.depth)
+            let depthChanged = difference(neutral.depth, baseline.depth)
+            if seconds == 250 {
+                guard depthChanged == 0 && neutral.color == baseline.color else {
+                    throw PreviewError("The inactive iris changed this frame")
+                }
+            }
+            try log(["width": width, "height": height, "seconds": seconds, "frame": frame, "timeline": timeline,
+                     "oldNeutralDepth": hash(neutral.depth), "newLiveDepth": hash(baseline.depth),
+                     "oldNeutralColor": hash(neutral.color), "newLiveColor": hash(baseline.color),
+                     "depthChangedPixels": depthChanged, "finalChangedPixels": difference(neutral.color,baseline.color),
+                     "sourceRayPixelsGained": coverage.gained, "sourceRayPixelsLost": coverage.lost,
+                     "sourceRayPixelsGainedWithChangedDepth": coverage.gainedWithChangedDepth,
+                     "liveIrisAngle": live.irisAngle, "oldIrisAngle": 0.5, "exactRecovery": true])
+            print("PASS iris alignment \(seconds)s, depth changes \(depthChanged), rays +\(coverage.gained)/-\(coverage.lost)")
+            fflush(stdout)
+            return
         }
         let candidate = try render(graph, frame: frame, timeline: timeline, live: live, candidate: true)
         let corrupted = try render(graph, frame: frame, timeline: timeline, live: live, candidate: true, corrupt: true)

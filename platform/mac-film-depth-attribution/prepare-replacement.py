@@ -19,7 +19,9 @@ def replace(path, old, new):
 
 mesh_header = "platform/mac-film-mesh/FilmMeshRenderer.h"
 replace(mesh_header, "@property(nonatomic, readonly) BOOL taipeiPoolReplaceable;",
-        "@property(nonatomic, readonly) BOOL taipeiPoolReplaceable;\n- (NSData * _Nullable)orderedPart7Vertices;")
+        "@property(nonatomic, readonly) BOOL taipeiPoolReplaceable;\n"
+        "@property(nonatomic) BOOL forceNeutralIrisForTesting;\n"
+        "- (NSData * _Nullable)orderedPart7Vertices;")
 mesh = "platform/mac-film-mesh/FilmMeshRenderer.mm"
 replace(mesh, "- (BOOL)taipeiPoolReplaceable { return _taipeiPoolReplaceable; }", """- (BOOL)taipeiPoolReplaceable { return _taipeiPoolReplaceable; }
 - (NSData *)orderedPart7Vertices {
@@ -41,6 +43,9 @@ replace(mesh, "- (BOOL)taipeiPoolReplaceable { return _taipeiPoolReplaceable; }"
 replace(mesh, "            if ((sceneOptions&131072u) && part.part==1 && part.material==7) continue;",
         """            if ((sceneOptions&131072u) && part.part==1 && part.material==7) continue;
             if ((sceneOptions&262144u) && part.part==7 && part.material==1) continue;""")
+
+replace(mesh, "uniform.rows,_sharedCamera ? _sharedIrisAngle : .5f);",
+        "uniform.rows,(_sharedCamera && !self.forceNeutralIrisForTesting) ? _sharedIrisAngle : .5f);")
 
 header = "platform/mac-film-original-graph/OriginalOpaqueRenderer.h"
 original = "platform/mac-film-original-graph/OriginalOpaqueRenderer.mm"
@@ -92,6 +97,7 @@ replace(original, "            draws.push_back(&p);", """            if (!glass 
 graph = "platform/mac-film-integration/FilmPipeline.swift"
 replace(graph, "    var failSourcePoolForTesting = false", """    var failSourcePoolForTesting = false
     var comparePart7 = false
+    var useNeutralIrisForTesting = false
     var failPart7 = false
     var corruptPart7 = false
     var part7Result = "retained"
@@ -105,6 +111,9 @@ replace(graph, "        let replaceTaipeiPool = showMesh", """        part7Resul
             replacePart7 = originalOpaque?.canReplaceTaipeiPart7(atSeconds: seconds, geometry: geometry) ?? false
         }
         let replaceTaipeiPool = showMesh""")
+replace(graph, "            mesh.encode(base, seconds: seconds, aspect:",
+        "            mesh.forceNeutralIrisForTesting = useNeutralIrisForTesting\n"
+        "            mesh.encode(base, seconds: seconds, aspect:")
 replace(graph, "(replaceTaipeiPool ? 131072 : 0), sceneDistance:",
         "(replaceTaipeiPool ? 131072 : 0) | (replacePart7 ? 262144 : 0), sceneDistance:")
 replace(graph, "                        sourceOpaqueEncoded = true", """                        if replacePart7 {

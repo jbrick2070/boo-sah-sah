@@ -23,11 +23,22 @@ for i in missing:
   gap=primary[i]-graph[i]
   bucket='1' if gap==1 else '2-4' if gap<=4 else '5-16' if gap<=16 else '17-256' if gap<=256 else '>256'
   counts[name][bucket]+=1;counts[name]['all']+=1
-parts={}
-for part in range(9):
- path=a.capture/f'taipei-part-{part}.r32'
- if path.exists():
-  depth=read(path);matched_part=[i for i in missing if depth[i]==graph[i]]
-  parts[str(part)]={'all':len(matched_part),'one_ulp':sum(primary[i]-graph[i]==1 for i in matched_part)}
-report={'taipei_parts':parts,'method':'Category independently rendered D32 equals final graph D32 at source-covered, unshaded pixels. Counts may overlap on ties; not a proof of semantic duplication.', 'frame':7392000,'graph_depth_sha256':hashlib.sha256((a.capture/'graph-before-ray.r32').read_bytes()).hexdigest(),'reproduced_graph_depth_exact':True,'missing_source_pixels':len(missing),'fallback_all_equals_graph_on_missing':sum(fallback[i]==graph[i] for i in missing),'at_least_one_category_equal':len(missing)-len(no),'no_category_equal':len(no),'category_match_cardinality':dict(matched),'categories':{name:dict(counts[name]) for name in names}}
+def attribute_parts(category, candidates):
+ available={part:read(path) for part in candidates if (path:=a.capture/f'{category}-part-{part}.r32').exists()}
+ if not available:return {},None
+ if len(available)!=len(candidates):raise ValueError(f'Incomplete {category} part capture')
+ category_pixels=[i for i in missing if cats[category][i]==graph[i]]
+ per_part={str(part):{'all':0,'one_ulp':0} for part in candidates}
+ matched=0
+ for i in category_pixels:
+  parts=[part for part,d in available.items() if d[i]==graph[i]]
+  if parts:matched+=1
+  for part in parts:
+   per_part[str(part)]['all']+=1
+   if primary[i]-graph[i]==1:per_part[str(part)]['one_ulp']+=1
+ return per_part,len(category_pixels)-matched
+
+taipei, unmatched_taipei = attribute_parts('taipei',range(9))
+microbial, unmatched_microbial = attribute_parts('microbial',range(220,228))
+report={'taipei_parts':taipei,'microbial_parts':microbial,'unmatched_taipei_part_pixels':unmatched_taipei,'unmatched_microbial_part_pixels':unmatched_microbial,'method':'Category independently rendered D32 equals final graph D32 at source-covered, unshaded pixels. Counts may overlap on ties; not a proof of semantic duplication.', 'frame':7392000,'graph_depth_sha256':hashlib.sha256((a.capture/'graph-before-ray.r32').read_bytes()).hexdigest(),'reproduced_graph_depth_exact':True,'missing_source_pixels':len(missing),'fallback_all_equals_graph_on_missing':sum(fallback[i]==graph[i] for i in missing),'at_least_one_category_equal':len(missing)-len(no),'no_category_equal':len(no),'category_match_cardinality':dict(matched),'categories':{name:dict(counts[name]) for name in names}}
 print(json.dumps(report,indent=2))

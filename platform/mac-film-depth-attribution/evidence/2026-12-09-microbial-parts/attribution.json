@@ -1,0 +1,123 @@
+{
+  "taipei_parts": {
+    "0": {
+      "all": 1771,
+      "one_ulp": 1443
+    },
+    "1": {
+      "all": 93,
+      "one_ulp": 93
+    },
+    "2": {
+      "all": 4006,
+      "one_ulp": 3756
+    },
+    "3": {
+      "all": 4169,
+      "one_ulp": 4007
+    },
+    "4": {
+      "all": 549,
+      "one_ulp": 540
+    },
+    "5": {
+      "all": 37,
+      "one_ulp": 36
+    },
+    "6": {
+      "all": 689,
+      "one_ulp": 660
+    },
+    "7": {
+      "all": 571,
+      "one_ulp": 368
+    },
+    "8": {
+      "all": 31,
+      "one_ulp": 31
+    }
+  },
+  "microbial_parts": {
+    "220": {
+      "all": 1409,
+      "one_ulp": 1
+    },
+    "221": {
+      "all": 64,
+      "one_ulp": 0
+    },
+    "222": {
+      "all": 132,
+      "one_ulp": 0
+    },
+    "223": {
+      "all": 253,
+      "one_ulp": 0
+    },
+    "224": {
+      "all": 6568,
+      "one_ulp": 226
+    },
+    "225": {
+      "all": 4307,
+      "one_ulp": 21
+    },
+    "226": {
+      "all": 4162,
+      "one_ulp": 313
+    },
+    "227": {
+      "all": 4296,
+      "one_ulp": 234
+    }
+  },
+  "unmatched_taipei_part_pixels": 0,
+  "unmatched_microbial_part_pixels": 0,
+  "method": "Category independently rendered D32 equals final graph D32 at source-covered, unshaded pixels. Counts may overlap on ties; not a proof of semantic duplication.",
+  "frame": 7392000,
+  "graph_depth_sha256": "2f6d095c4bd4a1087e67c0ec040413611b702c1feb71210975379867b634abfa",
+  "reproduced_graph_depth_exact": true,
+  "missing_source_pixels": 52778,
+  "fallback_all_equals_graph_on_missing": 52778,
+  "at_least_one_category_equal": 52778,
+  "no_category_equal": 0,
+  "category_match_cardinality": {
+    "1": 52778
+  },
+  "categories": {
+    "orchid": {
+      "1": 526,
+      "all": 553,
+      "2-4": 27
+    },
+    "cathedral": {
+      "1": 11473,
+      "all": 12400,
+      "2-4": 926,
+      "5-16": 1
+    },
+    "taipei": {
+      "1": 10934,
+      "all": 11916,
+      "2-4": 982
+    },
+    "parcel": {
+      ">256": 358,
+      "all": 358
+    },
+    "city": {
+      "1": 5860,
+      "all": 6360,
+      "2-4": 500
+    },
+    "microbial": {
+      ">256": 20258,
+      "all": 21191,
+      "17-256": 64,
+      "1": 795,
+      "5-16": 4,
+      "2-4": 70
+    },
+    "dawn": {}
+  }
+}

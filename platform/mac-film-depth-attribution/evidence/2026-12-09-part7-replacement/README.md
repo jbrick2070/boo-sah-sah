@@ -36,3 +36,9 @@ duplicate. The script changes only its private graph. The larger overlap with
 the microbial sanctuary and the user-reported blocking walls and flashing
 textures still need investigation. These offscreen samples establish no
 playback or frame-time qualification.
+
+After aligning the fallback iris with the live source, a
+[second 1440p run](1440p-after-iris.json) recovered 2,871 ray pixels at
+2:34 on the first visit, 318 at 1:45 and 2,214 after seeking back to 2:34.
+No existing ray pixels were lost in these comparisons. The corrupted
+geometry guard and injected rollback passed again.

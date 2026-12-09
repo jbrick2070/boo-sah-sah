@@ -255,7 +255,7 @@ int main(int argc,char** argv) { try {
     f=boo::FrameContext{}; f.sampleRate=rate;
     // Compare live director-controlled iris packets with the complete original
     // Windows transform method, compiled separately with the same baked data.
-    size_t irisChecks=0,neutralChecks=0; float maximumIrisError=0;
+    size_t irisChecks=0; float maximumIrisError=0,maximumFallbackError=0;
     for(float t : {150.f,175.f,194.999f,275.f,320.f,335.5f}) for(float iris : {-1.f,0.f,.25f,.5f,.75f,1.f,2.f}) {
         f.samplePosition=static_cast<int64_t>(t*rate); f.moodIrisAngle=iris;
         auto camera=macfilm::filmCamera(f.samplePosition);
@@ -267,14 +267,18 @@ int main(int argc,char** argv) { try {
             boo::sourceTransformReference(5,packet.part,f,result.sceneTime,*catalog->irisMechanism(),expected);
             for(int i=0;i<12;++i) maximumIrisError=std::max(maximumIrisError,std::abs((*packet.world)[i]-expected[i]));
             check(same(*packet.world,expected),"Iris packet differs from full Windows source transform"); ++irisChecks; ++found;
-            if(iris==.5f) {
-                float mac[12]; macfilm::microbialTransform(packet.part,t,*catalog->irisMechanism(),mac);
-                check(same(*packet.world,mac),"Neutral iris differs from existing Mac mesh adapter"); ++neutralChecks;
-            }
+            float mac[12];
+            macfilm::microbialTransform(packet.part,result.sceneTime,*catalog->irisMechanism(),mac,iris);
+            for(int i=0;i<12;++i) maximumFallbackError=std::max(maximumFallbackError,std::abs((*packet.world)[i]-mac[i]));
+            check(same(*packet.world,mac),"Live iris differs from the Mac fallback draw");
         }
         check(found>=4,"Missing expected iris vane packets");
     }
-    check(irisChecks>100 && neutralChecks>10,"Insufficient iris source/reference coverage");
+    check(irisChecks>100,"Insufficient iris source/reference coverage");
+    float neutralIris[12], invalidIris[12];
+    macfilm::microbialTransform(220,175,*catalog->irisMechanism(),neutralIris);
+    macfilm::microbialTransform(220,175,*catalog->irisMechanism(),invalidIris,std::numeric_limits<float>::quiet_NaN());
+    check(std::equal(neutralIris,neutralIris+12,invalidIris),"Invalid fallback iris value did not restore neutral geometry");
     f.samplePosition=175*rate; f.moodIrisAngle=0.f; auto irisCamera=macfilm::filmCamera(f.samplePosition);
     check(boo::scene::evaluate(*catalog,f,irisCamera,result,error),"Closed iris evaluation failed");
     std::array<float,12> closed{}; bool haveClosed=false;
@@ -322,7 +326,7 @@ int main(int argc,char** argv) { try {
     check(haveSeek && seekMatch,"Iris transform was not seek-deterministic");
     f.samplePosition=175*rate; f.moodIrisAngle=std::numeric_limits<float>::quiet_NaN();
     check(!boo::scene::evaluate(*catalog,f,irisCamera,result,error) && result.packets.empty() && !error.empty(),"Non-finite director input was accepted");
-    std::printf("PASS %zu full Windows iris-transform comparisons and %zu neutral Mac comparisons; max error %.8f; missing/corrupt/incomplete/nonfinite data reported\n",irisChecks,neutralChecks,maximumIrisError);
+    std::printf("PASS %zu live iris transforms checked against original Windows and Mac fallback; max errors %.8f and %.8f; invalid data reported\n",irisChecks,maximumIrisError,maximumFallbackError);
     f=boo::FrameContext{}; f.sampleRate=rate;
     // Compare the split damper's pose with the complete original Windows
     // transform, across normal/reduced motion and dawn's kit placement.

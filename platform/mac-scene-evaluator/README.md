@@ -101,8 +101,8 @@ and conservative batch continuity. A separately compiled copy of the Windows
 orchid pose is checked across motion, Family/Midnight and quality variations.
 The complete Windows transform method is separately extracted and compared
 against iris packets over six times and seven director inputs and against 54
-damper poses spanning time, motion and reduced-flash settings; neutral-iris
-results are also checked against the existing Mac raster adapter. An independent
+damper poses spanning time, motion and reduced-flash settings. All iris
+poses are also checked against the Mac fallback renderer's transform. An independent
 preparation run uses the original city generator and a separately extracted
 damper split to compare all compacted vertices, indices, submesh ranges,
 modules, placements and lamp records. Every prepared draw range and its vertex
@@ -119,8 +119,9 @@ source's intended behavior or a Windows executable comparison.
 
 On the M6, the test passed 35 cue cases and 4,372 ordered source packets, 1,094
 existing-adapter transform comparisons, 1,716 Windows-source orchid-pose
-comparisons, 672 complete Windows-source iris-transform comparisons (maximum
-error 0), 96 neutral Mac iris comparisons and 506 safe adjacent instance merges.
+comparisons, 672 live iris-transform comparisons against both the original
+Windows and Mac fallback transforms, and 506 safe adjacent instance merges.
+The maximum iris error was zero in both comparisons.
 The original city preparation produced 156 modules, 4,984 placements and
 649 lamp records. The city adapter comparison covered 253,281 ordered packets,
 including 72,493 ray-only packets, with zero maximum matrix error. The

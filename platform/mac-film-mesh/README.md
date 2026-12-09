@@ -61,7 +61,9 @@ also retains its original blocks and lacks generated city modules, aircraft wake
 refueling pair, motion blur and other animated scene components. The Shanghai
 insert lacks generated river vessels, birds, city effects, and the complete
 original lighting and transparency. The microbial iris uses the original baked
-vane track with a fixed neutral director value of 0.5; the renderer reports
+vane track and the same live iris angle as the source graph when the camera
+snapshot is valid. The angle returns to neutral when the renderer clears or
+rejects that snapshot. The renderer reports
 whether all four tracks loaded and uses the original scripted fallback when a
 track is missing. Director-driven modulation, loose-petal animation and full materials
 are not yet ported. The screen-space orbital cutaway is handled by the separate

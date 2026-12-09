@@ -37,3 +37,7 @@ BOO_PART7_RESOLUTION=1440 bash platform/mac-film-depth-attribution/run-replaceme
 Omit the resolution override to capture at 640 × 360. Each run uses a new
 report directory and cleans its temporary graph. The evidence includes an
 inactive cue, a corrupted certificate and an injected post-draw rollback.
+
+The per-part capture also splits the sanctuary into eight independently
+rendered parts. See [the 2:34 attribution and live iris alignment](evidence/2026-12-09-microbial-parts/README.md)
+for the dynamic vane fix and the remaining static geometry.
