@@ -33,3 +33,8 @@ and validated live camera.
 
 These offscreen tests cover one confirmed duplicate. Other reported
 occlusion artifacts and strict on-screen playback remain open.
+
+The [1440p retest after cutout restoration](1440p-after-cutouts.json) also
+passed. The guarded Taipei draw added 600 ray pixels at the first 2:34
+sample and 2,769 after seeking back. Corrupted geometry and forced
+source-draw rollback preserved the specified controls.
