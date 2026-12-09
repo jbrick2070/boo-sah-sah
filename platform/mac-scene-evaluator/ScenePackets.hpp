@@ -1,0 +1,48 @@
+#pragma once
+#include "boo/api.hpp"
+#include "boo/bmesh.hpp"
+#include "boo/m1_scene.hpp"
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace boo::scene {
+// Local source mesh and submesh indices remain valid while Catalog lives.
+struct Mesh { uint32_t kit; std::string name; Bmesh data; };
+class Catalog {
+public:
+    static std::optional<Catalog> load(const std::filesystem::path& assets,std::string& error);
+    const std::vector<Mesh>& meshes() const noexcept { return meshes_; }
+private:
+    std::vector<Mesh> meshes_;
+};
+struct Packet {
+    uint32_t mesh, submesh, kit, part, material, actor;
+    uint32_t firstIndex, indexCount;
+    bool cutout, glassCandidate;
+    // Missing means source transform or animation not yet ported; consumers
+    // must not silently use an identity transform.
+    std::optional<std::array<float,12>> world;
+};
+struct Batch { size_t first, count; };
+struct Evaluation {
+    std::vector<Packet> packets;
+    std::vector<Batch> adjacentBatches;
+    float filmTime=0, sceneTime=0;
+    uint32_t activeKit=0;
+    bool river=false, orbital=false;
+    // This catalog deliberately excludes generated/replaced/deforming scene
+    // content; true must not be inferred merely because evaluation succeeded.
+    bool complete=false;
+    size_t unresolvedTransforms=0;
+};
+// Exact Windows FullFilm360s part-selection body, before the separate river
+// and orbital overrides. False outside the valid full-film time range.
+bool sourceFullFilmPartActive(uint32_t kit,uint32_t part,float filmTime) noexcept;
+// Strictly FullFilm360s and original BMESH inventory. Returns an error for
+// invalid time/camera inputs; output is reset. No platform or GPU objects.
+bool evaluate(const Catalog&,const FrameContext&,const M1CameraState&,Evaluation&,std::string& error);
+}
