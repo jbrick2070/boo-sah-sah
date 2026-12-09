@@ -1,0 +1,39 @@
+M6 Mac mini, 8 December 2026, macOS 27.2.1 build 26B131; Xcode 27.2 build
+27B52. Official Syphon source checkout commit f4761677a45b8034a3c2069ec0f3d2553da81fba;
+revision-matched stock framework in the local cache. Test-only instrumented
+framework SHA-256: a7c2d5129e5846d0f5df645482e386254b9586f1005455a766b59aaeac9c4725.
+No source patch changed a Syphon branch or messaging payload.
+
+The instrumented, unsandboxed command-line server created its local CFMessage
+port, the Syphon receiver object and connection manager; the unmodified stock
+Syphon client discovered it and matched all 9,216 BGRA bytes after GPU copy.
+
+With ad-hoc app sandbox entitlement and an independently denied outside-file
+sentinel, the instrumented sandboxed server reported:
+  CFMessagePortCreateLocal -> NULL
+  SyphonMessageReceiver -> nil
+  ServerConnectionManager start -> NO
+The stock unsandboxed client timed out during discovery. A distributed
+ServerRetire notification was reported as blocked while the failed server was
+being destroyed; that later log is not the cause of the earlier NULL result.
+
+The stock unsandboxed sender successfully initialized and published. The
+instrumented sandboxed receiver discovered it, then reported both its local
+CFMessagePortCreateLocal and its remote CFMessagePortCreateRemote as NULL and
+did not obtain a matching frame. The both-sandboxed case again failed sender
+initialization. The unsandboxed stock/stock positive control matched all bytes.
+Every sandboxed process denied the independent sentinel and every plain process
+read it; signed entitlements were inspected. CFMessagePort returned no detailed
+error here, so no kernel denial reason or successful workaround is claimed.
+
+The control.sh and the four-case matrix were run separately against the same
+instrumented source. verify.sh now invokes both sequentially; its final combined
+wrapper was syntax-checked but not rerun end-to-end after inserting the control.
+The final matrix left the sandbox-managed test container below (~32 KiB); the
+system's protected metadata could not be removed in the preceding probe, so no
+password or bypass was attempted:
+  ~/Library/Containers/org.boosahsah.syphonsandbox.sandbox.boosyphonsandboxAbpbm4
+Earlier containers and limitations are recorded in ../mac-syphon-sandbox/evidence.txt.
+The scratch checkout, build, executable copies and sentinel were removed. The
+result is local ad-hoc functional evidence only, not a store signature, OBS
+interoperability, film-player playback, App Review or performance result.

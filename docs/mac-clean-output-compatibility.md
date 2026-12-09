@@ -39,9 +39,13 @@ already failed; the initial denial is not yet proven. The old
 [upstream sandbox issue](https://github.com/Syphon/Syphon-Framework/issues/10)
 identifies both discovery and messaging as concerns.
 
-Next, instrument an isolated copy of the pinned framework to distinguish
-connection-manager startup, announcement, connection handshake and frame
-transfer failures. Query current Apple-documented sandbox mechanisms and
+An [instrumented pinned-source diagnostic](../platform/mac-syphon-sandbox-diagnose/)
+now finds `CFMessagePortCreateLocal` returning NULL inside the sandbox before
+the connection manager can start; an unsandboxed instrumented sender creates
+the port and reaches an unmodified receiver. A sandboxed receiver likewise
+failed local and remote CFMessage port creation. No detailed OS denial reason
+was returned, and the separate notification restriction still applies. Next,
+investigate a documented compatible handshake and frame-transfer design. Query current Apple-documented sandbox mechanisms and
 upstream protocol changes; evaluate any permitted implementation against an
 **unmodified** official Syphon client and OBS Syphon receiver. A new protocol
 that requires a modified receiver is a different feature. App-private XPC,
