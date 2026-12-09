@@ -1,0 +1,25 @@
+{
+  "width": 640,
+  "height": 360,
+  "counts": {
+    "outside_primary": 56580,
+    "written": 121042,
+    "primary": 173820,
+    "written_primary": 121042,
+    "written_equal": 121042,
+    "missing_primary": 52778,
+    "missing_graph_nearer": 52778
+  },
+  "absolute_ulps": {
+    "written": {
+      "0": 121042
+    },
+    "missing": {
+      "1": 29588,
+      "2-4": 2505,
+      ">256": 20616,
+      "17-256": 64,
+      "5-16": 5
+    }
+  }
+}

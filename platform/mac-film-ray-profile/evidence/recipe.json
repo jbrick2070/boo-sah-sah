@@ -1,0 +1,14 @@
+{
+  "fields": {
+    "Scene.interFlags": "17403920u",
+    "Scene.canonical": "1u",
+    "Scene.accumFrame": "0u"
+  },
+  "references": {
+    "Scene.interFlags": 335,
+    "Scene.canonical": 1,
+    "Scene.accumFrame": 13
+  },
+  "originalMSL": "69d3a632445c4074ec54f454fb13393a1b0ce97b19695323ebec37b2af285c57",
+  "variantSHA256": "37127c7292ce67027c1bc46a14d7b767b4c4176796a2c489c303da4514d658c4"
+}
