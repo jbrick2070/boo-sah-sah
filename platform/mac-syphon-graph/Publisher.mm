@@ -14,4 +14,5 @@
         imageRegion:NSMakeRect(0,0,texture.width,texture.height) flipped:NO];
 }
 - (void)stop { [_server stop]; }
+- (BOOL)hasClients { return _server.hasClients; }
 @end

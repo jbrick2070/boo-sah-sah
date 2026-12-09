@@ -25,10 +25,12 @@ int main(int argc, char **argv) { @autoreleasepool {
         NSData *expected = nil;
         for (int i=0;i<300 && !expected;++i) { expected=[NSData dataWithContentsOfFile:expectedPath]; if (!expected) spin(.05); }
         if (expected.length != bytes) { fprintf(stderr,"missing expected frame %d\n",index); return 6; }
-        bool matched=false;
+        bool matched=false, sawFrame=false;
+        size_t lastMismatches=bytes;
         for (int i=0;i<300 && !matched;++i) { @autoreleasepool {
             id<MTLTexture> texture=[client newFrameImage];
             if (texture && texture.width==width && texture.height==height) {
+                sawFrame=true;
                 id<MTLCommandBuffer> command=[queue commandBuffer];
                 id<MTLBlitCommandEncoder> blit=[command blitCommandEncoder];
                 [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(width,height,1)
@@ -36,10 +38,15 @@ int main(int argc, char **argv) { @autoreleasepool {
                 [blit endEncoding]; [command commit]; [command waitUntilCompleted];
                 if (command.status!=MTLCommandBufferStatusCompleted) { fprintf(stderr,"client GPU copy failed\n"); return 7; }
                 matched=memcmp(buffer.contents,expected.bytes,bytes)==0;
+                if (!matched) {
+                    auto *actual=(const uint8_t *)buffer.contents, *reference=(const uint8_t *)expected.bytes;
+                    lastMismatches=0;
+                    for (size_t k=0;k<bytes;++k) lastMismatches += actual[k]!=reference[k];
+                }
             }
             if (!matched) spin(.05);
         }}
-        if (!matched) { fprintf(stderr,"frame %d did not match the clean graph bytes\n",index); return 8; }
+        if (!matched) { fprintf(stderr,"frame %d did not match the clean graph bytes (saw frame=%d, last differing bytes=%zu)\n",index,sawFrame,lastMismatches); return 8; }
         NSString *ack=[dir stringByAppendingPathComponent:[NSString stringWithFormat:@"ack-%d",index]];
         if (![@"ok" writeToFile:ack atomically:YES encoding:NSUTF8StringEncoding error:nil]) return 9;
         printf("PASS: Syphon client matched all %zu graph bytes for frame %d\n",bytes,index); fflush(stdout);

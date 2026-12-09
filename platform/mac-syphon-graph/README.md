@@ -4,9 +4,12 @@ This is a headless, cross-process functional probe. It builds the pinned officia
 Syphon framework in a temporary directory, renders the existing experimental
 film graph at 48, 175 and 350 seconds, and publishes its 640×360 BGRA8 canvas to
 an independent client using the official `SyphonMetalServer` and
-`SyphonMetalClient`. For each frame the client compares all 921,600 bytes of its
-GPU read to a producer-side reference captured before the codec-view shader
-fallback and a synthetic UI marker. On this M6 the three frames matched all
+`SyphonMetalClient` through the same bounded `FilmSyphonOutput` controller used
+by the experimental player. For each frame the client compares all 921,600 bytes of its
+GPU read to a producer-side reference captured before a synthetic UI marker
+and, at 175 seconds, the codec-view shader fallback. The other two frames use
+codec-off mode. When repeating frames for client discovery, the fixture uses a
+saved clean texture so the marker cannot contaminate the repetition. On this M6 the three frames matched all
 2,764,800 bytes; the fixture also verified that its final display output differed
 from the clean canvas and contained the synthetic marker.
 
@@ -21,10 +24,11 @@ discoverable, unlike the private XPC transport in `../mac-clean-output`.
 The graph is the **incomplete experimental renderer**, not proof that the full
 film image is correct. The test marker is synthetic rather than the actual
 AppKit interface, and this uses a codec shader fallback, not a hardware codec
-round trip. This probe does not integrate Syphon into the player, exercise OBS
+round trip. This probe exercises the player's publication controller in a
+headless harness but does not verify the actual player window, OBS
 or another third-party receiver, establish sustained throughput or frame time,
 cover real playback and seek behavior, test dynamic resizing, prove HDR output,
-or make a signed distribution. The simple publisher is a test fixture with no
-production backpressure, failure handling, enable/disable controls or release
-packaging. See `../mac-syphon-probe/README.md` for further Syphon constraints
+or make a signed distribution. The controller bounds in-flight submissions and
+handles enable/disable and seek retirement, but its real-player behavior and
+release packaging are not established. See `../mac-syphon-probe/README.md` for further Syphon constraints
 and `../mac-clean-output/README.md` for the distinct private XPC transport.

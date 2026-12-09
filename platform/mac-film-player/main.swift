@@ -23,6 +23,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     let pipeline: TaipeiPipeline
     let codecView: FilmCodecView?
     let codecInitFailure: String?
+    let syphon: FilmSyphonOutput
     let audio: FilmAudioCoordinator
     let window: NSWindow
     let view: PlayerView
@@ -61,6 +62,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         pipeline = try TaipeiPipeline(libraryURL: resources.appendingPathComponent("film.metallib"),
                                       useNeuralCaustics: true, assetRoot: URL(fileURLWithPath: assetRootPath, isDirectory: true),
                                       useRayShadow: rayShadowEnabled)
+        syphon = FilmSyphonOutput(device: pipeline.device)
         do {
             let library=try pipeline.device.makeLibrary(URL:resources.appendingPathComponent("film.metallib"))
             codecView=try FilmCodecView(device:pipeline.device,library:library); codecInitFailure=nil
@@ -80,6 +82,8 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         window.delegate = self
         view.autoResizeDrawable = false
         view.colorPixelFormat = .bgra8Unorm
+        // Syphon needs a readable canvas even when the codec view is disabled.
+        view.framebufferOnly = false
         view.preferredFramesPerSecond = 60
         view.delegate = self
         let note = NSTextField(wrappingLabelWithString: "Experimental: incomplete film visuals. Soundtrack playback and film timing are under test; A/V sync is not verified.")
@@ -137,14 +141,18 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             let submittedFrame = clockFrame
             let selectedRayShadow = pipeline.rayShadowSelected(at: Float(submittedFrame) / 48000)
             let submittedCodecStatus: FilmCodecStatus
+            var cleanTexture: MTLTexture?
             if let codecView {
                 submittedCodecStatus=try codecView.encode(command,destination:pass,filmFrame:Int64(clamping:clockFrame),mode:codecMode) { cleanPass in
                     try pipeline.encode(command,to:cleanPass,seconds:Float(clockFrame)/48000,filmSample:Int64(clamping:clockFrame))
+                    cleanTexture=cleanPass.colorAttachments[0].texture
                 }
             } else {
                 try pipeline.encode(command,to:pass,seconds:Float(clockFrame)/48000,filmSample:Int64(clamping:clockFrame))
+                cleanTexture=pass.colorAttachments[0].texture
                 submittedCodecStatus=codecMode == .off ? .off : .fallback(codecInitFailure ?? "Codec view unavailable; clean canvas displayed")
             }
+            if let cleanTexture { syphon.publish(cleanTexture,on:command) }
             let submittedParticleStatus = pipeline.particleStatus
             let submittedCodecEpoch=codecEpoch
             command.addCompletedHandler { [weak self] result in
@@ -188,6 +196,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     @objc func seekSlider(_ sender: NSSlider) { seek(seconds: sender.doubleValue) }
     func seek(seconds: Double) {
         codecEpoch &+= 1; codecView?.invalidate()
+        syphon.invalidateForSeek()
         lastCompletedCodecStatus = codecMode == .off ? .off : .fallback("Waiting for a frame after seek")
         audio.seekFilm(toFrame: UInt64(max(0, min(359.999, seconds)) * 48000))
     }
@@ -198,6 +207,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     }
     @objc func toggleCodecFullscreen(_ sender:Any?) { setCodecMode(codecMode == .fullscreen ? .off : .fullscreen) }
     @objc func toggleCodecMonitor(_ sender:Any?) { setCodecMode(codecMode == .monitor ? .off : .monitor) }
+    @objc func toggleSyphon(_ sender:Any?) { syphon.setEnabled(!syphon.enabled); refreshControls() }
     func codecLabel(_ value:FilmCodecStatus) -> String {
         switch value {
         case .off: return "Codec off"
@@ -240,6 +250,10 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             background = pipeline.sanctuaryUnavailableReason == nil
                 ? "Taipei night sky — Partial: source sky and clouds; sanctuary spotlight haze at 150–195s. Neutral director and cloud tint fallbacks."
                 : "Taipei night sky — Fallback: neutral background; \(pipeline.sanctuaryUnavailableReason!)."
+        case .shenzhenSky:
+            background = pipeline.shenzhenUnavailableReason == nil
+                ? "Shenzhen night sky — Partial: source sky and clouds; full city rendering is incomplete."
+                : "Shenzhen night sky — Fallback: neutral background; \(pipeline.shenzhenUnavailableReason!)."
         case .orbital: background = "Orbital scene — Selected: original screen-space station, Earth and stars; Windows image comparison pending."
         }
         let caustics = pipeline.usesNeuralCaustics
@@ -288,7 +302,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             particles,
             "Neural Engine director — Unverified: Core ML model matches the CPU reference; ANE execution is not established.",
             codec,
-            "Clean texture output — Probe passed: synthetic two-process handoff; not active in this player.",
+            syphon.technologyStatus,
             "MetalFX upscaling — Awaiting integration: not active in this graph.",
             "Mesh materials — Selected: experimental assets; lighting and geometry remain incomplete.",
             "HDR bloom — Selected: experimental graph.",
@@ -310,6 +324,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         let previous = NSMenuItem(title: "Previous Soundtrack", action: #selector(previousSoundtrack(_:)), keyEquivalent: "Z"); previous.keyEquivalentModifierMask = [.shift]; previous.target = self; playback.addItem(previous)
         let codecFull = NSMenuItem(title: "Codec Full-screen On / Off", action: #selector(toggleCodecFullscreen(_:)), keyEquivalent: "v"); codecFull.keyEquivalentModifierMask = []; codecFull.target=self; playback.addItem(codecFull)
         let codecMonitor = NSMenuItem(title: "Codec Cue Monitor On / Off", action: #selector(toggleCodecMonitor(_:)), keyEquivalent: "v"); codecMonitor.keyEquivalentModifierMask = [.option]; codecMonitor.target=self; playback.addItem(codecMonitor)
+        let syphonItem = NSMenuItem(title: "Syphon Clean Output On / Off", action: #selector(toggleSyphon(_:)), keyEquivalent: "y"); syphonItem.keyEquivalentModifierMask = [.command, .shift]; syphonItem.target=self; playback.addItem(syphonItem)
         let back = NSMenuItem(title: "Back 5 seconds", action: #selector(stepBack(_:)), keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!)); back.keyEquivalentModifierMask = []; back.target = self; playback.addItem(back)
         let forward = NSMenuItem(title: "Forward 5 seconds", action: #selector(stepForward(_:)), keyEquivalent: String(UnicodeScalar(NSRightArrowFunctionKey)!)); forward.keyEquivalentModifierMask = []; forward.target = self; playback.addItem(forward)
         let technology = NSMenuItem(title: "Technologies", action: #selector(showTechnologies(_:)), keyEquivalent: "t"); technology.target = self; playback.addItem(technology)
@@ -427,7 +442,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         }
     }
 }
-extension FilmPlayer: NSWindowDelegate { func windowWillClose(_ notification: Notification) { audio.stop() } }
+extension FilmPlayer: NSWindowDelegate { func windowWillClose(_ notification: Notification) { syphon.setEnabled(false); audio.stop() } }
 extension NSLayoutConstraint { func withPriority(_ value: NSLayoutConstraint.Priority) -> NSLayoutConstraint { priority = value; return self } }
 
 do {

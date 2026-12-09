@@ -69,6 +69,22 @@ if CommandLine.arguments.contains("--verify-sanctuary-fallback") {
     print("Sanctuary fallback: missing sky shader reported and neutral background preserved")
     exit(0)
 }
+if CommandLine.arguments.contains("--verify-shenzhen-fallback") {
+    let fallback=try TaipeiPipeline(libraryURL:URL(fileURLWithPath:CommandLine.arguments[1]),useNeuralCaustics:false,
+                                    assetRoot:URL(fileURLWithPath:CommandLine.arguments[2]))
+    guard fallback.shenzhenUnavailableReason != nil else { throw PreviewError("Missing shenzhen shader was not reported") }
+    let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
+    d.storageMode = .shared; d.usage = .renderTarget
+    guard let actual=fallback.device.makeTexture(descriptor:d),let placeholder=fallback.device.makeTexture(descriptor:d) else { throw PreviewError("Shenzhen fallback output allocation failed") }
+    _ = try fallback.renderAndWait(to:actual,seconds:250)
+    _ = try fallback.renderAndWait(to:placeholder,seconds:250,showShenzhenSky:false)
+    var a=[UInt8](repeating:0,count:320*180*4),b=a
+    a.withUnsafeMutableBytes { actual.getBytes($0.baseAddress!,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0) }
+    b.withUnsafeMutableBytes { placeholder.getBytes($0.baseAddress!,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0) }
+    guard a==b else { throw PreviewError("Shenzhen fallback did not retain the neutral background") }
+    print("Shenzhen fallback: missing sky shader reported and neutral background preserved")
+    exit(0)
+}
 if CommandLine.arguments.contains("--verify-environment-fallback") {
     let fallback=try TaipeiPipeline(libraryURL:URL(fileURLWithPath:CommandLine.arguments[1]),useNeuralCaustics:false,
                                     assetRoot:URL(fileURLWithPath:CommandLine.arguments[2]))
@@ -90,8 +106,8 @@ let routeChecks: [(Float, FilmBackgroundRoute)] = [
     (89.999, .neutralPlaceholder), (90, .sanctuarySky),
     (149.999, .sanctuarySky), (150, .sanctuarySky),
     (194.999, .sanctuarySky), (195, .sanctuarySky),
-    (244.999, .sanctuarySky), (245, .neutralPlaceholder),
-    (274.999, .neutralPlaceholder), (275, .taipeiPrototype),
+    (244.999, .sanctuarySky), (245, .shenzhenSky),
+    (274.999, .shenzhenSky), (275, .taipeiPrototype),
     (294.999, .taipeiPrototype), (295, .orbital),
     (300.999, .orbital), (301, .taipeiPrototype),
     (335.499, .taipeiPrototype), (335.5, .neutralPlaceholder),
@@ -101,11 +117,11 @@ let routeChecks: [(Float, FilmBackgroundRoute)] = [
 for (seconds, expected) in routeChecks {
     guard filmBackgroundRoute(at: seconds) == expected else { throw PreviewError("Wrong background route at \(seconds)s") }
 }
-for seconds: Float in [86, 250, 335.5, 338.499] {
+for seconds: Float in [86, 335.5, 338.499] {
     let depth = try pipeline.backgroundDepthForVerification(seconds: seconds, width: width, height: height)
     guard depth.allSatisfy({ $0 == 1000 }) else { throw PreviewError("Placeholder depth is not uniformly far at \(seconds)s") }
 }
-for seconds: Float in [90, 148, 150, 154, 175, 194.999, 195, 196, 244.999, 295, 298, 300.999, 338.5, 350, 359.999] {
+for seconds: Float in [90, 148, 150, 154, 175, 194.999, 195, 196, 244.999, 245, 250, 274.999, 295, 298, 300.999, 338.5, 350, 359.999] {
     let depth = try pipeline.backgroundDepthForVerification(seconds: seconds, width: width, height: height)
     guard depth.allSatisfy({ $0 == 3200 }) else { throw PreviewError("Authored sky distance differs from the source shader at \(seconds)s") }
 }
@@ -208,12 +224,12 @@ func verifyMeshOcclusion() throws {
     }
 }
 try verifyMeshOcclusion()
-func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline, _ glass: Bool = true, _ clouds: Bool = true, _ particles: Bool = true, _ sanctuary: Bool = true, _ orchid: Bool = true) throws -> ([UInt8], Double) {
+func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline, _ glass: Bool = true, _ clouds: Bool = true, _ particles: Bool = true, _ sanctuary: Bool = true, _ orchid: Bool = true, _ shenzhenSky: Bool = true) throws -> ([UInt8], Double) {
     let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
     d.storageMode = .shared
     d.usage = .renderTarget
     guard let texture=renderer.device.makeTexture(descriptor:d) else { throw PreviewError("No output texture") }
-    let ms=try renderer.renderAndWait(to:texture, seconds:seconds, showMesh:mesh, showDawnGlass:glass, showDawnClouds:clouds, showParticles:particles, showSanctuarySky:sanctuary, showOrchidGlass:orchid)
+    let ms=try renderer.renderAndWait(to:texture, seconds:seconds, showMesh:mesh, showDawnGlass:glass, showDawnClouds:clouds, showParticles:particles, showSanctuarySky:sanctuary, showOrchidGlass:orchid, showShenzhenSky:shenzhenSky)
     var bytes=[UInt8](repeating:0,count:width*height*4)
     bytes.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow:width*4, from:MTLRegionMake2D(0,0,width,height), mipmapLevel:0) }
     return (bytes,ms)
@@ -279,6 +295,12 @@ let (shanghaiReference,_)=try frame(86,false)
 let (shenzhen,_)=try frame(250,true)
 let (shenzhenWithoutWash,_)=try frame(250,true,pipeline,true,true,false)
 let (shenzhenReference,_)=try frame(250,false)
+let (shenzhenNeutral,_)=try frame(250,true,pipeline,true,true,true,true,true,false)
+let shenzhenSkyPixels=stride(from:0,to:shenzhen.count,by:4).reduce(0) { n,i in
+    n + ((shenzhen[i] != shenzhenNeutral[i] || shenzhen[i+1] != shenzhenNeutral[i+1] || shenzhen[i+2] != shenzhenNeutral[i+2]) ? 1 : 0)
+}
+guard shenzhenSkyPixels > 1000 else { throw PreviewError("Shenzhen sky did not affect the graph") }
+print("Shenzhen sky: \(shenzhenSkyPixels) final pixels differ from the neutral fallback")
 let (microbial,_)=try frame(175,true)
 guard pipeline.orchidGlassActive else { throw PreviewError("Orchid glass did not activate") }
 let (microbialOpaque,_)=try frame(175,true,pipeline,true,true,true,true,false)
@@ -391,6 +413,7 @@ if ProcessInfo.processInfo.environment["BOO_CAPTURE_ORCHID"] == "1" {
     }
 }
 try save(shenzhen,to:path)
+try save(shenzhenNeutral,to:path+".shenzhen-neutral.png")
 try save(microbial,to:path+".microbial.png")
 try save(dawn,to:path+".dawn.png")
 try save(orbit,to:path+".orbital.png")

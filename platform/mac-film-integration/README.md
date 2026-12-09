@@ -6,9 +6,10 @@ change or replace the working Taipei preview. Temporary build files are removed
 on exit; the requested PNG remains for inspection.
 
 This graph uses the film camera and original textured city and hero meshes.
-Outside the fallback intervals below, it still uses the existing procedural
-Taipei scene as the HDR background and linear ray-distance source. During the
-Shanghai river insert (`82 <= t < 90`), Shenzhen act (`245 <= t < 275`), and the early dawn
+Some intervals still use the existing procedural Taipei scene as the HDR
+background and linear ray-distance source; the routes described below replace
+it where source-derived backgrounds are available. During the
+Shanghai river insert (`82 <= t < 90`) and the early dawn
 transition (`335.5 <= t < 338.5`), it instead clears to a neutral slate placeholder
 and a far distance of 1000 units. This avoids using unrelated Taipei geometry as an
 occluder for the available meshes. It is not the original scene background or an
@@ -18,6 +19,15 @@ mesh pass loads the HDR target, depth-tests mesh triangles, rejects fragments
 behind the procedural scene's ray distance, and writes surviving mesh distance
 to the copied target. Bloom and the film composite then consume the combined
 HDR and distance before producing the captured image.
+
+During `245 <= t < 275`, the graph uses the source-derived Shenzhen night
+scattering sky, city glow and clouds; a missing shader selects and reports the
+neutral fallback. At 250s this changed 72,782 final pixels at 640x360 versus
+the neutral background. Cloud tensor tint remains a neutral fallback, and
+scene materials, cloud shadows and other effects are incomplete. A single
+Windows raster frame comparison found whole-frame RGB MAE 40.948→31.316
+(8-bit sRGB code values); see `platform/mac-film-shenzhen-sky/evidence/README.md`
+for provenance and limits.
 
 During `90 <= t < 245`, the graph uses the Family night-scattering sky and
 source procedural cloud layers. Two spotlight-haze formulas run only at
@@ -128,7 +138,7 @@ window. On the M6, 30 serial 1440p offscreen GPU frames at 350s measured 5.00 ms
 median) with clouds. These noisy single-scene measurements do not establish
 end-to-end playback speed.
 
-Outside those placeholder, sanctuary-sky, dawn-sky, and orbital windows, the background remains the old 60-second
+Outside those placeholder, sanctuary-sky, Shenzhen-sky, dawn-sky, and orbital windows, the background remains the old 60-second
 procedural Taipei slice, evaluated with a different camera; it is not the
 original seven-act scene. A film-only build transformation removes the prototype
 flower SDF from all seven inlined scene queries, so it no longer overlaps the

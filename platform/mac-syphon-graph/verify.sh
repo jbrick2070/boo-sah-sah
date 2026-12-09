@@ -37,11 +37,12 @@ xcrun metal -std=metal4.0 -c platform/mac-shadow-mask/FilmShadowMask.metal -o "$
 xcrun metal -c platform/mac-film-orbital/orbital.metal -o "$tmp/orbital.air"
 xcrun metal -c platform/mac-film-dawn/DawnSky.metal -o "$tmp/dawn.air"
 xcrun metal -c platform/mac-film-sanctuary/SanctuarySky.metal -o "$tmp/sanctuary.air"
+xcrun metal -c platform/mac-film-shenzhen-sky/ShenzhenSky.metal -o "$tmp/shenzhen-sky.air"
 xcrun metal -c platform/mac-film-particles/FilmParticles.metal -o "$tmp/particles.air"
 xcrun metal -c platform/mac-film-rotor-wash/RotorWash.metal -o "$tmp/rotor.air"
 xcrun metal -c platform/mac-film-codec/CodecKernels.metal -o "$tmp/codec.air"
 xcrun metal -c platform/mac-clean-output/CleanTest.metal -o "$tmp/test.air"
-xcrun metallib "${objects[@]}" "$tmp/siren.air" "$tmp/ray.air" "$tmp/mesh.air" "$tmp/shadow.air" "$tmp/orbital.air" "$tmp/dawn.air" "$tmp/sanctuary.air" "$tmp/particles.air" "$tmp/rotor.air" "$tmp/codec.air" "$tmp/test.air" -o "$tmp/film.metallib"
+xcrun metallib "${objects[@]}" "$tmp/siren.air" "$tmp/ray.air" "$tmp/mesh.air" "$tmp/shadow.air" "$tmp/orbital.air" "$tmp/dawn.air" "$tmp/sanctuary.air" "$tmp/shenzhen-sky.air" "$tmp/particles.air" "$tmp/rotor.air" "$tmp/codec.air" "$tmp/test.air" -o "$tmp/film.metallib"
 python3 platform/mac-film-core/translate-cues.py src/core/cues.cpp "$tmp/cues.cpp"
 python3 platform/mac-film-core/extract-support.py "$tmp/support.cpp"
 for source in "$tmp/cues.cpp" "$tmp/support.cpp" src/core/json.cpp platform/mac-film-city/CityLayout.cpp platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \
@@ -58,7 +59,7 @@ xcrun clang++ -std=c++20 -O2 -fobjc-arc -F"$frameworks" -c platform/mac-syphon-g
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -F"$frameworks" platform/mac-syphon-graph/client.mm \
     -framework Syphon -framework Foundation -framework Metal -Wl,-rpath,"$frameworks" -o "$tmp/client"
 xcrun swiftc -O -import-objc-header platform/mac-syphon-graph/Bridging.h \
-    platform/mac-syphon-graph/main.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-taipei/RayProbe.swift \
+    platform/mac-syphon-graph/main.swift platform/mac-film-player/SyphonOutput.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-taipei/RayProbe.swift \
     "$tmp/cues.o" "$tmp/support.o" "$tmp/json.o" "$tmp/RotorWashRenderer.o" "$tmp/FilmParticleRenderer.o" "$tmp/CityLayout.o" "$tmp/FilmCamera.o" "$tmp/Progress.o" "$tmp/caustics.o" "$tmp/post.o" "$tmp/m1_scene.o" \
     "$tmp/city_modules.o" "$tmp/bmesh.o" "$tmp/btex.o" "$tmp/baked_physics.o" "$tmp/FilmMeshRenderer.o" "$tmp/FilmRayShadowRenderer.o" "$tmp/FilmShadowMask.o" "$tmp/FilmCodec.o" "$tmp/CodecMailbox.o" "$tmp/Publisher.o" \
     -lc++ -F"$frameworks" -framework Syphon -framework CoreMedia -framework CoreVideo -framework VideoToolbox -Xlinker -rpath -Xlinker "$frameworks" -Xlinker -dead_strip -o "$tmp/server"

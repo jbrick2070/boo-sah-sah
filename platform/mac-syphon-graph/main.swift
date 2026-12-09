@@ -12,7 +12,9 @@ do {
     let graph=try TaipeiPipeline(libraryURL:URL(fileURLWithPath:CommandLine.arguments[1]),useNeuralCaustics:true,assetRoot:root)
     let library=try graph.device.makeLibrary(URL:URL(fileURLWithPath:CommandLine.arguments[1]))
     let codec=try FilmCodecView(device:graph.device,library:library,forceFallback:true)
-    guard let publisher=GraphSyphonPublisher(name:CommandLine.arguments[4],device:graph.device) else { throw PreviewError("Syphon server unavailable") }
+    let publisher=FilmSyphonOutput(device:graph.device,name:CommandLine.arguments[4])
+    publisher.setEnabled(true)
+    try require(publisher.failure == nil,"Syphon server unavailable")
     guard let overlay=library.makeFunction(name:"cleanTestOverlay") else { throw PreviewError("overlay fixture missing") }
     let overlayPipeline=try graph.device.makeComputePipelineState(function:overlay)
     let width=640,height=360,rowBytes=width*4,frameBytes=rowBytes*height
@@ -24,14 +26,24 @@ do {
         guard let command=graph.queue.makeCommandBuffer() else { throw PreviewError("missing graph command") }
         let pass=MTLRenderPassDescriptor(); pass.colorAttachments[0].texture=display; pass.colorAttachments[0].storeAction = .store
         var cleanTexture:MTLTexture?
-        let status=try codec.encode(command,destination:pass,filmFrame:Int64(sample)*48000,mode:.fullscreen) { clean in
+        let mode:FilmCodecMode = index == 1 ? .fullscreen : .off
+        let status=try codec.encode(command,destination:pass,filmFrame:Int64(sample)*48000,mode:mode) { clean in
             try graph.encode(command,to:clean,seconds:Float(sample),filmSample:Int64(sample)*48000)
             guard let texture=clean.colorAttachments[0].texture, let blit=command.makeBlitCommandEncoder() else { throw PreviewError("missing clean canvas") }
             cleanTexture=texture
             blit.copy(from:texture,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(x:0,y:0,z:0),sourceSize:MTLSize(width:width,height:height,depth:1),to:reference,destinationOffset:0,destinationBytesPerRow:rowBytes,destinationBytesPerImage:frameBytes); blit.endEncoding()
-            publisher.publish(texture,commandBuffer:command)
         }
-        guard case .fallback = status, let texture=cleanTexture else { throw PreviewError("expected shader codec fallback and clean canvas") }
+        if index == 1 { guard case .fallback = status else { throw PreviewError("expected shader codec fallback") } }
+        else { guard case .off = status else { throw PreviewError("expected codec off") } }
+        guard let texture=cleanTexture else { throw PreviewError("missing clean canvas") }
+        publisher.publish(texture,on:command)
+        // In codec-off mode the clean texture is the displayed destination.
+        // Preserve it before the artificial overlay so repeated publications
+        // model fresh clean draws, rather than republishing the marked fixture.
+        let savedDescriptor=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:width,height:height,mipmapped:false)
+        savedDescriptor.storageMode = .private; savedDescriptor.usage = [.shaderRead]
+        guard let saved=graph.device.makeTexture(descriptor:savedDescriptor), let save=command.makeBlitCommandEncoder() else { throw PreviewError("cannot save clean test frame") }
+        save.copy(from:texture,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(x:0,y:0,z:0),sourceSize:MTLSize(width:width,height:height,depth:1),to:saved,destinationSlice:0,destinationLevel:0,destinationOrigin:MTLOrigin(x:0,y:0,z:0)); save.endEncoding()
         guard let mark=command.makeComputeCommandEncoder() else { throw PreviewError("missing UI fixture encoder") }
         mark.setComputePipelineState(overlayPipeline); mark.setTexture(display,index:0)
         mark.dispatchThreads(MTLSize(width:80,height:40,depth:1),threadsPerThreadgroup:MTLSize(width:16,height:8,depth:1)); mark.endEncoding()
@@ -47,13 +59,13 @@ do {
         let ack=dir.appendingPathComponent("ack-\(index)").path
         while !FileManager.default.fileExists(atPath:ack) && Date()<deadline {
             guard let repeatCommand=graph.queue.makeCommandBuffer() else { throw PreviewError("missing publication command") }
-            publisher.publish(texture,commandBuffer:repeatCommand); repeatCommand.commit()
+            publisher.publish(saved,on:repeatCommand); repeatCommand.commit()
             spin(0.05)
         }
-        try require(FileManager.default.fileExists(atPath:ack),"client did not acknowledge graph frame \(index)")
+        try require(FileManager.default.fileExists(atPath:ack),"client did not acknowledge graph frame \(index); completed=\(publisher.completed), skipped=\(publisher.skippedBusy), failure=\(publisher.failure ?? "none"), client=\(publisher.hasClients)")
         print("PASS: clean graph frame at \(sample)s reached Syphon before codec/UI fixture")
     }
-    publisher.stop(); spin(0.2)
+    publisher.setEnabled(false); spin(0.2)
 } catch {
     fputs("SYPHON GRAPH FAIL: \(error)\n",stderr); exit(1)
 }

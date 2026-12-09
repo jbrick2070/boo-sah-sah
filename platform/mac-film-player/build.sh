@@ -7,6 +7,43 @@ trap 'rm -r "$build"' EXIT
 app="${FILM_PLAYER_APP:-$root/platform/mac-film-player/.build/Boo Sah Sah Experimental.app}"
 resources="$app/Contents/Resources"
 mkdir -p "$resources" "$app/Contents/MacOS"
+# Reuse the pinned framework cache when available, including during offline builds.
+# The cache is small, local, and never installed in a system framework directory.
+commit=f4761677a45b8034a3c2069ec0f3d2553da81fba
+cache_root="${BOO_SYPHON_CACHE_DIR:-$HOME/Library/Caches/org.boosahsah.mac-film/Syphon}"
+cache="$cache_root/$commit"
+if [[ -d "$cache/Syphon.framework" && -f "$cache/License.txt" && -f "$cache/revision" && $(<"$cache/revision") == "$commit" ]]; then
+    frameworks="$cache"; syphon_license="$cache/License.txt"
+else
+    git init -q "$build/syphon"
+    git -C "$build/syphon" remote add origin https://github.com/Syphon/Syphon-Framework.git
+    GIT_TERMINAL_PROMPT=0 git -C "$build/syphon" fetch -q --depth=1 origin "$commit"
+    git -C "$build/syphon" checkout -q --detach FETCH_HEAD
+    [[ $(git -C "$build/syphon" rev-parse HEAD) == "$commit" ]]
+    xcodebuild -quiet -project "$build/syphon/Syphon.xcodeproj" -scheme Syphon -configuration Release \
+        -derivedDataPath "$build/syphon-build" CODE_SIGNING_ALLOWED=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES build >"$build/syphon.log" 2>&1 || {
+        cat "$build/syphon.log" >&2; exit 1;
+    }
+    frameworks="$build/syphon-build/Build/Products/Release"; syphon_license="$build/syphon/License.txt"
+    if mkdir -p "$cache_root"; then
+        (
+            if mkdir "$cache.lock" 2>/dev/null; then
+                stage=''
+                trap 'if [[ -n "$stage" && -d "$stage" ]]; then rm -r "$stage"; fi; rmdir "$cache.lock" 2>/dev/null || true' EXIT
+                if [[ ! -e "$cache" ]]; then
+                    stage=$(mktemp -d "$cache_root/.syphon.XXXXXX") || exit 1
+                    ditto "$frameworks/Syphon.framework" "$stage/Syphon.framework" &&
+                        cp "$syphon_license" "$stage/License.txt" &&
+                        printf '%s\n' "$commit" > "$stage/revision" &&
+                        mv "$stage" "$cache" || exit 1
+                fi
+            fi
+        ) || printf 'Could not save the Syphon build cache; this build can still proceed.\n' >&2
+    fi
+fi
+mkdir -p "$app/Contents/Frameworks"
+ditto "$frameworks/Syphon.framework" "$app/Contents/Frameworks/Syphon.framework"
+cp "$syphon_license" "$resources/Syphon-License.txt"
 stages=(fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment)
 objects=()
 python3 platform/mac-film-integration/make-scene-without-prototype-orchid.py "$build/scene-film.metal"
@@ -23,10 +60,11 @@ xcrun metal -std=metal4.0 -c platform/mac-shadow-mask/FilmShadowMask.metal -o "$
 xcrun metal -c platform/mac-film-orbital/orbital.metal -o "$build/orbital.air"
 xcrun metal -c platform/mac-film-dawn/DawnSky.metal -o "$build/dawn.air"
 xcrun metal -c platform/mac-film-sanctuary/SanctuarySky.metal -o "$build/sanctuary.air"
+xcrun metal -c platform/mac-film-shenzhen-sky/ShenzhenSky.metal -o "$build/shenzhen-sky.air"
 xcrun metal -c platform/mac-film-particles/FilmParticles.metal -o "$build/particles.air"
 xcrun metal -c platform/mac-film-rotor-wash/RotorWash.metal -o "$build/rotor.air"
 xcrun metal -c platform/mac-film-codec/CodecKernels.metal -o "$build/codec.air"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$resources/film.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/shenzhen-sky.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$resources/film.metallib"
 python3 platform/mac-film-core/translate-cues.py src/core/cues.cpp "$build/cues.cpp"
 python3 platform/mac-film-core/extract-support.py "$build/support.cpp"
 for source in "$build/cues.cpp" "$build/support.cpp" src/core/json.cpp platform/mac-film-city/CityLayout.cpp platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \
@@ -40,13 +78,15 @@ for source in platform/mac-film-rotor-wash/RotorWashRenderer.mm platform/mac-fil
     object="$build/$(basename "${source%.mm}").o"
     xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -Isrc/core -c "$source" -o "$object"
 done
+xcrun clang++ -std=c++20 -O2 -fobjc-arc -F"$frameworks" -c platform/mac-syphon-graph/Publisher.mm -o "$build/Publisher.o"
 xcrun swiftc -O -import-objc-header platform/mac-film-player/Bridging.h \
-    platform/mac-film-player/main.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-taipei/RayProbe.swift \
+    platform/mac-film-player/main.swift platform/mac-film-player/SyphonOutput.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-taipei/RayProbe.swift \
     "$build/cues.o" "$build/support.o" "$build/json.o" "$build/RotorWashRenderer.o" "$build/FilmParticleRenderer.o" "$build/CityLayout.o" "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
-    "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/baked_physics.o" "$build/engine.o" "$build/FilmMeshRenderer.o" "$build/ManualSoundtrack.o" "$build/FilmAudioCoordinator.o" "$build/FilmRayShadowRenderer.o" "$build/FilmShadowMask.o" "$build/FilmCodec.o" "$build/CodecMailbox.o" \
-    -lc++ -framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework CoreMedia -framework CoreVideo -framework VideoToolbox -Xlinker -dead_strip -o "$app/Contents/MacOS/FilmPlayer"
+    "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/baked_physics.o" "$build/engine.o" "$build/FilmMeshRenderer.o" "$build/ManualSoundtrack.o" "$build/FilmAudioCoordinator.o" "$build/FilmRayShadowRenderer.o" "$build/FilmShadowMask.o" "$build/FilmCodec.o" "$build/CodecMailbox.o" "$build/Publisher.o" \
+    -lc++ -F"$frameworks" -framework Syphon -framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework CoreMedia -framework CoreVideo -framework VideoToolbox -Xlinker -rpath -Xlinker @executable_path/../Frameworks -Xlinker -dead_strip -o "$app/Contents/MacOS/FilmPlayer"
 cp platform/mac-film-player/Info.plist "$app/Contents/Info.plist"
 if [[ -L "$resources/assets" ]]; then unlink "$resources/assets"; fi
 printf '%s\n' "$root/assets" > "$resources/asset-root.txt"
+codesign --force --sign - --timestamp=none "$app/Contents/Frameworks/Syphon.framework"
 codesign --force --sign - --timestamp=none "$app"
 printf '%s\n' "$app"
