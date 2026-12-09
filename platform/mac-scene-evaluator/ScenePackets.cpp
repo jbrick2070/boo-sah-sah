@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <utility>
+#include <unordered_map>
 #include "SourceRules.inc"
 
 namespace boo::scene {
@@ -19,6 +20,25 @@ std::optional<Catalog> Catalog::load(const std::filesystem::path& assets,std::st
         if(!loadBmesh(assets/"meshes"/(mesh.name+".bmesh"),mesh.data,&error) || mesh.data.proceduralFallback) {
             if(error.empty()) error="Original BMESH unavailable: "+mesh.name;
             return std::nullopt;
+        }
+        // Same shared generator and ordering as the Windows source: Shenzhen
+        // and Taipei compaction precedes basin replacement and damper splitting.
+        if(kit==1 || kit==2) appendCityModules(result.cityModules_,kit,mesh.data);
+        if(kit==2) {
+            if(mesh.data.sourcePayloadCrc==0x252bd557u) {
+                Mesh relief{}; relief.kit=2; relief.name="taipei_basin_relief";
+                std::string why;
+                if(loadBmesh(assets/"meshes/taipei_basin_relief.bmesh",relief.data,&why) &&
+                   relief.data.submeshes.size()==1 && relief.data.submeshes.front().part==6 &&
+                   relief.data.submeshes.front().material==19) {
+                    result.removedGroundSubmeshes_=std::erase_if(mesh.data.submeshes,[](const auto& sub) {
+                        return sub.part==6 && (sub.material==2 || sub.material==19);
+                    });
+                    result.meshes_.push_back(std::move(relief));
+                    result.basinReplaced_=true;
+                } else result.basinDiagnostic_="Taipei basin replacement unavailable: "+(why.empty() ? std::string("invalid relief submesh") : why);
+            } else result.basinDiagnostic_="Taipei basin replacement skipped for unrecognized source CRC";
+            result.damperTriangles_=source::splitTaipeiDamper(mesh.data);
         }
         result.meshes_.push_back(std::move(mesh));
     }
@@ -44,11 +64,28 @@ std::optional<Catalog> Catalog::load(const std::filesystem::path& assets,std::st
         if(why.empty()) result.iris_=std::move(iris);
         else result.irisDiagnostic_="Iris mechanism unavailable (physics/iris_mechanism.bphys): "+why;
     }
+    BakedPhysics damper; why.clear();
+    if(!loadBakedPhysics(assets/"physics/taipei_damper.bphys",damper,&why)) {
+        result.damperDiagnostic_="Taipei damper mechanism unavailable (physics/taipei_damper.bphys): "+why;
+    } else {
+        const auto* track=damper.find("taipei_damper");
+        const auto count=std::count_if(damper.tracks.begin(),damper.tracks.end(),[](const auto& t){return t.name=="taipei_damper";});
+        if(!track || count!=1 || track->keys.empty() || !std::isfinite(track->firstTime) ||
+           !std::isfinite(track->keyRate) || !(track->keyRate>0) || !std::isfinite(track->lastTime())) why="missing or invalid track taipei_damper";
+        else for(const auto& key:track->keys) {
+            if(!std::all_of(key.position.begin(),key.position.end(),[](float x){return std::isfinite(x);}) ||
+               !std::all_of(key.rotation.begin(),key.rotation.end(),[](float x){return std::isfinite(x);})) {
+                why="non-finite pose in taipei_damper"; break;
+            }
+        }
+        if(why.empty()) result.damper_=std::move(damper);
+        else result.damperDiagnostic_="Taipei damper mechanism unavailable (physics/taipei_damper.bphys): "+why;
+    }
     return result;
 }
 namespace {
 float smoother(float v) { v=std::clamp(v,0.f,1.f);return v*v*v*(v*(v*6.f-15.f)+10.f); }
-std::optional<std::array<float,12>> world(const Mesh& mesh,const BmeshSubmesh& sub,const FrameContext& frame,float filmTime,float sceneTime,float reveal,uint32_t actor,float gust,const BakedPhysics* iris) {
+std::optional<std::array<float,12>> world(const Mesh& mesh,const BmeshSubmesh& sub,const FrameContext& frame,float filmTime,float sceneTime,float reveal,uint32_t actor,float gust,const BakedPhysics* iris,const BakedPhysics* damper) {
     std::array<float,12> rows{}; const uint32_t kit=mesh.kit,part=sub.part;
     if(kit==3) {
         source::DrawConstants draw{};
@@ -68,6 +105,10 @@ std::optional<std::array<float,12>> world(const Mesh& mesh,const BmeshSubmesh& s
         const float side=actor==2 ? 1.f : -1.f;
         source::poseOrchid(draw,part,actor ? 1.f : reveal,filmTime,actor ? .87f*motion : motion,actor ? side*1.8f : 0.f,gust);
         std::copy_n(draw.rows,12,rows.begin()); return rows;
+    }
+    if(kit==2 && part==kTaipeiDamperPart) {
+        if(!damper) return std::nullopt;
+        return source::damperTransform(frame,sceneTime,*damper);
     }
     if(kit==2 && part<=8) {
         const float care=smoother((sceneTime-335.5f)/6.f);
@@ -136,12 +177,15 @@ bool evaluate(const Catalog& catalog,const FrameContext& f,const M1CameraState& 
                 Packet p{uint32_t(m),uint32_t(subIndex),mesh.kit,sub.part,sub.material,actor,sub.firstIndex,sub.indexCount,
                          sub.material==29u || sub.material==36u,
                          sub.material==3u || sub.material==4u || sub.material==18u || sub.material==35u || sub.material==40u,
-                         world(mesh,sub,f,out.filmTime,out.sceneTime,camera.revealOpen01,actor,actor ? gust[actor-1] : 0.f,catalog.irisMechanism())};
+                         world(mesh,sub,f,out.filmTime,out.sceneTime,camera.revealOpen01,actor,actor ? gust[actor-1] : 0.f,catalog.irisMechanism(),catalog.damperMechanism())};
                 if(!p.world) {
                     ++out.unresolvedTransforms;
                     if(mesh.kit==5 && sub.part>=220 && sub.part<=223 && !catalog.irisMechanism()) {
                         p.transformIssue=TransformIssue::IrisMechanismUnavailable;
                         out.irisDiagnostic=catalog.irisDiagnostic();
+                    } else if(mesh.kit==2 && sub.part==kTaipeiDamperPart && !catalog.damperMechanism()) {
+                        p.transformIssue=TransformIssue::DamperMechanismUnavailable;
+                        out.damperDiagnostic=catalog.damperDiagnostic();
                     } else p.transformIssue=TransformIssue::Unimplemented;
                 }
                 out.packets.push_back(p);

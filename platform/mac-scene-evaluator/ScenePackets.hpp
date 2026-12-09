@@ -1,6 +1,7 @@
 #pragma once
 #include "boo/api.hpp"
 #include "boo/bmesh.hpp"
+#include "boo/city_modules.hpp"
 #include "boo/baked_physics.hpp"
 #include "boo/m1_scene.hpp"
 #include <array>
@@ -19,12 +20,23 @@ public:
     const std::vector<Mesh>& meshes() const noexcept { return meshes_; }
     const BakedPhysics* irisMechanism() const noexcept { return iris_ ? &*iris_ : nullptr; }
     const std::string& irisDiagnostic() const noexcept { return irisDiagnostic_; }
+    const BakedPhysics* damperMechanism() const noexcept { return damper_ ? &*damper_ : nullptr; }
+    const std::string& damperDiagnostic() const noexcept { return damperDiagnostic_; }
+    const CityModuleLayout& cityModules() const noexcept { return cityModules_; }
+    bool basinReplaced() const noexcept { return basinReplaced_; }
+    size_t removedGroundSubmeshes() const noexcept { return removedGroundSubmeshes_; }
+    uint32_t damperTriangles() const noexcept { return damperTriangles_; }
+    const std::string& basinDiagnostic() const noexcept { return basinDiagnostic_; }
 private:
     std::vector<Mesh> meshes_;
-    std::optional<BakedPhysics> iris_;
-    std::string irisDiagnostic_;
+    std::optional<BakedPhysics> iris_, damper_;
+    CityModuleLayout cityModules_;
+    bool basinReplaced_=false;
+    size_t removedGroundSubmeshes_=0;
+    uint32_t damperTriangles_=0;
+    std::string irisDiagnostic_,damperDiagnostic_,basinDiagnostic_;
 };
-enum class TransformIssue { None, Unimplemented, IrisMechanismUnavailable };
+enum class TransformIssue { None, Unimplemented, IrisMechanismUnavailable, DamperMechanismUnavailable };
 struct Packet {
     uint32_t mesh, submesh, kit, part, material, actor;
     uint32_t firstIndex, indexCount;
@@ -46,7 +58,7 @@ struct Evaluation {
     bool complete=false;
     size_t unresolvedTransforms=0;
     // Present if active iris packets could not be resolved from baked data.
-    std::string irisDiagnostic;
+    std::string irisDiagnostic, damperDiagnostic;
 };
 // Exact Windows FullFilm360s part-selection body, before the separate river
 // and orbital overrides. False outside the valid full-film time range.

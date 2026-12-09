@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <limits>
@@ -17,21 +18,83 @@ void startupReading(const std::filesystem::path&) {}
 void startupAssetLoaded(const std::filesystem::path&) {}
 bool sourceSelectionReference(uint32_t,uint32_t,float);
 void sourceTransformReference(uint32_t,uint32_t,const FrameContext&,float,const BakedPhysics&,float*);
+uint32_t sourceSplitDamperReference(Bmesh&);
 }
 void sourceOrchidPose(const float*,uint32_t,float,float,float,float,float,float*);
 namespace {
 void check(bool ok,const char* s){if(!ok) throw std::runtime_error(s);}
+bool sameMesh(const boo::Bmesh& a,const boo::Bmesh& b) {
+    if(a.indices!=b.indices || a.vertices.size()!=b.vertices.size() || a.submeshes.size()!=b.submeshes.size() ||
+       a.bounds!=b.bounds || a.proceduralFallback!=b.proceduralFallback || a.sourcePayloadCrc!=b.sourcePayloadCrc) return false;
+    if(!a.vertices.empty() && std::memcmp(a.vertices.data(),b.vertices.data(),a.vertices.size()*sizeof(boo::BmeshVertex))) return false;
+    for(size_t i=0;i<a.submeshes.size();++i) {
+        const auto& x=a.submeshes[i]; const auto& y=b.submeshes[i];
+        if(x.firstIndex!=y.firstIndex || x.indexCount!=y.indexCount || x.material!=y.material || x.part!=y.part ||
+           x.firstVertex!=y.firstVertex || x.vertexCount!=y.vertexCount) return false;
+    }
+    return true;
+}
 bool same(const std::array<float,12>& a,const float* b) {
     for(int i=0;i<12;++i) if(!std::isfinite(a[i]) || std::abs(a[i]-b[i])>1e-5f) return false;
     return true;
 }
 }
 int main(int argc,char** argv) { try {
-    check(argc==6,"Usage: verify assets missing corrupt incomplete nonfinite"); std::string error;
+    check(argc==12,"Usage: verify assets missing corrupt incomplete nonfinite no-basin bad-basin no-damper bad-damper incomplete-damper nonfinite-damper"); std::string error;
     auto invalid=boo::scene::Catalog::load(std::filesystem::path(argv[1])/"missing-dir",error);
     check(!invalid && !error.empty(),"Missing original assets did not fail");
     auto catalog=boo::scene::Catalog::load(argv[1],error); check(catalog.has_value(),error.c_str());
-    check(catalog->meshes().size()==7,"Wrong source mesh count");
+    check(catalog->meshes().size()==8 && catalog->basinReplaced() && catalog->removedGroundSubmeshes()==2 && catalog->damperTriangles()>0,"Taipei basin/damper source preparation failed");
+    check(catalog->damperMechanism() && catalog->damperDiagnostic().empty(),"Original baked damper mechanism did not load");
+    std::printf("Taipei prep: %zu source mesh records, %zu ground submeshes replaced, %u damper triangles, %zu generated city placements/%zu modules\n",catalog->meshes().size(),catalog->removedGroundSubmeshes(),catalog->damperTriangles(),catalog->cityModules().placements.size(),catalog->cityModules().modules.size());
+    // Reconstruct the original Windows load ordering with the real source
+    // city generator and a separately compiled, unchanged damper split.
+    boo::Bmesh referenceShenzhen,referenceTaipei,referenceRelief;
+    check(boo::loadBmesh(std::filesystem::path(argv[1])/"meshes/shenzhen_evtol.bmesh",referenceShenzhen,&error),"Reference Shenzhen failed to load");
+    check(boo::loadBmesh(std::filesystem::path(argv[1])/"meshes/taipei_101_hero.bmesh",referenceTaipei,&error),"Reference Taipei failed to load");
+    check(boo::loadBmesh(std::filesystem::path(argv[1])/"meshes/taipei_basin_relief.bmesh",referenceRelief,&error),"Reference basin failed to load");
+    boo::CityModuleLayout referenceCity;
+    boo::appendCityModules(referenceCity,1,referenceShenzhen);
+    boo::appendCityModules(referenceCity,2,referenceTaipei);
+    check(referenceTaipei.sourcePayloadCrc==0x252bd557u && referenceRelief.submeshes.size()==1 && referenceRelief.submeshes[0].part==6 && referenceRelief.submeshes[0].material==19,"Reference basin guard failed");
+    const auto removed=std::erase_if(referenceTaipei.submeshes,[](const auto& p){return p.part==6 && (p.material==2 || p.material==19);});
+    const auto damperTriangles=boo::sourceSplitDamperReference(referenceTaipei);
+    check(removed==catalog->removedGroundSubmeshes() && damperTriangles==catalog->damperTriangles(),"Source basin or damper counts differ");
+    const auto findMesh=[&](const char* name)->const boo::scene::Mesh& {
+        auto it=std::find_if(catalog->meshes().begin(),catalog->meshes().end(),[&](const auto& m){return m.name==name;});
+        check(it!=catalog->meshes().end(),"Expected prepared mesh missing"); return *it;
+    };
+    check(sameMesh(findMesh("shenzhen_evtol").data,referenceShenzhen),"Prepared Shenzhen geometry differs from source generator");
+    check(sameMesh(findMesh("taipei_101_hero").data,referenceTaipei),"Prepared Taipei geometry/ranges differ from source split");
+    check(sameMesh(findMesh("taipei_basin_relief").data,referenceRelief) && referenceRelief.indices.size()/3==43200,"Prepared basin differs from original asset");
+    // Source damper splitting intentionally leaves unused index slots; validate
+    // each draw range and its referenced material/part rather than assuming
+    // submeshes cover the entire processed index buffer contiguously.
+    for(const auto& mesh:catalog->meshes()) for(const auto& sub:mesh.data.submeshes) {
+        check(sub.indexCount>0 && sub.indexCount%3==0 && uint64_t(sub.firstIndex)+sub.indexCount<=mesh.data.indices.size() &&
+              uint64_t(sub.firstVertex)+sub.vertexCount<=mesh.data.vertices.size(),"Prepared source draw range is invalid");
+        for(uint32_t i=0;i<sub.indexCount;++i) {
+            const auto index=mesh.data.indices[sub.firstIndex+i];
+            check(index>=sub.firstVertex && index<uint64_t(sub.firstVertex)+sub.vertexCount,"Prepared draw references wrong vertex range");
+            const auto& v=mesh.data.vertices[index];
+            check(v.positionMaterial[3]==float(sub.material) && v.normalPart[3]==float(sub.part),"Prepared vertex material/part tag differs from draw");
+        }
+    }
+    const auto& actualCity=catalog->cityModules();
+    check(actualCity.modules.size()==referenceCity.modules.size() && actualCity.placements.size()==referenceCity.placements.size() && actualCity.streetLamps.size()==referenceCity.streetLamps.size(),"City catalog counts differ from source generator");
+    for(size_t i=0;i<actualCity.modules.size();++i) check(sameMesh(actualCity.modules[i],referenceCity.modules[i]),"City module geometry differs from source generator");
+    for(size_t i=0;i<actualCity.placements.size();++i) {
+        const auto& a=actualCity.placements[i]; const auto& b=referenceCity.placements[i];
+        check(a.kit==b.kit && a.part==b.part && a.seed==b.seed && a.modules==b.modules && a.rows==b.rows && a.center==b.center && a.radius==b.radius && a.chunk==b.chunk,"City placement differs from source generator");
+    }
+    for(size_t i=0;i<actualCity.streetLamps.size();++i) {
+        const auto& a=actualCity.streetLamps[i]; const auto& b=referenceCity.streetLamps[i];
+        check(a.kit==b.kit && a.seed==b.seed && a.rows==b.rows,"City lamp source differs");
+    }
+    auto reliefIt=std::find_if(catalog->meshes().begin(),catalog->meshes().end(),[](const auto& m){return m.name=="taipei_basin_relief";});
+    auto taipeiIt=std::find_if(catalog->meshes().begin(),catalog->meshes().end(),[](const auto& m){return m.name=="taipei_101_hero";});
+    check(reliefIt+1==taipeiIt,"Basin was not ordered before Taipei kit as in Windows");
+    std::printf("Source preparation: all compacted vertices/indices/submesh ranges, %zu modules, %zu placements and %zu lamp records matched\n",actualCity.modules.size(),actualCity.placements.size(),actualCity.streetLamps.size());
     check(catalog->irisMechanism() && catalog->irisDiagnostic().empty(),"Original baked iris mechanism did not load");
     boo::FrameContext f{}; f.sampleRate=48000; boo::scene::Evaluation result; size_t cases=0,total=0,unresolved=0,merged=0,compared=0;
     std::set<std::pair<uint32_t,uint32_t>> unresolvedKinds;
@@ -207,6 +270,57 @@ int main(int argc,char** argv) { try {
     f.samplePosition=175*rate; f.moodIrisAngle=std::numeric_limits<float>::quiet_NaN();
     check(!boo::scene::evaluate(*catalog,f,irisCamera,result,error) && result.packets.empty() && !error.empty(),"Non-finite director input was accepted");
     std::printf("PASS %zu full Windows iris-transform comparisons and %zu neutral Mac comparisons; max error %.8f; missing/corrupt/incomplete/nonfinite data reported\n",irisChecks,neutralChecks,maximumIrisError);
+    f=boo::FrameContext{}; f.sampleRate=rate;
+    // Compare the split damper's pose with the complete original Windows
+    // transform, across normal/reduced motion and dawn's kit placement.
+    size_t damperChecks=0; float maxDamperError=0;
+    for(float t:{0.f,48.f,105.f,175.f,275.f,335.5f,338.5f,350.f,359.f})
+        for(float motion:{0.f,.35f,1.f}) for(bool reduced:{false,true}) {
+            f.samplePosition=static_cast<int64_t>(t*rate); f.motionScale=motion; f.reducedFlash=reduced;
+            auto camera=macfilm::filmCamera(f.samplePosition);
+            check(boo::scene::evaluate(*catalog,f,camera,result,error),"Damper scene evaluation failed");
+            size_t found=0;
+            for(const auto& packet:result.packets) if(packet.kit==2 && packet.part==boo::kTaipeiDamperPart) {
+                check(packet.world && packet.transformIssue==boo::scene::TransformIssue::None,"Valid damper packet unresolved");
+                float expected[12]; boo::sourceTransformReference(2,boo::kTaipeiDamperPart,f,result.sceneTime,*catalog->damperMechanism(),expected);
+                for(int i=0;i<12;++i) maxDamperError=std::max(maxDamperError,std::abs((*packet.world)[i]-expected[i]));
+                check(same(*packet.world,expected),"Damper pose differs from Windows source"); ++found; ++damperChecks;
+            }
+            check(found>0,"Active damper packet absent");
+        }
+    check(damperChecks>=54,"Insufficient damper pose coverage");
+    // Basin loader failure follows the source's intact-ground route; it must
+    // report the failure, preserve preexisting ground and never emit relief.
+    for(int arg=6;arg<=7;++arg) {
+        auto fallback=boo::scene::Catalog::load(argv[arg],error);
+        check(fallback && !fallback->basinReplaced() && fallback->removedGroundSubmeshes()==0 && !fallback->basinDiagnostic().empty(),"Missing/corrupt basin not reported");
+        check(fallback->meshes().size()==7,"Unexpected mesh inventory after basin failure");
+        auto main=std::find_if(fallback->meshes().begin(),fallback->meshes().end(),[](const auto& mesh){return mesh.name=="taipei_101_hero";});
+        check(main!=fallback->meshes().end(),"Taipei absent after basin fallback");
+        const auto legacy=std::count_if(main->data.submeshes.begin(),main->data.submeshes.end(),[](const auto& sub){return sub.part==6 && (sub.material==2 || sub.material==19);});
+        check(legacy==2,"Source legacy ground not preserved after basin fallback");
+    }
+    auto missingTrack=*catalog->damperMechanism();
+    std::erase_if(missingTrack.tracks,[](const auto& track){return track.name=="taipei_damper";});
+    check(boo::saveBakedPhysics(std::filesystem::path(argv[10])/"physics/taipei_damper.bphys",missingTrack,&error),"Could not create incomplete damper fixture");
+    auto nonfiniteDamper=*catalog->damperMechanism();
+    for(auto& track:nonfiniteDamper.tracks) if(track.name=="taipei_damper") track.keys[0].rotation[0]=std::numeric_limits<float>::quiet_NaN();
+    check(boo::saveBakedPhysics(std::filesystem::path(argv[11])/"physics/taipei_damper.bphys",nonfiniteDamper,&error),"Could not create non-finite damper fixture");
+    for(int arg=8;arg<=11;++arg) {
+        auto fallback=boo::scene::Catalog::load(argv[arg],error);
+        check(fallback && !fallback->damperMechanism() && !fallback->damperDiagnostic().empty(),"Missing/corrupt damper not reported");
+        f=boo::FrameContext{}; f.sampleRate=rate; f.samplePosition=175*rate;
+        auto camera=macfilm::filmCamera(f.samplePosition);
+        check(boo::scene::evaluate(*fallback,f,camera,result,error),"Scene failed after missing damper");
+        size_t missing=0;
+        for(const auto& packet:result.packets) if(packet.kit==2 && packet.part==boo::kTaipeiDamperPart) {
+            check(!packet.world && packet.transformIssue==boo::scene::TransformIssue::DamperMechanismUnavailable,"Missing damper emitted guessed pose"); ++missing;
+        }
+        check(missing>0 && result.unresolvedTransforms>=missing && result.damperDiagnostic==fallback->damperDiagnostic(),"Damper failure not propagated");
+        f.samplePosition=250*rate;
+        check(boo::scene::evaluate(*fallback,f,camera,result,error) && result.damperDiagnostic.empty(),"Inactive damper reported per-frame failure");
+    }
+    std::printf("PASS %zu damper transforms against full Windows method, max error %.8f; missing/corrupt basin and missing/corrupt/incomplete/nonfinite damper behavior passed\n",damperChecks,maxDamperError);
     f=boo::FrameContext{}; f.sampleRate=rate;
     // Source's special Taipei generated-part rules are checked explicitly,
     // including rules absent from the seven raw authored mesh files.

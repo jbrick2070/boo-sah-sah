@@ -14,6 +14,10 @@ void composeAffine(const float* outer, const float* inner, float* result) noexce
     }
 }
 
+float cityFlightMotion(const FrameContext& f) {
+    return boo::cityFlightMotion(f.reducedFlash, f.motionScale);
+}
+
 void poseOrchid(DrawConstants& draw, uint32_t part, float reveal, float time,
                 float movement, float phase, float rotorWash = 0.f) noexcept {
     const float wind = terraceBreeze(time, phase); // the shared wind field (boo/wind_field.hpp)
@@ -49,6 +53,52 @@ void poseOrchid(DrawConstants& draw, uint32_t part, float reveal, float time,
     composeAffine(rooted, blade, draw.rows);
 }
 
+constexpr float kDamperCentre[3] = {0.f, 409.5f, 0.f};  // kit-local, Y up (tools/gen_trilogy_meshes.py: (0,0,409.5) Z up)
+constexpr float kDamperPivotY = 426.8f;                  // where its suspension rods meet the tower
+uint32_t splitTaipeiDamper(Bmesh& mesh) {
+    const size_t subCount = mesh.submeshes.size();
+    uint32_t moved = 0;
+    for (size_t si = 0; si < subCount; ++si) {
+        BmeshSubmesh sub = mesh.submeshes[si];
+        if (sub.part != 0u || sub.material != 8u) continue;
+        auto inside = [&](uint32_t index) {
+            const float* p = mesh.vertices[index].positionMaterial;
+            const float dx = p[0] - kDamperCentre[0], dz = p[2] - kDamperCentre[2];
+            return std::abs(p[1] - kDamperCentre[1]) <= 3.1f && dx * dx + dz * dz <= 3.0f * 3.0f;
+        };
+        std::vector<uint32_t> keep, damper;
+        keep.reserve(sub.indexCount);
+        for (uint32_t t = 0; t < sub.indexCount; t += 3) {
+            const uint32_t* tri = &mesh.indices[sub.firstIndex + t];
+            auto& to = (inside(tri[0]) && inside(tri[1]) && inside(tri[2])) ? damper : keep;
+            to.insert(to.end(), tri, tri + 3);
+        }
+        if (damper.empty()) continue;
+        // The tower keeps the rest of the submesh (its unused tail of index slots is simply not drawn).
+        std::copy(keep.begin(), keep.end(), mesh.indices.begin() + sub.firstIndex);
+        mesh.submeshes[si].indexCount = static_cast<uint32_t>(keep.size());
+        // The damper gets copies of its vertices, tagged with its own part, and its own submesh.
+        BmeshSubmesh own = sub;
+        own.part = kTaipeiDamperPart;
+        own.firstVertex = static_cast<uint32_t>(mesh.vertices.size());
+        own.firstIndex = static_cast<uint32_t>(mesh.indices.size());
+        std::unordered_map<uint32_t, uint32_t> remap;
+        for (uint32_t index : damper) {
+            auto [it, fresh] = remap.try_emplace(index, static_cast<uint32_t>(mesh.vertices.size()));
+            if (fresh) {
+                BmeshVertex v = mesh.vertices[index];
+                v.normalPart[3] = float(kTaipeiDamperPart);
+                mesh.vertices.push_back(v);
+            }
+            mesh.indices.push_back(it->second);
+        }
+        own.vertexCount = static_cast<uint32_t>(mesh.vertices.size()) - own.firstVertex;
+        own.indexCount = static_cast<uint32_t>(damper.size());
+        mesh.submeshes.push_back(own);
+        moved += own.indexCount / 3u;
+    }
+    return moved;
+}
 struct Selector {
     ShowVisualMode visualMode=ShowVisualMode::FullFilm360s;
     bool isPartActiveInShow(const Part& p,float time) const noexcept {
@@ -131,6 +181,53 @@ std::array<float,12> irisTransform(uint32_t pt,const FrameContext& f,float time,
                                   2.f*(qx*qz-qy*qw),2.f*(qy*qz+qx*qw),1.f-2.f*(qx*qx+qy*qy)};
                 const float* pv=turn.position.data();
                 // T(pivot) * R * T(-pivot), in the iris's own model space.
+                float local[12];
+                for (int row=0;row<3;++row) {
+                    local[row*4]=r[row*3]; local[row*4+1]=r[row*3+1]; local[row*4+2]=r[row*3+2];
+                    local[row*4+3]=pv[row]-(r[row*3]*pv[0]+r[row*3+1]*pv[1]+r[row*3+2]*pv[2]);
+                }
+                float composed[12];
+                composeAffine(dc.rows,local,composed);
+                std::copy_n(composed,12,dc.rows);
+            }
+        }
+    std::array<float,12> result{}; std::copy_n(dc.rows,12,result.begin()); return result;
+}
+// Scoped adapter: exact source Taipei placement and baked damper transform.
+std::array<float,12> damperTransform(const FrameContext& f,float time,const BakedPhysics& physics) {
+    Part p{}; p.kit=2; p.sub.part=kTaipeiDamperPart;
+    ShowVisualMode visualMode=ShowVisualMode::FullFilm360s;
+    float x=0,y=0,z=0,yaw=0,pitch=0,roll=0,scale=1;
+    auto smoother=[](float v){v=std::clamp(v,0.f,1.f);return v*v*v*(v*(v*6.f-15.f)+10.f);};
+    auto filmBakedPhysics=[&]() -> const BakedPhysics& { return physics; };
+        if(p.kit==2) {
+            scale=.080f;x=18.5f;z=60.0f;
+            if(visualMode==ShowVisualMode::FullFilm360s&&time>=335.5f) {
+                // Elevate Dawn Bathroom to 18th-floor Taipei penthouse: frame bamboo modules, 88F golden TMD & 508m spire cleanly in picture window
+                const float care=smoother((time-335.5f)/6.0f);
+                scale=.080f-.016f*care;
+                x=18.5f+14.5f*care;
+                y=-9.6f*care;
+                z=60.0f+6.0f*care;
+            }
+        }
+    const float position[3]={x,y,z}; float rows[12];
+    writeModelTransform(rows,position,yaw,pitch,roll,scale);
+    DrawConstants dc{}; std::copy_n(rows,12,dc.rows);
+        if(p.kit==2 && p.sub.part==kTaipeiDamperPart) {
+            // The tuned mass damper on its baked PhysX pendulum (assets/physics/taipei_damper.bphys): a turn
+            // about the point where its rods meet the tower, scaled by the motion setting.
+            if (const BakedTrack* damper=filmBakedPhysics().find("taipei_damper")) {
+                const BakedPose swing=damper->sample(time);
+                const float motion=cityFlightMotion(f);
+                float q[4]={swing.rotation[0]*motion,swing.rotation[1]*motion,swing.rotation[2]*motion,1.f+(swing.rotation[3]-1.f)*motion};
+                const float n=std::sqrt(q[0]*q[0]+q[1]*q[1]+q[2]*q[2]+q[3]*q[3]);
+                for (float& c : q) c/=std::max(n,1e-9f);
+                const float qx=q[0],qy=q[1],qz=q[2],qw=q[3];
+                const float r[9]={1.f-2.f*(qy*qy+qz*qz),2.f*(qx*qy-qz*qw),2.f*(qx*qz+qy*qw),
+                                  2.f*(qx*qy+qz*qw),1.f-2.f*(qx*qx+qz*qz),2.f*(qy*qz-qx*qw),
+                                  2.f*(qx*qz-qy*qw),2.f*(qy*qz+qx*qw),1.f-2.f*(qx*qx+qy*qy)};
+                const float pv[3]={0.f,kDamperPivotY,0.f};
                 float local[12];
                 for (int row=0;row<3;++row) {
                     local[row*4]=r[row*3]; local[row*4+1]=r[row*3+1]; local[row*4+2]=r[row*3+2];

@@ -8,6 +8,8 @@ def take(start,end):
     i=src.index(start); return src[i:src.index(end,i)]
 compose=take('void composeAffine(', '\nusing BirdTransforms')
 flight=take('float cityFlightMotion(const FrameContext& f)', '\nvoid poseOrchid(')
+damper_constants=take('constexpr float kDamperCentre[3]', '\n\n// Moves the damper ball')
+damper_split=take('uint32_t splitTaipeiDamper(Bmesh& mesh)', '\n#if defined(BOO_HAS_PHYSX)')
 transform=take('    DrawConstants transform(const Part& p,const FrameContext& f,float time,bool oppositeAirliner=false)', '\n};\nTrilogyMeshRenderer::TrilogyMeshRenderer')
 Path(sys.argv[1]).write_text('''#include "boo/api.hpp"
 #include "boo/bmesh.hpp"
@@ -18,11 +20,11 @@ Path(sys.argv[1]).write_text('''#include "boo/api.hpp"
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <unordered_map>
 namespace boo {
 namespace {
 struct DrawConstants {float rows[12]{}; uint32_t first=0,mat=0,part=0,pad=0;};
-constexpr float kDamperPivotY=426.8f;
-'''+compose+flight+'''
+'''+damper_constants+'\n'+damper_split+'\n'+compose+flight+'''
 struct SourceTransformForTest {
     struct Part { BmeshSubmesh sub; uint32_t kit; };
     ShowVisualMode visualMode=ShowVisualMode::FullFilm360s;
@@ -31,6 +33,7 @@ struct SourceTransformForTest {
 '''+transform+'''
 };
 }
+uint32_t sourceSplitDamperReference(Bmesh& mesh) { return splitTaipeiDamper(mesh); }
 void sourceTransformReference(uint32_t kit,uint32_t part,const FrameContext& frame,float time,const BakedPhysics& physics,float* rows) {
     SourceTransformForTest::Part p{}; p.kit=kit; p.sub.part=part;
     auto draw=SourceTransformForTest{ShowVisualMode::FullFilm360s,physics}.transform(p,frame,time);
