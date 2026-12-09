@@ -7,6 +7,40 @@ struct PreviewError: Error, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }
 }
+if CommandLine.arguments.contains("--verify-original-graph") {
+    let library=URL(fileURLWithPath:CommandLine.arguments[1]), assets=URL(fileURLWithPath:CommandLine.arguments[2])
+    guard let shader=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"], !shader.isEmpty else { throw PreviewError("Original shader directory required") }
+    let active=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    guard active.originalOpaqueStatus.hasPrefix("Configured") else { throw PreviewError(active.originalOpaqueStatus) }
+    let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
+    d.storageMode = .shared; d.usage = .renderTarget
+    guard let target=active.device.makeTexture(descriptor:d) else { throw PreviewError("Original graph output allocation failed") }
+    _ = try active.renderAndWait(to:target,seconds:103,showParticles:false)
+    guard active.originalOpaqueStatus.hasPrefix("Inactive") else { throw PreviewError("Original diagnostic leaked before cue") }
+    _ = try active.renderAndWait(to:target,seconds:104,showParticles:false)
+    guard active.originalOpaqueStatus.hasPrefix("Encoded") && !active.orchidGlassActive else { throw PreviewError("Original diagnostic did not begin at 104 seconds") }
+    _ = try active.renderAndWait(to:target,seconds:105,showParticles:false)
+    guard active.originalOpaqueStatus.hasPrefix("Encoded") else { throw PreviewError(active.originalOpaqueStatus) }
+    var original=[UInt8](repeating:0,count:320*180*4); target.getBytes(&original,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+    _ = try active.renderAndWait(to:target,seconds:106,showParticles:false)
+    guard active.originalOpaqueStatus.hasPrefix("Inactive") else { throw PreviewError("Original diagnostic leaked after cue") }
+    setenv("BOO_ORIGINAL_OPAQUE_DIR","/nonexistent-boo-shaders",1)
+    let fallback=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    guard fallback.originalOpaqueStatus.hasPrefix("Fallback") else { throw PreviewError("Missing shader did not select fallback") }
+    _ = try fallback.renderAndWait(to:target,seconds:105,showParticles:false)
+    guard fallback.orchidGlassActive else { throw PreviewError("Fallback omitted normal orchid glass") }
+    var base=[UInt8](repeating:0,count:original.count); target.getBytes(&base,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+    unsetenv("BOO_ORIGINAL_OPAQUE_DIR")
+    let normal=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    _ = try normal.renderAndWait(to:target,seconds:105,showParticles:false)
+    var normalPixels=[UInt8](repeating:0,count:base.count); target.getBytes(&normalPixels,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+    guard base==normalPixels && normal.orchidGlassActive else { throw PreviewError("Shader fallback did not preserve the normal graph") }
+    let changed=stride(from:0,to:base.count,by:4).filter { base[$0] != original[$0] || base[$0+1] != original[$0+1] || base[$0+2] != original[$0+2] }.count
+    guard changed>100 else { throw PreviewError("Original diagnostic did not affect graph output") }
+    setenv("BOO_ORIGINAL_OPAQUE_DIR",shader,1)
+    print("Original opaque graph: GPU completed cue 105, \(changed) canvas pixels differ from fallback; cue guard and missing-shader fallback passed")
+    exit(0)
+}
 if CommandLine.arguments.count == 5 && CommandLine.arguments[4] == "--verify-shadow-fallback" {
     let fallback = try TaipeiPipeline(libraryURL: URL(fileURLWithPath: CommandLine.arguments[1]), useNeuralCaustics: true,
                                       assetRoot: URL(fileURLWithPath: CommandLine.arguments[2]), useRayShadow: true)

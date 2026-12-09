@@ -8,3 +8,5 @@
 
 #import "../mac-film-rotor-wash/RotorWashRenderer.h"
 #import "../mac-film-director/FilmDirectorPilot.h"
+
+#import "../mac-film-original-graph/OriginalOpaqueRenderer.h"

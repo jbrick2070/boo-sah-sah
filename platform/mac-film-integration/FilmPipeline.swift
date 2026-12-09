@@ -97,6 +97,9 @@ final class TaipeiPipeline {
     private let linearClamp: MTLSamplerState
     private let environmentSampler: MTLSamplerState
     private var targets: TaipeiTargets?
+    private let originalOpaque: OriginalOpaqueRenderer?
+    private(set) var originalOpaqueStatus = "Off: using the current experimental mesh renderer"
+    private var originalDistance: MTLTexture?
     private var glassSnapshot: (color: MTLTexture, distance: MTLTexture)?
     private(set) var dawnWindowActive = false
     private(set) var orchidGlassActive = false
@@ -113,6 +116,16 @@ final class TaipeiPipeline {
         queue.label = "Taipei render queue"
         let library = try device.makeLibrary(URL: libraryURL)
         self.library = library
+        if let dir = ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"], !dir.isEmpty {
+            do {
+                originalOpaque = try OriginalOpaqueRenderer(device:device, assetRoot:assetRoot,
+                    shaderDirectory:URL(fileURLWithPath:dir,isDirectory:true))
+                originalOpaqueStatus = "Configured: opaque-only orchid diagnostic at 104–106s; other scenes use the current renderer"
+            } catch {
+                originalOpaque = nil
+                originalOpaqueStatus = "Fallback: original opaque diagnostic unavailable (\(error)); using current renderer"
+            }
+        } else { originalOpaque = nil }
         mesh = try FilmMeshRenderer(device: device, library: library, assetRoot: assetRoot,
                                     colorFormat: .rgba16Float, sceneOcclusion: true)
         do {
@@ -234,6 +247,7 @@ final class TaipeiPipeline {
         if targets?.hdr.width != width || targets?.hdr.height != height {
             targets = try TaipeiTargets(device: device, width: width, height: height)
             glassSnapshot = nil
+            originalDistance = nil
         }
         guard let targets else { throw PreviewError("Could not create the Taipei scene targets.") }
 
@@ -305,6 +319,7 @@ final class TaipeiPipeline {
         orchidGlassActive = false
         // The same authored orchid is visible throughout the night-sky interval.
         // Keep the opaque path when the glass shader or snapshot is unavailable.
+        let useOriginalDiagnostic = originalOpaque != nil && seconds >= 104 && seconds < 106
         let wantOrchidGlass = seconds >= 90 && seconds < 245 && showMesh && showOrchidGlass && mesh.orchidGlassAvailable
         if showMesh && ((route == .dawnClearSky && showDawnGlass) || wantOrchidGlass) && glassSnapshot == nil {
             func snapshot(_ format: MTLPixelFormat) -> MTLTexture? {
@@ -336,14 +351,40 @@ final class TaipeiPipeline {
             meshPass.depthAttachment.loadAction = .clear
             meshPass.depthAttachment.clearDepth = 1
             meshPass.depthAttachment.storeAction = useGlass ? .store : .dontCare
-            guard let encoder = command.makeRenderCommandEncoder(descriptor: meshPass) else {
-                throw PreviewError("Could not start the film mesh pass.")
+            var diagnosticDrawn = false
+            if useOriginalDiagnostic, let originalOpaque {
+                if originalDistance == nil {
+                    let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.r32Float,width:width,height:height,mipmapped:false)
+                    d.storageMode = .private; d.usage = [.renderTarget,.shaderRead]
+                    originalDistance=device.makeTexture(descriptor:d)
+                }
+                if let originalDistance {
+                    meshPass.colorAttachments[7].texture=originalDistance
+                    meshPass.colorAttachments[7].loadAction = .dontCare
+                    meshPass.colorAttachments[7].storeAction = .dontCare
+                    guard let encoder = command.makeRenderCommandEncoder(descriptor:meshPass) else { throw PreviewError("Could not start original opaque diagnostic.") }
+                    do {
+                        try originalOpaque.encode(encoder,seconds:seconds,width:UInt(width),height:UInt(height))
+                        diagnosticDrawn=true
+                        orchidGlassActive=false
+                        originalOpaqueStatus="Encoded: original opaque orchid diagnostic; glass and other scene geometry omitted"
+                    } catch { originalOpaqueStatus="Fallback: original opaque diagnostic failed (\(error)); using current renderer" }
+                    encoder.endEncoding()
+                    meshPass.colorAttachments[7].texture=nil
+                } else { originalOpaqueStatus="Fallback: original diagnostic target allocation failed; using current renderer" }
+            } else if originalOpaque != nil {
+                originalOpaqueStatus="Inactive outside 104–106s; using current renderer"
             }
-            mesh.encode(encoder, seconds: seconds, aspect: Float(width)/Float(height), materialOptions:7,
-                        sceneOptions:431 | (useDawnWindow ? 1024 : 0) | (useOrchidGlass ? 4096 : 0), sceneDistance:targets.distance)
-            encoder.endEncoding()
+            if !diagnosticDrawn {
+                guard let encoder = command.makeRenderCommandEncoder(descriptor: meshPass) else {
+                    throw PreviewError("Could not start the film mesh pass.")
+                }
+                mesh.encode(encoder, seconds: seconds, aspect: Float(width)/Float(height), materialOptions:7,
+                            sceneOptions:431 | (useDawnWindow ? 1024 : 0) | (useOrchidGlass ? 4096 : 0), sceneDistance:targets.distance)
+                encoder.endEncoding()
+            }
             finalDistance = targets.meshDistance
-            if useGlass, let snapshot=glassSnapshot {
+            if useGlass && !diagnosticDrawn, let snapshot=glassSnapshot {
                 guard let copy=command.makeBlitCommandEncoder() else { throw PreviewError("Could not snapshot dawn glass background.") }
                 let size=MTLSize(width:width,height:height,depth:1)
                 copy.copy(from:targets.hdr,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(),sourceSize:size,

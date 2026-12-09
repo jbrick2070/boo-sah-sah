@@ -349,6 +349,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             codec,
             syphon.technologyStatus,
             "MetalFX upscaling — Awaiting integration: not active in this graph.",
+            "Original opaque shader — \(pipeline.originalOpaqueStatus). GPU completion for this specific pass is not tracked.",
             "Mesh materials — Selected: experimental assets; lighting and geometry remain incomplete.",
             "HDR bloom — Selected: experimental graph.",
             audio.presentationTimingInvalid ? "Soundtrack — Timing unavailable: output configuration changed or could not be monitored." :

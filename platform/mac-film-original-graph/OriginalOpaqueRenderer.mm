@@ -1,0 +1,228 @@
+// Resource loading and shader ABI follow mac-film-shader-batch/mesh-fixture.mm.
+#import "OriginalOpaqueRenderer.h"
+#include <simd/simd.h>
+#include "boo/bmesh.hpp"
+#include "boo/btex.hpp"
+#include "../mac-film-mesh/FilmCamera.hpp"
+#include "../mac-scene-evaluator/ScenePackets.hpp"
+#include <algorithm>
+#include <filesystem>
+#include <stdexcept>
+#include <vector>
+namespace fs = std::filesystem;
+using Float3 = simd_float3;
+void need(bool result, const char *reason) {
+    if (!result)
+        throw std::runtime_error(reason ? reason : "Metal fixture operation failed");
+}
+Float3 xyz(const float *v) { return {v[0], v[1], v[2]}; }
+struct Instance {
+    float world[12], inv[12];
+    uint32_t meshId, material, seed, flags;
+};
+static_assert(sizeof(Instance) == 112 && offsetof(Instance, meshId) == 96);
+struct Scene {
+    float eye[3], fov, right[3], aspect, up[3], time, forward[3], reveal;
+    uint32_t width, height, act, canonical;
+    float day, pulse;
+    uint32_t show;
+    float moodAccent, moodBloom, moodLight, moodCut;
+    uint32_t audio;
+    float sun[3], sunScale;
+    uint32_t accum, flags;
+    float jitter[2], lamp[4];
+};
+struct Draw {
+    float kit[4];
+    uint32_t base;
+};
+static_assert(sizeof(Scene) == 160 && offsetof(Scene, flags) == 132 && sizeof(Draw) == 20);
+void set3(float *v, Float3 a) {
+    for (int i = 0; i < 3; i++)
+        v[i] = a[i];
+}
+Float3 worldPoint(const Instance &d, const float *p) {
+    Float3 v{};
+    for (int i = 0; i < 3; i++)
+        v[i] = simd_dot(xyz(d.world + 4 * i), xyz(p)) + d.world[4 * i + 3];
+    return v;
+}
+static Instance instance(const boo::scene::Packet &packet) {
+    Instance a{};
+    a.meshId = packet.submesh;
+    a.material = packet.material;
+    a.flags = packet.part;
+    need(packet.world.has_value(), "Missing source transform");
+    std::copy_n(packet.world->data(), 12, a.world);
+    simd_float4x4 v = matrix_identity_float4x4;
+    for (unsigned r = 0; r < 3; r++)
+        for (unsigned c = 0; c < 4; c++)
+            v.columns[c][r] = a.world[r * 4 + c];
+    const auto inv = simd_inverse(v);
+    for (unsigned r = 0; r < 3; r++)
+        for (unsigned c = 0; c < 4; c++)
+            a.inv[r * 4 + c] = inv.columns[c][r];
+    return a;
+}
+struct Mapspec {
+    const char *file;
+    NSString *name;
+    uint32_t dxgi;
+    MTLPixelFormat fmt;
+    MTLTextureType type;
+};
+id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapspec &s) {
+    boo::Btex b;
+    std::string why;
+    if (!boo::loadBtex(assets / "textures" / s.file, b, &why))
+        throw std::runtime_error(why);
+    need(b.dxgiFormat == s.dxgi, "Unexpected source texture format");
+    auto t = [MTLTextureDescriptor new];
+    t.width = b.width;
+    t.height = b.height;
+    t.mipmapLevelCount = b.mipCount;
+    t.pixelFormat = s.fmt;
+    t.textureType = s.type;
+    t.arrayLength = s.type == MTLTextureTypeCubeArray ? b.arraySize / 6 : b.arraySize;
+    t.storageMode = MTLStorageModeShared;
+    t.usage = MTLTextureUsageShaderRead;
+    auto out = [dev newTextureWithDescriptor:t];
+    need(out, "BTEX GPU allocation failed");
+    for (unsigned n = 0; n < b.arraySize; n++)
+        for (unsigned m = 0; m < b.mipCount; m++) {
+            auto &sub = b.subresources[n * b.mipCount + m];
+            [out replaceRegion:MTLRegionMake2D(0, 0, sub.width, sub.height)
+                   mipmapLevel:m
+                         slice:n
+                     withBytes:b.payload.data() + sub.byteOffset
+                   bytesPerRow:sub.rowBytes
+                 bytesPerImage:sub.byteSize];
+        }
+    return out;
+}
+
+@interface OriginalOpaqueRenderer () {
+    id<MTLDevice> _device;
+    id<MTLRenderPipelineState> _pipeline;
+    id<MTLDepthStencilState> _depth;
+    NSDictionary *_bindings, *_textures, *_samplers;
+    id<MTLBuffer> _vertex, _index, _first, _dummy, _counter;
+    std::optional<boo::scene::Catalog> _catalog;
+}
+@end
+@implementation OriginalOpaqueRenderer
+- (NSUInteger)slot:(NSString *)stage name:(NSString *)name kind:(NSString *)kind {
+    id r = _bindings[stage][name];
+    need([r isKindOfClass:[NSArray class]] && [r count] == 2 && [r[0] isKindOfClass:[NSString class]] && [r[0] isEqual:kind] && [r[1] isKindOfClass:[NSNumber class]], "Missing or invalid original-shader binding");
+    auto index=[r[1] unsignedIntegerValue];
+    need(index < ([kind isEqual:@"buffer"] ? 31u : [kind isEqual:@"texture"] ? 128u : 16u), "Original-shader binding out of range");
+    return index;
+}
+- (instancetype)initWithDevice:(id<MTLDevice>)device assetRoot:(NSURL *)assetRoot shaderDirectory:(NSURL *)shaderDirectory error:(NSError **)error {
+    if (!(self=[super init])) return nil;
+    try {
+        _device=device; NSError *why=nil;
+        auto lib=[device newLibraryWithURL:[shaderDirectory URLByAppendingPathComponent:@"raster.metallib"] error:&why];
+        need(lib, why.localizedDescription.UTF8String);
+        NSData *data=[NSData dataWithContentsOfURL:[shaderDirectory URLByAppendingPathComponent:@"metal-bindings.json"]];
+        need(data, "Missing shader resource map");
+        _bindings=[NSJSONSerialization JSONObjectWithData:data options:0 error:&why];
+        need([_bindings isKindOfClass:[NSDictionary class]] && [_bindings[@"VSMain"] isKindOfClass:[NSDictionary class]] && [_bindings[@"PSMain"] isKindOfClass:[NSDictionary class]], "Invalid shader resource map");
+        NSDictionary *expectedVertex=@{@"Scene":@0,@"Draw":@1,@"sceneInstances":@2,@"meshFirstIndices":@3,@"vertices":@4,@"indices":@5};
+        NSDictionary *expectedFragment=@{@"Scene":@0,@"Draw":@1,@"verified":@2,@"gCityLights":@3,@"gCityLightCells":@4,
+            @"tensorField":@0,@"gAlbedoAlphaTex":@1,@"gNormalTex":@2,@"gOrmtTex":@3,@"gEnvHdrTex":@4,@"roomFaces":@5,@"gMsGgxLut":@6,@"gLocalProbes":@7,
+            @"linearClamp":@0,@"anisoWrap":@1,@"equirectSampler":@2,@"linearWrap":@3};
+        need([_bindings[@"VSMain"] count]==expectedVertex.count && [_bindings[@"PSMain"] count]==expectedFragment.count,"Original-shader resource ABI changed");
+        for(NSString *n in expectedVertex) need([self slot:@"VSMain" name:n kind:@"buffer"]==[expectedVertex[n] unsignedIntegerValue],"Original vertex binding changed");
+        for(NSString *n in expectedFragment) {
+            NSString *kind=[@[@"Scene",@"Draw",@"verified",@"gCityLights",@"gCityLightCells"] containsObject:n] ? @"buffer" :
+                [@[@"linearClamp",@"anisoWrap",@"equirectSampler",@"linearWrap"] containsObject:n] ? @"sampler" : @"texture";
+            need([self slot:@"PSMain" name:n kind:kind]==[expectedFragment[n] unsignedIntegerValue],"Original fragment binding changed");
+        }
+        auto pd=[MTLRenderPipelineDescriptor new];
+        pd.vertexFunction=[lib newFunctionWithName:@"VSMain"]; pd.fragmentFunction=[lib newFunctionWithName:@"PSMain"];
+        need(pd.vertexFunction && pd.fragmentFunction, "Missing original raster functions");
+        pd.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA16Float;
+        pd.colorAttachments[1].pixelFormat=MTLPixelFormatR32Float;
+        pd.colorAttachments[7].pixelFormat=MTLPixelFormatR32Float;
+        pd.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
+        _pipeline=[device newRenderPipelineStateWithDescriptor:pd error:&why]; need(_pipeline, why.localizedDescription.UTF8String);
+        auto dd=[MTLDepthStencilDescriptor new]; dd.depthCompareFunction=MTLCompareFunctionLessEqual; dd.depthWriteEnabled=YES;
+        _depth=[device newDepthStencilStateWithDescriptor:dd]; need(_depth,"Missing depth state");
+        fs::path assets(assetRoot.fileSystemRepresentation); std::string e;
+        _catalog=boo::scene::Catalog::load(assets,e); need(_catalog.has_value(),e.c_str());
+        auto it=std::find_if(_catalog->meshes().begin(),_catalog->meshes().end(),[](const auto& m){return m.name=="glass_orchid_hero";});
+        need(it!=_catalog->meshes().end() && it->data.submeshes.size()==11,"Missing original orchid mesh");
+        auto mk=[&](const void *p,NSUInteger n) { auto b=[device newBufferWithBytes:p length:n options:MTLResourceStorageModeShared]; need(b,"Buffer allocation failed"); return b; };
+        const auto& mesh=it->data;
+        _vertex=mk(mesh.vertices.data(),mesh.vertices.size()*64); _index=mk(mesh.indices.data(),mesh.indices.size()*4);
+        std::vector<uint32_t> first; for(const auto& sub:mesh.submeshes) first.push_back(sub.firstIndex);
+        _first=mk(first.data(),first.size()*4); uint32_t zero[64]{};
+        _dummy=mk(zero,sizeof(zero)); _counter=mk(zero,sizeof(zero));
+        Mapspec specs[] = {
+            {"pbr_albedo_alpha.btex", @"gAlbedoAlphaTex", 99, MTLPixelFormatBC7_RGBAUnorm_sRGB, MTLTextureType2DArray},
+            {"pbr_normal.btex", @"gNormalTex", 83, MTLPixelFormatBC5_RGUnorm, MTLTextureType2DArray},
+            {"pbr_ormt.btex", @"gOrmtTex", 98, MTLPixelFormatBC7_RGBAUnorm, MTLTextureType2DArray},
+            {"pbr_ibl_env.btex", @"gEnvHdrTex", 10, MTLPixelFormatRGBA16Float, MTLTextureType2DArray},
+            {"city_rooms.btex", @"roomFaces", 28, MTLPixelFormatRGBA8Unorm, MTLTextureType2DArray},
+            {"ms_ggx_lut.btex", @"gMsGgxLut", 35, MTLPixelFormatRG16Unorm, MTLTextureType2D},
+            {"local_probes.btex", @"gLocalProbes", 26, MTLPixelFormatRG11B10Float, MTLTextureTypeCubeArray}};
+        auto textures=[NSMutableDictionary new]; for(auto& s:specs) textures[s.name]=mapTexture(device,assets,s);
+        auto td=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:1 height:1 mipmapped:NO];
+        td.storageMode=MTLStorageModeShared; td.usage=MTLTextureUsageShaderRead;
+        auto tensor=[device newTextureWithDescriptor:td]; need(tensor,"Tensor substitute allocation failed");
+        [tensor replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 withBytes:zero bytesPerRow:4]; textures[@"tensorField"]=tensor; _textures=textures;
+        auto samplers=[NSMutableDictionary new];
+        for(NSString *key in @[@"linearClamp",@"anisoWrap",@"equirectSampler",@"linearWrap"]) {
+            auto sd=[MTLSamplerDescriptor new]; sd.minFilter=sd.magFilter=MTLSamplerMinMagFilterLinear; sd.mipFilter=MTLSamplerMipFilterLinear;
+            sd.sAddressMode=[key isEqual:@"linearClamp"] ? MTLSamplerAddressModeClampToEdge : MTLSamplerAddressModeRepeat;
+            sd.tAddressMode=([key isEqual:@"linearClamp"] || [key isEqual:@"equirectSampler"]) ? MTLSamplerAddressModeClampToEdge : MTLSamplerAddressModeRepeat;
+            sd.maxAnisotropy=[key isEqual:@"anisoWrap"] ? 16 : 1; samplers[key]=[device newSamplerStateWithDescriptor:sd];
+        }
+        _samplers=samplers;
+        // Fail at initialization if any required slot is absent, before fallback can be lost.
+        for(NSString *n in @[@"Scene",@"Draw",@"vertices",@"indices",@"sceneInstances",@"meshFirstIndices"]) [self slot:@"VSMain" name:n kind:@"buffer"];
+        for(NSString *n in @[@"Scene",@"Draw"]) [self slot:@"PSMain" name:n kind:@"buffer"];
+        return self;
+    } catch(const std::exception& ex) { if(error) *error=[NSError errorWithDomain:@"OriginalOpaqueRenderer" code:1 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}]; return nil; }
+}
+- (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height error:(NSError **)error {
+    try {
+        need(seconds>=104 && seconds<106 && width && height,"Original opaque diagnostic outside verified cue");
+        boo::FrameContext frame{}; frame.samplePosition=int64_t(double(seconds)*48000); frame.motionScale=1;
+        auto camera=macfilm::filmCamera(frame.samplePosition); boo::scene::Evaluation eval; std::string why;
+        boo::scene::EvaluationOptions options; options.aspect=float(width)/height;
+        const bool evaluated=boo::scene::evaluate(*_catalog,frame,camera,eval,why,options);
+        need(evaluated,why.c_str());
+        std::vector<Instance> instances; std::vector<uint32_t> counts;
+        for(const auto& p:eval.packets) if(p.kit==3 && p.actor==0) {
+            need(p.submesh==instances.size(),"Original orchid packet order changed");
+            instances.push_back(instance(p)); counts.push_back(p.indexCount);
+        }
+        need(instances.size()==11,"Incomplete original orchid packets");
+        auto buffer=[_device newBufferWithBytes:instances.data() length:instances.size()*sizeof(Instance) options:MTLResourceStorageModeShared]; need(buffer,"Instance buffer allocation failed");
+        Scene scene{}; scene.fov=camera.fovYRadians; scene.aspect=float(width)/height; scene.time=seconds;
+        scene.width=(uint32_t)width; scene.height=(uint32_t)height; scene.act=eval.activeKit; scene.reveal=camera.revealOpen01;
+        scene.show=1u | (std::min(camera.shotIndex,7u)<<2u); scene.pulse=camera.emissivePulse;
+        scene.moodAccent=frame.moodPaletteAccent; scene.moodBloom=frame.moodBloomStrength; scene.moodLight=frame.moodIntensity;
+        auto f=simd_normalize(xyz(camera.target)-xyz(camera.eye)); auto r=simd_normalize(simd_cross(xyz(camera.up),f)); auto u=simd_cross(f,r);
+        set3(scene.eye,xyz(camera.eye)); set3(scene.forward,f); set3(scene.right,r); set3(scene.up,u);
+        [encoder setRenderPipelineState:_pipeline]; [encoder setDepthStencilState:_depth]; [encoder setCullMode:MTLCullModeNone]; [encoder setFrontFacingWinding:MTLWindingClockwise];
+        [encoder setVertexBytes:&scene length:sizeof(scene) atIndex:[self slot:@"VSMain" name:@"Scene" kind:@"buffer"]];
+        [encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:[self slot:@"PSMain" name:@"Scene" kind:@"buffer"]];
+        NSDictionary *vb=@{@"vertices":_vertex,@"indices":_index,@"sceneInstances":buffer,@"meshFirstIndices":_first};
+        NSDictionary *fb=@{@"verified":_counter,@"gCityLights":_dummy,@"gCityLightCells":_dummy};
+        for(NSString *n in vb) [encoder setVertexBuffer:vb[n] offset:0 atIndex:[self slot:@"VSMain" name:n kind:@"buffer"]];
+        for(NSString *n in fb) if(_bindings[@"PSMain"][n]) [encoder setFragmentBuffer:fb[n] offset:0 atIndex:[self slot:@"PSMain" name:n kind:@"buffer"]];
+        for(NSString *n in _textures) if(_bindings[@"PSMain"][n]) [encoder setFragmentTexture:_textures[n] atIndex:[self slot:@"PSMain" name:n kind:@"texture"]];
+        for(NSString *n in _samplers) if(_bindings[@"PSMain"][n]) [encoder setFragmentSamplerState:_samplers[n] atIndex:[self slot:@"PSMain" name:n kind:@"sampler"]];
+        for(uint32_t i=0;i<counts.size();++i) {
+            Draw d{{18.5,0,60,.08},i};
+            [encoder setVertexBytes:&d length:sizeof(d) atIndex:[self slot:@"VSMain" name:@"Draw" kind:@"buffer"]];
+            [encoder setFragmentBytes:&d length:sizeof(d) atIndex:[self slot:@"PSMain" name:@"Draw" kind:@"buffer"]];
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:counts[i]];
+        }
+        return YES;
+    } catch(const std::exception& ex) { if(error) *error=[NSError errorWithDomain:@"OriginalOpaqueRenderer" code:2 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}]; return NO; }
+}
+@end
