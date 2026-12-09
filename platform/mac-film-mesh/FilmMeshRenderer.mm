@@ -251,7 +251,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
         [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
         for (const auto& part : _orchidSubmeshes) {
             if ((sceneOptions&4096u) && (part.material==3 || part.material==4)) continue;
-            boo::writeModelTransform(uniform.rows,position,-.10f-.08f*care,0,0,1.05f*(1.f-.962f*care));
+            macfilm::heroOrchidTransform(part.part,seconds,camera.revealOpen01,uniform.rows);
             [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
             [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_indices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];
             if (!(sceneOptions&16384u) && macfilm::planterOrchidsActive(seconds)) for (uint32_t plant=0;plant<2;++plant) {
@@ -382,7 +382,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     [encoder setVertexBuffer:_vertices offset:0 atIndex:0]; [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
     [encoder setFragmentTexture:color atIndex:0]; [encoder setFragmentTexture:distance atIndex:1]; [encoder setFragmentTexture:_environment atIndex:2]; [encoder setFragmentSamplerState:_environmentSampler atIndex:0];
     for(const auto& part:_orchidSubmeshes) if(part.material==3 || part.material==4) {
-        boo::writeModelTransform(uniform.rows,position,-.10f,0,0,1.05f);
+        macfilm::heroOrchidTransform(part.part,seconds,camera.revealOpen01,uniform.rows);
         [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
         [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_indices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];
         if (macfilm::planterOrchidsActive(seconds)) for(uint32_t plant=0;plant<2;++plant) {

@@ -13,27 +13,24 @@ or aliased input/output textures are rejected.
 Run `bash platform/mac-shadow-mask/verify.sh /tmp/boo-shadow-mask.png` to test
 against the actual `FilmMeshRenderer` depth MRT at the authored 48-second
 camera. Omit the path to remove the image with the temporary build. The test
-uses the original orchid plus cathedral parts 200–215 and their matching static
-placements (101,180 triangles). It compares 96 distributed background, lit,
+uses the posed hero and two moving planters plus active cathedral parts at 48s
+(169,492 triangles in the latest run). It compares 96 distributed background, lit,
 and shadow pixels with an independent CPU triangle intersector; for the 64
 surface samples it also compares reconstructed primary hit distance to the
 actual raster output. It tests invalid depth and rejected inputs.
 
-On the M6 one run passed all 96 checks, with maximum reconstructed-distance
-error 0.0001297 scene units. Of 57,600 pixels, 20,965 were background, 26,031
-lit and 10,604 shadowed. Acceleration-structure setup took 10.831 ms wall
-time, including pipeline setup and a synchronous build. After three warmups,
-30 mask-only GPU dispatches at 320×180 measured 0.082 ms median, 0.087 ms p95
-and 0.088 ms maximum. These results are diagnostic and exclude mesh rendering,
-full-resolution work, display, and frame-to-frame geometry updates.
+On the M6, the current 48-second snapshot passed all 96 stratified checks,
+with maximum reconstructed-distance error 0.0001011 scene units. Of 57,600
+pixels, 21,851 were background, 25,060 lit and 10,689 shadowed. This is one
+sampled scene and does not establish playback performance or animated-scene
+coverage.
 
 ## Integration needed
 
 The component is not wired into the experimental film renderer. Its input
 geometry is a snapshot; animated, moved, or hidden objects need the exact same
 visibility and transforms as the raster pass and a rebuilt or refitted
-acceleration structure before use. The test deliberately covers only the
-static 48-second orchid and cathedral subset; city geometry and animated parts
+acceleration structure before use. The test deliberately covers only one 48-second orchid and cathedral snapshot; city geometry and animated parts
 must be supplied and validated before a broader scene claim. The current depth
 buffer can include the procedural background, while this snapshot cannot
 occlude with that background's geometry. The mask's fixed bias and one hard

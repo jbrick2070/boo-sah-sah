@@ -10,13 +10,13 @@ if CommandLine.arguments.count == 5 && CommandLine.arguments[4] == "--verify-sha
     let fallback = try TaipeiPipeline(libraryURL: URL(fileURLWithPath: CommandLine.arguments[1]), useNeuralCaustics: true,
                                       assetRoot: URL(fileURLWithPath: CommandLine.arguments[2]), useRayShadow: true)
     guard fallback.rayShadowUnavailableReason != nil && !fallback.rayShadowSelected(at: 48) else {
-        throw PreviewError("Missing ray-shadow kernel did not report an inactive fallback")
+        throw PreviewError("Animated-orchid shadow guard did not report an inactive fallback")
     }
     let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 320, height: 180, mipmapped: false)
     d.storageMode = .private; d.usage = .renderTarget
     guard let texture = fallback.device.makeTexture(descriptor: d) else { throw PreviewError("Fallback target allocation failed") }
     _ = try fallback.renderAndWait(to: texture, seconds: 48)
-    print("Partial ray shadows: missing kernel reports fallback and baseline graph renders")
+    print("Partial ray shadows: animated-orchid guard reports fallback and baseline graph renders")
     exit(0)
 }
 if CommandLine.arguments.contains("--verify-particle-fallback") {
@@ -336,9 +336,10 @@ let (orbitEarly,_)=try frame(295.1,true)
 let (orbitLate,_)=try frame(300.9,true)
 let shadowPipeline = try TaipeiPipeline(libraryURL: URL(fileURLWithPath: CommandLine.arguments[1]), useNeuralCaustics: true,
                                         assetRoot: URL(fileURLWithPath: CommandLine.arguments[2]), useRayShadow: true)
-guard !shadowPipeline.rayShadowSelected(at: 44.999), shadowPipeline.rayShadowSelected(at: 45),
-      shadowPipeline.rayShadowSelected(at: 81.999), !shadowPipeline.rayShadowSelected(at: 82) else {
-    throw PreviewError("Partial shadow interval boundaries are wrong")
+guard let reason=shadowPipeline.rayShadowUnavailableReason, reason.contains("Animated orchid geometry"),
+      !shadowPipeline.rayShadowSelected(at: 45), !shadowPipeline.rayShadowSelected(at: 48),
+      !shadowPipeline.rayShadowSelected(at: 81.999), !shadowPipeline.rayShadowSelected(at: 82) else {
+    throw PreviewError("Animated-orchid shadow fallback was not reported")
 }
 let (withRayShadow,_) = try frame(48,true,shadowPipeline)
 let (shadowWithoutParticles,_) = try frame(48,true,shadowPipeline,true,true,false)
@@ -368,7 +369,7 @@ for i in stride(from:0,to:withMesh.count,by:4) {
     if orbitEarly[i] != orbitLate[i] || orbitEarly[i+1] != orbitLate[i+1] || orbitEarly[i+2] != orbitLate[i+2] { orbitChanged += 1 }
     if withMesh[i] != withRayShadow[i] || withMesh[i+1] != withRayShadow[i+1] || withMesh[i+2] != withRayShadow[i+2] { rayShadowChanged += 1 }
 }
-print("Particles: \(particleChanged) final pixels at 48s, \(mutinyParticleChanged) at 220s, \(shadowParticleChanged) with partial shadows")
+print("Particles: \(particleChanged) final pixels at 48s, \(mutinyParticleChanged) at 220s, \(shadowParticleChanged) with shadow fallback")
 print("Orchid glass: \(orchidGlassChanged) pixels differ from opaque fallback at 175s; routing boundaries passed")
 guard orchidGlassChanged>100 else { throw PreviewError("Orchid glass did not affect the full graph") }
 print("Sanctuary sky: \(sanctuaryBackgroundChanged) final pixels differ from the neutral background at 175s")
@@ -388,7 +389,7 @@ guard dawnSkyChanged > 1000 && dawnSkyVaried > 1000 else { throw PreviewError("D
 print("Dawn sky background: \(dawnSkyChanged) pixels differ from the preceding fallback; \(dawnSkyVaried) differ from the first pixel at 350s")
 guard dawnChanged > 100 else { throw PreviewError("Integrated dawn scene changed only \(dawnChanged) pixels") }
 guard orbitChanged > 1000 else { throw PreviewError("Orbital scene changed only \(orbitChanged) pixels across the cutaway") }
-guard rayShadowChanged > 100 else { throw PreviewError("Partial ray shadows changed only \(rayShadowChanged) final pixels") }
+guard rayShadowChanged == 0 else { throw PreviewError("Shadow fallback changed \(rayShadowChanged) final pixels") }
 func save(_ bgra: [UInt8], to path: String) throws {
     var rgba=bgra
     for i in stride(from:0,to:rgba.count,by:4) { rgba.swapAt(i,i+2) }
@@ -422,19 +423,9 @@ try save(dawnReference,to:path+".dawn-background.png")
 try save(withRayShadow,to:path+".ray-shadow.png")
 print("\(pipeline.device.name) | integrated mesh changed \(changed) pixels at 48s, \(shanghaiChanged) at 86s, \(microbialChanged) at 175s, \(shenzhenChanged) at 250s and \(dawnChanged) at 350s; repeat identical")
 print("Orbital scene: \(orbitChanged) pixels change during cutaway; city and hero meshes suppressed")
-print("Partial ray shadows: \(rayShadowChanged) final pixels change at 48s; 82s output remains identical")
+print("Partial ray shadows: animated-orchid fallback preserves the 48s and 82s output")
 print(String(format:"640x360 full graph GPU %.2f ms",ms))
 print("250s capture: \(path); 175s and 350s captures use .microbial.png and .dawn.png suffixes")
-if ProcessInfo.processInfo.environment["BOO_PROFILE_SHADOW"] == "1" {
-    for (name, renderer) in [("baseline",pipeline),("partial ray shadows",shadowPipeline)] {
-        let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:2560,height:1440,mipmapped:false)
-        d.storageMode = .private; d.usage = .renderTarget
-        guard let output=renderer.device.makeTexture(descriptor:d) else { throw PreviewError("Could not allocate 1440p profile output") }
-        for _ in 0..<3 { _ = try renderer.renderAndWait(to:output,seconds:48) }
-        let timings=try (0..<30).map { _ in try renderer.renderAndWait(to:output,seconds:48) }.sorted()
-        print(String(format:"1440p %@ full-graph 30 serial GPU frames: median %.2f ms, p95 %.2f ms, max %.2f ms",name,timings[15],timings[28],timings[29]))
-    }
-}
 if ProcessInfo.processInfo.environment["BOO_PROFILE_DAWN"] == "1" {
     let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:2560,height:1440,mipmapped:false)
     d.storageMode = .private; d.usage = .renderTarget

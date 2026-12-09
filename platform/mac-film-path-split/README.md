@@ -63,3 +63,8 @@ numbers cannot be combined into a full-graph result. Builds and outputs are
 temporary. The component reuses a private output texture; calls and consumers
 must use the initialization queue serially. No shared graph, mesh or player
 files are changed.
+
+The 48-second ray geometry in this experiment predates the main-orchid motion
+port and does not match the current raster pose or planter instances. It must
+not be integrated into the current film graph without replacing and validating
+that snapshot.

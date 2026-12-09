@@ -111,11 +111,12 @@ source-derived rotor-wash pass. Missing particle shaders or cue data select an u
 particle-free graph. The verified Taipei preview is untouched.
 
 Full-graph tests cover 21 exact cue and insert boundary samples, source particle
-counts, missing-shader and missing-cue fallback, and active/shadow image
+counts, missing-shader and missing-cue fallback, and active/fallback image
 comparisons. The 245s and 275s exact-sample checks also verify the rotor-wash
 switch and a missing-rotor shader fallback that leaves ordinary particles
 available. At 640x360 particles changed 10,517 final pixels at 48s, 14,558 at
-220s, and 10,513 at 48s with partial shadows. On the M6, after warmup, 30 serial
+220s, and 10,513 at 48s with the earlier static partial shadows. These
+figures predate the animated-orchid fallback. On the M6, after warmup, 30 serial
 1440p offscreen frames at 48s measured 12.57 ms GPU p95 without particles and
 12.74 ms with them; at 220s, 9.77 and 10.09 ms. With particles at 350s p95 was
 2.80 ms. These are single-time offscreen graph results, not actual playback or
@@ -127,11 +128,10 @@ The codec graph test passed with the rotor pass present.
 Windows CUDA output and images have not been compared. See
 `platform/mac-film-particles/README.md` for simulation and rendering limits.
 
-An optional partial ray-shadow path for the static orchid and cathedral at
-45–82 seconds is described in `platform/mac-film-ray-shadow/README.md`. The
-verifier checks its final-image change, interval boundary and fallback. Set
-`BOO_PROFILE_SHADOW=1` when running the verifier for a 1440p offscreen GPU
-comparison; this measures a single scene time, not presented playback. Set
+The optional partial ray-shadow experiment is currently in an explicit
+fallback because its static geometry no longer matches the moving main orchid.
+The verifier checks that requesting it leaves the 48- and 82-second baseline
+frames unchanged. See `platform/mac-film-ray-shadow/README.md`. Set
 `BOO_PROFILE_DAWN=1` to compare the dawn scene with and without the deferred
 window. On the M6, 30 serial 1440p offscreen GPU frames at 350s measured 5.00 ms p95
 (2.78 ms median) for the window and clear sky, and 5.28 ms p95 (2.87 ms

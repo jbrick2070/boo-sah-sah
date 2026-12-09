@@ -263,7 +263,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
                                : "Caustics — Inactive: no field is dispatched in this scene.")
         let rayShadowStatus: String
         if !rayShadowEnabled {
-            rayShadowStatus = "Partial ray shadows — Off: optional orchid/cathedral shadows cover only 45–82 seconds."
+            rayShadowStatus = "Partial ray shadows — Off: moving orchid shadows await a matching ray structure."
         } else if let reason = pipeline.rayShadowUnavailableReason {
             rayShadowStatus = "Partial ray shadows — Fallback: \(reason)"
         } else if shadowCompletedFrames > 0 && pipeline.rayShadowSelected(at: Float(lastCompletedFrame) / 48000) {

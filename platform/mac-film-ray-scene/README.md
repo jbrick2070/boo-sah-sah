@@ -30,20 +30,20 @@ of the graph. The test builds in a temporary directory and removes build files.
 On the M6, the 105-second snapshot contained 144,340 triangles; 109 test rays
 produced 61 hits and 48 misses, with all four actors hit and a maximum CPU/GPU
 hit-distance difference of 0.00003910 scene units. At 196 seconds 130,548
-triangles produced 42 hits and 67 misses, again covering all actors, with a
+triangles produced 41 hits and 68 misses, again covering all actors, with a
 maximum difference of 0.00000143. Of the 77 raster-camera samples, 29 hits and
 48 background samples agreed at 105 seconds (maximum distance difference
-0.00011587), and 10 hits and 67 background samples agreed at 196 seconds
+0.00011587), and 9 hits and 68 background samples agreed at 196 seconds
 (maximum difference 0.00021648). The 196-to-197 snapshots changed all 34,156
-triangles in each moving planter, while the currently static hero did not move.
+triangles in each of the three moving orchids.
 These are sparse samples, not whole-frame or continuous-film validation.
 
 The snapshot omits city buildings, other kits and characters, particles, the
-background, loose petals and source hero-orchid deformation. It treats glass,
+background and loose petals. It treats glass,
 cutouts and all other triangles as ordinary opaque intersections: the metadata
 does not implement transparency, alpha testing, material shading or ray
-visibility rules. The Mac hero itself is not yet fully posed like the Windows
-source, and reduced motion, Midnight, cinematic effects and other scene modes
+visibility rules. The hero pose follows the source under default Family/full-motion settings;
+reduced motion, Midnight, cinematic effects and other scene modes
 are not represented. No reflections, shadows, diffuse irradiance, path tracing,
 image-quality comparison or frame-time measurement is provided here. Do not use
 this partial snapshot as the whole film scene or infer that its geometry is

@@ -1,5 +1,6 @@
 #include "SceneSnapshot.hpp"
 #include "../mac-film-mesh/CathedralScene.hpp"
+#include "../mac-film-mesh/FilmCamera.hpp"
 #include "../mac-film-mesh/OrchidPlanters.hpp"
 #include "boo/m1_scene.hpp"
 #include <cmath>
@@ -26,11 +27,9 @@ bool SceneSource::snapshot(float seconds, Snapshot& out, std::string& error) con
             if(i%3==0) out.primitives.push_back({actor,part.part,part.material});
         }
     };
-    float rows[12]; const float position[]{0.f,5.85f,5.5f};
+    float rows[12]; const auto camera=macfilm::filmCamera(static_cast<int64_t>(seconds*48000));
     for(const auto& part:orchid_.submeshes) {
-        // This is the current Mac raster hero transform; its source-derived
-        // per-part hero deformation is not yet integrated into that renderer.
-        boo::writeModelTransform(rows,position,-.10f,0,0,1.05f); append(orchid_,part,rows,0);
+        heroOrchidTransform(part.part,seconds,camera.revealOpen01,rows); append(orchid_,part,rows,0);
         if(planterOrchidsActive(seconds)) for(uint32_t plant=0;plant<2;++plant) {
             planterOrchidTransform(part.part,seconds,plant,rows); append(orchid_,part,rows,plant+1);
         }

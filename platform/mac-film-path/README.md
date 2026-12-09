@@ -55,3 +55,8 @@ AS creation and the rest of the graph. A recent M6 run measured 5.33 ms p95.
 This is not a full-frame or sustained playback measurement, nor grounds for a
 release quality default. Run `bash platform/mac-path-probe/run.sh` to repeat
 the underlying source-material and CPU-reference checks.
+
+The 48-second ray geometry in this experiment predates the main-orchid motion
+port and does not match the current raster pose or planter instances. It must
+not be integrated into the current film graph without replacing and validating
+that snapshot.

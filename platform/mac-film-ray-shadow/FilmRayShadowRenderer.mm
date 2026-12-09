@@ -2,6 +2,7 @@
 #import "../mac-shadow-mask/FilmShadowMask.h"
 #include "../mac-film-mesh/CathedralScene.hpp"
 #include "../mac-film-mesh/FilmCamera.hpp"
+#include "../mac-film-mesh/OrchidPlanters.hpp"
 #include "boo/bmesh.hpp"
 #include "boo/btex.hpp"
 #include "boo/m1_scene.hpp"
@@ -55,6 +56,15 @@ id<MTLTexture> material(id<MTLDevice> device,const std::filesystem::path& path,u
     if(!(self=[super init])) return nil;
     if(!device.supportsRaytracing || !device.supportsBCTextureCompression) {
         if(error) *error=failed(@"Partial scene ray shadows require Metal ray tracing and BC textures"); return nil;
+    }
+    // The existing ray mask and split-light prepass use a single static hero
+    // snapshot. Do not expose them once the raster hero has moving blades.
+    float first[12],later[12];
+    auto c0=macfilm::filmCamera(45LL*48000), c1=macfilm::filmCamera(61LL*48000);
+    macfilm::heroOrchidTransform(10,45.f,c0.revealOpen01,first);
+    macfilm::heroOrchidTransform(10,61.f,c1.revealOpen01,later);
+    if (!std::equal(first,first+12,later)) {
+        if(error) *error=failed(@"Animated orchid geometry needs an updated ray-shadow acceleration structure"); return nil;
     }
     _device=device; const std::filesystem::path base(assetRoot.fileSystemRepresentation);
     boo::Bmesh orchid,cathedral; std::string why;

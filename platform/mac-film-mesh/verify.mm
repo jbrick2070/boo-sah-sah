@@ -434,6 +434,13 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     }
     NSBitmapImageRep* image=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:nil pixelsWide:640 pixelsHigh:360 bitsPerSample:8 samplesPerPixel:4
         hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:640*4 bitsPerPixel:32];
+    if (std::getenv("BOO_CAPTURE_HERO")) for(float time : {30.f,45.f,48.f,105.f,196.f,350.f}) {
+        const auto hero=capture(device,queue,renderer,time,7,1|16384);
+        std::memcpy(image.bitmapData,hero.pixels.data(),hero.pixels.size());
+        NSData* heroPng=[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        const std::string path=std::string(argv[3])+".hero-"+std::to_string((int)time)+".png";
+        if (![heroPng writeToFile:@(path.c_str()) atomically:YES]) { std::fprintf(stderr,"hero PNG write failed\n"); return 1; }
+    }
     std::memcpy(image.bitmapData,dawn.pixels.data(),dawn.pixels.size());
     NSData* png=[image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
     if (![png writeToFile:@(argv[3]) atomically:YES]) { std::fprintf(stderr,"PNG write failed\n"); return 1; }

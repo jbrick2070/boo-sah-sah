@@ -33,12 +33,10 @@ The soundtrack controls can be checked independently of drawable availability:
 
 On this M6 in the locked session, the audio-only check passed the presentation estimate, pause, a song-continuous scene seek, track selection/cycling and synth selection with the output muted. It invokes control actions programmatically; it does not establish audible playback or visible interaction. The separate full `--verify` check failed with zero draw callbacks, zero GPU completions and zero drawable presentation observations on the latest attempt. Do not interpret the audio-only pass as a visual or full-player pass.
 
-The incomplete partial ray-shadow path can be selected with `--ray-shadow`;
-combine it with `--muted --verify` to request a seek to its supported interval
-and report GPU completions, presentation callbacks and GPU frame times. It
-affects only static orchid and cathedral direct lighting from 45 seconds
-inclusive to 82 seconds exclusive; other geometry does not cast or receive
-those shadows. It is off by default and falls back when setup is unavailable.
+The incomplete partial ray-shadow path is off by default. A request using
+`--ray-shadow` currently falls back because its static acceleration structure
+does not match the animated main orchid. The Technologies panel reports the
+reason; the baseline image continues without that pass.
 
 Before the soundtrack integration, an earlier locked-session run submitted 207 frames, observed 206 GPU command completions and 207 audio presentation estimates, confirmed pause held, then sought to 150 seconds and resumed. It observed **zero presented drawables**; the latest full check after integration failed before submitting a frame. Desktop automation reported the Mac was locked and could not unlock it; visible playback, onscreen controls, the Command-T sheet, and visual quality therefore remain unverified. The test does not establish 60 fps or audible sound.
 

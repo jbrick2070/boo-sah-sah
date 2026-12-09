@@ -4,6 +4,8 @@
 #import "FilmShadowMask.h"
 #import "../mac-film-mesh/FilmMeshRenderer.h"
 #include "../mac-film-mesh/FilmCamera.hpp"
+#include "../mac-film-mesh/OrchidPlanters.hpp"
+#include "../mac-film-mesh/CathedralScene.hpp"
 #include "boo/bmesh.hpp"
 #include "boo/m1_scene.hpp"
 #include <algorithm>
@@ -49,17 +51,13 @@ float closestHit(Vec3 origin,Vec3 direction,const std::vector<Vec4>& vertices,co
     return nearest;
 }
 
-void append(const boo::Bmesh& mesh,const float* rows,bool cathedral,std::vector<Vec4>& vertices,std::vector<uint32_t>& indices) {
-    const uint32_t base=static_cast<uint32_t>(vertices.size());
-    for(const auto& v:mesh.vertices) {
-        const float* p=v.positionMaterial;
+void appendPart(const boo::Bmesh& mesh,const boo::BmeshSubmesh& part,const float* rows,std::vector<Vec4>& vertices,std::vector<uint32_t>& indices) {
+    for(uint32_t i=0;i<part.indexCount;++i) {
+        const float* p=mesh.vertices[mesh.indices[part.firstIndex+i]].positionMaterial;
+        indices.push_back(static_cast<uint32_t>(vertices.size()));
         vertices.push_back({rows[0]*p[0]+rows[1]*p[1]+rows[2]*p[2]+rows[3],
                             rows[4]*p[0]+rows[5]*p[1]+rows[6]*p[2]+rows[7],
                             rows[8]*p[0]+rows[9]*p[1]+rows[10]*p[2]+rows[11],0});
-    }
-    for(const auto& part:mesh.submeshes) {
-        if(cathedral && (part.part<200 || part.part>215)) continue;
-        for(uint32_t i=0;i<part.indexCount;++i) indices.push_back(base+mesh.indices[part.firstIndex+i]);
     }
 }
 
@@ -69,10 +67,18 @@ int run(const char* assetRoot,const char* libraryPath,const char* outputPath) {
     if(!boo::loadBmesh(base/"meshes/glass_orchid_hero.bmesh",orchid,&why)) throw std::runtime_error(why);
     if(!boo::loadBmesh(base/"meshes/enamel_cathedral.bmesh",cathedral,&why)) throw std::runtime_error(why);
     std::vector<Vec4> vertices; std::vector<uint32_t> indices;
-    float model[12]; const float position[3]{0,5.85f,5.5f};
-    boo::writeModelTransform(model,position,-.10f,0,0,1.05f);
-    append(orchid,model,false,vertices,indices);
-    const float identity[12]{1,0,0,0,0,1,0,0,0,0,1,0}; append(cathedral,identity,true,vertices,indices);
+    float model[12];
+    const auto snapshotCamera=macfilm::filmCamera(48*48000);
+    for(const auto& part:orchid.submeshes) {
+        macfilm::heroOrchidTransform(part.part,48.f,snapshotCamera.revealOpen01,model); appendPart(orchid,part,model,vertices,indices);
+        for(uint32_t plant=0;plant<2;++plant) {
+            macfilm::planterOrchidTransform(part.part,48.f,plant,model); appendPart(orchid,part,model,vertices,indices);
+        }
+    }
+    for(const auto& part:cathedral.submeshes) if(macfilm::cathedralPartActive(part.part,48.f)) {
+        const float position[]{0,macfilm::cathedralPartY(part.part,48.f),0};
+        boo::writeModelTransform(model,position,0,0,0,1); appendPart(cathedral,part,model,vertices,indices);
+    }
     id<MTLDevice> device=MTLCreateSystemDefaultDevice(); id<MTLCommandQueue> queue=[device newCommandQueue];
     require(device && queue && device.supportsRaytracing,"Ray-tracing Metal device unavailable");
     NSError* error=nil;

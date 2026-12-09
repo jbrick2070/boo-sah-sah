@@ -6,7 +6,8 @@ surveyed basin, Shenzhen eVTOL and Shanghai trestle
 BMESH assets and the original BC7 sRGB albedo,
 BC5 tangent-space normal, and BC7 linear ORMT arrays. It uses the original
 full-film camera, the authored orchid kit placement including the late keepsake
-scale/position, two additional terrace planter orchids with source-derived
+scale/position, source-derived main-orchid stem, blade and opening-reveal poses,
+and two additional terrace planter orchids with source-derived
 per-part wind and courier wake, and selected cathedral part visibility and
 translation rules. The planter pose assumes the default Family edition at full
 motion; each glass submesh follows the same pose in the deferred pass.
@@ -53,7 +54,7 @@ texture compression support.
 
 These are original mesh kits with the original isotropic direct-GGX body and a
 diagnostic light. It does not yet implement the full original material model,
-the full IBL, clearcoat, multi-scattering, transparency, main-orchid petal animations, the Taipei damper's animation, other cathedral animation and physics,
+the full IBL, clearcoat, multi-scattering, general transparency, the Taipei damper's animation, other cathedral animation and physics,
 or RT. The Taipei mesh still contains its original static city blocks; Windows
 replaces some with generated city modules, which are not yet ported. Shenzhen
 also retains its original blocks and lacks generated city modules, aircraft wake,
@@ -62,10 +63,22 @@ insert lacks generated river vessels, birds, city effects, and the complete
 original lighting and transparency. The microbial iris uses the original baked
 vane track with a fixed neutral director value of 0.5; the renderer reports
 whether all four tracks loaded and uses the original scripted fallback when a
-track is missing. Director-driven modulation, main-orchid deformation and full materials
+track is missing. Director-driven modulation, loose-petal animation and full materials
 are not yet ported. The screen-space orbital cutaway is handled by the separate
 `mac-film-orbital` shader. Normal-map
 samples are checked against a CPU decoder; BC7
 sample/color parity and full image quality against Windows remain unverified.
 It is not a completed film renderer or evidence of image parity. Its GPU timing
 is only for this diagnostic draw.
+
+The main orchid now uses the original root-anchored stem sway and per-part
+blade rotations, with the source camera's opening-reveal scale and late-vase
+placement in both opaque and deferred-glass passes. It assumes the default
+Family, full-motion settings; Midnight, reduced motion and user-adjustable
+motion are not yet routed. `verify.sh` extracts the original Windows
+`poseOrchid` source into a temporary reference and compares 17,280 matrix
+components across 15 times, 24 part IDs and four reveal cases. A separate
+ray-scene verifier compares posed hero/planter/cathedral intersections with
+actual raster depth at 105 and 196 seconds. The optional `BOO_CAPTURE_HERO=1`
+adds six isolated hero images to the test output. The full-graph before/after
+comparisons and their limitations are in `evidence/hero-motion/README.md`.

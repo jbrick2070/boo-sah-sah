@@ -151,7 +151,7 @@ int main(int argc,char** argv) { @autoreleasepool { try {
     std::array<size_t,4> moved{};
     for(size_t i=0;i<a.primitives.size();++i) if(a.primitives[i].actor<4 &&
         (a.vertices[3*i].x!=b.vertices[3*i].x || a.vertices[3*i].y!=b.vertices[3*i].y || a.vertices[3*i].z!=b.vertices[3*i].z)) ++moved[a.primitives[i].actor];
-    require(moved[0]==0 && moved[1]>100 && moved[2]>100,"Actor motion did not update the snapshot as expected");
+    require(moved[0]>100 && moved[1]>100 && moved[2]>100,"Actor motion did not update the snapshot as expected");
     std::printf("Snapshot route/boundaries and clearing passed; 196->197 changed triangles [%zu,%zu,%zu,%zu]\n",moved[0],moved[1],moved[2],moved[3]);
     id<MTLDevice> device=MTLCreateSystemDefaultDevice(); require(device&&device.supportsRaytracing,"Metal ray tracing unavailable");
     auto queue=[device newCommandQueue]; NSError* ns=nil;

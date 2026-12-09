@@ -4,6 +4,11 @@ cd "$(dirname "$0")/../.."
 output=${1:-"${TMPDIR:-/tmp}/boo-film-mesh.png"}
 build=$(mktemp -d "${TMPDIR:-/tmp}/boo-film-mesh.XXXXXX")
 trap 'rm -rf "$build"' EXIT
+python3 platform/mac-film-mesh/extract-orchid-reference.py "$build/orchid-reference.cpp"
+xcrun clang++ -std=c++20 -O2 -ffunction-sections -fdata-sections -Iinclude -Iplatform/mac-film-mesh \
+    platform/mac-film-mesh/verify_hero_pose.cpp "$build/orchid-reference.cpp" src/render/m1_scene.cpp src/render/city_modules.cpp \
+    -Wl,-dead_strip -o "$build/verify-hero-pose"
+"$build/verify-hero-pose"
 xcrun metal -c platform/mac-film-mesh/FilmMesh.metal -o "$build/film.air"
 xcrun metallib "$build/film.air" -o "$build/film.metallib"
 xcrun clang++ -std=c++20 -O2 -ffp-contract=off -fobjc-arc -ffunction-sections -fdata-sections -Iinclude \
