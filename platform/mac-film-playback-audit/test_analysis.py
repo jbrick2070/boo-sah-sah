@@ -31,6 +31,10 @@ class Analysis(unittest.TestCase):
    sample=dict(base,film_frame=time*48000,source_opaque='Encoded: practical lights active',source_city='Encoded: city',source_glass='Encoded: glass',source_facades='Encoded: facade',source_city_motion='Encoded: city motion',source_ray='GPU completed the command containing the original ray draw',director_enabled=True,director_failure='')
    t['samples'].append(sample)
   self.assertEqual(m.evaluate(t)['result'],'PASS')
+  t['metadata']['extended_glass_requested']=True
+  self.assertTrue(any('extended source glass' in x for x in m.evaluate(t)['failures']))
+  for time in (86,250,350):t['samples'].append(dict(base,film_frame=time*48000,source_extended_glass='Encoded: glass',director_enabled=True,director_failure=''))
+  self.assertEqual(m.evaluate(t)['result'],'PASS')
   for sample in t['samples']:sample['source_ray']='Ray fallback'
   self.assertTrue(any('ray draw' in x for x in m.evaluate(t)['failures']))
   for sample in t['samples']:sample['source_ray']='GPU completed the command containing the original ray draw';sample['source_path']='GPU completed High draw without marker'

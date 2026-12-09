@@ -59,7 +59,7 @@ final class PlaybackAudit {
             "underrun_frames":p.audio.underrunFrames,"decoder_failures":p.audio.decoderFailures,
             "director_enabled":p.directorEnabled,"director_failure":p.directorInitFailure ?? "",
             "source_opaque":p.pipeline.originalOpaqueStatus,"source_city":p.pipeline.originalCityStatus,
-            "source_glass":p.pipeline.originalGlassStatus,"source_facades":p.pipeline.originalFacadeStatus,
+            "source_glass":p.pipeline.originalGlassStatus,"source_extended_glass":p.pipeline.extendedGlassStatus,"source_facades":p.pipeline.originalFacadeStatus,
             "source_city_motion":p.pipeline.originalCityMotionStatus,
             "source_tensor":p.pipeline.originalTensorStatus,"codec":p.codecLabel(p.lastCompletedCodecStatus),
             "particles":String(describing:p.lastCompletedParticleStatus)]
@@ -78,6 +78,7 @@ final class PlaybackAudit {
                   "offline_audio_reference_passed":ProcessInfo.processInfo.environment["BOO_AUDIT_OFFLINE_AUDIO_PASSED"] == "1",
                   "source_requested":!(ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"] ?? "").isEmpty,
                   "director_requested":ProcessInfo.processInfo.environment["BOO_AUDIT_DIRECTOR"] == "1",
+                  "extended_glass_requested":ProcessInfo.processInfo.environment["BOO_ORIGINAL_GLASS_EXTENDED"] == "1",
                   "facades_requested":ProcessInfo.processInfo.environment["BOO_ORIGINAL_FACADES"] == "1",
                   "lights_requested":ProcessInfo.processInfo.environment["BOO_ORIGINAL_PRACTICAL_LIGHTS"] == "1",
                   "city_motion_requested":ProcessInfo.processInfo.environment["BOO_ORIGINAL_CITY_MOTION"] == "1",

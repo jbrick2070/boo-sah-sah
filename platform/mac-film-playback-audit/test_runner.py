@@ -28,6 +28,12 @@ class Guard(unittest.TestCase):
    with unittest.mock.patch('sys.argv',['run.py','run','controls',str(target),'--source-dir',temp,'--path-level','3']),unittest.mock.patch.object(runner.subprocess,'Popen') as launch:
     with self.assertRaisesRegex(RuntimeError,'requires a verified ray'):runner.main()
     launch.assert_not_called();self.assertFalse(target.exists())
+ def test_extended_glass_without_library_is_rejected(self):
+  with tempfile.TemporaryDirectory() as temp:
+   target=pathlib.Path(temp)/'report'
+   with unittest.mock.patch('sys.argv',['run.py','run','full',str(target),'--extended-glass']),unittest.mock.patch.object(runner.subprocess,'Popen') as launch:
+    with self.assertRaisesRegex(RuntimeError,'Source shaders are required'):runner.main()
+    launch.assert_not_called();self.assertFalse(target.exists())
  def test_source_feature_without_library_is_rejected(self):
   with tempfile.TemporaryDirectory() as temp:
    target=pathlib.Path(temp)/'report'

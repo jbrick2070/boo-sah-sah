@@ -53,11 +53,11 @@ playback behavior:
 
 ```sh
 python3 platform/mac-film-playback-audit/run.py run full /path/to/new-source-report \
-  --source-dir /path/to/verified-raster-build --facades --director
+  --source-dir /path/to/verified-raster-build --extended-glass --facades --lights --city-motion --director
 ```
 
 `--source-dir` selects the supplied original raster library and requests source
-city and glass; `--facades`, `--lights` and `--city-motion` request their
+city and glass; `--extended-glass` requests the additional police cabin, canopy and crystal passes, verified in the sampled status at 86, 250 and 350 seconds. `--facades`, `--lights` and `--city-motion` request their
 respective partial passes.
 `--director` enables the source live-scene director. `--ray-dir` additionally
 builds and requests the experimental partial source ray path and implies the

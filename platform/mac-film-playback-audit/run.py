@@ -27,11 +27,11 @@ def main():
  r.add_argument('--audible',action='store_true',help='use this test player audio output instead of its muted default')
  r.add_argument('--first-presentation-gate',action='store_true',help='opt into holding startup until a positive presentation callback')
  r.add_argument('--source-dir',type=pathlib.Path,help='verified original raster shader directory')
- r.add_argument('--facades',action='store_true');r.add_argument('--lights',action='store_true');r.add_argument('--city-motion',action='store_true');r.add_argument('--director',action='store_true')
+ r.add_argument('--extended-glass',action='store_true',help='request additional source police, canopy and crystal glass');r.add_argument('--facades',action='store_true');r.add_argument('--lights',action='store_true');r.add_argument('--city-motion',action='store_true');r.add_argument('--director',action='store_true')
  r.add_argument('--ray-dir',type=pathlib.Path,help='verified partial ray shader directory; implies source live-scene director')
  r.add_argument('--path-level',type=int,choices=(1,2,3),help='request original diffuse path level; requires --ray-dir')
  a=p.parse_args();isrun=a.command=='run'
- if isrun and (a.facades or a.lights or a.city_motion or a.director or a.ray_dir or a.path_level) and not a.source_dir:raise RuntimeError('Source shaders are required for the requested source features')
+ if isrun and (a.extended_glass or a.facades or a.lights or a.city_motion or a.director or a.ray_dir or a.path_level) and not a.source_dir:raise RuntimeError('Source shaders are required for the requested source features')
  if isrun and a.path_level and not a.ray_dir:raise RuntimeError('Path mode requires a verified ray shader directory')
  source=sourcefiles(a.source_dir,['raster.metallib','metal-bindings.json']) if isrun else {}
  rays=sourcefiles(a.ray_dir,['PSRay.metallib','slots.json']) if isrun else {}
@@ -87,6 +87,7 @@ def main():
    runtime.update(BOO_PLAYBACK_AUDIT_MODE=a.mode,BOO_PLAYBACK_AUDIT_TRACE=str(output/'trace.json'),BOO_AUDIT_OFFLINE_AUDIO_PASSED='1')
    if a.first_presentation_gate:runtime['BOO_FIRST_PRESENT_GATE']='1'
    if source:runtime.update(BOO_ORIGINAL_OPAQUE_DIR=str(a.source_dir.expanduser().resolve()),BOO_ORIGINAL_CITY='1',BOO_ORIGINAL_GLASS='1')
+   if a.extended_glass:runtime['BOO_ORIGINAL_GLASS_EXTENDED']='1'
    if a.facades:runtime['BOO_ORIGINAL_FACADES']='1'
    if a.lights:runtime['BOO_ORIGINAL_PRACTICAL_LIGHTS']='1'
    if a.city_motion:runtime['BOO_ORIGINAL_CITY_MOTION']='1'

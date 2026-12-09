@@ -41,7 +41,7 @@ def evaluate(trace):
   if 'muted' in meta:require(all(s.get('muted')==meta['muted'] for s in samples),'test player mute setting changed during run')
   if meta.get('director_requested'):
    require(all(s.get('director_enabled') and not s.get('director_failure') for s in samples),'requested director did not remain enabled')
-  keys=('source_opaque','source_city','source_glass','source_facades','source_city_motion','source_tensor','source_ray','source_path','codec','particles')
+  keys=('source_opaque','source_city','source_glass','source_extended_glass','source_facades','source_city_motion','source_tensor','source_ray','source_path','codec','particles')
   measure['technology_statuses']={k:sorted({str(s[k]) for s in samples if k in s})[:20] for k in keys}
   if mode=='full' and meta.get('source_requested'):
    def at(time,key):return any(abs(s.get('film_frame',0)/48000-time)<=2 and str(s.get(key,'')).startswith('Encoded') for s in samples)
@@ -49,6 +49,8 @@ def evaluate(trace):
     require(at(time,'source_opaque'),f'requested source opaque pass not observed at {time}s')
     require(at(time,'source_city'),f'requested source city pass not observed at {time}s')
    for time in (105,350):require(at(time,'source_glass'),f'requested source glass pass not observed at {time}s')
+   if meta.get('extended_glass_requested'):
+    for time in (86,250,350):require(at(time,'source_extended_glass'),f'requested extended source glass pass not observed at {time}s')
   if mode=='full' and meta.get('facades_requested'):require(any(str(s.get('source_facades','')).startswith('Encoded') for s in samples),'requested source facade pass was not observed')
   if mode=='full' and meta.get('city_motion_requested'):require(any(str(s.get('source_city_motion','')).startswith('Encoded') for s in samples),'requested source city-motion pass was not observed')
   if mode=='full' and meta.get('lights_requested'):require(any('practical lights active' in str(s.get('source_opaque','')) for s in samples),'requested practical lights were not observed')
