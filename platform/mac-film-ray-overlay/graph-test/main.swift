@@ -1,0 +1,77 @@
+import Foundation
+import Metal
+struct PreviewError: Error, CustomStringConvertible { let description: String; init(_ text: String) { description = text } }
+
+let args = CommandLine.arguments
+guard args.count >= 3, let model = ProcessInfo.processInfo.environment["BOO_DIRECTOR_MODEL"],
+      ProcessInfo.processInfo.environment["BOO_ORIGINAL_RAY_DIR"] != nil,
+      ProcessInfo.processInfo.environment["BOO_ALLOW_PARTIAL_RAY_SCENE"] == "1" else {
+    throw PreviewError("The guarded ray graph test requires its model and explicit partial scene.")
+}
+let library = URL(fileURLWithPath: args[1]), assets = URL(fileURLWithPath: args[2])
+let graph = try TaipeiPipeline(libraryURL: library, useNeuralCaustics: false, assetRoot: assets)
+let director = try FilmLiveScene(cuePath: assets.appendingPathComponent("cues/film_360s.json").path, modelPath: model)
+let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 320, height: 180, mipmapped: false)
+desc.usage = [.renderTarget,.shaderRead]; desc.storageMode = .shared
+guard let target = graph.device.makeTexture(descriptor: desc) else { throw PreviewError("No offscreen graph target") }
+func pixels() -> [UInt8] {
+    var p = [UInt8](repeating: 0, count: 320*180*4)
+    target.getBytes(&p,bytesPerRow: 320*4,from: MTLRegionMake2D(0,0,320,180),mipmapLevel: 0)
+    return p
+}
+func render(_ seconds: Int, _ seq: UInt64, _ live: FilmLiveSceneResult?) throws -> [UInt8] {
+    _ = try graph.renderAndWait(to: target, seconds: Float(seconds), showParticles: false,
+                                filmSample: Int64(seconds)*48000, filmTimeline: seq, liveScene: live)
+    return pixels()
+}
+for (seconds,seq) in [(105,UInt64(1)), (250,UInt64(2)), (105,UInt64(3))] {
+    let frame = UInt64(seconds)*48000
+    director.beginSeek(seq)
+    let onSeek = director.updateFrame(frame,timelineSequence: seq,timingValid: true,dtSeconds: 0.016,paused: true,
+                                     muted: true,reducedFlash: false,midnight: false,hasBands: false,
+                                     bands: FilmAudioBandSnapshot(),width: 320,height: 180,motionScale: 1,
+                                     quality: 1,effectsDetail: 1,scalarTensor: true)
+    guard onSeek.valid.boolValue, onSeek.seeking.boolValue else { throw PreviewError("Seek input unavailable") }
+    let baseline = try render(seconds,seq,onSeek)
+    guard !graph.originalRayEncoded else { throw PreviewError("Ray pass encoded during seek") }
+    var same = onSeek; same.seeking = false
+    let until = Date().addingTimeInterval(20)
+    var actual = baseline
+    repeat {
+        actual = try render(seconds,seq,same)
+        if graph.originalRayEncoded { break }
+        Thread.sleep(forTimeInterval: 0.01)
+    } while Date() < until
+    guard graph.originalRayEncoded, graph.originalRayStatus.contains("partial") else {
+        throw PreviewError("Exact ray graph did not encode at \(seconds)s: \(graph.originalRayStatus)")
+    }
+    let changed = stride(from: 0, to: actual.count, by: 4).filter { i in
+        (0..<3).contains { actual[i+$0] != baseline[i+$0] }
+    }.count
+    guard changed > 8 else { throw PreviewError("Original RT did not reach final graph output") }
+    if seq == 1 {
+        let subsequent = frame + 800 // one 60 Hz frame at 48 kHz
+        let upcoming = director.updateFrame(subsequent,timelineSequence:seq,timingValid:true,dtSeconds:1.0/60,paused:false,
+            muted:true,reducedFlash:false,midnight:false,hasBands:false,bands:FilmAudioBandSnapshot(),
+            width:320,height:180,motionScale:1,quality:1,effectsDetail:1,scalarTensor:true)
+        guard upcoming.valid.boolValue && !upcoming.seeking.boolValue else { throw PreviewError("Invalid upcoming film frame") }
+        let gate = FilmSharedCamera()
+        var anchor = onSeek, future = upcoming, scratch = FilmSharedCameraSnapshot(), validated = FilmSharedCameraSnapshot()
+        try gate.resolve(&anchor,frame:frame,timeline:seq,width:320,height:180,out:&scratch)
+        try gate.resolve(&future,frame:subsequent,timeline:seq,width:320,height:180,out:&validated)
+        let until = Date().addingTimeInterval(20)
+        while !graph.prefetchOriginalRay(sample:Int64(subsequent),timeline:seq,live:future,camera:validated) {
+            guard Date() < until else { throw PreviewError("Validated future ray scene did not become ready") }
+            Thread.sleep(forTimeInterval:0.01)
+        }
+        _ = try graph.renderAndWait(to:target,seconds:Float(Double(subsequent)/48000),showParticles:false,
+            filmSample:Int64(subsequent),filmTimeline:seq,liveScene:future)
+        guard graph.originalRayEncoded else { throw PreviewError("Prepared future scene missed its first presentation") }
+        print("Complete offscreen graph accepted a prefetched exact next-frame scene at its first presentation")
+    }
+    let counts = graph.originalRayStatus
+    _ = try render(seconds,seq,nil)
+    guard !graph.originalRayEncoded else { throw PreviewError("Ray pass used missing timing/camera") }
+    print("Complete offscreen graph \(seconds)s, changed final pixels \(changed)/57600, \(counts)")
+}
+print("PASS guarded graph seek, exact-frame publication, HDR presentation, missing-live fallback and backward seek")

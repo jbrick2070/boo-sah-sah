@@ -1,0 +1,5 @@
+Complete offscreen graph accepted a prefetched exact next-frame scene at its first presentation
+Complete offscreen graph 105s, changed final pixels 39755/57600, Encoded original rays on authored opaque surfaces; scene geometry partial
+Complete offscreen graph 250s, changed final pixels 48223/57600, Encoded original rays on authored opaque surfaces; scene geometry partial
+Complete offscreen graph 105s, changed final pixels 39755/57600, Encoded original rays on authored opaque surfaces; scene geometry partial
+PASS guarded graph seek, exact-frame publication, HDR presentation, missing-live fallback and backward seek

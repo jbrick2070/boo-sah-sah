@@ -1,0 +1,209 @@
+#include "RayOverlay.hpp"
+#include "../mac-film-mesh/TaipeiScene.hpp"
+#include <array>
+#include <stdexcept>
+namespace macfilm::rays {
+namespace {
+void ok(bool v, const char *m) {
+    if (!v)
+        throw std::runtime_error(m ? m : "Metal resource error");
+}
+using Path = std::filesystem::path;
+NSDictionary *map(Path p, NSString *name) {
+    NSData *data = [NSData dataWithContentsOfFile:@(p.c_str())];
+    ok(data, "Missing ray/raster reflection map");
+    NSError *error = nil;
+    id doc = [NSJSONSerialization JSONObjectWithData:data options:0 error:&error];
+    ok([doc isKindOfClass:[NSDictionary class]], "Invalid reflection document");
+    auto table = (NSDictionary *)doc[name];
+    ok([table isKindOfClass:[NSDictionary class]], "Missing shader stage in reflection");
+    return table;
+}
+void check(NSDictionary *table, NSString *name, NSString *kind, unsigned number) {
+    NSArray *v = table[name];
+    ok([v isKindOfClass:[NSArray class]] && v.count == 2 && [v[0] isEqual:kind] &&
+           [v[1] isKindOfClass:[NSNumber class]] && [v[1] unsignedIntegerValue] == number,
+       "Unexpected source shader ABI");
+}
+struct TSpec {
+    NSString *name;
+    MTLTextureType type;
+    MTLPixelFormat fmt;
+};
+const TSpec tex[] = {{@"tensorField", MTLTextureType2D, MTLPixelFormatRGBA8Unorm},
+                     {@"gAlbedoAlphaTex", MTLTextureType2DArray, MTLPixelFormatBC7_RGBAUnorm_sRGB},
+                     {@"gNormalTex", MTLTextureType2DArray, MTLPixelFormatBC5_RGUnorm},
+                     {@"gOrmtTex", MTLTextureType2DArray, MTLPixelFormatBC7_RGBAUnorm},
+                     {@"gEnvHdrTex", MTLTextureType2DArray, MTLPixelFormatRGBA16Float},
+                     {@"roomFaces", MTLTextureType2DArray, MTLPixelFormatRGBA8Unorm},
+                     {@"gMsGgxLut", MTLTextureType2D, MTLPixelFormatRG16Unorm},
+                     {@"gLocalProbes", MTLTextureTypeCubeArray, MTLPixelFormatRG11B10Float}};
+NSString *const samp[] = {@"linearClamp", @"anisoWrap", @"equirectSampler", @"linearWrap"};
+struct Draw {
+    float kit[4];
+    uint32_t base;
+};
+static_assert(sizeof(Draw) == 20);
+} // namespace
+struct RayOverlay::Impl {
+    id<MTLDevice> device;
+    id<MTLRenderPipelineState> pso;
+    id<MTLDepthStencilState> depth;
+};
+RayOverlay::RayOverlay(std::unique_ptr<Impl> p) : p_(std::move(p)) {}
+RayOverlay::~RayOverlay() = default;
+std::unique_ptr<RayOverlay> RayOverlay::create(id<MTLDevice> d, const Path &raster, const Path &ray,
+                                               std::string &why) {
+    try {
+        why.clear();
+        ok(d.supportsRaytracingFromRender, "Device cannot execute original ray fragment shader");
+        auto vs = map(raster / "metal-bindings.json", @"VSMain"), ps = map(ray / "slots.json", @"PSRay");
+        for (auto t : {vs, ps}) {
+            check(t, @"Scene", @"buffer", 0);
+            check(t, @"Draw", @"buffer", 1);
+            check(t, @"sceneInstances", @"buffer", 2);
+            check(t, @"meshFirstIndices", @"buffer", 3);
+            check(t, @"vertices", @"buffer", 4);
+            check(t, @"indices", @"buffer", 5);
+        }
+        check(ps, @"scene", @"buffer", 6);
+        check(ps, @"verified", @"buffer", 7);
+        check(ps, @"gCityLights", @"buffer", 8);
+        check(ps, @"gCityLightCells", @"buffer", 9);
+        for (unsigned i = 0; i < std::size(tex); i++)
+            check(ps, tex[i].name, @"texture", i);
+        for (unsigned i = 0; i < 4; i++)
+            check(ps, samp[i], @"sampler", i);
+        ok(vs.count == 6 && ps.count == 22, "Changed original shader binding count");
+        NSError *e = nil;
+        auto lib = [&](Path path) {
+            id<MTLLibrary> l = [d newLibraryWithURL:[NSURL fileURLWithPath:@(path.c_str())] error:&e];
+            ok(l, e.localizedDescription.UTF8String);
+            return l;
+        };
+        auto pd = [MTLRenderPipelineDescriptor new];
+        pd.vertexFunction = [lib(raster / "raster.metallib") newFunctionWithName:@"VSMain"];
+        pd.fragmentFunction = [lib(ray / "PSRay.metallib") newFunctionWithName:@"PSMain"];
+        ok(pd.vertexFunction && pd.fragmentFunction, "Missing original ray function");
+        pd.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA16Float;
+        pd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
+        auto p = std::make_unique<Impl>();
+        p->device = d;
+        p->pso = [d newRenderPipelineStateWithDescriptor:pd error:&e];
+        ok(p->pso, e.localizedDescription.UTF8String);
+        auto depth = [MTLDepthStencilDescriptor new];
+        depth.depthCompareFunction = MTLCompareFunctionEqual;
+        depth.depthWriteEnabled = NO;
+        p->depth = [d newDepthStencilStateWithDescriptor:depth];
+        ok(p->depth, "No equality depth state");
+        return std::unique_ptr<RayOverlay>(new RayOverlay(std::move(p)));
+    } catch (const std::exception &e) {
+        why = e.what();
+        return {};
+    }
+}
+OverlayResult RayOverlay::encode(Coordinator &c, const Demand &demand, id<MTLCommandBuffer> cb,
+                                 id<MTLTexture> hdr, id<MTLTexture> depth, const Materials &material,
+                                 id<MTLTexture> field) {
+    try {
+        const auto &scene = demand.scene;
+        // Only unsplit HDR and deterministic camera are currently displayed by this graph.
+        constexpr uint32_t allowed = (3u << 12) | (1u << 14) | (1u << 20) | (1u << 21) | (1u << 24);
+        ok(!(scene.interFlags & ~allowed) && scene.jitter[0] == 0 && scene.jitter[1] == 0 &&
+               scene.accumFrame == 0 && scene.canonical == 1,
+           "Unsupported source render features or temporal guides");
+        auto target = [&](id<MTLTexture> t, MTLPixelFormat fmt) {
+            return t && t.device == p_->device && t.pixelFormat == fmt &&
+                   t.textureType == MTLTextureType2D && t.sampleCount == 1 && t.width == scene.width &&
+                   t.height == scene.height && (t.usage & MTLTextureUsageRenderTarget) &&
+                   t.storageMode != MTLStorageModeMemoryless;
+        };
+        ok(target(hdr, MTLPixelFormatRGBA16Float) && target(depth, MTLPixelFormatDepth32Float),
+           "Invalid or unstorable graph HDR/D32 attachments");
+        id<MTLTexture> textures[8];
+        id<MTLSamplerState> samplers[4];
+        for (unsigned i = 0; i < 8; i++) {
+            auto t = i == 0 && field ? field : material.textures[tex[i].name];
+            ok(t && t.device == p_->device && t.textureType == tex[i].type && t.sampleCount == 1 &&
+                   (t.usage & MTLTextureUsageShaderRead),
+               "Missing or incompatible original material texture");
+            ok(t.pixelFormat == tex[i].fmt || (i == 0 && t.pixelFormat == MTLPixelFormatRGBA16Float),
+               "Original material texture format mismatch");
+            if (i) {
+                constexpr unsigned layers[]{1, 42, 42, 42, 3, 30, 1, 2},
+                    mips[]{1, 11, 11, 11, 9, 7, 1, 7};
+                ok(t.arrayLength >= layers[i] && t.mipmapLevelCount >= mips[i],
+                   "Incomplete source material layers or mip chain");
+            }
+            textures[i] = t;
+        }
+        for (unsigned i = 0; i < 4; i++) {
+            samplers[i] = material.samplers[samp[i]];
+            ok(samplers[i] && samplers[i].device == p_->device, "Missing source sampler");
+        }
+        ok(material.verified.device == p_->device && material.verified.length >= 12 &&
+               material.cityLights.device == p_->device && material.cityLights.length >= 48 &&
+               material.cityLightCells.device == p_->device && material.cityLightCells.length >= 16,
+           "Invalid original shader buffers");
+        auto ready = c.acquireFor(demand, cb);
+        if (!ready.snapshot)
+            return {false, 0, 0, ready.state, ready.reason};
+        const auto &s = *ready.snapshot;
+        ok(!s.authoredOpaque.empty() && s.scene && s.referenced.count && s.sceneInstances &&
+               s.meshFirstIndices && s.vertices && s.indices,
+           "Exact scene has no eligible authored opaque draws");
+        const auto kit = macfilm::taipeiPlacement(
+            float(double(demand.frame.samplePosition) / demand.frame.sampleRate));
+        size_t instances = 0;
+        for (auto &b : s.authoredOpaque) {
+            ok(b.indexCount && b.indexCount % 3 == 0 && b.instanceCount &&
+                   uint64_t(b.firstInstance) + b.instanceCount <= s.origins.size(),
+               "Invalid sparse original draw");
+            instances += b.instanceCount;
+        }
+        auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = hdr;
+        pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pass.depthAttachment.texture = depth;
+        pass.depthAttachment.loadAction = MTLLoadActionLoad;
+        pass.depthAttachment.storeAction = MTLStoreActionStore;
+        auto en = [cb renderCommandEncoderWithDescriptor:pass];
+        ok(en, "No ray render encoder");
+        en.label = @"Original authored opaque rays, equal depth";
+        [en setRenderPipelineState:p_->pso];
+        [en setDepthStencilState:p_->depth];
+        [en setCullMode:MTLCullModeNone];
+        [en setFrontFacingWinding:MTLWindingClockwise];
+        s.declareResidency(en);
+        [en setVertexBytes:&scene length:sizeof(scene) atIndex:0];
+        [en setFragmentBytes:&scene length:sizeof(scene) atIndex:0];
+        id<MTLBuffer> buffers[] = {s.sceneInstances, s.meshFirstIndices, s.vertices, s.indices};
+        for (unsigned i = 0; i < 4; i++) {
+            [en setVertexBuffer:buffers[i] offset:0 atIndex:i + 2];
+            [en setFragmentBuffer:buffers[i] offset:0 atIndex:i + 2];
+        }
+        [en setFragmentAccelerationStructure:s.scene atBufferIndex:6];
+        [en setFragmentBuffer:material.verified offset:0 atIndex:7];
+        [en setFragmentBuffer:material.cityLights offset:0 atIndex:8];
+        [en setFragmentBuffer:material.cityLightCells offset:0 atIndex:9];
+        for (unsigned i = 0; i < 8; i++)
+            [en setFragmentTexture:textures[i] atIndex:i];
+        for (unsigned i = 0; i < 4; i++)
+            [en setFragmentSamplerState:samplers[i] atIndex:i];
+        for (auto &b : s.authoredOpaque) {
+            Draw draw{{kit.x, kit.y, kit.z, .08f / kit.scale}, b.firstInstance};
+            [en setVertexBytes:&draw length:sizeof draw atIndex:1];
+            [en setFragmentBytes:&draw length:sizeof draw atIndex:1];
+            [en drawPrimitives:MTLPrimitiveTypeTriangle
+                   vertexStart:0
+                   vertexCount:b.indexCount
+                 instanceCount:b.instanceCount];
+        }
+        [en endEncoding];
+        return {true, s.authoredOpaque.size(), instances, Availability::Ready, {}};
+    } catch (const std::exception &e) {
+        return {false, 0, 0, Availability::Invalid, e.what()};
+    }
+}
+} // namespace macfilm::rays

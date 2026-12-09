@@ -55,7 +55,8 @@ for source in "$build/cues.cpp" "$build/support.cpp" src/core/json.cpp platform/
 done
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude platform/mac-film-sanctuary/verify.mm "$build/m1_scene.o" "$build/city_modules.o" -framework Foundation -framework Metal -Wl,-dead_strip -o "$build/verify-sanctuary"
 "$build/verify-sanctuary" "$build/film.metallib"
-xcrun clang++ -std=c++20 -O2 -ffp-contract=off -fobjc-arc -Iinclude -c platform/mac-film-original-graph/OriginalOpaqueRenderer.mm -o "$build/OriginalOpaqueRenderer.o"
+source platform/mac-film-ray-overlay/optional-build.sh
+xcrun clang++ -std=c++20 -O2 -ffp-contract=off -fobjc-arc ${ray_cpp_flags[@]+"${ray_cpp_flags[@]}"} -Iinclude -c platform/mac-film-original-graph/OriginalOpaqueRenderer.mm -o "$build/OriginalOpaqueRenderer.o"
 for source in platform/mac-film-city-cache/MetalCityBuffers.mm platform/mac-film-city-cache/ExactCityController.mm; do
     xcrun clang++ -std=c++20 -O2 -ffp-contract=off -fobjc-arc -Iinclude -c "$source" -o "$build/$(basename "${source%.mm}").o"
 done
@@ -70,11 +71,20 @@ xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-director/
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-director/FilmDirectorPilot.mm -o "$build/FilmDirectorPilot.o"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-live-scene/FilmLiveScene.mm -o "$build/FilmLiveScene.o"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-shared-camera/FilmSharedCamera.mm -o "$build/FilmSharedCamera.o"
-xcrun swiftc -O -import-objc-header platform/mac-film-integration/Bridging.h \
-    platform/mac-film-integration/main.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-film-tensor/FilmTensorCue.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-film-integration/VerifyFilmCodec.swift platform/mac-taipei/RayProbe.swift \
+integration_entry=platform/mac-film-integration/main.swift
+if [[ "${BOO_TEST_ORIGINAL_RAYS:-0}" == 1 ]]; then
+    [[ "${BOO_BUILD_ORIGINAL_RAYS:-0}" == 1 ]] || { echo 'Ray graph verification requires BOO_BUILD_ORIGINAL_RAYS=1' >&2; exit 2; }
+    integration_entry=platform/mac-film-ray-overlay/graph-test/main.swift
+fi
+xcrun swiftc -O ${ray_swift_flags[@]+"${ray_swift_flags[@]}"} ${ray_objects[@]+"${ray_objects[@]}"} -import-objc-header platform/mac-film-integration/Bridging.h \
+    "$integration_entry" platform/mac-film-integration/FilmPipeline.swift platform/mac-film-tensor/FilmTensorCue.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-film-integration/VerifyFilmCodec.swift platform/mac-taipei/RayProbe.swift \
     "$build/cues.o" "$build/support.o" "$build/json.o" "$build/RotorWashRenderer.o" "$build/FilmParticleRenderer.o" "$build/CityLayout.o" "$build/ScenePackets.o" "$build/CityPacking.o" "$build/CityCache.o" "$build/MetalCityBuffers.o" "$build/ExactCityController.o" "$build/OriginalOpaqueRenderer.o" "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
     "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/baked_physics.o" "$build/FilmMeshRenderer.o" "$build/FilmRayShadowRenderer.o" "$build/FilmShadowMask.o" "$build/FilmCodec.o" "$build/CodecMailbox.o" "$build/engine.o" "$build/audio_reactive.o" "$build/FilmSceneConstants.o" "$build/LiveControls.o" "$build/LiveScene.o" "$build/FilmLiveScene.o" "$build/FilmSharedCamera.o" "$build/scripted_director.o" "$build/FilmDirectorAdapter.o" "$build/Director.o" "$build/FilmDirectorPilot.o" \
     -lc++ -framework CoreML -framework CoreMedia -framework CoreVideo -framework VideoToolbox -Xlinker -dead_strip -o "$build/verify"
+if [[ "${BOO_TEST_ORIGINAL_RAYS:-0}" == 1 ]]; then
+    BOO_DIRECTOR_MODEL="$build/madame_n_director.mlmodelc" "$build/verify" "$build/film.metallib" assets
+    exit
+fi
 BOO_DIRECTOR_MODEL="$build/madame_n_director.mlmodelc" BOO_ORCHID_REFERENCE_LIBRARY="$build/prototype-scene.metallib" "$build/verify" "$build/film.metallib" assets "$output"
 if [[ -n "${BOO_TEST_ORIGINAL_LIVE_DIR:-}" ]]; then
     BOO_ORIGINAL_OPAQUE_DIR="$BOO_TEST_ORIGINAL_LIVE_DIR" BOO_DIRECTOR_MODEL="$build/madame_n_director.mlmodelc" "$build/verify" "$build/film.metallib" assets "$build/unused.png" --verify-original-live

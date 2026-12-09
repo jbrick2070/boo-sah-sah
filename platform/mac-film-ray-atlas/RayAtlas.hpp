@@ -8,12 +8,18 @@ struct Origin {
     uint32_t mesh, submesh, actorOrPlacement, mask;
     bool generated = false; // mesh indexes the immutable generated geometry provider
 };
+struct OpaqueDraw {
+    uint32_t firstInstance, instanceCount, indexCount;
+};
 struct Snapshot {
     // Immutable after publication; retain the snapshot through GPU completion.
     id<MTLAccelerationStructure> scene = nil;
     NSArray<id<MTLAccelerationStructure>> *referenced = nil;
     id<MTLBuffer> vertices = nil, indices = nil, meshFirstIndices = nil, sceneInstances = nil;
     std::vector<Origin> origins;
+    // Visible authored packets whose source geometry is opaque for both raster
+    // and ray purposes. firstInstance is also the TLAS user ID and never compacted.
+    std::vector<OpaqueDraw> authoredOpaque;
     uint32_t newlyBuilt = 0, cutouts = 0, glass = 0, rayOnly = 0;
     size_t blasBytes = 0, cachedBlasBytes = 0, tlasBytes = 0, sharedGeometryBytes = 0;
     void declareResidency(id<MTLComputeCommandEncoder>) const;

@@ -1,3 +1,6 @@
+#ifdef BOO_ORIGINAL_RAY_OVERLAY
+#import "../mac-film-ray-overlay/FilmRayPassPrivate.hpp"
+#endif
 // Resource loading and shader ABI follow mac-film-shader-batch/mesh-fixture.mm.
 #import "OriginalOpaqueRenderer.h"
 #include <initializer_list>
@@ -507,4 +510,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         return YES;
     } catch(const std::exception& ex) { if(error) *error=[NSError errorWithDomain:@"OriginalOpaqueRenderer" code:2 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}]; return NO; }
 }
+#ifdef BOO_ORIGINAL_RAY_OVERLAY
+#include "../mac-film-ray-overlay/RendererFactory.inc"
+#endif
 @end

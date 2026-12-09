@@ -1,0 +1,5 @@
+t=105 sourceOpaque=100 snapshotBatches=88 snapshotInstances=96 changedHDR=40820 sourceShaderQueries=321102 depth/distance/focus=identical
+t=175 sourceOpaque=134 snapshotBatches=126 snapshotInstances=134 changedHDR=49898 sourceShaderQueries=205022 depth/distance/focus=identical
+t=86 sourceOpaque=40 snapshotBatches=40 snapshotInstances=40 changedHDR=32430 sourceShaderQueries=113610 depth/distance/focus=identical
+t=250 sourceOpaque=96 snapshotBatches=96 snapshotInstances=96 changedHDR=50567 sourceShaderQueries=41337 depth/distance/focus=identical
+PASS missing coverage, stale source identity and invalidated scene preserve all fallback pixels

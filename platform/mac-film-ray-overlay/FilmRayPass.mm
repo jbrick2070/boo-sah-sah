@@ -1,0 +1,152 @@
+#import "FilmRayPassPrivate.hpp"
+#include "../mac-film-shared-camera/CameraInterop.hpp"
+#include "../mac-film-ray-vehicles/Vehicles.hpp"
+#include <cstring>
+using namespace macfilm::rays;
+namespace {
+void require(bool ok, const char *why) {
+    if (!ok)
+        throw std::runtime_error(why);
+}
+Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *live,
+               const FilmSharedCameraSnapshot *camera, BOOL partial, BOOL wetness) {
+    require(live && camera && live->valid && live->status == FilmLiveSceneReady && !live->seeking &&
+                sample < 360ull * 48000 && sample == live->frame && sequence == live->timeline &&
+                sample == camera->frame && sequence == camera->timeline,
+            "No valid exact source frame after seek");
+    require(live->quality <= 4 && live->effectsDetail <= 2 && camera->quality == live->quality &&
+                camera->effectsDetail == live->effectsDetail &&
+                camera->motionScale == live->motionScale && camera->midnight == live->midnight &&
+                camera->reducedFlash == live->reducedFlash && camera->irisAngle == live->irisAngle &&
+                camera->audioLow == live->low,
+            "Inconsistent source camera/controls");
+    require(memcmp(&camera->camera, &live->camera, sizeof(live->camera)) == 0 &&
+                !memcmp(camera->originalScene.bytes, live->scene.bytes, sizeof(live->scene.bytes)),
+            "Source camera and Scene differ");
+    Demand d;
+    d.timingValid = true;
+    d.timeline = sequence;
+    d.sceneRevision = 1;
+    d.coverage = partial ? Coverage::CatalogWithGeneratedGeometry : Coverage::FullFilm;
+    auto &f = d.frame;
+    f.samplePosition = sample;
+    f.presentationFrame = sample;
+    f.reducedFlash = live->reducedFlash;
+    f.motionScale = live->motionScale;
+    f.edition = live->midnight ? boo::Edition::Midnight : boo::Edition::Family;
+    f.qualityPreset = static_cast<boo::QualityPresetId>(live->quality);
+    f.effectsDetail = live->effectsDetail;
+    f.moodIrisAngle = live->irisAngle;
+    f.moodIntensity = live->lightTension;
+    f.moodPaletteAccent = live->spectralShift;
+    f.moodBloomStrength = live->bloom;
+    f.moodCutAccent = live->cutAccent;
+    f.audioReactive = {live->low, live->mid, live->high, live->beat, live->level};
+    d.camera = macfilm::shared::camera(*camera);
+    memcpy(&d.scene, live->scene.bytes, sizeof(d.scene));
+    require(d.scene.width == camera->width && d.scene.height == camera->height,
+            "Camera viewport differs");
+    // Mirror the graph's local source-material option only after shared live Scene validation.
+    if (wetness && f.qualityPreset != boo::QualityPresetId::Lite)
+        d.scene.interFlags |= 1u << 24;
+    return d;
+}
+} // namespace
+@implementation FilmRayPass {
+    std::unique_ptr<Coordinator> _coordinator;
+    std::unique_ptr<RayOverlay> _overlay;
+    Materials _materials;
+    std::optional<uint64_t> _timeline;
+    NSString *_status;
+    NSUInteger _drawCount, _instanceCount;
+}
+- (instancetype)initWithCatalog:(std::shared_ptr<const boo::scene::Catalog>)catalog
+                         device:(id<MTLDevice>)device
+                      materials:(Materials)materials
+                         raster:(NSURL *)raster
+                           rays:(NSURL *)rays
+                          error:(NSError **)error {
+    if (!(self = [super init]))
+        return nil;
+    try {
+        std::string why;
+        _overlay = RayOverlay::create(device, raster.fileSystemRepresentation,
+                                      rays.fileSystemRepresentation, why);
+        require(bool(_overlay), why.c_str());
+        auto vehicles = makeFilmVehicles("en-US", true, why);
+        require(bool(vehicles), why.c_str());
+        _coordinator = Coordinator::create(device, std::move(catalog), std::move(vehicles), 3, why);
+        require(bool(_coordinator), why.c_str());
+        _materials = materials;
+        _status = @"Waiting for exact source scene";
+        return self;
+    } catch (const std::exception &e) {
+        if (error)
+            *error = [NSError errorWithDomain:@"FilmRayPass"
+                                         code:1
+                                     userInfo:@{NSLocalizedDescriptionKey : @(e.what())}];
+        return nil;
+    }
+}
+- (NSString *)status {
+    return _status;
+}
+- (NSUInteger)drawCount {
+    return _drawCount;
+}
+- (NSUInteger)instanceCount {
+    return _instanceCount;
+}
+- (void)invalidate {
+    _coordinator->reset(_timeline.value_or(0), 1);
+    _timeline.reset();
+    _drawCount = _instanceCount = 0;
+    _status = @"Fallback — ray timing invalid";
+}
+- (BOOL)prefetchSample:(uint64_t)sample
+              timeline:(uint64_t)timeline
+                  live:(const FilmLiveSceneResult *)live
+                camera:(const FilmSharedCameraSnapshot *)camera
+          allowPartial:(BOOL)partial {
+    try {
+        auto d = request(sample, timeline, live, camera, partial, _sourceWetnessEnabled);
+        if (!_timeline || *_timeline != timeline) {
+            _coordinator->reset(timeline, 1);
+            _timeline = timeline;
+        }
+        auto r = _coordinator->prefetch(d);
+        _status = r.state == Availability::Ready ? @"Exact ray scene prepared" : @(r.reason.c_str());
+        return r.state == Availability::Ready;
+    } catch (const std::exception &e) {
+        [self invalidate];
+        _status = @(e.what());
+        return NO;
+    }
+}
+- (BOOL)encodeAfterSourceOpaque:(id<MTLCommandBuffer>)command
+                         sample:(uint64_t)sample
+                       timeline:(uint64_t)timeline
+                           live:(const FilmLiveSceneResult *)live
+                         camera:(const FilmSharedCameraSnapshot *)camera
+                   allowPartial:(BOOL)partial
+                            hdr:(id<MTLTexture>)hdr
+                    storedDepth:(id<MTLTexture>)depth
+                         tensor:(id<MTLTexture>)tensor {
+    _drawCount = _instanceCount = 0;
+    try {
+        auto d = request(sample, timeline, live, camera, partial, _sourceWetnessEnabled);
+        require(_timeline && *_timeline == timeline, "No current ray preparation");
+        auto r = _overlay->encode(*_coordinator, d, command, hdr, depth, _materials, tensor);
+        _drawCount = r.draws;
+        _instanceCount = r.instances;
+        _status = r.encoded
+                      ? @"Encoded original rays on authored opaque surfaces; scene geometry partial"
+                      : @(r.reason.c_str());
+        return r.encoded;
+    } catch (const std::exception &e) {
+        [self invalidate];
+        _status = @(e.what());
+        return NO;
+    }
+}
+@end

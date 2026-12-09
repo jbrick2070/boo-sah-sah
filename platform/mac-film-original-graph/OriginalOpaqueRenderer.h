@@ -2,10 +2,17 @@
 #import <Metal/Metal.h>
 #import "../mac-film-live-scene/FilmLiveScene.h"
 #import "../mac-film-shared-camera/FilmSharedCamera.h"
+#ifdef BOO_ORIGINAL_RAY_OVERLAY
+#import "../mac-film-ray-overlay/FilmRayPass.h"
+#endif
 NS_ASSUME_NONNULL_BEGIN
 // Opt-in authored opaque overlay. Glass and cutouts remain in the fallback.
 @interface OriginalOpaqueRenderer : NSObject
 - (nullable instancetype)initWithDevice:(id<MTLDevice>)device assetRoot:(NSURL *)assetRoot shaderDirectory:(NSURL *)shaderDirectory error:(NSError **)error;
+#ifdef BOO_ORIGINAL_RAY_OVERLAY
+- (nullable FilmRayPass*)newOriginalRayPassWithRasterDirectory:(NSURL*)raster rayDirectory:(NSURL*)rays error:(NSError**)error
+    NS_SWIFT_NAME(makeRayPass(raster:rays:));
+#endif
 + (BOOL)supportsSeconds:(float)seconds;
 + (BOOL)supportsCitySeconds:(float)seconds;
 @property(nonatomic,readonly) NSUInteger cityPacketCount, cityBatchCount, citySkippedGlassCount, citySkippedCutoutCount;

@@ -179,6 +179,24 @@ size_t packedCheck(const Catalog &c, const Evaluation &e, const Snapshot &s) {
             }
         }
     }
+    // Sparse draw IDs must remain identical to the TLAS user IDs even when
+    // skipped glass/cutout packets introduce holes, or planter instances share a mesh.
+    std::vector<unsigned> raster(e.packets.size());
+    for (const auto &b : s.authoredOpaque) {
+        ok(b.instanceCount && uint64_t(b.firstInstance) + b.instanceCount <= e.packets.size(),
+           "Draw ID outside authored atlas");
+        for (unsigned i = 0; i < b.instanceCount; i++) {
+            auto id = b.firstInstance + i;
+            auto &p = e.packets[id];
+            ok(ins[id].meshId == ins[b.firstInstance].meshId && p.indexCount == b.indexCount,
+               "Sparse draw mixes geometries");
+            ++raster[id];
+        }
+    }
+    for (size_t i = 0; i < e.packets.size(); i++)
+        ok(raster[i] == unsigned(mask(e.packets[i].material) == 1 && !e.packets[i].cutout &&
+                                 !e.packets[i].glassCandidate),
+           "Wrong sparse draw coverage");
     ok(rayOnly == s.rayOnly && glass == s.glass && cut == s.cutouts &&
            checked.size() == s.referenced.count,
        "Origin counts");

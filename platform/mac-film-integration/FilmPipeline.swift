@@ -101,6 +101,21 @@ final class TaipeiPipeline {
     private let environmentSampler: MTLSamplerState
     private var targets: TaipeiTargets?
     private let originalOpaque: OriginalOpaqueRenderer?
+#if BOO_ORIGINAL_RAY_OVERLAY
+    private var originalRayPass: FilmRayPass?
+    private(set) var originalRayStatus = "Off"
+    private(set) var originalRayEncoded = false
+    // An offline renderer or a caller that already owns the actual future
+    // source inputs may prepare them without touching the active camera gate.
+    // Unknown future live inputs must take the ordinary fallback.
+    func prefetchOriginalRay(sample: Int64, timeline: UInt64, live: FilmLiveSceneResult,
+                             camera: FilmSharedCameraSnapshot) -> Bool {
+        guard let ray = originalRayPass, sample >= 0, !live.seeking.boolValue else { return false }
+        var value = live, snapshot = camera
+        return ray.prefetchSample(UInt64(sample), timeline:timeline, live:&value, camera:&snapshot, allowPartial:true)
+    }
+
+#endif
     private(set) var originalOpaqueStatus = "Off: using the current experimental mesh renderer"
     private(set) var originalLiveStatus = "Inactive: no valid live input"
     private let originalCityRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_CITY"] == "1"
@@ -146,6 +161,18 @@ final class TaipeiPipeline {
                 let renderer = try OriginalOpaqueRenderer(device:device, assetRoot:assetRoot,
                     shaderDirectory:URL(fileURLWithPath:dir,isDirectory:true))
                 renderer.sourceWetnessEnabled = ProcessInfo.processInfo.environment["BOO_ORIGINAL_WETNESS"] != "0"
+#if BOO_ORIGINAL_RAY_OVERLAY
+                if let rayDir = ProcessInfo.processInfo.environment["BOO_ORIGINAL_RAY_DIR"], !rayDir.isEmpty,
+                   ProcessInfo.processInfo.environment["BOO_ALLOW_PARTIAL_RAY_SCENE"] == "1" {
+                    do {
+                        let pass = try renderer.makeRayPass(raster:URL(fileURLWithPath:dir,isDirectory:true),
+                                                            rays:URL(fileURLWithPath:rayDir,isDirectory:true))
+                        pass.sourceWetnessEnabled = renderer.sourceWetnessEnabled
+                        originalRayPass = pass
+                        originalRayStatus = "Waiting for an exact source ray scene"
+                    } catch { originalRayStatus = "Ray fallback: \(error.localizedDescription)" }
+                }
+#endif
                 originalOpaque = renderer
                 originalOpaqueStatus = "Configured: source opaque overlay in selected scenes; glass, cutouts and other geometry use fallback"
             } catch {
@@ -440,6 +467,18 @@ final class TaipeiPipeline {
            shared != nil {
             eligibleLive=live
         }
+#if BOO_ORIGINAL_RAY_OVERLAY
+        originalRayEncoded = false
+        if let ray = originalRayPass {
+            if var live = eligibleLive, var camera = shared, let frame = filmSample, frame >= 0, let sequence = filmTimeline {
+                _ = ray.prefetchSample(UInt64(frame), timeline:sequence, live:&live, camera:&camera, allowPartial:true)
+                originalRayStatus = ray.status
+            } else {
+                ray.invalidate()
+                originalRayStatus = "Ray fallback: no validated source scene and camera"
+            }
+        }
+#endif
         let replaceTaipeiPool = showMesh && mesh.taipeiPoolReplaceable && useOriginalDiagnostic && originalDistance != nil && route != .orbital && route != .shanghaiSky && (originalOpaque?.canReplaceTaipeiPool(atSeconds:seconds) ?? false)
         var focusDistance: MTLTexture?
         originalGlassPackets = 0
@@ -483,7 +522,11 @@ final class TaipeiPipeline {
                     meshPass.colorAttachments[7].loadAction = .dontCare
                     meshPass.colorAttachments[7].storeAction = .dontCare
                     meshPass.depthAttachment.loadAction = .load
+#if BOO_ORIGINAL_RAY_OVERLAY
+                    meshPass.depthAttachment.storeAction = (useGlass || originalRayPass != nil) ? .store : .dontCare
+#else
                     meshPass.depthAttachment.storeAction = useGlass ? .store : .dontCare
+#endif
                     guard let encoder = command.makeRenderCommandEncoder(descriptor:meshPass) else { throw PreviewError("Could not start original opaque overlay.") }
                     do {
                         if var live=eligibleLive {
@@ -563,6 +606,14 @@ final class TaipeiPipeline {
             } else if originalOpaque != nil {
                 originalOpaqueStatus="Inactive for this background; using current renderer"
             }
+#if BOO_ORIGINAL_RAY_OVERLAY
+            if sourceOpaqueEncoded, let ray = originalRayPass, var live = eligibleLive,
+               var camera = shared, let frame = filmSample, frame >= 0, let sequence = filmTimeline {
+                originalRayEncoded = ray.encode(afterSourceOpaque:command,sample:UInt64(frame),timeline:sequence,
+                    live:&live,camera:&camera,allowPartial:true,hdr:targets.hdr,storedDepth:targets.depth,tensor:originalTensor)
+                originalRayStatus = ray.status
+            }
+#endif
             finalDistance = targets.meshDistance
             // Keep the existing fallback paths when disabled, unsupported, or validation fails.
             if useExtended {

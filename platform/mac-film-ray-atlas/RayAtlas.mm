@@ -210,6 +210,7 @@ struct Atlas::Impl {
             result->cutouts += cutout;
             result->rayOnly += origin.rayOnly;
         };
+        uint32_t priorGeometry = UINT32_MAX;
         for (auto &p : e.packets) {
             require(p.world.has_value() && p.transformIssue == scene::TransformIssue::None,
                     "Missing authored world transform");
@@ -218,6 +219,18 @@ struct Atlas::Impl {
             require(m.kit == p.kit && sub.part == p.part, "Authored packet identity mismatch");
             add({false, false, p.mesh, p.submesh, p.actor, 0}, sub, authored[p.mesh] + p.submesh,
                 p.firstIndex, p.indexCount, p.material, p.cutout, p.part, 0, *p.world);
+            const uint32_t geometry = authored[p.mesh] + p.submesh;
+            if (rayMask(p.material) == 1 && !p.cutout && !p.glassCandidate) {
+                auto id = uint32_t(packed.size() - 1);
+                auto &draws = result->authoredOpaque;
+                if (!draws.empty() && priorGeometry == geometry &&
+                    draws.back().firstInstance + draws.back().instanceCount == id)
+                    ++draws.back().instanceCount;
+                else
+                    draws.push_back({id, 1, sub.indexCount});
+                priorGeometry = geometry;
+            } else
+                priorGeometry = UINT32_MAX;
         }
         auto &layout = catalog->cityModules();
         for (auto &p : e.cityPackets) {
