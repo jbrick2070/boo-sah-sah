@@ -164,7 +164,7 @@ func verifyMeshOcclusion() throws {
             from:MTLRegionMake2D(x,y,1,1),mipmapLevel:0,slice:slice) }
         guard texel.elementsEqual(envData[offset..<(offset+8)]) else { throw PreviewError("Environment slice GPU upload differs from source") }
     }
-    func runWindow(_ sceneDepth: Float, _ depthClear: Double, orchid: Bool = false) throws -> Int {
+    func runWindow(_ sceneDepth: Float, _ depthClear: Double, orchid: Bool = false, time: Float = 175) throws -> Int {
         func texture(_ format: MTLPixelFormat, _ usage: MTLTextureUsage) throws -> MTLTexture {
             let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:width,height:height,mipmapped:false)
             d.storageMode = .shared; d.usage=usage
@@ -181,7 +181,7 @@ func verifyMeshOcclusion() throws {
         pass.depthAttachment.texture=depth; pass.depthAttachment.loadAction = .clear; pass.depthAttachment.clearDepth=depthClear
         guard let command=pipeline.queue.makeCommandBuffer(),let encoder=command.makeRenderCommandEncoder(descriptor:pass) else { throw PreviewError("Window test encoder failed") }
         if orchid {
-            mesh.encodeOrchidGlass(encoder,seconds:175,aspect:Float(width)/Float(height),sceneColor:snapshot,sceneDistance:source)
+            mesh.encodeOrchidGlass(encoder,seconds:time,aspect:Float(width)/Float(height),sceneColor:snapshot,sceneDistance:source)
         } else {
             mesh.encodeDawnWindow(encoder,seconds:350,aspect:Float(width)/Float(height),sceneColor:snapshot,sceneDistance:source)
         }
@@ -196,9 +196,11 @@ func verifyMeshOcclusion() throws {
     guard foreground==0 && depthOccluded==0 && windowVisible>500 else { throw PreviewError("Window occlusion failed: \(foreground)/\(depthOccluded)/\(windowVisible)") }
     print("Dawn window: \(mesh.dawnWindowSubmeshCount) source submeshes; scene-distance and depth occlude all fragments; \(windowVisible) appear against far background")
     guard mesh.orchidGlassAvailable else { throw PreviewError("Orchid glass pipeline unavailable") }
-    let orchidNear=try runWindow(0.01,1,orchid:true), orchidDepth=try runWindow(3200,0,orchid:true), orchidFar=try runWindow(3200,1,orchid:true)
-    guard orchidNear==0 && orchidDepth==0 && orchidFar>500 else { throw PreviewError("Orchid glass occlusion failed: \(orchidNear)/\(orchidDepth)/\(orchidFar)") }
-    print("Orchid glass: scene-distance and depth occlude all fragments; \(orchidFar) appear against far background")
+    for time: Float in [105, 175, 196] {
+        let orchidNear=try runWindow(0.01,1,orchid:true,time:time), orchidDepth=try runWindow(3200,0,orchid:true,time:time), orchidFar=try runWindow(3200,1,orchid:true,time:time)
+        guard orchidNear==0 && orchidDepth==0 && orchidFar>500 else { throw PreviewError("Orchid glass occlusion failed at \(time)s: \(orchidNear)/\(orchidDepth)/\(orchidFar)") }
+        print("Orchid glass \(time)s: scene-distance and hardware depth occlude all fragments; \(orchidFar) appear against far background")
+    }
     for seconds: Float in [48, 86, 175, 250, 350] {
         let hidden=try run(0.01, seconds), visible=try run(1000, seconds)
         guard hidden == 0 && visible > 500 else { throw PreviewError("Depth occlusion failed at \(seconds): hidden \(hidden), visible \(visible)") }
@@ -281,9 +283,20 @@ let (microbial,_)=try frame(175,true)
 guard pipeline.orchidGlassActive else { throw PreviewError("Orchid glass did not activate") }
 let (microbialOpaque,_)=try frame(175,true,pipeline,true,true,true,true,false)
 guard !pipeline.orchidGlassActive else { throw PreviewError("Orchid opaque fallback did not activate") }
-for (t,active): (Float,Bool) in [(149.99,false),(150,true),(194.99,true),(195,false)] {
+for (t,active): (Float,Bool) in [(89.99,false),(90,true),(105,true),(149.99,true),(150,true),(194.99,true),(195,true),(196,true),(244.99,true),(245,false)] {
     _ = try pipeline.renderAndWait(to:particleTarget,seconds:t)
     guard pipeline.orchidGlassActive == active else { throw PreviewError("Orchid glass boundary mismatch at \(t)") }
+}
+for seconds: Float in [105, 196] {
+    let (glass,_) = try frame(seconds,true)
+    guard pipeline.orchidGlassActive else { throw PreviewError("Orchid glass inactive at \(seconds)s") }
+    let (opaque,_) = try frame(seconds,true,pipeline,true,true,true,true,false)
+    guard !pipeline.orchidGlassActive else { throw PreviewError("Orchid fallback inactive at \(seconds)s") }
+    let changed = stride(from:0,to:glass.count,by:4).reduce(0) { n,i in
+        n + ((glass[i] != opaque[i] || glass[i+1] != opaque[i+1] || glass[i+2] != opaque[i+2]) ? 1 : 0)
+    }
+    guard changed > 100 else { throw PreviewError("Orchid glass had no visible effect at \(seconds)s") }
+    print("Orchid glass \(seconds)s: \(changed) final pixels differ from opaque fallback")
 }
 let (microbialPlaceholder,_)=try frame(175,true,pipeline,true,true,true,false)
 let (microbialReference,_)=try frame(175,false)
@@ -371,6 +384,10 @@ if ProcessInfo.processInfo.environment["BOO_CAPTURE_ORCHID"] == "1" {
     for t: Float in [48, 95, 105, 120, 145, 148, 154, 196] {
         let (image, _) = try frame(t, true)
         try save(image, to: path+".orchid-\(Int(t)).png")
+        if t == 105 || t == 196 {
+            let (opaque, _) = try frame(t,true,pipeline,true,true,true,true,false)
+            try save(opaque, to: path+".orchid-\(Int(t))-opaque.png")
+        }
     }
 }
 try save(shenzhen,to:path)

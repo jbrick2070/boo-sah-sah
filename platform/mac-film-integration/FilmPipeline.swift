@@ -280,7 +280,9 @@ final class TaipeiPipeline {
 
         dawnWindowActive = false
         orchidGlassActive = false
-        let wantOrchidGlass = seconds >= 150 && seconds < 195 && showMesh && showOrchidGlass && mesh.orchidGlassAvailable
+        // The same authored orchid is visible throughout the night-sky interval.
+        // Keep the opaque path when the glass shader or snapshot is unavailable.
+        let wantOrchidGlass = seconds >= 90 && seconds < 245 && showMesh && showOrchidGlass && mesh.orchidGlassAvailable
         if showMesh && ((route == .dawnClearSky && showDawnGlass) || wantOrchidGlass) && glassSnapshot == nil {
             func snapshot(_ format: MTLPixelFormat) -> MTLTexture? {
                 let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:width,height:height,mipmapped:false)

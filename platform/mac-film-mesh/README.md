@@ -6,7 +6,10 @@ surveyed basin, Shenzhen eVTOL and Shanghai trestle
 BMESH assets and the original BC7 sRGB albedo,
 BC5 tangent-space normal, and BC7 linear ORMT arrays. It uses the original
 full-film camera, the authored orchid kit placement including the late keepsake
-scale/position, and selected cathedral part visibility and translation rules.
+scale/position, two additional terrace planter orchids with source-derived
+per-part wind and courier wake, and selected cathedral part visibility and
+translation rules. The planter pose assumes the default Family edition at full
+motion; each glass submesh follows the same pose in the deferred pass.
 The Taipei and sanctuary kits are omitted during the Shenzhen act, when the
 Shenzhen kit and six-rotor aircraft are drawn using the authored aircraft pose,
 nacelle tilt and rotor rotation. Taipei follows the authored kit
@@ -25,7 +28,9 @@ and compositing; see its README for the important limitations.
 Run `bash platform/mac-film-mesh/verify.sh /tmp/boo-film-mesh.png`. This loads
 the original assets through their CRC-validating loaders, compares texture-on
 and texture-off Metal renders, checks camera movement and deterministic repeat,
-and confirms that the orchid is omitted in the Shenzhen act. It compares GPU
+and confirms that the orchid is omitted in the Shenzhen act. The test checks
+planter cue boundaries, planted roots, per-part motion, and the 196-second
+planter image against the main orchid alone. It compares GPU
 normal reconstruction and isotropic GGX with independent CPU reference values,
 and compares two sampled texels per slice and mip of the BC5 normal array with
 an independent CPU BC5 decoder. It also checks that independently disabling
@@ -48,8 +53,7 @@ texture compression support.
 
 These are original mesh kits with the original isotropic direct-GGX body and a
 diagnostic light. It does not yet implement the full original material model,
-IBL, clearcoat, multi-scattering, transparency, petal animations, city
-instances, the Taipei damper's animation, other cathedral animation and physics,
+the full IBL, clearcoat, multi-scattering, transparency, main-orchid petal animations, the Taipei damper's animation, other cathedral animation and physics,
 or RT. The Taipei mesh still contains its original static city blocks; Windows
 replaces some with generated city modules, which are not yet ported. Shenzhen
 also retains its original blocks and lacks generated city modules, aircraft wake,
@@ -58,7 +62,7 @@ insert lacks generated river vessels, birds, city effects, and the complete
 original lighting and transparency. The microbial iris uses the original baked
 vane track with a fixed neutral director value of 0.5; the renderer reports
 whether all four tracks loaded and uses the original scripted fallback when a
-track is missing. Director-driven modulation, orchid deformation and full materials
+track is missing. Director-driven modulation, main-orchid deformation and full materials
 are not yet ported. The screen-space orbital cutaway is handled by the separate
 `mac-film-orbital` shader. Normal-map
 samples are checked against a CPU decoder; BC7

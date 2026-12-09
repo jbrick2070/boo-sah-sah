@@ -7,6 +7,7 @@
 #include "ShanghaiScene.hpp"
 #include "SanctuaryScene.hpp"
 #include "ParcelScene.hpp"
+#include "OrchidPlanters.hpp"
 #include "boo/btex.hpp"
 #include <algorithm>
 #include <array>
@@ -152,6 +153,24 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     if (renderer.replacedGroundSubmeshCount!=2 || renderer.surveyedBasinTriangleCount!=43200) {
         std::fprintf(stderr,"Expected two legacy ground submeshes replaced by 43,200 surveyed basin triangles\n"); return 1;
     }
+    for (const auto& c : {std::array<float,2>{0,1},{81.999f,1},{82,0},{89.999f,0},{90,1},
+                           {244.999f,1},{245,0},{274.999f,0},{275,1},{295,0},{301,1},
+                           {338.499f,1},{338.5f,0}}) {
+        if (macfilm::planterOrchidsActive(c[0])!=bool(c[1])) { std::fprintf(stderr,"Planter visibility mismatch at %.3f\n",c[0]); return 1; }
+    }
+    for (uint32_t plant=0;plant<2;++plant) {
+        float rows[12],moved[12],blade[12];
+        macfilm::planterOrchidTransform(1,196,plant,rows);
+        macfilm::planterOrchidTransform(1,196.5f,plant,moved);
+        macfilm::planterOrchidTransform(11,196,plant,blade);
+        float rootY=rows[7]; for(int i=0;i<3;++i) rootY+=rows[4+i]*macfilm::planterRoot[i];
+        float windDelta=0,bladeDelta=0;
+        for(int i=0;i<12;++i) { windDelta=std::max(windDelta,std::abs(rows[i]-moved[i])); bladeDelta=std::max(bladeDelta,std::abs(rows[i]-blade[i])); }
+        if(std::abs(rootY-2.86f)>1e-4f || windDelta<1e-4f || bladeDelta<1e-4f) {
+            std::fprintf(stderr,"Planter root or moving blade mismatch for plant %u\n",plant); return 1;
+        }
+    }
+    std::printf("Planter cue boundaries, anchored roots, wind and per-part motion verified\n");
     struct SceneCase { uint32_t part; float t; bool active; float y; };
     // Explicit expected values from the Windows full-film selection and transform.
     const SceneCase cases[]{
@@ -354,6 +373,11 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     const auto textured=capture(device,queue,renderer,48,7), repeat=capture(device,queue,renderer,48,7);
     const auto plain=capture(device,queue,renderer,48,0), noNormal=capture(device,queue,renderer,48,5);
     const auto noOrmt=capture(device,queue,renderer,48,3), later=capture(device,queue,renderer,72,7), hidden=capture(device,queue,renderer,250,7,7);
+    const auto planters=capture(device,queue,renderer,196,7,1), noPlanters=capture(device,queue,renderer,196,7,1|16384);
+    size_t planterPixels=0;
+    for(size_t i=0;i<planters.pixels.size();i+=4) if(std::memcmp(&planters.pixels[i],&noPlanters.pixels[i],3)) ++planterPixels;
+    std::printf("Planter orchid mesh at 196s: %zu changed pixels against hero alone\n",planterPixels);
+    if(planterPixels<20) { std::fprintf(stderr,"Planter orchid geometry did not contribute at 196s\n"); return 1; }
     const auto orchidOnly=capture(device,queue,renderer,48,7,1), cathedralOnly=capture(device,queue,renderer,48,7,2);
     const auto withoutTaipei=capture(device,queue,renderer,48,7,3), taipeiOnly=capture(device,queue,renderer,10,7,4);
     const auto shenzhen=capture(device,queue,renderer,250,7,8), shenzhenStatic=capture(device,queue,renderer,250,7,24);

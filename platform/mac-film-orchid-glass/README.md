@@ -1,8 +1,8 @@
-# Experimental sanctuary orchid glass
+# Experimental orchid glass
 
-For the sanctuary interval [150,195), the experimental graph defers the orchid BMESH material 3 and 4 submeshes until opaque HDR color and linear distance have been rendered. It snapshots those two textures, then draws crystal and celadon glass against the snapshot using the shared depth attachment. If the optional glass pipeline or snapshot cannot be allocated, or if the pass is disabled for verification, the ordinary opaque mesh path remains in use. Other film intervals retain the previous rendering.
+For the night-sky interval [90,245), the experimental graph defers the orchid BMESH material 3 and 4 submeshes until opaque HDR color and linear distance have been rendered. It snapshots those two textures, then draws crystal and celadon glass against the snapshot using the shared depth attachment. If the optional glass pipeline or snapshot cannot be allocated, or if the pass is disabled for verification, the ordinary opaque mesh path remains in use. Other film intervals retain the previous rendering; the route has not yet been widened to the rest of the film.
 
-`FilmMesh.metal` ports the source `m2_mesh.hlsl` crystal/celadon Beer absorption, fallback optical thickness, body scatter, edge rim, nectar color and Fresnel reflection mix. It now computes the source screen-space refracted offset with the default outdoor IOR, thickness, projection, displacement clamp and edge fade. The four depth taps surrounding each bilinear sample must all be behind the glass; a rejected shifted sample falls back to the unshifted sample, and a complete miss uses a night-IBL approximation. The source instead uses its procedural sky for the latter. It does **not** yet port tiled-render clamps, temporal jitter, multilayer glass, normal-mapped glass, 3D thickness, procedural sky reflection, source stage/direct lighting, thin-film iridescence, dispersion, neural caustics on the glass, audio modulation, or the complete Windows material. Reflectance and overall appearance remain approximate. The pass is limited to this interval pending wider scene and performance verification.
+`FilmMesh.metal` ports the source `m2_mesh.hlsl` crystal/celadon Beer absorption, fallback optical thickness, body scatter, edge rim, nectar color and Fresnel reflection mix. It now computes the source screen-space refracted offset with the default outdoor IOR, thickness, projection, displacement clamp and edge fade. The four depth taps surrounding each bilinear sample must all be behind the glass; a rejected shifted sample falls back to the unshifted sample, and a complete miss uses a night-IBL approximation. The source instead uses its procedural sky for the latter. It does **not** yet port tiled-render clamps, temporal jitter, multilayer glass, normal-mapped glass, 3D thickness, procedural sky reflection, source stage/direct lighting, thin-film iridescence, dispersion, neural caustics on the glass, audio modulation, or the complete Windows material. Reflectance and overall appearance remain approximate. The pass remains limited to this interval pending wider scene and performance verification.
 
 The mesh verifier compares two GPU material evaluations with independent CPU-derived values. The integrated graph verifier checks the interval boundaries and explicit opaque fallback, and verifies both hardware depth and copied scene-distance occlusion: at 175s a near surface hides all glass fragments and a far background exposes 19,680 pixels. The enabled pass changed 21,814 final pixels versus the opaque fallback. Existing dawn window, particles, scene routing, codec, and partial-shadow regression checks also passed. Run:
 
@@ -37,3 +37,39 @@ swift platform/mac-film-orchid-glass/compare.swift \
 ```
 
 One short 1440p run on the M6 measured 30 serial full-graph GPU frames at median/p95/max 3.15/3.18/3.19 ms with shifted glass, versus 2.82/4.74/5.65 ms for the opaque fallback in that run. These noisy, order-dependent offscreen numbers do not measure actual playback or isolate the incremental cost of refraction.
+
+## Extended interval and planter orchids
+
+The graph now uses the existing pre-glass HDR and distance snapshots, followed by
+the depth-tested glass draw, from 90 through just before 245 seconds. Opaque
+fallback remains available. Exact route boundaries, disabled fallback and
+foreground occlusion were checked; at 105s and 196s both scene-distance and
+hardware depth independently rejected all foreground-hidden fragments. Far
+background tests exposed 19,818 and 7,842 fragments. Relative to the same
+scene using opaque fallback, the partial glass changed 26,192 and 8,526 final
+pixels at 105 and 196 seconds respectively. These include the partial planter
+orchid port, using the current default full-motion Family settings.
+
+The retained 640×360 evidence uses the experimental offscreen graph with codec
+off; there is no onscreen or continuous-playback verification. Against the
+separate Windows raster references, whole-frame sRGB RGB MAE changed from
+69.342 to 69.460 at 105s and from 22.113 to 21.298 at 196s, in 8-bit code
+values. The first numerical comparison worsened slightly; neither comparison
+establishes parity. The Windows images contain richer lighting and other
+differences, and the Mac shader remains a partial glass port. Capture provenance
+is in `../mac-film-integration/evidence/README.md` and
+`../mac-film-sanctuary/evidence/wall-route/README.md`. Reproduce:
+
+```sh
+BOO_CAPTURE_ORCHID=1 bash platform/mac-film-integration/verify.sh /tmp/boo-orchid-glass-expanded.png
+xcrun swift platform/mac-film-orchid-glass/compare.swift \
+  platform/mac-film-integration/evidence/windows_105_raster_640.png \
+  platform/mac-film-orchid-glass/evidence/extended/mac-105-opaque.png \
+  platform/mac-film-orchid-glass/evidence/extended/mac-105-glass.png
+xcrun swift platform/mac-film-orchid-glass/compare.swift \
+  platform/mac-film-sanctuary/evidence/wall-route/windows-196.png \
+  platform/mac-film-orchid-glass/evidence/extended/mac-196-opaque.png \
+  platform/mac-film-orchid-glass/evidence/extended/mac-196-glass.png
+```
+
+No frame-time comparison was made while the player was active.
