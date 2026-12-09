@@ -1,0 +1,30 @@
+# Experimental film graph to Syphon client
+
+This is a headless, cross-process functional probe. It builds the pinned official
+Syphon framework in a temporary directory, renders the existing experimental
+film graph at 48, 175 and 350 seconds, and publishes its 640×360 BGRA8 canvas to
+an independent client using the official `SyphonMetalServer` and
+`SyphonMetalClient`. For each frame the client compares all 921,600 bytes of its
+GPU read to a producer-side reference captured before the codec-view shader
+fallback and a synthetic UI marker. On this M6 the three frames matched all
+2,764,800 bytes; the fixture also verified that its final display output differed
+from the clean canvas and contained the synthetic marker.
+
+Run `./platform/mac-syphon-graph/verify.sh` from the repository root. It requires
+Xcode, the Metal toolchain and network access to fetch official Syphon commit
+`f4761677a45b8034a3c2069ec0f3d2553da81fba`. The SDK build, temporary raw
+frame references, client and server are removed when the script exits. The
+framework is never installed system-wide. The unique server name is published
+to the local Syphon directory during the test; its IOSurface sharing is
+discoverable, unlike the private XPC transport in `../mac-clean-output`.
+
+The graph is the **incomplete experimental renderer**, not proof that the full
+film image is correct. The test marker is synthetic rather than the actual
+AppKit interface, and this uses a codec shader fallback, not a hardware codec
+round trip. This probe does not integrate Syphon into the player, exercise OBS
+or another third-party receiver, establish sustained throughput or frame time,
+cover real playback and seek behavior, test dynamic resizing, prove HDR output,
+or make a signed distribution. The simple publisher is a test fixture with no
+production backpressure, failure handling, enable/disable controls or release
+packaging. See `../mac-syphon-probe/README.md` for further Syphon constraints
+and `../mac-clean-output/README.md` for the distinct private XPC transport.
