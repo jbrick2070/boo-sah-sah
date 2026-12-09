@@ -84,3 +84,10 @@ ray-scene verifier compares posed hero/planter/cathedral intersections with
 actual raster depth at 105 and 196 seconds. The optional `BOO_CAPTURE_HERO=1`
 adds six isolated hero images to the test output. The full-graph before/after
 comparisons and their limitations are in `evidence/hero-motion/README.md`.
+
+The fallback now applies the authored coverage for material slices 29 and 36
+before those fragments write color or depth. The mesh verifier also runs
+`bash platform/mac-film-mesh/verify-cutout.sh` to exercise the threshold
+across its three fallback fragment programs. The
+[1440p comparison](../mac-film-depth-attribution/evidence/2026-12-09-authored-cutouts/README.md)
+shows the restored foliage coverage around 2:34.

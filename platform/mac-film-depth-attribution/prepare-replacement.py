@@ -25,10 +25,25 @@ mesh = "platform/mac-film-mesh/FilmMeshRenderer.mm"
 replace(mesh, "uniform.rows,_sharedCamera ? _sharedIrisAngle : .5f);",
         "uniform.rows,(_sharedCamera && !self.forceNeutralIrisForTesting) ? _sharedIrisAngle : .5f);")
 
+# An offscreen control reproduces the old solid-mask behavior without
+# exposing the bypass in the player. All regular draws take the new coverage.
+# Keep both include parents real so relative includes do not traverse the
+# original checkout through a mirrored directory symlink.
+ray_shadow = "platform/mac-film-ray-shadow/FilmRayShadow.metal"
+patches[ray_shadow] = (root / ray_shadow).read_text()
+replace("platform/mac-shadow-material-probe/DirectAmbient.metal",
+        "if (!filmAlbedoCovered(in, albedo) || distance",
+        "if ((!(u.materialOptions & 0x80000000u) && !filmAlbedoCovered(in, albedo)) || distance")
+mesh_metal = "platform/mac-film-mesh/FilmMesh.metal"
+replace(mesh_metal, "if (!filmAlbedoCovered(in, albedo)) discard_fragment();",
+        "if (!(u.materialOptions & 0x80000000u) && !filmAlbedoCovered(in, albedo)) discard_fragment();")
+replace(mesh_metal, "if (!filmAlbedoCovered(in, albedo) || distance",
+        "if ((!(u.materialOptions & 0x80000000u) && !filmAlbedoCovered(in, albedo)) || distance")
 graph = "platform/mac-film-integration/FilmPipeline.swift"
 replace(graph, "    var failSourcePoolForTesting = false", """    var failSourcePoolForTesting = false
     var comparePart7 = false
     var useNeutralIrisForTesting = false
+    var useSolidCutoutsForTesting = false
     var failPart7 = false
     var depthReceipt: MTLBuffer?
     var rayBaseReceipt: MTLBuffer?
@@ -45,6 +60,8 @@ replace(graph, "replaceTaipeiDepth = ready && route", "replaceTaipeiDepth = comp
 replace(graph, "            mesh.encode(base, seconds: seconds, aspect:",
         "            mesh.forceNeutralIrisForTesting = useNeutralIrisForTesting\n"
         "            mesh.encode(base, seconds: seconds, aspect:")
+replace(graph, "mesh.encode(base, seconds: seconds, aspect: Float(width)/Float(height), materialOptions:7,",
+        "mesh.encode(base, seconds: seconds, aspect: Float(width)/Float(height), materialOptions:useSolidCutoutsForTesting ? 0x80000007 : 7,")
 replace(graph, "if replaceTaipeiDepth && originalOpaque.opaqueTaipeiDepthDrawCount != 1 {",
         "if replaceTaipeiDepth && (originalOpaque.opaqueTaipeiDepthDrawCount != 1 || failPart7) {")
 replace(graph, "meshPass.depthAttachment.storeAction = (useGlass || useOriginalDiagnostic) ? .store : .dontCare",
@@ -81,6 +98,8 @@ replace(graph, """                            ray.encode(afterSourceOpaque:comma
                             }
                             return encoded""")
 
+replace("platform/mac-film-quality-sweep/run.sh", "for sec in 32 86 105 148 154 175 196 250 298 350;",
+        "for sec in 32 86 105 148 154 175 196 197 250 298 350;")
 entry = "platform/mac-film-quality-sweep/main.swift"
 source = (root / entry).read_text()
 patches[entry] = source[:source.index("func run(_ w:Int")] + Path(__file__).with_name("replacement.swift.inc").read_text()

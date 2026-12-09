@@ -15,7 +15,7 @@ fragment SplitLightOutput splitFilmLighting(FilmVarying in [[stage_in]], bool fr
     float3 v=normalize(u.eyeFov.xyz-in.world),l=normalize(float3(.35,.8,-.4));
     float rough=clamp(orm.y,.020,.98),metallic=saturate(orm.z);
     float3 ambient=base*orm.x*.12, direct=filmGgx(n,v,l,base,rough,metallic)*2.0;
-    if(distance>sceneDistance.read(uint2(in.position.xy)).r+.001) discard_fragment();
+    if (!filmAlbedoCovered(in, albedo) || distance > sceneDistance.read(uint2(in.position.xy)).r + .001) discard_fragment();
     return {float4(ambient,1),float4(direct,1),distance};
 }
 

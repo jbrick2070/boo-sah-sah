@@ -16,3 +16,4 @@ xcrun clang++ -std=c++20 -O2 -ffp-contract=off -fobjc-arc -ffunction-sections -f
     platform/mac-film-city/CityLayout.cpp src/render/bmesh.cpp src/render/btex.cpp src/render/m1_scene.cpp src/render/city_modules.cpp src/core/baked_physics.cpp \
     -framework Foundation -framework AppKit -framework Metal -Wl,-dead_strip -o "$build/verify"
 "$build/verify" assets "$build/film.metallib" "$output"
+bash platform/mac-film-mesh/verify-cutout.sh

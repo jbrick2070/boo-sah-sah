@@ -23,13 +23,14 @@ graph.rayBaseReceipt = rayBase
 
 func render(_ pipeline: TaipeiPipeline, frame: UInt64, timeline: UInt64,
             live: FilmLiveSceneResult?, candidate: Bool = false, corrupt: Bool = false, fail: Bool = false,
-            moodOverride: FilmDirectorMood? = nil, neutralIris: Bool = false)
+            moodOverride: FilmDirectorMood? = nil, neutralIris: Bool = false, solidCutouts: Bool = false)
     throws -> (color: Data, depth: Data, coverage: Data?, status: String, marker: Int) {
     pipeline.comparePart7 = candidate
     if corrupt { pipeline.certifyPart7ForTesting(corrupt: true) }
     defer { if corrupt { pipeline.certifyPart7ForTesting(corrupt: false) } }
     pipeline.failPart7 = fail
     pipeline.useNeutralIrisForTesting = neutralIris
+    pipeline.useSolidCutoutsForTesting = solidCutouts
     let mood = moodOverride ?? live.map { FilmDirectorMood(lightTension: $0.lightTension, bloom: $0.bloom, spectralShift: $0.spectralShift) }
     guard let command = pipeline.queue.makeCommandBuffer() else { throw PreviewError("Missing depth test command") }
     try pipeline.encode(command, to: pass, seconds: Float(Double(frame) / 48000), filmSample: Int64(frame), filmTimeline: live == nil ? nil : timeline,
@@ -91,8 +92,23 @@ func coverageChanges(_ original: Data?, _ candidate: Data?, oldDepth: Data, newD
     }
 }
 
+func nearerDepthPixels(old: Data, new: Data) -> Int {
+    precondition(old.count == new.count && old.count % 4 == 0)
+    return old.withUnsafeBytes { old in
+        new.withUnsafeBytes { new in
+            Swift.stride(from: 0, to: old.count, by: 4).reduce(into: 0) { count, offset in
+                let before = old.loadUnaligned(fromByteOffset: offset, as: Float.self)
+                let after = new.loadUnaligned(fromByteOffset: offset, as: Float.self)
+                if after < before { count += 1 }
+            }
+        }
+    }
+}
+
 func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
-for (index, seconds) in [154, 250, 105, 175, 154].enumerated() {
+let compareCutouts = env["BOO_PART7_COMPARE_CUTOUT"] == "1"
+let samples = compareCutouts ? [105, 154, 175, 197, 250] : [154, 250, 105, 175, 154]
+for (index, seconds) in samples.enumerated() {
     try autoreleasepool {
         let timeline = UInt64(index + 1), frame = UInt64(seconds * 48000)
         director.beginSeek(timeline)
@@ -129,6 +145,33 @@ for (index, seconds) in [154, 250, 105, 175, 154].enumerated() {
         let repeatFrame = try render(graph, frame: frame, timeline: timeline, live: live)
         guard baseline.color == repeatFrame.color && baseline.depth == repeatFrame.depth && baseline.coverage == repeatFrame.coverage && baseline.marker == 1 else {
             throw PreviewError("Original control was not repeatable at \(seconds)s (four-path marker \(baseline.marker))")
+        }
+        if compareCutouts {
+            let imagePair = env["BOO_PART7_CAPTURE_IMAGES"] == "1" && (seconds == 154 || seconds == 197)
+            if imagePair { _ = try capture(target, "cutout-\(seconds)-masked", true) }
+            let solid = try render(graph, frame: frame, timeline: timeline, live: live, solidCutouts: true)
+            if imagePair { _ = try capture(target, "cutout-\(seconds)-solid", true) }
+            let recovered = try render(graph, frame: frame, timeline: timeline, live: live)
+            guard solid.marker == 1, !graph.originalRayStatus.contains("exact current TLAS"),
+                  recovered.color == baseline.color, recovered.depth == baseline.depth, recovered.coverage == baseline.coverage else {
+                throw PreviewError("The cutout comparison did not recover its exact masked baseline")
+            }
+            let coverage = try coverageChanges(solid.coverage, baseline.coverage, oldDepth: solid.depth, newDepth: baseline.depth)
+            let depthChanged = difference(solid.depth, baseline.depth)
+            let nearer = nearerDepthPixels(old: solid.depth, new: baseline.depth)
+            guard nearer == 0 && coverage.lost == 0 else {
+                throw PreviewError("Removing transparent fragments added nearer depth or lost ray pixels at \(seconds)s")
+            }
+            try log(["width": width, "height": height, "seconds": seconds, "frame": frame, "timeline": timeline,
+                     "oldSolidDepth": hash(solid.depth), "newMaskedDepth": hash(baseline.depth),
+                     "oldSolidColor": hash(solid.color), "newMaskedColor": hash(baseline.color),
+                     "depthChangedPixels": depthChanged, "finalChangedPixels": difference(solid.color,baseline.color),
+                     "sourceRayPixelsGained": coverage.gained, "sourceRayPixelsLost": coverage.lost,
+                     "sourceRayPixelsGainedWithChangedDepth": coverage.gainedWithChangedDepth,
+                     "nearerDepthPixels": nearer, "exactRecovery": true])
+            print("PASS alpha cutout \(seconds)s, depth changes \(depthChanged), rays +\(coverage.gained)/-\(coverage.lost)")
+            fflush(stdout)
+            return
         }
         if env["BOO_PART7_COMPARE_IRIS"] == "1" {
             let neutral = try render(graph, frame: frame, timeline: timeline, live: live, neutralIris: true)

@@ -89,10 +89,20 @@ float3 filmShade(FilmVarying in,constant FilmUniforms& u,bool front,
     float rough=clamp(orm.y,.020,.98),metallic=saturate(orm.z);
     return base*orm.x*.12 + filmGgx(n,v,l,base,rough,metallic)*2.0;
 }
+// Materials 29 and 36 use the authored texture alpha in the source depth
+// and color cutout passes. Their transparent texels must not write depth.
+bool filmAlbedoCovered(FilmVarying in, texture2d_array<float> albedo) {
+    if (in.material != 29u && in.material != 36u) return true;
+    constexpr sampler cutoutSampler(address::repeat, filter::linear, mip_filter::linear, max_anisotropy(16));
+    return albedo.sample(cutoutSampler, in.uv, in.material).a >= 0.44f;
+}
+
 fragment float4 filmMeshFragment(FilmVarying in [[stage_in]], bool front [[front_facing]], constant FilmUniforms& u [[buffer(1)]],
                                  texture2d_array<float> albedo [[texture(0)]],texture2d_array<float> normals [[texture(2)]],
                                  texture2d_array<float> ormt [[texture(3)]], sampler wrapSampler [[sampler(0)]]) {
-    return float4(filmShade(in,u,front,albedo,normals,ormt,wrapSampler),1);
+    const float3 shade = filmShade(in,u,front,albedo,normals,ormt,wrapSampler);
+    if (!filmAlbedoCovered(in, albedo)) discard_fragment();
+    return float4(shade, 1);
 }
 struct FilmSceneOutput { float4 hdr [[color(0)]]; float rayDistance [[color(1)]]; };
 fragment FilmSceneOutput filmMeshOccludedFragment(FilmVarying in [[stage_in]], bool front [[front_facing]], constant FilmUniforms& u [[buffer(1)]],
@@ -103,7 +113,7 @@ fragment FilmSceneOutput filmMeshOccludedFragment(FilmVarying in [[stage_in]], b
     // discard, keeping implicit derivatives defined across the fragment quad.
     float3 shade=filmShade(in,u,front,albedo,normals,ormt,wrapSampler);
     float distance = length(in.world-u.eyeFov.xyz);
-    if (distance > sceneDistance.read(uint2(in.position.xy)).r + .001) discard_fragment();
+    if (!filmAlbedoCovered(in, albedo) || distance > sceneDistance.read(uint2(in.position.xy)).r + .001) discard_fragment();
     return {float4(shade,1), distance};
 }
 
