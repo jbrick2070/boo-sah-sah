@@ -28,9 +28,12 @@ NS_ASSUME_NONNULL_BEGIN
 // 8 = Shenzhen kit, 16 = hide its aircraft, 32 = Shanghai kit,
 // 64 = hide Shanghai helicopter, 128 = microbial sanctuary, 256 = dawn alcove,
 // 512 = disable generated city modules, 1024 = defer dawn material-40 window,
-// 2048 = hide the parcel case, winch line and dock.
+// 2048 = hide the parcel case, winch line and dock; 4096 = defer orchid glass.
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect
  materialOptions:(uint32_t)options sceneOptions:(uint32_t)sceneOptions sceneDistance:(id<MTLTexture> _Nullable)sceneDistance;
+@property(nonatomic, readonly) BOOL orchidGlassAvailable;
+- (void)encodeOrchidGlass:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect
+               sceneColor:(id<MTLTexture>)color sceneDistance:(id<MTLTexture>)distance;
 // Call after opaque meshes and sky with snapshots of their HDR and distance.
 - (void)encodeDawnWindow:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect
              sceneColor:(id<MTLTexture>)color sceneDistance:(id<MTLTexture>)distance;

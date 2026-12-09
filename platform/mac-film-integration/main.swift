@@ -164,7 +164,7 @@ func verifyMeshOcclusion() throws {
             from:MTLRegionMake2D(x,y,1,1),mipmapLevel:0,slice:slice) }
         guard texel.elementsEqual(envData[offset..<(offset+8)]) else { throw PreviewError("Environment slice GPU upload differs from source") }
     }
-    func runWindow(_ sceneDepth: Float, _ depthClear: Double) throws -> Int {
+    func runWindow(_ sceneDepth: Float, _ depthClear: Double, orchid: Bool = false) throws -> Int {
         func texture(_ format: MTLPixelFormat, _ usage: MTLTextureUsage) throws -> MTLTexture {
             let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:width,height:height,mipmapped:false)
             d.storageMode = .shared; d.usage=usage
@@ -180,7 +180,11 @@ func verifyMeshOcclusion() throws {
         pass.colorAttachments[1].texture=distance; pass.colorAttachments[1].loadAction = .clear; pass.colorAttachments[1].storeAction = .store
         pass.depthAttachment.texture=depth; pass.depthAttachment.loadAction = .clear; pass.depthAttachment.clearDepth=depthClear
         guard let command=pipeline.queue.makeCommandBuffer(),let encoder=command.makeRenderCommandEncoder(descriptor:pass) else { throw PreviewError("Window test encoder failed") }
-        mesh.encodeDawnWindow(encoder,seconds:350,aspect:Float(width)/Float(height),sceneColor:snapshot,sceneDistance:source)
+        if orchid {
+            mesh.encodeOrchidGlass(encoder,seconds:175,aspect:Float(width)/Float(height),sceneColor:snapshot,sceneDistance:source)
+        } else {
+            mesh.encodeDawnWindow(encoder,seconds:350,aspect:Float(width)/Float(height),sceneColor:snapshot,sceneDistance:source)
+        }
         encoder.endEncoding();command.commit();command.waitUntilCompleted()
         guard command.status == .completed else { throw PreviewError("Window test GPU failed: \(String(describing:command.error))") }
         var result=[Float](repeating:0,count:width*height)
@@ -191,6 +195,10 @@ func verifyMeshOcclusion() throws {
     let foreground=try runWindow(0.01,1), depthOccluded=try runWindow(3200,0), windowVisible=try runWindow(3200,1)
     guard foreground==0 && depthOccluded==0 && windowVisible>500 else { throw PreviewError("Window occlusion failed: \(foreground)/\(depthOccluded)/\(windowVisible)") }
     print("Dawn window: \(mesh.dawnWindowSubmeshCount) source submeshes; scene-distance and depth occlude all fragments; \(windowVisible) appear against far background")
+    guard mesh.orchidGlassAvailable else { throw PreviewError("Orchid glass pipeline unavailable") }
+    let orchidNear=try runWindow(0.01,1,orchid:true), orchidDepth=try runWindow(3200,0,orchid:true), orchidFar=try runWindow(3200,1,orchid:true)
+    guard orchidNear==0 && orchidDepth==0 && orchidFar>500 else { throw PreviewError("Orchid glass occlusion failed: \(orchidNear)/\(orchidDepth)/\(orchidFar)") }
+    print("Orchid glass: scene-distance and depth occlude all fragments; \(orchidFar) appear against far background")
     for seconds: Float in [48, 86, 175, 250, 350] {
         let hidden=try run(0.01, seconds), visible=try run(1000, seconds)
         guard hidden == 0 && visible > 500 else { throw PreviewError("Depth occlusion failed at \(seconds): hidden \(hidden), visible \(visible)") }
@@ -198,12 +206,12 @@ func verifyMeshOcclusion() throws {
     }
 }
 try verifyMeshOcclusion()
-func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline, _ glass: Bool = true, _ clouds: Bool = true, _ particles: Bool = true, _ sanctuary: Bool = true) throws -> ([UInt8], Double) {
+func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline, _ glass: Bool = true, _ clouds: Bool = true, _ particles: Bool = true, _ sanctuary: Bool = true, _ orchid: Bool = true) throws -> ([UInt8], Double) {
     let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
     d.storageMode = .shared
     d.usage = .renderTarget
     guard let texture=renderer.device.makeTexture(descriptor:d) else { throw PreviewError("No output texture") }
-    let ms=try renderer.renderAndWait(to:texture, seconds:seconds, showMesh:mesh, showDawnGlass:glass, showDawnClouds:clouds, showParticles:particles, showSanctuarySky:sanctuary)
+    let ms=try renderer.renderAndWait(to:texture, seconds:seconds, showMesh:mesh, showDawnGlass:glass, showDawnClouds:clouds, showParticles:particles, showSanctuarySky:sanctuary, showOrchidGlass:orchid)
     var bytes=[UInt8](repeating:0,count:width*height*4)
     bytes.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow:width*4, from:MTLRegionMake2D(0,0,width,height), mipmapLevel:0) }
     return (bytes,ms)
@@ -243,6 +251,13 @@ let (shenzhen,_)=try frame(250,true)
 let (shenzhenWithoutWash,_)=try frame(250,true,pipeline,true,true,false)
 let (shenzhenReference,_)=try frame(250,false)
 let (microbial,_)=try frame(175,true)
+guard pipeline.orchidGlassActive else { throw PreviewError("Orchid glass did not activate") }
+let (microbialOpaque,_)=try frame(175,true,pipeline,true,true,true,true,false)
+guard !pipeline.orchidGlassActive else { throw PreviewError("Orchid opaque fallback did not activate") }
+for (t,active): (Float,Bool) in [(149.99,false),(150,true),(194.99,true),(195,false)] {
+    _ = try pipeline.renderAndWait(to:particleTarget,seconds:t)
+    guard pipeline.orchidGlassActive == active else { throw PreviewError("Orchid glass boundary mismatch at \(t)") }
+}
 let (microbialPlaceholder,_)=try frame(175,true,pipeline,true,true,true,false)
 let (microbialReference,_)=try frame(175,false)
 let (dawn,_)=try frame(350,true)
@@ -270,11 +285,12 @@ let (outsideBaseline,_) = try frame(82,true)
 guard outsideRayShadow == outsideBaseline else { throw PreviewError("Opt-in shadows changed a frame outside their supported interval") }
 guard withMesh == repeatFrame else { throw PreviewError("Repeat comparison failed") }
 guard orbit == orbitWithoutMesh else { throw PreviewError("Ordinary meshes were drawn during the orbital cutaway") }
-var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0, orbitChanged=0, rayShadowChanged=0, dawnSkyChanged=0, dawnSkyVaried=0, glassChanged=0, cloudBackgroundChanged=0, cloudFrameChanged=0, particleChanged=0, mutinyParticleChanged=0, shadowParticleChanged=0, rotorChanged=0, sanctuaryBackgroundChanged=0
+var changed=0, shanghaiChanged=0, shenzhenChanged=0, microbialChanged=0, dawnChanged=0, orbitChanged=0, rayShadowChanged=0, dawnSkyChanged=0, dawnSkyVaried=0, glassChanged=0, cloudBackgroundChanged=0, cloudFrameChanged=0, particleChanged=0, mutinyParticleChanged=0, shadowParticleChanged=0, rotorChanged=0, sanctuaryBackgroundChanged=0, orchidGlassChanged=0
 for i in stride(from:0,to:withMesh.count,by:4) {
     if withMesh[i] != withoutMesh[i] || withMesh[i+1] != withoutMesh[i+1] || withMesh[i+2] != withoutMesh[i+2] { changed += 1 }
     if shanghai[i] != shanghaiReference[i] || shanghai[i+1] != shanghaiReference[i+1] || shanghai[i+2] != shanghaiReference[i+2] { shanghaiChanged += 1 }
     if shenzhen[i] != shenzhenReference[i] || shenzhen[i+1] != shenzhenReference[i+1] || shenzhen[i+2] != shenzhenReference[i+2] { shenzhenChanged += 1 }
+    if microbial[i] != microbialOpaque[i] || microbial[i+1] != microbialOpaque[i+1] || microbial[i+2] != microbialOpaque[i+2] { orchidGlassChanged += 1 }
     if microbial[i] != microbialReference[i] || microbial[i+1] != microbialReference[i+1] || microbial[i+2] != microbialReference[i+2] { microbialChanged += 1 }
     if microbial[i] != microbialPlaceholder[i] || microbial[i+1] != microbialPlaceholder[i+1] || microbial[i+2] != microbialPlaceholder[i+2] { sanctuaryBackgroundChanged += 1 }
     if shenzhen[i] != shenzhenWithoutWash[i] || shenzhen[i+1] != shenzhenWithoutWash[i+1] || shenzhen[i+2] != shenzhenWithoutWash[i+2] { rotorChanged += 1 }
@@ -291,6 +307,8 @@ for i in stride(from:0,to:withMesh.count,by:4) {
     if withMesh[i] != withRayShadow[i] || withMesh[i+1] != withRayShadow[i+1] || withMesh[i+2] != withRayShadow[i+2] { rayShadowChanged += 1 }
 }
 print("Particles: \(particleChanged) final pixels at 48s, \(mutinyParticleChanged) at 220s, \(shadowParticleChanged) with partial shadows")
+print("Orchid glass: \(orchidGlassChanged) pixels differ from opaque fallback at 175s; routing boundaries passed")
+guard orchidGlassChanged>100 else { throw PreviewError("Orchid glass did not affect the full graph") }
 print("Sanctuary sky: \(sanctuaryBackgroundChanged) final pixels differ from the neutral background at 175s")
 guard sanctuaryBackgroundChanged>1000 else { throw PreviewError("Sanctuary sky did not affect the full graph") }
 print("Shenzhen rotor wash: \(rotorChanged) final pixels differ at 250s")
@@ -416,5 +434,15 @@ if ProcessInfo.processInfo.environment["BOO_PROFILE_SANCTUARY"] == "1" {
     for i in 0..<2 {
         gpu[i].sort();wall[i].sort()
         print(String(format:"1440p full graph 175s interleaved sanctuary %@: 30 serial GPU p50 %.2f p95 %.2f ms; serial wall p95 %.2f ms",i==0 ? "neutral":"sky",gpu[i][15],gpu[i][28],wall[i][28]))
+    }
+}
+if ProcessInfo.processInfo.environment["BOO_PROFILE_ORCHID"] == "1" {
+    let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:2560,height:1440,mipmapped:false)
+    d.storageMode = .private; d.usage = .renderTarget
+    guard let output=pipeline.device.makeTexture(descriptor:d) else { throw PreviewError("Could not allocate orchid profile output") }
+    for enabled in [false,true] {
+        for _ in 0..<3 { _ = try pipeline.renderAndWait(to:output,seconds:175,showOrchidGlass:enabled) }
+        let timings=try (0..<30).map { _ in try pipeline.renderAndWait(to:output,seconds:175,showOrchidGlass:enabled) }.sorted()
+        print(String(format:"1440p sanctuary %@ 30 serial full-graph GPU frames: median %.2f ms, p95 %.2f ms, max %.2f ms",enabled ? "partial orchid glass" : "opaque fallback",timings[15],timings[28],timings[29]))
     }
 }

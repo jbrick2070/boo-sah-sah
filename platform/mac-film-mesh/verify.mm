@@ -269,6 +269,16 @@ int main(int argc, const char* argv[]) { @autoreleasepool {
     for (int i=0;i<8;++i) if (referenceCmd.status!=MTLCommandBufferStatusCompleted || !std::isfinite(actual[i]) || std::abs(actual[i]-expected[i])>1e-5f) {
         std::fprintf(stderr,"material reference mismatch at %d: %.8f vs %.8f\n",i,actual[i],expected[i]); return 1;
     }
+    id<MTLComputePipelineState> glassState=[device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"filmOrchidGlassReference"] error:&error];
+    id<MTLBuffer> glassResult=[device newBufferWithLength:8*sizeof(float) options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> glassCmd=[queue commandBuffer]; id<MTLComputeCommandEncoder> glassEncoder=[glassCmd computeCommandEncoder];
+    if (!glassState || !glassResult || !glassEncoder) { std::fprintf(stderr,"Orchid glass reference setup failed\n"); return 1; }
+    [glassEncoder setComputePipelineState:glassState]; [glassEncoder setBuffer:glassResult offset:0 atIndex:0];
+    [glassEncoder dispatchThreads:MTLSizeMake(2,1,1) threadsPerThreadgroup:MTLSizeMake(2,1,1)]; [glassEncoder endEncoding]; [glassCmd commit]; [glassCmd waitUntilCompleted];
+    const float glassExpected[8]{.70070818f,.56720607f,.39356689f,1,.45521352f,.51425446f,.32876841f,1};
+    const float* glassActual=static_cast<const float*>(glassResult.contents);
+    for (int i=0;i<8;++i) if (glassCmd.status!=MTLCommandBufferStatusCompleted || !std::isfinite(glassActual[i]) || std::abs(glassActual[i]-glassExpected[i])>1e-5f) { std::fprintf(stderr,"Orchid glass source equation mismatch %d: %.8f\n",i,glassActual[i]); return 1; }
+    std::printf("Orchid crystal/celadon equations matched independent CPU values\n");
     id<MTLComputePipelineState> cityNormalState=[device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"filmCityNormalReference"] error:&error];
     id<MTLBuffer> cityNormal=[device newBufferWithLength:4*sizeof(float) options:MTLResourceStorageModeShared];
     id<MTLCommandBuffer> normalCmd=[queue commandBuffer]; id<MTLComputeCommandEncoder> normalEnc=[normalCmd computeCommandEncoder];

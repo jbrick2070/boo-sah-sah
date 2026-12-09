@@ -41,6 +41,8 @@ handoff's shared support changes are reconciled in the common source tree.
   and the substantial remaining whole-scene differences.
 - `platform/mac-film-parcel` records the original case, dock and winch-line
   integration and a single-frame Windows comparison; materials remain partial.
+- `platform/mac-film-orchid-glass` documents a partial sanctuary glass pass
+  and its single-frame Windows comparison; refraction and lighting remain open.
 - `bash platform/mac-film-player/build.sh` builds a local, experimental
   audio-driven player using the current graph. It is not a distributable
   release; onscreen playback and controls remain unverified while the Mac is

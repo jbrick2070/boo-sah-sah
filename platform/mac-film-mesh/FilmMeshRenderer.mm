@@ -45,7 +45,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 }
 }
 @implementation FilmMeshRenderer {
-    id<MTLRenderPipelineState> _pipeline, _cityPipeline, _windowPipeline;
+    id<MTLRenderPipelineState> _pipeline, _cityPipeline, _windowPipeline, _orchidGlassPipeline;
     id<MTLDevice> _device;
     std::unique_ptr<macfilm::city::Scene> _city;
     NSMutableArray<id<MTLBuffer>> *_cityVertices, *_cityIndices;
@@ -55,7 +55,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     id<MTLBuffer> _vertices, _indices, _cathedralVertices, _cathedralIndices, _taipeiVertices, _taipeiIndices, _basinVertices, _basinIndices, _shenzhenVertices, _shenzhenIndices, _shanghaiVertices, _shanghaiIndices, _policeVertices, _policeIndices, _microbialVertices, _microbialIndices, _dawnVertices, _dawnIndices;
     id<MTLTexture> _albedo, _normal, _ormt, _environment;
     NSUInteger _indexCount, _cathedralIndexCount, _taipeiIndexCount, _basinIndexCount, _replacedGroundSubmeshCount, _shenzhenIndexCount, _shanghaiIndexCount, _policeIndexCount, _microbialIndexCount, _dawnIndexCount;
-    std::vector<boo::BmeshSubmesh> _cathedralSubmeshes, _taipeiSubmeshes, _shenzhenSubmeshes, _policeSubmeshes, _microbialSubmeshes, _dawnSubmeshes;
+    std::vector<boo::BmeshSubmesh> _cathedralSubmeshes, _taipeiSubmeshes, _shenzhenSubmeshes, _policeSubmeshes, _microbialSubmeshes, _dawnSubmeshes, _orchidSubmeshes;
     boo::BakedPhysics _irisPhysics, _parcelPhysics;
     NSMutableArray<id<MTLBuffer>> *_parcelVertices, *_parcelIndices;
     std::array<std::vector<boo::BmeshSubmesh>,3> _parcelSubmeshes;
@@ -79,7 +79,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     }
     _vertices=[device newBufferWithBytes:mesh.vertices.data() length:mesh.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
     _indices=[device newBufferWithBytes:mesh.indices.data() length:mesh.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
-    _indexCount=mesh.indices.size();
+    _indexCount=mesh.indices.size(); _orchidSubmeshes=mesh.submeshes;
     boo::Bmesh cathedral;
     if (!boo::loadBmesh(base / "meshes/enamel_cathedral.bmesh",cathedral,&why)) {
         if (error) *error=failure([NSString stringWithUTF8String:why.c_str()]); return nil;
@@ -167,6 +167,8 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
         pd.vertexFunction=[library newFunctionWithName:@"filmMeshVertex"];
         pd.fragmentFunction=[library newFunctionWithName:@"filmDawnWindow"];
         _windowPipeline=[device newRenderPipelineStateWithDescriptor:pd error:error];
+        pd.fragmentFunction=[library newFunctionWithName:@"filmOrchidGlass"];
+        if (pd.fragmentFunction) _orchidGlassPipeline=[device newRenderPipelineStateWithDescriptor:pd error:nil];
     }
     _cityVertices=[NSMutableArray new]; _cityIndices=[NSMutableArray new];
     for (auto& module : _city->layout.modules) {
@@ -187,6 +189,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     if (!_pipeline || !_cityPipeline || !_depth || !_sampler || !_environmentSampler || (sceneOcclusion && (!_windowPipeline || !_windowDepth))) { if (error && !*error) *error=failure(@"Could not initialize mesh pipeline"); return nil; }
     return self;
 }
+- (BOOL)orchidGlassAvailable { return _orchidGlassPipeline != nil; }
 - (BOOL)environmentUsesFallback { return _environmentFallback; }
 - (id<MTLTexture>)environmentTexture { return _environment; }
 - (NSUInteger)cityPlacementCount { return _city->layout.placements.size(); }
@@ -245,7 +248,10 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     if ((sceneOptions&1u) && !macfilm::shenzhenActive(seconds) && !river) {
         [encoder setVertexBuffer:_vertices offset:0 atIndex:0];
         [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
-        [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_indices indexBufferOffset:0];
+        for (const auto& part : _orchidSubmeshes) {
+            if ((sceneOptions&4096u) && (part.material==3 || part.material==4)) continue;
+            [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_indices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];
+        }
     }
     if ((sceneOptions&2u) && !river) {
         [encoder setVertexBuffer:_cathedralVertices offset:0 atIndex:0];
@@ -354,6 +360,21 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
             [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:sub.indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_cityIndices[key.first] indexBufferOffset:sub.firstIndex*sizeof(uint32_t) instanceCount:instances.size()];
         }
     }
+}
+- (void)encodeOrchidGlass:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect sceneColor:(id<MTLTexture>)color sceneDistance:(id<MTLTexture>)distance {
+    NSCAssert(_sceneOcclusion && _orchidGlassPipeline && color && distance,@"Orchid glass requires a scene snapshot");
+    const auto camera=macfilm::filmCamera(static_cast<int64_t>(seconds*48000));
+    Uniforms uniform{}; const float position[3]{0,5.85f,5.5f}; boo::writeModelTransform(uniform.rows,position,-.10f,0,0,1.05f);
+    float f[3]{camera.target[0]-camera.eye[0],camera.target[1]-camera.eye[1],camera.target[2]-camera.eye[2]}; normalize(f);
+    float r[3]{camera.up[1]*f[2]-camera.up[2]*f[1],camera.up[2]*f[0]-camera.up[0]*f[2],camera.up[0]*f[1]-camera.up[1]*f[0]}; normalize(r);
+    const float up[3]{f[1]*r[2]-f[2]*r[1],f[2]*r[0]-f[0]*r[2],f[0]*r[1]-f[1]*r[0]};
+    for(int i=0;i<3;++i) { uniform.rows[12+i]=camera.eye[i]; uniform.rows[16+i]=r[i]; uniform.rows[20+i]=up[i]; uniform.rows[24+i]=f[i]; }
+    uniform.rows[15]=camera.fovYRadians; uniform.rows[19]=aspect;
+    [encoder setRenderPipelineState:_orchidGlassPipeline]; [encoder setDepthStencilState:_windowDepth]; [encoder setCullMode:MTLCullModeNone];
+    [encoder setVertexBuffer:_vertices offset:0 atIndex:0]; [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
+    [encoder setFragmentTexture:color atIndex:0]; [encoder setFragmentTexture:distance atIndex:1]; [encoder setFragmentTexture:_environment atIndex:2]; [encoder setFragmentSamplerState:_environmentSampler atIndex:0];
+    for(const auto& part:_orchidSubmeshes) if(part.material==3 || part.material==4)
+        [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32 indexBuffer:_indices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];
 }
 - (NSUInteger)dawnWindowSubmeshCount {
     return std::count_if(_dawnSubmeshes.begin(),_dawnSubmeshes.end(),[](const auto& part){return part.part==237 && part.material==40;});

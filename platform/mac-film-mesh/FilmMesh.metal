@@ -107,6 +107,39 @@ fragment FilmSceneOutput filmMeshOccludedFragment(FilmVarying in [[stage_in]], b
     return {float4(shade,1), distance};
 }
 
+// Source crystal/celadon Beer absorption and body scattering from m2_mesh.hlsl.
+// The scene sample is unshifted; sky reflections, stage lighting, film
+// interference, dispersion and true 3D thickness remain approximations/omissions.
+float3 filmOrchidGlassColor(float3 transmitted,float3 reflected,float ndotv,float thickness,float2 uv,uint material) {
+    float u=saturate(uv.x), blade=uv.y<0 ? clamp(uv.y,-1.f,1.f) : clamp(uv.y*2.f-1.f,-1.f,1.f);
+    float optical=clamp(thickness,material==4u ? .020f : .014f,.10f)/max(ndotv,.24f);
+    float3 rate=material==4u ? float3(14.5f,4.2f,6.8f) : float3(2.8f,1.35f,1.45f);
+    float3 beer=exp(-rate*optical);
+    float edge=pow(1.f-ndotv,2.5f), margin=pow(saturate(abs(blade)),5.f)*smoothstep(.10f,.30f,u);
+    float midrib=exp(-14.f*blade*blade)*(1.f-.45f*u);
+    float3 scatter=material==4u ? float3(.012f,.048f,.032f)*(.55f+.70f*midrib) : float3(.010f,.015f,.018f)*(.25f+.75f*midrib);
+    float3 rim=(material==4u ? float3(.18f,.30f,.28f) : float3(.26f,.32f,.36f))*(edge+.40f*margin);
+    float3 nectar=float3(.32f,.19f,.07f)*exp(-u*5.6f)*(1.f-.45f*abs(blade));
+    float fres=.04f+.96f*pow(1.f-ndotv,5.f), refl=clamp(.044f+.85f*fres,.044f,.92f);
+    return mix(transmitted*beer+scatter*(1.f-beer)+nectar,reflected*float3(1.02f,1.04f,1.06f),refl)+rim;
+}
+fragment FilmSceneOutput filmOrchidGlass(FilmVarying in [[stage_in]],bool front [[front_facing]],constant FilmUniforms& u [[buffer(1)]],
+        texture2d<float,access::read> sceneColor [[texture(0)]],texture2d<float,access::read> sceneDistance [[texture(1)]],
+        texture2d_array<float> environment [[texture(2)]],sampler equi [[sampler(0)]]) {
+    float distance=length(in.world-u.eyeFov.xyz),behind=sceneDistance.read(uint2(in.position.xy)).r;
+    if (behind<distance-max(.015f,distance*.0025f)) discard_fragment();
+    float3 v=normalize(u.eyeFov.xyz-in.world),n=normalize(front ? in.normal : -in.normal);
+    float ndotv=saturate(dot(n,v)); float3 rd=normalize(reflect(-v,n));
+    float2 uv=float2(atan2(rd.x,rd.z)/(2.f*M_PI_F)+.5f,acos(clamp(rd.y,-1.f,1.f))/M_PI_F);
+    float3 reflected=environment.sample(equi,uv,0,level(.16f)).rgb;
+    float3 color=filmOrchidGlassColor(sceneColor.read(uint2(in.position.xy)).rgb,reflected,ndotv,in.thickness,in.uv,in.material);
+    return {float4(color,1),distance};
+}
+kernel void filmOrchidGlassReference(device float4* out [[buffer(0)]],uint id [[thread_position_in_grid]]) {
+    if(id==0) out[0]=float4(filmOrchidGlassColor(float3(.8f,.6f,.4f),float3(.2f,.3f,.4f),.8f,.032f,float2(.45f,.7f),3),1);
+    if(id==1) out[1]=float4(filmOrchidGlassColor(float3(.8f,.6f,.4f),float3(.2f,.3f,.4f),.8f,.032f,float2(.45f,.7f),4),1);
+}
+
 // Source material 40: low-iron float glass. The snapshot is the opaque HDR
 // and distance after the sky; the partial reflection is the authored IBL
 // lookup. The complete Windows cloud-key/reflection and normal-map paths remain.

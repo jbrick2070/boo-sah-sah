@@ -92,6 +92,7 @@ final class TaipeiPipeline {
     private var targets: TaipeiTargets?
     private var glassSnapshot: (color: MTLTexture, distance: MTLTexture)?
     private(set) var dawnWindowActive = false
+    private(set) var orchidGlassActive = false
 
     var usesNeuralCaustics: Bool { sirenWeights != nil }
     var environmentUsesFallback: Bool { mesh.environmentUsesFallback }
@@ -213,7 +214,7 @@ final class TaipeiPipeline {
         self.environmentSampler = environmentSampler
     }
 
-    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true) throws {
+    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true) throws {
         guard let destination = output.colorAttachments[0].texture else {
             throw PreviewError("The Taipei render needs an output texture.")
         }
@@ -278,7 +279,9 @@ final class TaipeiPipeline {
         }
 
         dawnWindowActive = false
-        if route == .dawnClearSky && showMesh && showDawnGlass && glassSnapshot == nil {
+        orchidGlassActive = false
+        let wantOrchidGlass = seconds >= 150 && seconds < 195 && showMesh && showOrchidGlass && mesh.orchidGlassAvailable
+        if showMesh && ((route == .dawnClearSky && showDawnGlass) || wantOrchidGlass) && glassSnapshot == nil {
             func snapshot(_ format: MTLPixelFormat) -> MTLTexture? {
                 let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:width,height:height,mipmapped:false)
                 d.storageMode = .private; d.usage = .shaderRead
@@ -290,6 +293,9 @@ final class TaipeiPipeline {
         }
         let useDawnWindow = route == .dawnClearSky && showMesh && showDawnGlass && glassSnapshot != nil
         dawnWindowActive = useDawnWindow
+        let useOrchidGlass = wantOrchidGlass && glassSnapshot != nil
+        orchidGlassActive = useOrchidGlass
+        let useGlass = useDawnWindow || useOrchidGlass
         var finalDistance = targets.distance
         if showMesh && route != .orbital {
             guard let copy = command.makeBlitCommandEncoder() else { throw PreviewError("Could not copy scene distance.") }
@@ -304,15 +310,15 @@ final class TaipeiPipeline {
             meshPass.depthAttachment.texture = targets.depth
             meshPass.depthAttachment.loadAction = .clear
             meshPass.depthAttachment.clearDepth = 1
-            meshPass.depthAttachment.storeAction = useDawnWindow ? .store : .dontCare
+            meshPass.depthAttachment.storeAction = useGlass ? .store : .dontCare
             guard let encoder = command.makeRenderCommandEncoder(descriptor: meshPass) else {
                 throw PreviewError("Could not start the film mesh pass.")
             }
             mesh.encode(encoder, seconds: seconds, aspect: Float(width)/Float(height), materialOptions:7,
-                        sceneOptions:useDawnWindow ? 431 | 1024 : 431, sceneDistance:targets.distance)
+                        sceneOptions:431 | (useDawnWindow ? 1024 : 0) | (useOrchidGlass ? 4096 : 0), sceneDistance:targets.distance)
             encoder.endEncoding()
             finalDistance = targets.meshDistance
-            if useDawnWindow, let snapshot=glassSnapshot {
+            if useGlass, let snapshot=glassSnapshot {
                 guard let copy=command.makeBlitCommandEncoder() else { throw PreviewError("Could not snapshot dawn glass background.") }
                 let size=MTLSize(width:width,height:height,depth:1)
                 copy.copy(from:targets.hdr,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(),sourceSize:size,
@@ -326,7 +332,11 @@ final class TaipeiPipeline {
                 glassPass.depthAttachment.texture=targets.depth; glassPass.depthAttachment.loadAction = .load
                 glassPass.depthAttachment.storeAction = .dontCare
                 guard let glass=command.makeRenderCommandEncoder(descriptor:glassPass) else { throw PreviewError("Could not render dawn glass.") }
-                mesh.encodeDawnWindow(glass,seconds:seconds,aspect:Float(width)/Float(height),sceneColor:snapshot.color,sceneDistance:snapshot.distance)
+                if useDawnWindow {
+                    mesh.encodeDawnWindow(glass,seconds:seconds,aspect:Float(width)/Float(height),sceneColor:snapshot.color,sceneDistance:snapshot.distance)
+                } else {
+                    mesh.encodeOrchidGlass(glass,seconds:seconds,aspect:Float(width)/Float(height),sceneColor:snapshot.color,sceneDistance:snapshot.distance)
+                }
                 glass.endEncoding()
             }
         }
@@ -414,11 +424,11 @@ final class TaipeiPipeline {
         partialRayShadow?.supportsSeconds(seconds) ?? false
     }
 
-    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true) throws -> Double {
+    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true) throws -> Double {
         guard let command = queue.makeCommandBuffer() else {
             throw PreviewError("Could not create the Metal command buffer.")
         }
-        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass, showDawnClouds:showDawnClouds, showParticles:showParticles, filmSample:filmSample, showSanctuarySky:showSanctuarySky)
+        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass, showDawnClouds:showDawnClouds, showParticles:showParticles, filmSample:filmSample, showSanctuarySky:showSanctuarySky, showOrchidGlass:showOrchidGlass)
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else {
