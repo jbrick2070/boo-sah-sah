@@ -69,6 +69,22 @@ if CommandLine.arguments.contains("--verify-sanctuary-fallback") {
     print("Sanctuary fallback: missing sky shader reported and neutral background preserved")
     exit(0)
 }
+if CommandLine.arguments.contains("--verify-shanghai-fallback") {
+    let fallback=try TaipeiPipeline(libraryURL:URL(fileURLWithPath:CommandLine.arguments[1]),useNeuralCaustics:false,
+                                    assetRoot:URL(fileURLWithPath:CommandLine.arguments[2]))
+    guard fallback.shanghaiUnavailableReason != nil else { throw PreviewError("Missing Shanghai sky shader was not reported") }
+    let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
+    d.storageMode = .shared; d.usage = .renderTarget
+    guard let actual=fallback.device.makeTexture(descriptor:d),let placeholder=fallback.device.makeTexture(descriptor:d) else { throw PreviewError("Shanghai fallback output allocation failed") }
+    _ = try fallback.renderAndWait(to:actual,seconds:86)
+    _ = try fallback.renderAndWait(to:placeholder,seconds:86,showShanghaiSky:false)
+    var a=[UInt8](repeating:0,count:320*180*4),b=a
+    a.withUnsafeMutableBytes { actual.getBytes($0.baseAddress!,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0) }
+    b.withUnsafeMutableBytes { placeholder.getBytes($0.baseAddress!,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0) }
+    guard a==b else { throw PreviewError("Shanghai fallback did not retain the neutral background") }
+    print("Shanghai fallback: missing sky shader reported and neutral background preserved")
+    exit(0)
+}
 if CommandLine.arguments.contains("--verify-shenzhen-fallback") {
     let fallback=try TaipeiPipeline(libraryURL:URL(fileURLWithPath:CommandLine.arguments[1]),useNeuralCaustics:false,
                                     assetRoot:URL(fileURLWithPath:CommandLine.arguments[2]))
@@ -102,8 +118,8 @@ let pipeline = try TaipeiPipeline(libraryURL: URL(fileURLWithPath: CommandLine.a
                                   assetRoot: URL(fileURLWithPath: CommandLine.arguments[2]))
 let width=640, height=360
 let routeChecks: [(Float, FilmBackgroundRoute)] = [
-    (81.999, .taipeiPrototype), (82, .neutralPlaceholder),
-    (89.999, .neutralPlaceholder), (90, .sanctuarySky),
+    (81.999, .taipeiPrototype), (82, .shanghaiSky),
+    (89.999, .shanghaiSky), (90, .sanctuarySky),
     (149.999, .sanctuarySky), (150, .sanctuarySky),
     (194.999, .sanctuarySky), (195, .sanctuarySky),
     (244.999, .sanctuarySky), (245, .shenzhenSky),
@@ -117,11 +133,19 @@ let routeChecks: [(Float, FilmBackgroundRoute)] = [
 for (seconds, expected) in routeChecks {
     guard filmBackgroundRoute(at: seconds) == expected else { throw PreviewError("Wrong background route at \(seconds)s") }
 }
-for seconds: Float in [86, 335.5, 338.499] {
+for (sample, expected): (Int64,FilmBackgroundRoute) in [
+    (82*48000-1,.taipeiPrototype), (82*48000,.shanghaiSky),
+    (90*48000-1,.shanghaiSky), (90*48000,.sanctuarySky)
+] {
+    guard filmBackgroundRoute(at:Float(Double(sample)/48000)) == expected else {
+        throw PreviewError("Shanghai sky route mismatch at sample \(sample)")
+    }
+}
+for seconds: Float in [335.5, 338.499] {
     let depth = try pipeline.backgroundDepthForVerification(seconds: seconds, width: width, height: height)
     guard depth.allSatisfy({ $0 == 1000 }) else { throw PreviewError("Placeholder depth is not uniformly far at \(seconds)s") }
 }
-for seconds: Float in [90, 148, 150, 154, 175, 194.999, 195, 196, 244.999, 245, 250, 274.999, 295, 298, 300.999, 338.5, 350, 359.999] {
+for seconds: Float in [82, 86, 89.999, 90, 148, 150, 154, 175, 194.999, 195, 196, 244.999, 245, 250, 274.999, 295, 298, 300.999, 338.5, 350, 359.999] {
     let depth = try pipeline.backgroundDepthForVerification(seconds: seconds, width: width, height: height)
     guard depth.allSatisfy({ $0 == 3200 }) else { throw PreviewError("Authored sky distance differs from the source shader at \(seconds)s") }
 }
@@ -224,12 +248,12 @@ func verifyMeshOcclusion() throws {
     }
 }
 try verifyMeshOcclusion()
-func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline, _ glass: Bool = true, _ clouds: Bool = true, _ particles: Bool = true, _ sanctuary: Bool = true, _ orchid: Bool = true, _ shenzhenSky: Bool = true) throws -> ([UInt8], Double) {
+func frame(_ seconds: Float, _ mesh: Bool, _ renderer: TaipeiPipeline = pipeline, _ glass: Bool = true, _ clouds: Bool = true, _ particles: Bool = true, _ sanctuary: Bool = true, _ orchid: Bool = true, _ shenzhenSky: Bool = true, _ shanghaiSky: Bool = true) throws -> ([UInt8], Double) {
     let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
     d.storageMode = .shared
     d.usage = .renderTarget
     guard let texture=renderer.device.makeTexture(descriptor:d) else { throw PreviewError("No output texture") }
-    let ms=try renderer.renderAndWait(to:texture, seconds:seconds, showMesh:mesh, showDawnGlass:glass, showDawnClouds:clouds, showParticles:particles, showSanctuarySky:sanctuary, showOrchidGlass:orchid, showShenzhenSky:shenzhenSky)
+    let ms=try renderer.renderAndWait(to:texture, seconds:seconds, showMesh:mesh, showDawnGlass:glass, showDawnClouds:clouds, showParticles:particles, showSanctuarySky:sanctuary, showOrchidGlass:orchid, showShenzhenSky:shenzhenSky, showShanghaiSky:shanghaiSky)
     var bytes=[UInt8](repeating:0,count:width*height*4)
     bytes.withUnsafeMutableBytes { texture.getBytes($0.baseAddress!, bytesPerRow:width*4, from:MTLRegionMake2D(0,0,width,height), mipmapLevel:0) }
     return (bytes,ms)
@@ -291,6 +315,12 @@ let (mutinyWithParticles,_)=try frame(220,true)
 let (mutinyWithoutParticles,_)=try frame(220,true,pipeline,true,true,false)
 let (withoutMesh,_)=try frame(48,false)
 let (shanghai,_)=try frame(86,true)
+let (shanghaiNeutral,_)=try frame(86,true,pipeline,true,true,true,true,true,true,false)
+let shanghaiSkyPixels=stride(from:0,to:shanghai.count,by:4).reduce(0) { n,i in
+    n + ((shanghai[i] != shanghaiNeutral[i] || shanghai[i+1] != shanghaiNeutral[i+1] || shanghai[i+2] != shanghaiNeutral[i+2]) ? 1 : 0)
+}
+guard shanghaiSkyPixels>1000 else { throw PreviewError("Shanghai sky did not affect the graph") }
+print("Shanghai sky: \(shanghaiSkyPixels) final pixels differ from neutral fallback at 86s")
 let (shanghaiReference,_)=try frame(86,false)
 let (shenzhen,_)=try frame(250,true)
 let (shenzhenWithoutWash,_)=try frame(250,true,pipeline,true,true,false)
@@ -413,6 +443,8 @@ if ProcessInfo.processInfo.environment["BOO_CAPTURE_ORCHID"] == "1" {
         }
     }
 }
+try save(shanghai,to:path+".shanghai.png")
+try save(shanghaiNeutral,to:path+".shanghai-neutral.png")
 try save(shenzhen,to:path)
 try save(shenzhenNeutral,to:path+".shenzhen-neutral.png")
 try save(microbial,to:path+".microbial.png")

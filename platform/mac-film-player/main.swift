@@ -250,6 +250,10 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             background = pipeline.sanctuaryUnavailableReason == nil
                 ? "Taipei night sky — Partial: source sky and clouds; sanctuary spotlight haze at 150–195s. Neutral director and cloud tint fallbacks."
                 : "Taipei night sky — Fallback: neutral background; \(pipeline.sanctuaryUnavailableReason!)."
+        case .shanghaiSky:
+            background = pipeline.shanghaiUnavailableReason == nil
+                ? "Shanghai river sky — Partial: source night sky and clouds; neutral tensor tint; water, fog and full lighting await port."
+                : "Shanghai river sky — Fallback: neutral background; \(pipeline.shanghaiUnavailableReason!)."
         case .shenzhenSky:
             background = pipeline.shenzhenUnavailableReason == nil
                 ? "Shenzhen night sky — Partial: source sky and clouds; full city rendering is incomplete."

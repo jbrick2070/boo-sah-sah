@@ -20,7 +20,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (!client) return 5;
     constexpr size_t width=640, height=360, bytes=width*height*4;
     id<MTLBuffer> buffer = [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
-    for (int index=0; index<3; ++index) {
+    for (int index=0; index<4; ++index) {
         NSString *expectedPath = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"reference-%d.bgra",index]];
         NSData *expected = nil;
         for (int i=0;i<300 && !expected;++i) { expected=[NSData dataWithContentsOfFile:expectedPath]; if (!expected) spin(.05); }

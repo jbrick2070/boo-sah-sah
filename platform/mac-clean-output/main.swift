@@ -34,7 +34,7 @@ do {
     td.storageMode = .shared; td.usage = [.renderTarget,.shaderRead,.shaderWrite]
     guard let output=graph.device.makeTexture(descriptor:td),
           let reference=graph.device.makeBuffer(length:frameBytes,options:.storageModeShared) else { throw PreviewError("Verification textures unavailable") }
-    let samples:[Int64]=[48*48000,250*48000,350*48000]
+    let samples:[Int64]=[48*48000,250*48000,350*48000,86*48000]
     var totalBytes=0, totalVisualDifferences=0
     for (index,sample) in samples.enumerated() {
         if index>0 { _=publisher.invalidate() }
@@ -75,7 +75,7 @@ do {
         totalBytes += received.count; totalVisualDifferences += changed
     }
     // Exercise the same pre-codec snapshot with an actual hardware-decoded
-    // presentation, not only the shader substitute used in the three frames.
+    // presentation, not only the shader substitute used in the fixture frames.
     let hwMailbox=try CodecMailbox(device:graph.device,library:library,inputWidth:1280,inputHeight:720,pixelFormat:.bgra8Unorm)
     let hardwareCodec=try FilmCodecView(device:graph.device,library:library,readyMailbox:hwMailbox)
     var hardwareVerified=false, sequenceAfterHardware:UInt64=99
@@ -164,7 +164,7 @@ do {
     bad.stop()
     guard let portsAfter=CleanRegisteredPortsSnapshot(), portsBefore==portsAfter else { throw PreviewError("Task registered ports changed") }
     print("Registered Mach ports unchanged across XPC lifecycle")
-    print("CLEAN GRAPH PASS: 3 actual \(width)×\(height) scene frames, \(totalBytes) BGRA bytes identical across processes; codec/UI fixture changed \(totalVisualDifferences) final pixels; hardware codec plus UI excluded; backpressure, pending-copy seek, reset, stop, receiver disconnect and timeout passed")
+    print("CLEAN GRAPH PASS: 4 actual \(width)×\(height) scene frames, \(totalBytes) BGRA bytes identical across processes; codec/UI fixture changed \(totalVisualDifferences) final pixels; hardware codec plus UI excluded; backpressure, pending-copy seek, reset, stop, receiver disconnect and timeout passed")
     print("Private bundled XPC receiver only; onscreen presentation, third-party sharing and full-film behavior not tested")
 } catch {
     fputs("CLEAN GRAPH FAIL: \(error)\n",stderr); exit(1)

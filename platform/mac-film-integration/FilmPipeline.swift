@@ -5,6 +5,7 @@ enum FilmBackgroundRoute: Equatable {
     case neutralPlaceholder
     case dawnClearSky
     case sanctuarySky
+    case shanghaiSky
     case shenzhenSky
     case orbital
 }
@@ -28,11 +29,11 @@ private struct OrbitalConstants { var time:Float; var aspect:Float; var height:U
 // Taipei prototype geometry obscure the meshes that are present.
 func filmBackgroundRoute(at seconds: Float) -> FilmBackgroundRoute {
     if seconds >= 295 && seconds < 301 { return .orbital }
+    if seconds >= 82 && seconds < 90 { return .shanghaiSky }
     if seconds >= 90 && seconds < 245 { return .sanctuarySky }
     if seconds >= 245 && seconds < 275 { return .shenzhenSky }
     if seconds >= 338.5 && seconds < 360 { return .dawnClearSky }
-    return ((seconds >= 82 && seconds < 90) ||
-     (seconds >= 335.5 && seconds < 360)) ? .neutralPlaceholder : .taipeiPrototype
+    return (seconds >= 335.5 && seconds < 360) ? .neutralPlaceholder : .taipeiPrototype
 }
 
 private struct TaipeiTargets {
@@ -78,6 +79,8 @@ final class TaipeiPipeline {
     let sanctuaryUnavailableReason: String?
     private let shenzhenPipeline: MTLRenderPipelineState?
     let shenzhenUnavailableReason: String?
+    private let shanghaiPipeline: MTLRenderPipelineState?
+    let shanghaiUnavailableReason: String?
     private let bloomDown: MTLRenderPipelineState
     private let bloomUp: MTLRenderPipelineState
     private let composite: MTLRenderPipelineState
@@ -190,6 +193,8 @@ final class TaipeiPipeline {
         catch { sanctuaryPipeline=nil; sanctuaryUnavailableReason=String(describing:error) }
         do { shenzhenPipeline = try renderPipeline("PSShenzhenSky",formats:[.rgba16Float,.r32Float]); shenzhenUnavailableReason=nil }
         catch { shenzhenPipeline=nil; shenzhenUnavailableReason=String(describing:error) }
+        do { shanghaiPipeline = try renderPipeline("PSShanghaiSky",formats:[.rgba16Float,.r32Float]); shanghaiUnavailableReason=nil }
+        catch { shanghaiPipeline=nil; shanghaiUnavailableReason=String(describing:error) }
         bloomDown = try renderPipeline("PSBloomDownsample", formats: [.rgba16Float])
         bloomUp = try renderPipeline("PSBloomUpsample", formats: [.rgba16Float], additive: true)
         composite = try renderPipeline("PSCompositeCanvas", vertex: "VSCompositeCanvas", formats: [.bgra8Unorm])
@@ -219,7 +224,7 @@ final class TaipeiPipeline {
         self.environmentSampler = environmentSampler
     }
 
-    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true) throws {
+    func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true) throws {
         guard let destination = output.colorAttachments[0].texture else {
             throw PreviewError("The Taipei render needs an output texture.")
         }
@@ -260,12 +265,17 @@ final class TaipeiPipeline {
             sceneWords[16]=0.5; sceneWords[17]=0.35; sceneWords[18]=0.5
             sceneWords.withUnsafeBytes { sky.setFragmentBytes($0.baseAddress!,length:$0.count,index:0) }
             drawFullscreen(sky)
+        } else if route == .shanghaiSky && showShanghaiSky, let shanghaiPipeline {
+            scenePass.colorAttachments[1].loadAction = .dontCare
+            let sky = try renderEncoder(command,pass:scenePass,pipeline:shanghaiPipeline)
+            sceneWords.withUnsafeBytes { sky.setFragmentBytes($0.baseAddress!,length:$0.count,index:0) }
+            drawFullscreen(sky)
         } else if route == .shenzhenSky && showShenzhenSky, let shenzhenPipeline {
             scenePass.colorAttachments[1].loadAction = .dontCare
             let sky = try renderEncoder(command,pass:scenePass,pipeline:shenzhenPipeline)
             sceneWords.withUnsafeBytes { sky.setFragmentBytes($0.baseAddress!,length:$0.count,index:0) }
             drawFullscreen(sky)
-        } else if route == .neutralPlaceholder || route == .sanctuarySky || route == .shenzhenSky {
+        } else if route == .neutralPlaceholder || route == .sanctuarySky || route == .shenzhenSky || route == .shanghaiSky {
             // Diagnostic neutral background, not a port of the original sky.
             // A far distance allows authored scene geometry to depth-test against
             // other meshes without the Taipei prototype discarding it.
@@ -436,11 +446,11 @@ final class TaipeiPipeline {
         partialRayShadow?.supportsSeconds(seconds) ?? false
     }
 
-    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true) throws -> Double {
+    func renderAndWait(to texture: MTLTexture, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true) throws -> Double {
         guard let command = queue.makeCommandBuffer() else {
             throw PreviewError("Could not create the Metal command buffer.")
         }
-        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass, showDawnClouds:showDawnClouds, showParticles:showParticles, filmSample:filmSample, showSanctuarySky:showSanctuarySky, showOrchidGlass:showOrchidGlass, showShenzhenSky:showShenzhenSky)
+        try encode(command, to: renderPass(to: texture), seconds: seconds, showMesh: showMesh, showDawnGlass:showDawnGlass, showDawnClouds:showDawnClouds, showParticles:showParticles, filmSample:filmSample, showSanctuarySky:showSanctuarySky, showOrchidGlass:showOrchidGlass, showShenzhenSky:showShenzhenSky, showShanghaiSky:showShanghaiSky)
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else {

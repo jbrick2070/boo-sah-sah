@@ -2,15 +2,15 @@
 
 This is a headless, cross-process functional probe. It builds the pinned official
 Syphon framework in a temporary directory, renders the existing experimental
-film graph at 48, 175 and 350 seconds, and publishes its 640×360 BGRA8 canvas to
+film graph at 48, 86, 175 and 350 seconds, and publishes its 640×360 BGRA8 canvas to
 an independent client using the official `SyphonMetalServer` and
 `SyphonMetalClient` through the same bounded `FilmSyphonOutput` controller used
 by the experimental player. For each frame the client compares all 921,600 bytes of its
 GPU read to a producer-side reference captured before a synthetic UI marker
-and, at 175 seconds, the codec-view shader fallback. The other two frames use
+and, at 175 seconds, the codec-view shader fallback. The other three frames use
 codec-off mode. When repeating frames for client discovery, the fixture uses a
-saved clean texture so the marker cannot contaminate the repetition. On this M6 the three frames matched all
-2,764,800 bytes; the fixture also verified that its final display output differed
+saved clean texture so the marker cannot contaminate the repetition. On this M6 the four frames matched all
+3,686,400 bytes; the fixture also verified that its final display output differed
 from the clean canvas and contained the synthetic marker.
 
 Run `./platform/mac-syphon-graph/verify.sh` from the repository root. It requires

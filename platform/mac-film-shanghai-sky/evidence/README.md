@@ -42,3 +42,9 @@ upper-left visual sky region changed from 30.937 to 9.847. This is one
 resized Windows frame and one lower-resolution Mac frame, not a controlled HDR
 or perceptual study. Building illumination, atmospheric effects and scene
 objects differ. There was no onscreen playback or sustained timing test.
+
+The Shanghai sky is now integrated into the shared experimental graph. The
+retained images and temporary-copy script above document the earlier isolated
+evaluation. Run `bash platform/mac-film-integration/verify.sh /tmp/boo-shanghai.png`
+for the current graph; its `.shanghai.png` and `.shanghai-neutral.png` outputs
+reproduce the same 86-second whole-frame MAE values on this M6.

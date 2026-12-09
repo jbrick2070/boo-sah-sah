@@ -24,20 +24,23 @@ python3 platform/mac-film-sanctuary/generate_tables.py --check
 xcrun metal -c platform/mac-film-sanctuary/SanctuarySky.metal -o "$build/sanctuary.air"
 python3 platform/mac-film-shenzhen-sky/generate_tables.py --check
 xcrun metal -c platform/mac-film-shenzhen-sky/ShenzhenSky.metal -o "$build/shenzhen-sky.air"
+python3 platform/mac-film-shanghai-sky/generate_tables.py --check
+xcrun metal -c platform/mac-film-shanghai-sky/ShanghaiSky.metal -o "$build/shanghai-sky.air"
 xcrun metal -c platform/mac-film-particles/FilmParticles.metal -o "$build/particles.air"
 xcrun metal -c platform/mac-film-rotor-wash/RotorWash.metal -o "$build/rotor.air"
 xcrun metal -c platform/mac-film-codec/CodecKernels.metal -o "$build/codec.air"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/shenzhen-sky.air" "$build/particles.air" "$build/codec.air" -o "$build/no-rotor.metallib"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/shenzhen-sky.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-sanctuary.metallib"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/shenzhen-sky.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/film.metallib"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-shenzhen.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/shenzhen-sky.air" "$build/shanghai-sky.air" "$build/particles.air" "$build/codec.air" -o "$build/no-rotor.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/shenzhen-sky.air" "$build/shanghai-sky.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-sanctuary.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/shenzhen-sky.air" "$build/shanghai-sky.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/film.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/shenzhen-sky.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-shanghai.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/shanghai-sky.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-shenzhen.metallib"
 original_objects=()
 for stage in "${stages[@]}"; do
     if [[ "$stage" == scene ]]; then original_objects+=("$build/scene-prototype.air"); else original_objects+=("$build/$stage.air"); fi
 done
-xcrun metallib "${original_objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/shenzhen-sky.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/prototype-scene.metallib"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/shenzhen-sky.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-shadow.metallib"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/shenzhen-sky.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-particles.metallib"
+xcrun metallib "${original_objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/shenzhen-sky.air" "$build/shanghai-sky.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/prototype-scene.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/shenzhen-sky.air" "$build/shanghai-sky.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-shadow.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/sanctuary.air" "$build/shenzhen-sky.air" "$build/shanghai-sky.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-particles.metallib"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc platform/mac-film-dawn/verify.mm -framework Foundation -framework Metal -o "$build/verify-dawn"
 "$build/verify-dawn" "$build/film.metallib"
 python3 platform/mac-film-core/translate-cues.py src/core/cues.cpp "$build/cues.cpp"
@@ -68,6 +71,7 @@ BOO_ORCHID_REFERENCE_LIBRARY="$build/prototype-scene.metallib" "$build/verify" "
 "$build/verify" "$build/no-rotor.metallib" assets "$build/no-rotor.png" --verify-rotor-fallback
 "$build/verify" "$build/no-sanctuary.metallib" assets "$build/no-sanctuary.png" --verify-sanctuary-fallback
 "$build/verify" "$build/no-shenzhen.metallib" assets "$build/no-shenzhen.png" --verify-shenzhen-fallback
+"$build/verify" "$build/no-shanghai.metallib" assets "$build/no-shanghai.png" --verify-shanghai-fallback
 
 mkdir -p "$build/fallback-assets/textures"
 ln -s "$PWD/assets/meshes" "$build/fallback-assets/meshes"

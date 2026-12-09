@@ -9,9 +9,8 @@ This graph uses the film camera and original textured city and hero meshes.
 Some intervals still use the existing procedural Taipei scene as the HDR
 background and linear ray-distance source; the routes described below replace
 it where source-derived backgrounds are available. During the
-Shanghai river insert (`82 <= t < 90`) and the early dawn
-transition (`335.5 <= t < 338.5`), it instead clears to a neutral slate placeholder
-and a far distance of 1000 units. This avoids using unrelated Taipei geometry as an
+early dawn transition (`335.5 <= t < 338.5`), it instead clears to a neutral
+slate placeholder and a far distance of 1000 units. This avoids using unrelated Taipei geometry as an
 occluder for the available meshes. It is not the original scene background or an
 accurate replacement for missing environment geometry. The graph copies the
 background distance target. The
@@ -19,6 +18,17 @@ mesh pass loads the HDR target, depth-tests mesh triangles, rejects fragments
 behind the procedural scene's ray distance, and writes surviving mesh distance
 to the copied target. Bloom and the film composite then consume the combined
 HDR and distance before producing the captured image.
+
+During the Shanghai river insert (`82 <= t < 90`), the graph renders the
+source-derived Family night sky and clouds, using river scene time and a
+3200-unit far distance. A missing shader selects and reports the neutral
+fallback. At 86s the sky changed 100,690 final pixels versus neutral at
+640×360; whole-frame 8-bit sRGB RGB MAE against a single wired Windows raster
+frame changed 27.330 to 19.498. This is a single offscreen comparison, not
+full-scene parity or playback verification. Tensor tint uses a neutral
+fallback, and water, city lighting, optional volumetric fog, cloud shadows,
+birds and vessels remain incomplete. See `platform/mac-film-shanghai-sky/README.md`
+and its evidence note for source/reference checks and capture provenance.
 
 During `245 <= t < 275`, the graph uses the source-derived Shenzhen night
 scattering sky, city glow and clouds; a missing shader selects and reports the
@@ -90,13 +100,13 @@ yet been compared with a Windows reference capture.
 
 The verifier checks the route boundaries and reads back the actual background
 depth to verify the far clear across the fallback intervals, the 3200-unit dawn
-and sanctuary distances, and retained Taipei
+sanctuary, Shanghai and Shenzhen distances, and retained Taipei
 foreground depth at 48 seconds. It checks controlled near/far occlusion against the mesh
 shader at 48, 86, 175, 250 and 350 seconds, compares each final image with and
 without meshes, and repeats the 48-second capture. The dawn shader is compared against six
 independently evaluated source-formula direction/time samples; a background-only
 capture verifies the route produces nonuniform pixels. The requested image is from
-250 seconds; `.orbital.png` contains the 298-second cutaway. `.microbial.png` and `.dawn.png` sidecars contain the 175- and
+250 seconds; `.shanghai.png` and `.shanghai-neutral.png` contain the 86-second sky and its fallback; `.orbital.png` contains the 298-second cutaway. `.microbial.png` and `.dawn.png` sidecars contain the 175- and
 350-second graph, and matching `-background.png` sidecars contain mesh-disabled
 reference captures. These are render-graph checks; the separate single-frame
 Windows comparison is documented above.

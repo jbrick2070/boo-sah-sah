@@ -22,7 +22,7 @@ do {
     td.storageMode = .shared; td.usage = [.renderTarget,.shaderRead,.shaderWrite]
     guard let display=graph.device.makeTexture(descriptor:td),
           let reference=graph.device.makeBuffer(length:frameBytes,options:.storageModeShared) else { throw PreviewError("test textures unavailable") }
-    for (index,sample) in [48,175,350].enumerated() {
+    for (index,sample) in [48,175,350,86].enumerated() {
         guard let command=graph.queue.makeCommandBuffer() else { throw PreviewError("missing graph command") }
         let pass=MTLRenderPassDescriptor(); pass.colorAttachments[0].texture=display; pass.colorAttachments[0].storeAction = .store
         var cleanTexture:MTLTexture?
