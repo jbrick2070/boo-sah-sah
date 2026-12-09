@@ -1,5 +1,7 @@
 // Resource loading and shader ABI follow mac-film-shader-batch/mesh-fixture.mm.
 #import "OriginalOpaqueRenderer.h"
+#include <initializer_list>
+#import "../mac-film-original-glass/OriginalGlassPass.inc"
 #include <simd/simd.h>
 #include "boo/bmesh.hpp"
 #include "boo/btex.hpp"
@@ -104,7 +106,10 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 
 @interface OriginalOpaqueRenderer () {
     id<MTLDevice> _device;
-    id<MTLRenderPipelineState> _pipeline;
+    id<MTLRenderPipelineState> _pipeline, _glassPipeline;
+    id<MTLLibrary> _originalLibrary;
+    BSSOriginalGlassPass *_glassPass;
+    NSUInteger _originalGlassPacketCount;
     id<MTLDepthStencilState> _depth;
     NSDictionary *_bindings, *_textures, *_samplers;
     NSArray<id<MTLBuffer>> *_vertices, *_indices, *_firstIndices;
@@ -131,7 +136,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     try {
         _device=device; NSError *why=nil;
         auto lib=[device newLibraryWithURL:[shaderDirectory URLByAppendingPathComponent:@"raster.metallib"] error:&why];
-        need(lib, why.localizedDescription.UTF8String);
+        need(lib, why.localizedDescription.UTF8String);_originalLibrary=lib;
         NSData *data=[NSData dataWithContentsOfURL:[shaderDirectory URLByAppendingPathComponent:@"metal-bindings.json"]];
         need(data, "Missing shader resource map");
         _bindings=[NSJSONSerialization JSONObjectWithData:data options:0 error:&why];
@@ -198,14 +203,50 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     } catch(const std::exception& ex) { if(error) *error=[NSError errorWithDomain:@"OriginalOpaqueRenderer" code:1 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}]; return nil; }
 }
 - (BOOL)encodeOrchidDiagnostic:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height error:(NSError **)error {
-    return [self encodeImpl:encoder seconds:seconds width:width height:height diagnostic:YES error:error];
+    return [self encodeImpl:encoder seconds:seconds width:width height:height diagnostic:YES glass:NO dawn:NO colorCopy:nil distanceCopy:nil tensorField:nil error:error];
 }
 - (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height error:(NSError **)error {
-    return [self encodeImpl:encoder seconds:seconds width:width height:height diagnostic:NO error:error];
+    return [self encodeImpl:encoder seconds:seconds width:width height:height diagnostic:NO glass:NO dawn:NO colorCopy:nil distanceCopy:nil tensorField:nil error:error];
 }
-- (BOOL)encodeImpl:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height diagnostic:(BOOL)diagnostic error:(NSError **)error {
+- (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(id<MTLTexture>)field error:(NSError **)error {
+    return [self encodeImpl:encoder seconds:seconds width:width height:height diagnostic:NO glass:NO dawn:NO colorCopy:nil distanceCopy:nil tensorField:field error:error];
+}
+- (NSUInteger)originalGlassPacketCount {return _originalGlassPacketCount;}
+- (BOOL)prepareOriginalGlassWithError:(NSError **)error {
+    if(_glassPipeline&&_glassPass)return YES;
     try {
-        _opaquePacketCount=_skippedGlassCount=_skippedCutoutCount=_unresolvedCount=0;
+        auto fs=@"PSGlass";
+        NSDictionary* extra=@{@"Scene":@0,@"Draw":@1,@"verified":@2,@"gCityLights":@3,@"gCityLightCells":@4,
+            @"tensorField":@0,@"gAlbedoAlphaTex":@1,@"gNormalTex":@2,@"gOrmtTex":@3,@"gEnvHdrTex":@4,@"roomFaces":@5,
+            @"gSceneColorCopy":@6,@"gSceneDepthCopy":@7,@"gMsGgxLut":@8,@"gLocalProbes":@9,@"linearClamp":@0,@"anisoWrap":@1,@"equirectSampler":@2,@"linearWrap":@3};
+        need([_bindings[fs] count]==extra.count,"Original glass resource ABI changed");
+        for(NSString* n in extra){
+            NSString* kind=_samplers[n]?@"sampler":(_textures[n]||[n isEqual:@"gSceneColorCopy"]||[n isEqual:@"gSceneDepthCopy"])?@"texture":@"buffer";
+            need([self slot:fs name:n kind:kind]==[extra[n] unsignedIntegerValue],"Original glass resource slot changed");
+        }
+        auto pd=[MTLRenderPipelineDescriptor new];pd.vertexFunction=[_originalLibrary newFunctionWithName:@"VSMain"];pd.fragmentFunction=[_originalLibrary newFunctionWithName:fs];
+        need(pd.vertexFunction&&pd.fragmentFunction,"Missing original glass shader");
+        pd.colorAttachments[0].pixelFormat=MTLPixelFormatRGBA16Float;pd.colorAttachments[1].pixelFormat=MTLPixelFormatR32Float;
+        pd.colorAttachments[7].pixelFormat=MTLPixelFormatR32Float;pd.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
+        NSError *why=nil;auto pipe=[_device newRenderPipelineStateWithDescriptor:pd error:&why];need(pipe,why.localizedDescription.UTF8String);
+        _glassPipeline=pipe;_glassPass=[BSSOriginalGlassPass new];return YES;
+    }catch(const std::exception& ex){if(error)*error=[NSError errorWithDomain:@"OriginalGlassRenderer" code:1 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}];return NO;}
+}
+- (id<MTLTexture>)encodeOriginalGlass:(id<MTLCommandBuffer>)command seconds:(float)seconds sceneHDR:(id<MTLTexture>)hdr
+    sceneDistance:(id<MTLTexture>)distance hardwareDepth:(id<MTLTexture>)depth snapshotColor:(id<MTLTexture>)colorCopy
+    snapshotDistance:(id<MTLTexture>)distanceCopy dawnWindow:(BOOL)dawn tensorField:(id<MTLTexture>)field error:(NSError **)error {
+    _originalGlassPacketCount=0;
+    if(![self prepareOriginalGlassWithError:error])return nil;
+    return [_glassPass encodeCommand:command sceneHDR:hdr sceneDistance:distance hardwareDepth:depth snapshotColor:colorCopy snapshotDistance:distanceCopy
+        draw:^BOOL(id<MTLRenderCommandEncoder> encoder,NSError** why){
+            return [self encodeImpl:encoder seconds:seconds width:hdr.width height:hdr.height diagnostic:NO glass:YES dawn:dawn colorCopy:colorCopy distanceCopy:distanceCopy tensorField:field error:why];
+        } error:error];
+}
+- (BOOL)encodeImpl:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height diagnostic:(BOOL)diagnostic glass:(BOOL)glass dawn:(BOOL)dawn colorCopy:(id<MTLTexture>)colorCopy distanceCopy:(id<MTLTexture>)distanceCopy tensorField:(id<MTLTexture>)field error:(NSError **)error {
+    try {
+        if(!glass)_opaquePacketCount=_skippedGlassCount=_skippedCutoutCount=_unresolvedCount=0;
+        if(field)need(field.device==_device && field.textureType==MTLTextureType2D && field.sampleCount==1 && (field.usage&MTLTextureUsageShaderRead),"Invalid original tensor texture");
+        if(glass)need(dawn ? seconds>=335.5f&&seconds<360.f : seconds>=90.f&&seconds<245.f,"Original glass outside supported cue");
         need(width && height && (diagnostic ? seconds>=104 && seconds<106 : [OriginalOpaqueRenderer supportsSeconds:seconds]),"Original opaque overlay outside supported cue");
         boo::FrameContext frame{}; frame.samplePosition=int64_t(double(seconds)*48000); frame.motionScale=1;
         auto camera=macfilm::filmCamera(frame.samplePosition); boo::scene::Evaluation eval; std::string why;
@@ -214,7 +255,12 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         need(evaluated,why.c_str());
         std::vector<Instance> instances; std::vector<const boo::scene::Packet*> draws;
         for(const auto& p:eval.packets) {
-            if(diagnostic) {
+            if(glass) {
+                if(dawn ? !(p.kit==6&&p.part==237&&p.material==40) : !(p.kit==3&&(p.material==3||p.material==4)))continue;
+                need(p.world.has_value(),"Missing original glass placement");const auto& w=*p.world;
+                const float d=w[0]*(w[5]*w[10]-w[6]*w[9])-w[1]*(w[4]*w[10]-w[6]*w[8])+w[2]*(w[4]*w[9]-w[5]*w[8]);
+                need(std::isfinite(d)&&std::abs(d)>1e-12f,"Invalid original glass transform");
+            }else if(diagnostic) {
                 if(p.kit!=3 || p.actor!=0) continue;
                 need(p.submesh==instances.size(),"Original orchid packet order changed");
             } else {
@@ -229,7 +275,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
             instances.push_back(instance(p)); draws.push_back(&p);
         }
         if(diagnostic) need(instances.size()==11,"Incomplete original orchid packets");
-        _opaquePacketCount=instances.size();
+        if(glass)need(!instances.empty(),"No supported glass packets");else _opaquePacketCount=instances.size();
         if(instances.empty()) return YES;
         auto buffer=[_device newBufferWithBytes:instances.data() length:instances.size()*sizeof(Instance) options:MTLResourceStorageModeShared]; need(buffer,"Instance buffer allocation failed");
         Scene scene{}; scene.fov=camera.fovYRadians; scene.aspect=float(width)/height; scene.time=seconds;
@@ -245,15 +291,18 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         } else scene.time=eval.sceneTime;
         auto f=simd_normalize(xyz(camera.target)-xyz(camera.eye)); auto r=simd_normalize(simd_cross(xyz(camera.up),f)); auto u=simd_cross(f,r);
         set3(scene.eye,xyz(camera.eye)); set3(scene.forward,f); set3(scene.right,r); set3(scene.up,u);
-        [encoder setRenderPipelineState:_pipeline]; [encoder setDepthStencilState:_depth]; [encoder setCullMode:MTLCullModeNone]; [encoder setFrontFacingWinding:MTLWindingClockwise];
+        NSString* fs=glass?@"PSGlass":@"PSMain";
+        [encoder setRenderPipelineState:glass?_glassPipeline:_pipeline]; [encoder setDepthStencilState:_depth]; [encoder setCullMode:glass?MTLCullModeBack:MTLCullModeNone]; [encoder setFrontFacingWinding:MTLWindingClockwise];
         [encoder setVertexBytes:&scene length:sizeof(scene) atIndex:[self slot:@"VSMain" name:@"Scene" kind:@"buffer"]];
-        [encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:[self slot:@"PSMain" name:@"Scene" kind:@"buffer"]];
+        [encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:[self slot:fs name:@"Scene" kind:@"buffer"]];
         NSDictionary *vb=@{@"sceneInstances":buffer};
         NSDictionary *fb=@{@"verified":_counter,@"gCityLights":_dummy,@"gCityLightCells":_dummy};
         for(NSString *n in vb) [encoder setVertexBuffer:vb[n] offset:0 atIndex:[self slot:@"VSMain" name:n kind:@"buffer"]];
-        for(NSString *n in fb) if(_bindings[@"PSMain"][n]) [encoder setFragmentBuffer:fb[n] offset:0 atIndex:[self slot:@"PSMain" name:n kind:@"buffer"]];
-        for(NSString *n in _textures) if(_bindings[@"PSMain"][n]) [encoder setFragmentTexture:_textures[n] atIndex:[self slot:@"PSMain" name:n kind:@"texture"]];
-        for(NSString *n in _samplers) if(_bindings[@"PSMain"][n]) [encoder setFragmentSamplerState:_samplers[n] atIndex:[self slot:@"PSMain" name:n kind:@"sampler"]];
+        for(NSString *n in fb) if(_bindings[fs][n]) [encoder setFragmentBuffer:fb[n] offset:0 atIndex:[self slot:fs name:n kind:@"buffer"]];
+        for(NSString *n in _textures) if(_bindings[fs][n]) [encoder setFragmentTexture:(field&&[n isEqual:@"tensorField"])?field:_textures[n] atIndex:[self slot:fs name:n kind:@"texture"]];
+        for(NSString *n in _samplers) if(_bindings[fs][n]) [encoder setFragmentSamplerState:_samplers[n] atIndex:[self slot:fs name:n kind:@"sampler"]];
+        if(glass){[encoder setFragmentTexture:colorCopy atIndex:[self slot:fs name:@"gSceneColorCopy" kind:@"texture"]];
+            [encoder setFragmentTexture:distanceCopy atIndex:[self slot:fs name:@"gSceneDepthCopy" kind:@"texture"]];}
         const auto kit=macfilm::taipeiPlacement(seconds);
         for(uint32_t i=0;i<draws.size();++i) {
             const auto& p=*draws[i];
@@ -262,9 +311,10 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
             [encoder setVertexBuffer:_firstIndices[p.mesh] offset:0 atIndex:[self slot:@"VSMain" name:@"meshFirstIndices" kind:@"buffer"]];
             Draw d{{kit.x,kit.y,kit.z,diagnostic ? .08f : .08f/kit.scale},i};
             [encoder setVertexBytes:&d length:sizeof(d) atIndex:[self slot:@"VSMain" name:@"Draw" kind:@"buffer"]];
-            [encoder setFragmentBytes:&d length:sizeof(d) atIndex:[self slot:@"PSMain" name:@"Draw" kind:@"buffer"]];
+            [encoder setFragmentBytes:&d length:sizeof(d) atIndex:[self slot:fs name:@"Draw" kind:@"buffer"]];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:p.indexCount];
         }
+        if(glass)_originalGlassPacketCount=instances.size();
         return YES;
     } catch(const std::exception& ex) { if(error) *error=[NSError errorWithDomain:@"OriginalOpaqueRenderer" code:2 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}]; return NO; }
 }

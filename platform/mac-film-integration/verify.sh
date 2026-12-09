@@ -65,11 +65,15 @@ xcrun clang++ -std=c++20 -O2 -fobjc-arc -c platform/mac-film-codec/CodecMailbox.
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-director/Director.mm -o "$build/Director.o"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-director/FilmDirectorPilot.mm -o "$build/FilmDirectorPilot.o"
 xcrun swiftc -O -import-objc-header platform/mac-film-integration/Bridging.h \
-    platform/mac-film-integration/main.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-film-integration/VerifyFilmCodec.swift platform/mac-taipei/RayProbe.swift \
+    platform/mac-film-integration/main.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-film-tensor/FilmTensorCue.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-film-integration/VerifyFilmCodec.swift platform/mac-taipei/RayProbe.swift \
     "$build/cues.o" "$build/support.o" "$build/json.o" "$build/RotorWashRenderer.o" "$build/FilmParticleRenderer.o" "$build/CityLayout.o" "$build/ScenePackets.o" "$build/OriginalOpaqueRenderer.o" "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
     "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/baked_physics.o" "$build/FilmMeshRenderer.o" "$build/FilmRayShadowRenderer.o" "$build/FilmShadowMask.o" "$build/FilmCodec.o" "$build/CodecMailbox.o" "$build/engine.o" "$build/scripted_director.o" "$build/FilmDirectorAdapter.o" "$build/Director.o" "$build/FilmDirectorPilot.o" \
     -lc++ -framework CoreML -framework CoreMedia -framework CoreVideo -framework VideoToolbox -Xlinker -dead_strip -o "$build/verify"
 BOO_DIRECTOR_MODEL="$build/madame_n_director.mlmodelc" BOO_ORCHID_REFERENCE_LIBRARY="$build/prototype-scene.metallib" "$build/verify" "$build/film.metallib" assets "$output"
+if [[ -n "${BOO_TEST_ORIGINAL_GLASS_DIR:-}" ]]; then
+    BOO_ORIGINAL_OPAQUE_DIR="$BOO_TEST_ORIGINAL_GLASS_DIR" "$build/verify" "$build/film.metallib" assets "$build/unused.png" --verify-original-glass
+    exit 0
+fi
 if [[ -n "${BOO_TEST_ORIGINAL_OPAQUE_DIR:-}" ]]; then
     BOO_ORIGINAL_OPAQUE_DIR="$BOO_TEST_ORIGINAL_OPAQUE_DIR" "$build/verify" "$build/film.metallib" assets "$build/unused.png" --verify-original-graph
 fi

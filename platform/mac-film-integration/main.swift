@@ -7,6 +7,48 @@ struct PreviewError: Error, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }
 }
+if CommandLine.arguments.contains("--verify-original-glass") {
+    let film=URL(fileURLWithPath:CommandLine.arguments[1]), assets=URL(fileURLWithPath:CommandLine.arguments[2])
+    guard let path=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"] else {throw PreviewError("Source shader directory required")}
+    let ref=URL(fileURLWithPath:path),bad=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:bad,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:bad)}
+    try FileManager.default.copyItem(at:ref.appendingPathComponent("raster.metallib"),to:bad.appendingPathComponent("raster.metallib"))
+    var map=try JSONSerialization.jsonObject(with:Data(contentsOf:ref.appendingPathComponent("metal-bindings.json"))) as! [String:Any]
+    map.removeValue(forKey:"PSGlass")
+    try JSONSerialization.data(withJSONObject:map).write(to:bad.appendingPathComponent("metal-bindings.json"))
+    struct Case {let t:Float;let w:Int;let expect:Bool;let allow:Bool}
+    let cases=[Case(t:105,w:320,expect:true,allow:true),Case(t:175,w:320,expect:true,allow:true),
+               Case(t:250,w:320,expect:false,allow:true),Case(t:350,w:448,expect:true,allow:true),
+               Case(t:105,w:320,expect:false,allow:false),Case(t:350,w:320,expect:false,allow:false),
+               Case(t:105,w:320,expect:true,allow:true)]
+    func captures(_ dir:String,_ on:Bool,_ badMap:Bool)throws->[[UInt8]]{
+        setenv("BOO_ORIGINAL_OPAQUE_DIR",dir,1);setenv("BOO_ORIGINAL_GLASS",on ? "1":"0",1)
+        let g=try TaipeiPipeline(libraryURL:film,useNeuralCaustics:false,assetRoot:assets)
+        var rows=[[UInt8]]()
+        for c in cases {
+            let h=c.w*9/16, d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:c.w,height:h,mipmapped:false)
+            d.usage = .renderTarget;d.storageMode = .shared
+            guard let target=g.device.makeTexture(descriptor:d) else{throw PreviewError("Glass test target allocation failed")}
+            _ = try g.renderAndWait(to:target,seconds:c.t,showDawnGlass:c.allow,showParticles:false,showOrchidGlass:c.allow)
+            guard (g.originalGlassPackets>0)==(on && !badMap && c.expect) else{throw PreviewError("Glass packet gate failed at \(c.t): \(g.originalGlassStatus)")}
+            if badMap && c.expect {guard g.originalGlassStatus.hasPrefix("Fallback") else{throw PreviewError("Glass ABI fallback was not reported")}}
+            var pixels=[UInt8](repeating:0,count:c.w*h*4)
+            pixels.withUnsafeMutableBytes{target.getBytes($0.baseAddress!,bytesPerRow:c.w*4,from:MTLRegionMake2D(0,0,c.w,h),mipmapLevel:0)}
+            rows.append(pixels)
+        }
+        return rows
+    }
+    let off=try captures(path,false,false), on=try captures(path,true,false), fallback=try captures(bad.path,true,true)
+    guard off==fallback && on.first==on.last else{throw PreviewError("Glass fallback or repeat differs")}
+    for i in cases.indices {
+        var delta=0
+        for j in stride(from:0,to:on[i].count,by:4) where (0..<3).contains(where:{on[i][j+$0] != off[i][j+$0]}) {delta+=1}
+        print("Original glass graph at \(cases[i].t)s, width \(cases[i].w): \(delta) changed composite pixels")
+        guard cases[i].expect ? delta>0 : delta==0 else{throw PreviewError("Unexpected glass difference at \(cases[i].t)")}
+    }
+    print("PASS original glass graph, selected HDR path vs prior glass, missing-ABI fallback, resize, cue gates, repeat seek")
+    exit(0)
+}
 if CommandLine.arguments.contains("--verify-original-graph") {
     let library=URL(fileURLWithPath:CommandLine.arguments[1]), assets=URL(fileURLWithPath:CommandLine.arguments[2])
     guard let shader=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"], !shader.isEmpty else { throw PreviewError("Original shader directory required") }
@@ -40,7 +82,44 @@ if CommandLine.arguments.contains("--verify-original-graph") {
             guard base==fallbackPixels && normal.orchidGlassActive && fallback.orchidGlassActive else { throw PreviewError("Missing-shader fallback did not preserve normal graph and glass") }
         }
     }
+    // Full-film source fields are generated before the overlay and consumed
+    // in the same command. Invalid timing deliberately exercises zero fallback.
+    var first105: [UInt8] = []
+    for seconds: Float in [105, 148, 154, 105] {
+        _ = try active.renderAndWait(to:target,seconds:seconds,showParticles:false)
+        guard active.originalTensorStatus.hasPrefix("Fallback: source overlay scalar field") else {
+            throw PreviewError("Scalar source field not dispatched at \(seconds): \(active.originalTensorStatus)")
+        }
+        var field=[UInt8](repeating:0,count:320*180*4)
+        target.getBytes(&field,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+        if seconds==105 && first105.isEmpty { first105=field }
+        else if seconds==105 && field != first105 { throw PreviewError("Source field seek return changed deterministic frame") }
+        _ = try active.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:-1)
+        guard active.originalTensorStatus.contains("inconsistent film sample") else { throw PreviewError("Invalid sample did not select zero-field fallback") }
+        var zero=[UInt8](repeating:0,count:field.count)
+        target.getBytes(&zero,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+        let changed=stride(from:0,to:field.count,by:4).filter { field[$0] != zero[$0] || field[$0+1] != zero[$0+1] || field[$0+2] != zero[$0+2] }.count
+        guard changed>0 else { throw PreviewError("Source scalar field produced no visible change at \(seconds)") }
+        print("Source scalar field at \(seconds)s: GPU-completed frame differs from zero-field fallback in \(changed) pixels")
+    }
     setenv("BOO_ORIGINAL_OPAQUE_DIR",shader,1)
+    let neural=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:true,assetRoot:assets)
+    if neural.usesNeuralCaustics {
+        for seconds:Float in [105,154] {
+            _ = try neural.renderAndWait(to:target,seconds:seconds,showParticles:false)
+            guard neural.originalTensorStatus.hasPrefix("Encoded: source overlay SIREN field"),
+                  neural.originalOpaqueStatus.hasPrefix("Encoded") else { throw PreviewError("Neural source overlay was not encoded") }
+            var field=[UInt8](repeating:0,count:320*180*4)
+            target.getBytes(&field,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+            _ = try neural.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:-1)
+            guard neural.originalTensorStatus.contains("inconsistent film sample") else { throw PreviewError("Neural invalid-sample fallback failed") }
+            var zero=[UInt8](repeating:0,count:field.count)
+            target.getBytes(&zero,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+            let changed=stride(from:0,to:field.count,by:4).filter { field[$0] != zero[$0] || field[$0+1] != zero[$0+1] || field[$0+2] != zero[$0+2] }.count
+            guard changed>0 else { throw PreviewError("SIREN source field produced no visible change at \(seconds)") }
+            print("Source SIREN field at \(seconds)s: GPU-completed frame differs from zero-field fallback in \(changed) pixels")
+        }
+    } else { print("Source SIREN graph check skipped: supported GPU unavailable") }
     print("Original opaque graph: GPU-completed source overlay versus fallback changed pixels at \(differences.joined(separator:", ")); cue and glass fallbacks passed")
     exit(0)
 }

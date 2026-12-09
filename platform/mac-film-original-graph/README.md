@@ -14,10 +14,11 @@ Materials 3, 4, 18, 35 and 40, cutouts 29 and 36, missing/singular transforms,
 generated city modules and geometry absent from the source evaluator are left
 to the existing graph. Their current renderer is itself incomplete. Original
 packets and the old pass can overlap; shared depth reduces visible conflicts but
-does not establish matching occlusion or pass-order parity. The overlay uses
-zero tensor and practical-light inputs, default director inputs and the current
-shader sampler and texture set. Source shader output is not evidence of GPU
-neural caustics, path tracing, original glass or complete scene parity.
+does not establish matching occlusion or pass-order parity. The overlay uses the graph-provided tensor field when available, with zero
+as its fallback. Practical-light inputs remain zero and director inputs use
+defaults. The [separate glass switch](../mac-film-original-glass/README.md)
+can replace the existing orchid and dawn glass passes. Source opaque shading
+alone does not establish path tracing or complete scene parity.
 
 The renderer loads a separate external `raster.metallib` and
 `metal-bindings.json`. It requires the exact validated VSMain/PSMain resource

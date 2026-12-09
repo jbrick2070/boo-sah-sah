@@ -9,5 +9,13 @@ NS_ASSUME_NONNULL_BEGIN
 // Retains the original 105-second cross-device fixture only.
 - (BOOL)encodeOrchidDiagnostic:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height error:(NSError **)error;
 - (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height error:(NSError **)error;
+// Passing nil retains the deterministic zero tensor.
+- (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field error:(NSError **)error;
+- (BOOL)prepareOriginalGlassWithError:(NSError **)error;
+@property(nonatomic,readonly) NSUInteger originalGlassPacketCount;
+- (nullable id<MTLTexture>)encodeOriginalGlass:(id<MTLCommandBuffer>)command seconds:(float)seconds
+    sceneHDR:(id<MTLTexture>)hdr sceneDistance:(id<MTLTexture>)distance hardwareDepth:(id<MTLTexture>)depth
+    snapshotColor:(id<MTLTexture>)colorCopy snapshotDistance:(id<MTLTexture>)distanceCopy
+    dawnWindow:(BOOL)dawn tensorField:(nullable id<MTLTexture>)field error:(NSError **)error;
 @end
 NS_ASSUME_NONNULL_END

@@ -301,11 +301,16 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
                 : "Shenzhen night sky — Fallback: neutral background; \(pipeline.shenzhenUnavailableReason!)."
         case .orbital: background = "Orbital scene — Selected: original screen-space station, Earth and stars; Windows image comparison pending."
         }
-        let caustics = pipeline.usesNeuralCaustics
-            ? (prototypeScene ? "GPU neural caustics — Selected: 64-layer SIREN in the Taipei prototype scene."
-                               : "GPU neural caustics — Inactive: no field is dispatched in this scene.")
-            : (prototypeScene ? "Caustics — Fallback: scalar field selected in the Taipei prototype scene."
-                               : "Caustics — Inactive: no field is dispatched in this scene.")
+        let caustics: String
+        if pipeline.originalOpaqueStatus.hasPrefix("Encoded") {
+            caustics = "Source overlay caustic field — \(pipeline.originalTensorStatus). Dispatch and binding encoded; GPU completion is not separately tracked."
+        } else if prototypeScene {
+            caustics = pipeline.usesNeuralCaustics
+                ? "GPU neural caustics — Selected: 64-layer SIREN in the Taipei prototype scene."
+                : "Caustics — Fallback: scalar field selected in the Taipei prototype scene."
+        } else {
+            caustics = "Caustics — Inactive: no field is dispatched in the selected scene."
+        }
         let rayShadowStatus: String
         if !rayShadowEnabled {
             rayShadowStatus = "Partial ray shadows — Off: moving orchid shadows await a matching ray structure."
@@ -349,6 +354,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             codec,
             syphon.technologyStatus,
             "MetalFX upscaling — Awaiting integration: not active in this graph.",
+            "Original glass shader — \(pipeline.originalGlassStatus). GPU completion for this specific pass is not tracked.",
             "Original opaque shader — \(pipeline.originalOpaqueStatus). GPU completion for this specific pass is not tracked.",
             "Mesh materials — Selected: experimental assets; lighting and geometry remain incomplete.",
             "HDR bloom — Selected: experimental graph.",

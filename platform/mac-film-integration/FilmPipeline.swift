@@ -94,11 +94,16 @@ final class TaipeiPipeline {
     private(set) var particleStatus: FilmParticleStatus = .pending
     let rayShadowUnavailableReason: String?
     private let tensorField: MTLTexture
+    private let filmTensorCues: FilmTensorCueSheet?
+    private(set) var originalTensorStatus = "Inactive: source overlay not selected"
     private let linearClamp: MTLSamplerState
     private let environmentSampler: MTLSamplerState
     private var targets: TaipeiTargets?
     private let originalOpaque: OriginalOpaqueRenderer?
     private(set) var originalOpaqueStatus = "Off: using the current experimental mesh renderer"
+    private let originalGlassRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_GLASS"] == "1"
+    private(set) var originalGlassStatus = "Off"
+    private(set) var originalGlassPackets = 0
     private var originalDistance: MTLTexture?
     private var glassSnapshot: (color: MTLTexture, distance: MTLTexture)?
     private(set) var dawnWindowActive = false
@@ -116,6 +121,7 @@ final class TaipeiPipeline {
         queue.label = "Taipei render queue"
         let library = try device.makeLibrary(URL: libraryURL)
         self.library = library
+        filmTensorCues = try? FilmTensorCueSheet(url: assetRoot.appendingPathComponent("cues/film_360s.json"))
         if let dir = ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"], !dir.isEmpty {
             do {
                 originalOpaque = try OriginalOpaqueRenderer(device:device, assetRoot:assetRoot,
@@ -320,6 +326,23 @@ final class TaipeiPipeline {
         // The same authored orchid is visible throughout the night-sky interval.
         // Keep the opaque path when the glass shader or snapshot is unavailable.
         let useOriginalDiagnostic = originalOpaque != nil && OriginalOpaqueRenderer.supportsSeconds(seconds)
+        var originalTensor: MTLTexture?
+        originalTensorStatus = "Inactive: source overlay not selected"
+        if showMesh && useOriginalDiagnostic {
+            if let cues=filmTensorCues, seconds.isFinite, seconds >= 0, seconds < 360 {
+                let sample = filmSample ?? Int64(Double(seconds) * 48000.0)
+                if sample >= 0 && sample < 360 * 48000 && abs(Double(sample) / 48000 - Double(seconds)) < 0.05 {
+                    let phase = Float(cues.seed(sample: sample) & 0xff) * 0.0125
+                    try encodeTensorField(command, seconds:seconds, reveal:reveal, phase:phase)
+                    originalTensor = tensorField
+                    originalTensorStatus = sirenWeights != nil ? "Encoded: source overlay SIREN field" : "Fallback: source overlay scalar field"
+                } else {
+                    originalTensorStatus = "Fallback: source overlay zero field (inconsistent film sample)"
+                }
+            } else {
+                originalTensorStatus = "Fallback: source overlay zero field (film cue sheet or time unavailable)"
+            }
+        }
         let wantOrchidGlass = seconds >= 90 && seconds < 245 && showMesh && showOrchidGlass && mesh.orchidGlassAvailable
         if showMesh && ((route == .dawnClearSky && showDawnGlass) || wantOrchidGlass) && glassSnapshot == nil {
             func snapshot(_ format: MTLPixelFormat) -> MTLTexture? {
@@ -336,6 +359,11 @@ final class TaipeiPipeline {
         let useOrchidGlass = wantOrchidGlass && glassSnapshot != nil
         orchidGlassActive = useOrchidGlass
         let useGlass = useDawnWindow || useOrchidGlass
+        var focusDistance: MTLTexture?
+        originalGlassPackets = 0
+        originalGlassStatus = !originalGlassRequested ? "Off" : originalOpaque == nil
+            ? "Fallback: original shader library unavailable" : "Inactive outside enabled orchid and dawn window passes"
+        var sourceOpaqueEncoded = false
         var finalDistance = targets.distance
         if showMesh && route != .orbital {
             guard let copy = command.makeBlitCommandEncoder() else { throw PreviewError("Could not copy scene distance.") }
@@ -369,8 +397,9 @@ final class TaipeiPipeline {
                     meshPass.depthAttachment.storeAction = useGlass ? .store : .dontCare
                     guard let encoder = command.makeRenderCommandEncoder(descriptor:meshPass) else { throw PreviewError("Could not start original opaque overlay.") }
                     do {
-                        try originalOpaque.encode(encoder,seconds:seconds,width:UInt(width),height:UInt(height))
-                        originalOpaqueStatus="Encoded: \(originalOpaque.opaquePacketCount) source opaque packets; \(originalOpaque.skippedGlassCount) glass and \(originalOpaque.skippedCutoutCount) cutout packets left to fallback; \(originalOpaque.unresolvedCount) unresolved"
+                        try originalOpaque.encode(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor)
+                        sourceOpaqueEncoded = true
+                        originalOpaqueStatus="Encoded: \(originalOpaque.opaquePacketCount) source opaque packets; \(originalOpaque.skippedGlassCount) glass and \(originalOpaque.skippedCutoutCount) cutout packets excluded from opaque; \(originalOpaque.unresolvedCount) unresolved"
                     } catch { originalOpaqueStatus="Fallback: original opaque overlay failed (\(error)); using current renderer" }
                     encoder.endEncoding()
                     meshPass.colorAttachments[7].texture=nil
@@ -379,7 +408,21 @@ final class TaipeiPipeline {
                 originalOpaqueStatus="Inactive for this background; using current renderer"
             }
             finalDistance = targets.meshDistance
-            if useGlass, let snapshot=glassSnapshot {
+            // Keep the existing fallback paths when disabled, unsupported, or validation fails.
+            if originalGlassRequested && useGlass, sourceOpaqueEncoded, let renderer=originalOpaque, let snapshot=glassSnapshot {
+                do {
+                    focusDistance = try renderer.encodeOriginalGlass(command,seconds:seconds,sceneHDR:targets.hdr,
+                        sceneDistance:targets.meshDistance,hardwareDepth:targets.depth,snapshotColor:snapshot.color,
+                        snapshotDistance:snapshot.distance,dawnWindow:useDawnWindow,tensorField:originalTensor)
+                    originalGlassPackets = Int(renderer.originalGlassPacketCount)
+                    originalGlassStatus = "Encoded \(originalGlassPackets) source glass packets (\(useDawnWindow ? "dawn window" : "orchid"))"
+                } catch {
+                    originalGlassStatus = "Fallback: source glass unavailable (\(error.localizedDescription))"
+                }
+            } else if originalGlassRequested && useGlass && !sourceOpaqueEncoded {
+                originalGlassStatus = "Fallback: original opaque pass unavailable"
+            }
+            if useGlass && focusDistance == nil, let snapshot=glassSnapshot {
                 guard let copy=command.makeBlitCommandEncoder() else { throw PreviewError("Could not snapshot dawn glass background.") }
                 let size=MTLSize(width:width,height:height,depth:1)
                 copy.copy(from:targets.hdr,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(),sourceSize:size,
@@ -471,10 +514,10 @@ final class TaipeiPipeline {
             canvas.setVertexBytes($0.baseAddress!, length: $0.count, index: 0)
             canvas.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0)
         }
-        canvas.setVertexTexture(finalDistance, index: 0)
+        canvas.setVertexTexture(focusDistance ?? finalDistance, index: 0)
         canvas.setFragmentTexture(sceneHDR, index: 0)
         canvas.setFragmentTexture(targets.bloom[0], index: 1)
-        canvas.setFragmentTexture(finalDistance, index: 2)
+        canvas.setFragmentTexture(focusDistance ?? finalDistance, index: 2)
         canvas.setFragmentTexture(targets.bloom[2], index: 3)
         canvas.setFragmentTexture(targets.bloom[3], index: 4)
         canvas.setFragmentSamplerState(linearClamp, index: 0)
@@ -584,12 +627,12 @@ final class TaipeiPipeline {
         Float(taipeiCueSeed(seconds) & 0xFF) * 0.0125
     }
 
-    private func encodeTensorField(_ command: MTLCommandBuffer, seconds: Float, reveal: Float) throws {
+    private func encodeTensorField(_ command: MTLCommandBuffer, seconds: Float, reveal: Float, phase: Float? = nil) throws {
         guard let encoder = command.makeComputeCommandEncoder() else {
             throw PreviewError("Could not start the Tensor substitute pass.")
         }
         encoder.setComputePipelineState(tensorPipeline)
-        var constants = SIMD4<Float>(seconds, reveal, causticPhase(seconds), 0)
+        var constants = SIMD4<Float>(seconds, reveal, phase ?? causticPhase(seconds), 0)
         encoder.setBytes(&constants, length: MemoryLayout.size(ofValue: constants), index: 0)
         encoder.setTexture(tensorField, index: 0)
         if let sirenWeights {
