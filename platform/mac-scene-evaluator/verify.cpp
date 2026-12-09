@@ -1,4 +1,5 @@
 #include "ScenePackets.hpp"
+#include "../mac-film-city/CityLayout.hpp"
 #include "../mac-film-mesh/FilmCamera.hpp"
 #include "../mac-film-mesh/OrchidPlanters.hpp"
 #include "../mac-film-mesh/ShenzhenScene.hpp"
@@ -13,6 +14,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 namespace boo {
 void startupReading(const std::filesystem::path&) {}
 void startupAssetLoaded(const std::filesystem::path&) {}
@@ -155,6 +157,57 @@ int main(int argc,char** argv) { try {
         check(cursor==result.packets.size(),"Batch coverage failure");
         total+=index; ++cases;
     }
+    // Independent city adapter selection and transforms, reordered into the
+    // original renderer's module/submesh/visible-then-ray-only emission order.
+    macfilm::city::Scene cityReference;
+    check(cityReference.load(argv[1],&error),error.c_str());
+    size_t cityCases=0,cityChecks=0,rayChecks=0; float cityMaxError=0;
+    for(float time : {0.f,48.f,82.f,86.f,90.f,105.f,196.f,244.999f,245.f,250.f,275.f,298.f,301.f,350.f})
+        for(float aspect : {4.f/3.f,16.f/9.f,21.f/9.f}) for(bool trace : {false,true}) {
+            f=boo::FrameContext{}; f.sampleRate=rate; f.samplePosition=static_cast<int64_t>(time*rate);
+            auto camera=macfilm::filmCamera(f.samplePosition);
+            boo::scene::EvaluationOptions options; options.aspect=aspect; options.traceCity=trace;
+            check(boo::scene::evaluate(*catalog,f,camera,result,error,options),error.c_str());
+            if(result.river || result.orbital || (result.activeKit!=1 && result.activeKit!=2)) {
+                check(result.cityPackets.empty() && result.cityBatches.empty() && result.cityVisiblePlacements==0,"Insert emitted city modules");
+                ++cityCases; continue;
+            }
+            auto rows=macfilm::city::kitTransform(result.activeKit,time);
+            auto selected=cityReference.select(camera,aspect,result.activeKit,rows,trace);
+            auto draws=cityReference.draws(selected,rows);
+            std::stable_sort(draws.begin(),draws.end(),[](const auto& a,const auto& b){
+                return std::tie(a.module,a.submesh,a.rayOnly)<std::tie(b.module,b.submesh,b.rayOnly);
+            });
+            check(result.cityVisiblePlacements==std::count_if(selected.begin(),selected.end(),[](const auto& s){return !s.rayOnly;}),"Visible city placement count differs");
+            check(result.cityPackets.size()==draws.size(),"City draw count differs from independent adapter");
+            for(size_t i=0;i<draws.size();++i) {
+                const auto& expected=draws[i]; const auto& got=result.cityPackets[i];
+                const auto& placement=cityReference.layout.placements[expected.placement];
+                const auto& sub=cityReference.layout.modules[expected.module].submeshes[expected.submesh];
+                const uint32_t shaderPart=(sub.part&0xffffu) | (expected.module!=placement.modules[2] ? 1u<<24 : 0u);
+                check(got.module==expected.module && got.submesh==expected.submesh && got.placement==expected.placement && got.kit==placement.kit && got.rayOnly==expected.rayOnly && got.seed==placement.seed && got.sourcePart==sub.part && got.shaderPart==shaderPart && got.material==sub.material && got.firstIndex==sub.firstIndex && got.indexCount==sub.indexCount,"City packet mapping or emission order differs");
+                check(got.cutout==(sub.material==29 || sub.material==36) && got.glassCandidate==(sub.material==3||sub.material==4||sub.material==18||sub.material==35||sub.material==40),"City material classes differ");
+                for(int j=0;j<12;++j) { const float d=std::abs(got.world[j]-expected.rows[j]); cityMaxError=std::max(cityMaxError,d); check(std::isfinite(d) && d<0.0001f,"City world transform differs"); }
+                check(trace || !got.rayOnly,"Unexpected ray-only packet"); rayChecks+=got.rayOnly; ++cityChecks;
+            }
+            size_t cursor=0;
+            for(const auto& batch:result.cityBatches) {
+                check(batch.first==cursor && batch.count>0 && batch.first+batch.count<=result.cityPackets.size(),"City batch coverage failure");
+                const auto& first=result.cityPackets[batch.first];
+                for(size_t i=batch.first+1;i<batch.first+batch.count;++i) {const auto& p=result.cityPackets[i]; check(p.module==first.module && p.submesh==first.submesh && p.rayOnly==first.rayOnly && p.cutout==first.cutout && p.glassCandidate==first.glassCandidate,"Unsafe city batch merge");}
+                cursor+=batch.count;
+            }
+            check(cursor==result.cityPackets.size(),"City batches omitted packets"); ++cityCases;
+        }
+    check(cityChecks>1000 && rayChecks>0,"Insufficient generated city or ray-only coverage");
+    f=boo::FrameContext{}; f.sampleRate=rate; f.samplePosition=48*rate;
+    auto invalidCityCamera=macfilm::filmCamera(f.samplePosition);
+    boo::scene::EvaluationOptions badCityOptions; badCityOptions.aspect=0.f;
+    check(!boo::scene::evaluate(*catalog,f,invalidCityCamera,result,error,badCityOptions) && result.cityPackets.empty(),"Invalid city aspect accepted or stale output retained");
+    badCityOptions.aspect=std::numeric_limits<float>::quiet_NaN();
+    check(!boo::scene::evaluate(*catalog,f,invalidCityCamera,result,error,badCityOptions) && result.cityPackets.empty(),"Non-finite city aspect accepted");
+    std::printf("PASS %zu city cue/aspect/trace cases, %zu ordered packets including %zu ray-only, independent adapter maximum matrix error %.8f\n",cityCases,cityChecks,rayChecks,cityMaxError);
+    f=boo::FrameContext{}; f.sampleRate=rate;
     // Compare actual packet poses to a separately compiled copy of the exact
     // Windows poseOrchid routine under multiple user motion/edition settings.
     size_t originalPoseChecks=0;

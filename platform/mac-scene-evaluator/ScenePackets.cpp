@@ -1,5 +1,6 @@
 #include "ScenePackets.hpp"
 #include "boo/city_modules.hpp"
+#include "boo/city_draw_stats.hpp"
 #include "boo/last_light.hpp"
 #include "boo/wind_banner.hpp"
 #include "boo/wind_field.hpp"
@@ -9,9 +10,16 @@
 #include <cmath>
 #include <utility>
 #include <unordered_map>
+#include <map>
+#include <tuple>
+#include <limits>
 #include "SourceRules.inc"
 
 namespace boo::scene {
+struct CityCache {
+    std::vector<source::CityChunk> chunks;
+    std::vector<std::vector<std::array<float,3>>> detailCenters;
+};
 std::optional<Catalog> Catalog::load(const std::filesystem::path& assets,std::string& error) {
     static const char* names[]{"shanghai_trestle","shenzhen_evtol","taipei_101_hero","glass_orchid_hero","enamel_cathedral","microbial_sanctuary","dawn_alcove"};
     Catalog result; error.clear();
@@ -42,6 +50,24 @@ std::optional<Catalog> Catalog::load(const std::filesystem::path& assets,std::st
         }
         result.meshes_.push_back(std::move(mesh));
     }
+    // Cached data follows the source's chunk grouping and submesh fade anchors.
+    auto cache=std::make_shared<CityCache>();
+    source::CityBuilder cityBuilder{result.cityModules_}; cityBuilder.buildChunks();
+    cache->chunks=std::move(cityBuilder.chunks);
+    cache->detailCenters.resize(result.cityModules_.modules.size());
+    for(size_t m=0;m<result.cityModules_.modules.size();++m) {
+        const auto& module=result.cityModules_.modules[m]; auto& centers=cache->detailCenters[m]; centers.resize(module.submeshes.size());
+        for(size_t p=0;p<module.submeshes.size();++p) {
+            const auto& sub=module.submeshes[p]; if(!(sub.part>>16)) continue;
+            std::array<float,3> lo,hi; lo.fill(std::numeric_limits<float>::max()); hi.fill(std::numeric_limits<float>::lowest());
+            for(uint32_t i=0;i<sub.vertexCount;++i) for(int axis=0;axis<3;++axis) {
+                const float value=module.vertices[sub.firstVertex+i].positionMaterial[axis];
+                lo[axis]=std::min(lo[axis],value); hi[axis]=std::max(hi[axis],value);
+            }
+            for(int axis=0;axis<3;++axis) centers[p][axis]=(lo[axis]+hi[axis])*.5f;
+        }
+    }
+    result.cityCache_=std::move(cache);
     BakedPhysics iris; std::string why;
     if (!loadBakedPhysics(assets/"physics/iris_mechanism.bphys",iris,&why)) {
         result.irisDiagnostic_="Iris mechanism unavailable (physics/iris_mechanism.bphys): "+why;
@@ -142,11 +168,24 @@ bool sourceFullFilmPartActive(uint32_t kit,uint32_t part,float filmTime) noexcep
     source::Part item{}; item.kit=kit; item.sub.part=part;
     return source::Selector{}.isPartActiveInShow(item,filmTime);
 }
-bool evaluate(const Catalog& catalog,const FrameContext& f,const M1CameraState& camera,Evaluation& out,std::string& error) {
+bool evaluate(const Catalog& catalog,const FrameContext& f,const M1CameraState& camera,Evaluation& out,std::string& error,const EvaluationOptions& options) {
     out={}; error.clear();
     if(f.sampleRate<=0 || f.samplePosition<0 || f.samplePosition>=360LL*f.sampleRate ||
-       !std::isfinite(f.motionScale) || !std::isfinite(f.moodIrisAngle) || !std::isfinite(camera.revealOpen01)) {
-        error="Invalid full-film time, motion, director iris or camera reveal"; return false;
+       !std::isfinite(f.motionScale) || !std::isfinite(f.moodIrisAngle) || !std::isfinite(camera.revealOpen01) ||
+       !std::isfinite(options.aspect) || options.aspect<=0 || !std::isfinite(camera.fovYRadians) ||
+       camera.fovYRadians<=0 || camera.fovYRadians>=3.14159265f || !catalog.cityCache()) {
+        error="Invalid full-film time, motion, director, camera or aspect"; return false;
+    }
+    float forward[3],right[3];
+    for(int i=0;i<3;++i) {
+        if(!std::isfinite(camera.eye[i]) || !std::isfinite(camera.target[i]) || !std::isfinite(camera.up[i])) {
+            error="Non-finite camera"; return false;
+        }
+        forward[i]=camera.target[i]-camera.eye[i];
+    }
+    source::cross(camera.up,forward,right);
+    if(std::hypot(forward[0],forward[1],forward[2])<1e-6f || std::hypot(right[0],right[1],right[2])<1e-6f) {
+        error="Degenerate camera axes"; return false;
     }
     out.filmTime=float(double(f.samplePosition)/f.sampleRate);
     const auto riverSample=shanghaiRiverSample(ShowVisualMode::FullFilm360s,f);
@@ -190,6 +229,53 @@ bool evaluate(const Catalog& catalog,const FrameContext& f,const M1CameraState& 
                 }
                 out.packets.push_back(p);
             }
+        }
+    }
+    // Original city selection is source-extracted; only packet emission below
+    // adapts Windows instance data to backend-neutral local-buffer references.
+    if(out.activeKit==1 || out.activeKit==2) {
+        const auto& layout=catalog.cityModules(); const auto& cache=*catalog.cityCache();
+        source::CitySelector selected{layout,cache.chunks}; selected.selectedModules.resize(layout.modules.size());
+        source::DrawConstants kit{};
+        Mesh kitMesh{}; kitMesh.kit=out.activeKit; BmeshSubmesh kitPart{};
+        auto kitRows=world(kitMesh,kitPart,f,out.filmTime,out.sceneTime,camera.revealOpen01,0,0,catalog.irisMechanism(),catalog.damperMechanism());
+        if(!kitRows) { out={}; error="City kit transform unavailable"; return false; }
+        std::copy_n(kitRows->data(),12,kit.rows);
+        CityDrawStats stats{}; selected.selectCity(camera,options.aspect,out.activeKit,kit,options.traceCity,stats);
+        out.cityVisiblePlacements=stats.visibleCityPlacements;
+        for(size_t m=0;m<layout.modules.size();++m) {
+            const auto& module=layout.modules[m]; const auto& group=selected.selectedModules[m];
+            for(size_t subIndex=0;subIndex<module.submeshes.size();++subIndex) {
+                const auto& sub=module.submeshes[subIndex]; const uint32_t tier=sub.part>>16;
+                if(tier>2) { out={}; error="City module has an invalid detail tier"; return false; }
+                auto emit=[&](const source::SelectedPlacement& item,bool rayOnly) {
+                    const auto& location=layout.placements[item.id]; const float fade=item.detailScale[tier];
+                    if(fade<=.001f) return;
+                    std::array<float,12> rows{}; source::composeAffine(kit.rows,location.rows.data(),rows.data());
+                    if(fade<1.f) for(int row=0;row<3;++row) for(int axis=0;axis<3;++axis) {
+                        rows[row*4+3]+=(1.f-fade)*rows[row*4+axis]*cache.detailCenters[m][subIndex][axis];
+                        rows[row*4+axis]*=fade;
+                    }
+                    uint32_t shaderPart=sub.part&0xffffu;
+                    if(m!=location.modules[2]) shaderPart|=1u<<24;
+                    out.cityPackets.push_back({uint32_t(m),uint32_t(subIndex),item.id,location.kit,sub.part,shaderPart,
+                        sub.material,location.seed,sub.firstIndex,sub.indexCount,rayOnly,
+                        sub.material==29u || sub.material==36u,
+                        sub.material==3u || sub.material==4u || sub.material==18u || sub.material==35u || sub.material==40u,rows});
+                };
+                for(const auto& item:group.visible) emit(item,false);
+                for(const auto& item:group.rayOnly) emit(item,true);
+            }
+        }
+        for(size_t i=0;i<out.cityPackets.size();++i) {
+            const auto& p=out.cityPackets[i]; bool merge=false;
+            if(!out.cityBatches.empty()) {
+                auto& b=out.cityBatches.back(); const auto& first=out.cityPackets[b.first];
+                merge=p.module==first.module && p.submesh==first.submesh && p.rayOnly==first.rayOnly &&
+                      p.cutout==first.cutout && p.glassCandidate==first.glassCandidate && b.first+b.count==i;
+                if(merge) ++b.count;
+            }
+            if(!merge) out.cityBatches.push_back({i,1});
         }
     }
     // No reordering: group only consecutive instances of the exact same source

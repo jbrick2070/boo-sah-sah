@@ -18,13 +18,31 @@ damper_split=take('uint32_t splitTaipeiDamper(Bmesh& mesh)', '\n#if defined(BOO_
 damper_base=take('        if(p.kit==2) {\n            scale=.080f;', '\n        if(p.kit==3) {')
 damper_pose=take('        if(p.kit==2 && p.sub.part==kTaipeiDamperPart) {', '\n        if(p.kit>=4 && p.sub.part>=220 && p.sub.part<=223)')
 flight=take('float cityFlightMotion(const FrameContext& f)', '\nvoid poseOrchid(')
+vector_math=take('void normalize(float v[3])', '\nbool isCutoutMaterial')
+chunks=take('    void buildChunks() {', '\n    void selectCity(')
+select_city=take('    void selectCity(', '\n    bool isPartActiveInShow(')
 result='''// Generated from src/render/trilogy_renderer.cpp; run extract-source.py --write.
 // Do not edit: the exact source method and pose body are compiled here.
 namespace boo::scene::source {
 struct DrawConstants { float rows[12]{}; };
 struct Part { BmeshSubmesh sub{}; uint32_t kit=0; };
 constexpr float kOrchidRoot[3]{0.03f,-2.68f,0.34f};
-'''+compose+'\n'+flight+'\n'+pose+'\n'+damper_constants+'\n'+damper_split+'''\nstruct Selector {
+'''+compose+'\n'+flight+'\n'+pose+'\n'+damper_constants+'\n'+damper_split+'\n'+vector_math+'''
+struct CityChunk { uint32_t kit=0; std::array<float,3> center{}; float radius=0; std::vector<uint32_t> placements; };
+struct SelectedPlacement { uint32_t id; std::array<float,3> detailScale; };
+struct ModuleSelection { std::vector<SelectedPlacement> visible,rayOnly; };
+struct CityBuilder {
+    const CityModuleLayout& city;
+    std::vector<CityChunk> chunks;
+'''+chunks+'''
+};
+struct CitySelector {
+    const CityModuleLayout& city;
+    const std::vector<CityChunk>& chunks;
+    std::vector<ModuleSelection> selectedModules;
+'''+select_city+'''
+};
+struct Selector {
     ShowVisualMode visualMode=ShowVisualMode::FullFilm360s;
 '''+active+'''\n};
 // Scoped adapter: exact source iris initialization and baked-pivot blocks.

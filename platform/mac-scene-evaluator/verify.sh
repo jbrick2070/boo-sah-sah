@@ -8,7 +8,7 @@ python3 platform/mac-scene-evaluator/extract-test-reference.py "$build/windows-r
 python3 platform/mac-scene-evaluator/extract-transform-reference.py "$build/windows-transform.cpp"
 python3 platform/mac-film-mesh/extract-orchid-reference.py "$build/windows-pose.cpp"
 xcrun clang++ -std=c++20 -O2 -ffp-contract=off -ffunction-sections -fdata-sections -Iinclude \
-    platform/mac-scene-evaluator/verify.cpp platform/mac-scene-evaluator/ScenePackets.cpp "$build/windows-reference.cpp" "$build/windows-pose.cpp" "$build/windows-transform.cpp" \
+    platform/mac-scene-evaluator/verify.cpp platform/mac-scene-evaluator/ScenePackets.cpp platform/mac-film-city/CityLayout.cpp "$build/windows-reference.cpp" "$build/windows-pose.cpp" "$build/windows-transform.cpp" \
     src/render/bmesh.cpp src/render/m1_scene.cpp src/render/city_modules.cpp src/core/baked_physics.cpp -Wl,-dead_strip -o "$build/verify"
 for case_name in missing corrupt incomplete nonfinite; do
     mkdir -p "$build/$case_name/physics"

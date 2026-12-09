@@ -27,7 +27,7 @@ optional row-major world transform. The main orchid includes its two source
 planter instances where the original film calls for them. The existing shared
 `shanghaiRiverSample` and `isOrbitalCutaway` functions supply insert selection;
 river scene time is retained separately from film time. The exact original
-Windows activation body, `poseOrchid`, damper split and the iris/damper
+Windows activation body, city chunking and selection, `poseOrchid`, damper split and the iris/damper
 setup/pivot blocks are extracted to `SourceRules.inc` from `src/render/trilogy_renderer.cpp`: the
 source file remains canonical. The iris blocks use a narrow portable wrapper;
 the separate test reference compiles the complete Windows transform method.
@@ -66,13 +66,29 @@ only consecutive instances of the exact same original submesh, with resolved
 transforms and matching material-class flags, are combined. It is not the
 Windows draw-batching implementation or a GPU command list. Glass is marked
 as a *candidate*, since actual pass routing also depends on ray mode, AOV,
-visibility, frustum and snapshot availability. Every output sets `complete`
-false: the city-module catalog is retained but its placements are not yet
-selected, culled or emitted as packets. Horizon, aircraft, vessels, birds,
-loose petals, cloth, particles and other generated/deforming geometry, other
-baked mechanisms,
-material evaluation; lighting; culling/LOD; motion history; and final
-opaque/glass/ray routing. Successful evaluation is **not** a complete scene or
+visibility, frustum and snapshot availability. City placement selection uses the original Windows chunk grouping, frustum,
+LOD and detail-fade rules, extracted from the canonical source. The catalog
+caches chunks and per-submesh detail anchors. `EvaluationOptions::aspect`
+defaults to 16:9; `traceCity` requests the source's additional off-screen
+ray-only candidates and defaults to false. A consumer must supply the actual
+aspect and its own ray-mode decision. Invalid camera axes or aspect fail and
+clear the evaluation. River and orbital inserts emit no generated city.
+
+`cityPackets` are separate from the authored `packets` to preserve the existing
+API's source order. They follow the Windows city loop order: module, submesh,
+visible instances, then ray-only instances. Each identifies the original
+module, placement, local index range, material, seed, source and shader part
+(including its LOD flag), and final faded world transform. `cityBatches` group
+only adjacent compatible packets and are candidates, not GPU commands. A
+ray-only packet identifies a candidate caster; it is not evidence of ray
+tracing, shadows, or actual rendering. This path includes generated building
+modules, not generated lamps or media façades.
+
+Every output sets `complete` false. Horizon, aircraft, vessels, birds, loose
+petals, cloth, particles, media façades, lamp geometry and other
+generated/deforming geometry, other baked mechanisms, material evaluation,
+lighting, general culling/LOD, motion history, and final opaque/glass/ray
+routing remain incomplete. Successful evaluation is **not** a complete scene or
 permission to render missing pieces as if they existed.
 
 Run `bash platform/mac-scene-evaluator/verify.sh` on the Mac. The test compiles
@@ -90,19 +106,25 @@ results are also checked against the existing Mac raster adapter. An independent
 preparation run uses the original city generator and a separately extracted
 damper split to compare all compacted vertices, indices, submesh ranges,
 modules, placements and lamp records. Every prepared draw range and its vertex
-material/part tags is checked. Missing,
+material/part tags is checked. The separately maintained Mac city adapter is
+then compared across 84 cue, aspect and trace combinations, including exact
+packet order, visible and ray-only placement selection, source material and
+seed, LOD flags, ranges, transforms, and candidate batch coverage. Missing,
 corrupt, incomplete and non-finite baked data, a non-finite director input,
 and a seek away and back are tested. Missing/corrupt basin and
-missing/corrupt/incomplete/non-finite damper cases are also checked. Since the reference is the same extracted Windows logic, this tests
-extraction and packet plumbing; it is not an independent validation of the
-Windows source's intended behavior or a Windows executable comparison.
+missing/corrupt/incomplete/non-finite damper cases are also checked. The city adapter is a separate implementation of the same source rules; other
+references include extracted Windows logic. These checks test extraction and
+packet plumbing; they are not an independent validation of the Windows
+source's intended behavior or a Windows executable comparison.
 
 On the M6, the test passed 35 cue cases and 4,372 ordered source packets, 1,094
 existing-adapter transform comparisons, 1,716 Windows-source orchid-pose
 comparisons, 672 complete Windows-source iris-transform comparisons (maximum
 error 0), 96 neutral Mac iris comparisons and 506 safe adjacent instance merges.
 The original city preparation produced 156 modules, 4,984 placements and
-649 lamp records; the source-matching damper split produced 50,176 triangles
+649 lamp records. The city adapter comparison covered 253,281 ordered packets,
+including 72,493 ray-only packets, with zero maximum matrix error. The
+source-matching damper split produced 50,176 triangles
 and the basin contains 43,200 triangles. With valid mechanisms, those sampled
 assets have zero unresolved transforms; missing or invalid mechanism fixtures
 retain explicit unresolved packets and diagnostics. The tests use temporary build files,
