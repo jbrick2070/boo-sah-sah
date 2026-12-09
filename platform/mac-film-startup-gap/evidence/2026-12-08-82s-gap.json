@@ -1,0 +1,131 @@
+{
+  "provenance": {
+    "head": "00026f5a86293825fad166407107670cb25d4362",
+    "status": [
+      "?? platform/mac-film-native-intersector/AlphaProbe.metal.inc",
+      "?? platform/mac-film-native-intersector/Counters.mm",
+      "?? platform/mac-film-native-intersector/NativeAlpha.metal.inc",
+      "?? platform/mac-film-native-intersector/README.md",
+      "?? platform/mac-film-native-intersector/alpha_verify.py",
+      "?? platform/mac-film-native-intersector/build.py",
+      "?? platform/mac-film-native-intersector/prepare.py",
+      "?? platform/mac-film-native-intersector/probe-encode.inc",
+      "?? platform/mac-film-native-intersector/results.py",
+      "?? platform/mac-film-native-intersector/run.sh",
+      "?? platform/mac-film-startup-gap/prepare.py",
+      "?? platform/mac-film-startup-gap/run.py"
+    ],
+    "source": {
+      "raster.metallib": "6f9963ef960ae735678797d09d57415cd2b69018bb19f76e557c2aaa099a48e8",
+      "metal-bindings.json": "ed8f2f4a30e9883dbc58c610864d569459fba3771abde96c1cd9732803a81ef4"
+    }
+  },
+  "runs": [
+    {
+      "name": "0-cold-stages.txt",
+      "log_sha256": "75ebd186c4c78c3ac9cfe3bbb489f136afdd8a0f62d0cce4eaf83e84c0295d04",
+      "stage_events": [
+        "BSSGAP stage=glass_pso ms=574.642 total=574.728",
+        "BSSGAP stage=police_mesh ms=0.133",
+        "BSSGAP stage=police_buffers ms=0.056"
+      ],
+      "first_encoded": {
+        "film_sec": 82.007584,
+        "ms": 575.603,
+        "glass": "Encoded 111290 of 2073600 snapshot pixels"
+      },
+      "maximum_encode": {
+        "film_sec": 82.007584,
+        "ms": 575.603,
+        "glass": "Encoded 111290 of 2073600 snapshot pixels"
+      },
+      "maximum_present_gap": {
+        "ms": 566.6789999231696,
+        "before_sec": 81.990913,
+        "after_sec": 82.007584
+      },
+      "zero_presentations_in_recorded_window": 1,
+      "recorded_frames": 72
+    },
+    {
+      "name": "1-cold-stages.txt",
+      "log_sha256": "0f9d6bde35a424df87fdead791358c59eea7b83046e68bc26ee89edfbd76880e",
+      "stage_events": [
+        "BSSGAP stage=glass_pso ms=0.402 total=0.474",
+        "BSSGAP stage=police_mesh ms=0.248",
+        "BSSGAP stage=police_buffers ms=0.084"
+      ],
+      "first_encoded": {
+        "film_sec": 82.015961,
+        "ms": 1.934,
+        "glass": "Encoded 111600 of 2073600 snapshot pixels"
+      },
+      "maximum_encode": {
+        "film_sec": 82.015961,
+        "ms": 1.934,
+        "glass": "Encoded 111600 of 2073600 snapshot pixels"
+      },
+      "maximum_present_gap": {
+        "ms": 16.6680000256747,
+        "before_sec": 81.832626,
+        "after_sec": 81.849289
+      },
+      "zero_presentations_in_recorded_window": 0,
+      "recorded_frames": 105
+    },
+    {
+      "name": "2-prewarm-stages.txt",
+      "log_sha256": "32de79da7c824c82e88ff8db8c9491c9f525313e94d4922c88141d0506319083",
+      "stage_events": [
+        "BSSGAP stage=glass_pso ms=0.437 total=0.488",
+        "BSSGAP stage=police_mesh ms=0.129",
+        "BSSGAP stage=police_buffers ms=0.067",
+        "BSSGAP stage=worker_prewarm result=ok 0.730 ms"
+      ],
+      "first_encoded": {
+        "film_sec": 82.014832,
+        "ms": 1.043,
+        "glass": "Encoded 111600 of 2073600 snapshot pixels"
+      },
+      "maximum_encode": {
+        "film_sec": 81.765564,
+        "ms": 1.318,
+        "glass": "Inactive"
+      },
+      "maximum_present_gap": {
+        "ms": 16.6680000256747,
+        "before_sec": 81.947273,
+        "after_sec": 81.965561
+      },
+      "zero_presentations_in_recorded_window": 0,
+      "recorded_frames": 105
+    },
+    {
+      "name": "3-prewarm-stages.txt",
+      "log_sha256": "82377fe27d40c7ff265143a7f57b7c01837d450110ebf7917a7b11153cbd240e",
+      "stage_events": [
+        "BSSGAP stage=glass_pso ms=0.458 total=0.497",
+        "BSSGAP stage=police_mesh ms=0.287",
+        "BSSGAP stage=police_buffers ms=0.091",
+        "BSSGAP stage=worker_prewarm result=ok 0.967 ms"
+      ],
+      "first_encoded": {
+        "film_sec": 82.000336,
+        "ms": 1.19,
+        "glass": "Encoded 111290 of 2073600 snapshot pixels"
+      },
+      "maximum_encode": {
+        "film_sec": 82.481812,
+        "ms": 1.275,
+        "glass": "Encoded 112632 of 2073600 snapshot pixels"
+      },
+      "maximum_present_gap": {
+        "ms": 16.6680000256747,
+        "before_sec": 81.883667,
+        "after_sec": 81.90033
+      },
+      "zero_presentations_in_recorded_window": 0,
+      "recorded_frames": 105
+    }
+  ]
+}
