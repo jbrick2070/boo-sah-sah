@@ -1,0 +1,489 @@
+{
+  "captureRecipe": {
+    "originalMSL": "69d3a632445c4074ec54f454fb13393a1b0ce97b19695323ebec37b2af285c57",
+    "captureMSL": "2d1364d38e9cd4f72e00177d51113d36e2e62cc89f1c299e7e86cd332b970489",
+    "captureMetallib": "e7e88cde698c2aa36cbe45e9c6714171336fc3580956c6b6cee49be141b77851"
+  },
+  "provenance": {
+    "checkout": "cdc31aad4ed7db4c663c975a97c9cce7eeeb5d13",
+    "macOS": [
+      "ProductName:\t\tmacOS",
+      "ProductVersion:\t\t27.2.1",
+      "BuildVersion:\t\t26B131"
+    ],
+    "xcode": [
+      "Xcode 27.2",
+      "Build version 27B52"
+    ],
+    "sha256": {
+      "ray/PSRay.metallib": "9b490597338a913bf5571779f55e8a6bdb46925186f53ad44ec9d8828521968f",
+      "ray/slots.json": "9a57b804cd048ef131d979d35703adac0c66595aeb2546dbd17bb5a860ba3c59",
+      "raster/raster.metallib": "6f9963ef960ae735678797d09d57415cd2b69018bb19f76e557c2aaa099a48e8",
+      "raster/metal-bindings.json": "ed8f2f4a30e9883dbc58c610864d569459fba3771abde96c1cd9732803a81ef4",
+      "resolve/history.metallib": "e9a796ab0ad03e0debe138a24c0819f4632da78ea3b29f494b18e527b83208ed",
+      "resolve/bindings.json": "410353f01999b3d703741dc08e5b0dfa82e7da16ebef7a08067a8a3a67e6e14a",
+      "platform/mac-director-probe/madame_n_director.mlmodel": "c7a5594099c4e801e69dcbcaf3583d9e2ca7390b1ccb7322dac5aa5bf37acecb",
+      "platform/mac-film-integration/FilmPipeline.swift": "2c7424a7111816eed5dae3f07e40c98faecfe88e6f5a212cf155f1e7db52ea8f",
+      "platform/mac-film-quality-sweep/main.swift": "82ec3c428bdf347f703523847247e2c3304602c104e767f278b688f176c216d5",
+      "assets/cues/film_360s.json": "7f5a6d0d3921a3c3dd74383aa29b8c30392ad17985cb36d462912ab1cd14552f"
+    }
+  },
+  "frames": [
+    {
+      "captureHash": "SHA256 digest: b5df85557ba6e1bb19189b88e4afeeb86417cbd0575d9ac8e09587d05792e444",
+      "changedFinalBytes": 0,
+      "filmSample": 7392000,
+      "fourPathMarker": true,
+      "height": 360,
+      "referenceHash": "SHA256 digest: b5df85557ba6e1bb19189b88e4afeeb86417cbd0575d9ac8e09587d05792e444",
+      "sameOriginalFrame": true,
+      "scheduling": {
+        "perPath": {
+          "activePixels": 151073,
+          "differentQueryCounts": 0,
+          "exactPixels": 151073,
+          "maxAbsoluteDistance": 0,
+          "maxAbsoluteRadiance": 0,
+          "multipleReceivers": 48,
+          "nonfiniteChannels": 0,
+          "sumAbsoluteRadiance": 0
+        },
+        "perPixel": {
+          "activePixels": 151073,
+          "differentQueryCounts": 0,
+          "exactPixels": 151073,
+          "maxAbsoluteDistance": 0,
+          "maxAbsoluteRadiance": 0,
+          "multipleReceivers": 48,
+          "nonfiniteChannels": 0,
+          "sumAbsoluteRadiance": 0
+        },
+        "pixels": 230400
+      },
+      "seconds": 154,
+      "width": 640,
+      "captureCommandGpuMs": 56.66516663040966,
+      "selectedStageTimings": [
+        {
+          "ms": 0.19491599999999998,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.clear"
+        },
+        {
+          "ms": 26.005958,
+          "fragmentMS": 24.379666,
+          "valid": true,
+          "vertexMS": 1.223167,
+          "stage": "original.ray"
+        },
+        {
+          "ms": 7.894457999999999,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPixel"
+        },
+        {
+          "ms": 9.644458,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPath"
+        },
+        {
+          "ms": 0.103292,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.combine"
+        },
+        {
+          "ms": 14.024541999999999,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPath"
+        },
+        {
+          "ms": 0.102542,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.combine"
+        },
+        {
+          "ms": 7.2147499999999996,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPixel"
+        },
+        {
+          "ms": 7.002708999999999,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPixel"
+        },
+        {
+          "ms": 4.021375,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPath"
+        },
+        {
+          "ms": 0.089042,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.combine"
+        }
+      ]
+    },
+    {
+      "captureHash": "SHA256 digest: 53747beefb3d6662a209eaae67c9ce9cbaa79a2d492cbde3421727d6364e59bc",
+      "changedFinalBytes": 0,
+      "filmSample": 12000000,
+      "fourPathMarker": true,
+      "height": 360,
+      "referenceHash": "SHA256 digest: 53747beefb3d6662a209eaae67c9ce9cbaa79a2d492cbde3421727d6364e59bc",
+      "sameOriginalFrame": true,
+      "scheduling": {
+        "perPath": {
+          "activePixels": 144891,
+          "differentQueryCounts": 0,
+          "exactPixels": 144891,
+          "maxAbsoluteDistance": 0,
+          "maxAbsoluteRadiance": 0,
+          "multipleReceivers": 139,
+          "nonfiniteChannels": 0,
+          "sumAbsoluteRadiance": 0
+        },
+        "perPixel": {
+          "activePixels": 144891,
+          "differentQueryCounts": 0,
+          "exactPixels": 144891,
+          "maxAbsoluteDistance": 0,
+          "maxAbsoluteRadiance": 0,
+          "multipleReceivers": 139,
+          "nonfiniteChannels": 0,
+          "sumAbsoluteRadiance": 0
+        },
+        "pixels": 230400
+      },
+      "seconds": 250,
+      "width": 640,
+      "captureCommandGpuMs": 35.90658342000097,
+      "selectedStageTimings": [
+        {
+          "ms": 0.2355,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.clear"
+        },
+        {
+          "ms": 16.561542,
+          "fragmentMS": 15.454709,
+          "valid": true,
+          "vertexMS": 0.194375,
+          "stage": "original.ray"
+        },
+        {
+          "ms": 5.563375,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPixel"
+        },
+        {
+          "ms": 9.824458,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPath"
+        },
+        {
+          "ms": 0.101875,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.combine"
+        },
+        {
+          "ms": 5.701,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPath"
+        },
+        {
+          "ms": 0.107833,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.combine"
+        },
+        {
+          "ms": 4.43025,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPixel"
+        },
+        {
+          "ms": 4.429374999999999,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPixel"
+        },
+        {
+          "ms": 2.40125,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPath"
+        },
+        {
+          "ms": 0.075917,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.combine"
+        }
+      ]
+    },
+    {
+      "captureHash": "SHA256 digest: b77eed3b4536c8ae977b8df353dd574d1bbe5a6296a2bb445603297168e2706b",
+      "changedFinalBytes": 0,
+      "filmSample": 7392000,
+      "fourPathMarker": true,
+      "height": 1440,
+      "referenceHash": "SHA256 digest: b77eed3b4536c8ae977b8df353dd574d1bbe5a6296a2bb445603297168e2706b",
+      "sameOriginalFrame": true,
+      "scheduling": {
+        "perPath": {
+          "activePixels": 2412977,
+          "differentQueryCounts": 0,
+          "exactPixels": 2412977,
+          "maxAbsoluteDistance": 0,
+          "maxAbsoluteRadiance": 0,
+          "multipleReceivers": 689,
+          "nonfiniteChannels": 0,
+          "sumAbsoluteRadiance": 0
+        },
+        "perPixel": {
+          "activePixels": 2412977,
+          "differentQueryCounts": 0,
+          "exactPixels": 2412977,
+          "maxAbsoluteDistance": 0,
+          "maxAbsoluteRadiance": 0,
+          "multipleReceivers": 689,
+          "nonfiniteChannels": 0,
+          "sumAbsoluteRadiance": 0
+        },
+        "pixels": 3686400
+      },
+      "seconds": 154,
+      "width": 2560,
+      "captureCommandGpuMs": 575.6511666113511,
+      "selectedStageTimings": [
+        {
+          "ms": 1.019666,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.clear"
+        },
+        {
+          "ms": 174.612958,
+          "fragmentMS": 169.208375,
+          "valid": true,
+          "vertexMS": 1.161792,
+          "stage": "original.ray"
+        },
+        {
+          "ms": 111.01258299999999,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPixel"
+        },
+        {
+          "ms": 142.039583,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPath"
+        },
+        {
+          "ms": 5.189417,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.combine"
+        },
+        {
+          "ms": 130.00775,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPath"
+        },
+        {
+          "ms": 1.8296249999999998,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.combine"
+        },
+        {
+          "ms": 62.884791,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPixel"
+        },
+        {
+          "ms": 96.26237499999999,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPixel"
+        },
+        {
+          "ms": 57.140583,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPath"
+        },
+        {
+          "ms": 1.860042,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.combine"
+        }
+      ]
+    },
+    {
+      "captureHash": "SHA256 digest: 2da4c698bb33d9e8a632dc1bd139988ff616a87d70383742e3f93626b139846c",
+      "changedFinalBytes": 0,
+      "filmSample": 12000000,
+      "fourPathMarker": true,
+      "height": 1440,
+      "referenceHash": "SHA256 digest: 2da4c698bb33d9e8a632dc1bd139988ff616a87d70383742e3f93626b139846c",
+      "sameOriginalFrame": true,
+      "scheduling": {
+        "perPath": {
+          "activePixels": 2318541,
+          "differentQueryCounts": 0,
+          "exactPixels": 2318541,
+          "maxAbsoluteDistance": 0,
+          "maxAbsoluteRadiance": 0,
+          "multipleReceivers": 2150,
+          "nonfiniteChannels": 0,
+          "sumAbsoluteRadiance": 0
+        },
+        "perPixel": {
+          "activePixels": 2318541,
+          "differentQueryCounts": 0,
+          "exactPixels": 2318541,
+          "maxAbsoluteDistance": 0,
+          "maxAbsoluteRadiance": 0,
+          "multipleReceivers": 2150,
+          "nonfiniteChannels": 0,
+          "sumAbsoluteRadiance": 0
+        },
+        "pixels": 3686400
+      },
+      "seconds": 250,
+      "width": 2560,
+      "captureCommandGpuMs": 398.39145832229406,
+      "selectedStageTimings": [
+        {
+          "ms": 0.44479199999999997,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.clear"
+        },
+        {
+          "ms": 126.735416,
+          "fragmentMS": 120.90333299999999,
+          "valid": true,
+          "vertexMS": 0.365125,
+          "stage": "original.ray"
+        },
+        {
+          "ms": 80.996584,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPixel"
+        },
+        {
+          "ms": 101.965791,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPath"
+        },
+        {
+          "ms": 9.906666999999999,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.combine"
+        },
+        {
+          "ms": 74.904291,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPath"
+        },
+        {
+          "ms": 9.780375,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.combine"
+        },
+        {
+          "ms": 58.465166999999994,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPixel"
+        },
+        {
+          "ms": 42.789625,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPixel"
+        },
+        {
+          "ms": 36.096624999999996,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.perPath"
+        },
+        {
+          "ms": 1.721083,
+          "fragmentMS": -1,
+          "valid": true,
+          "vertexMS": -1,
+          "stage": "replay.combine"
+        }
+      ]
+    }
+  ]
+}

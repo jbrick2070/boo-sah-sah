@@ -70,3 +70,7 @@ The offscreen harness materializes only the instrumented sources in a private mi
 The [isolated diffuse-loop comparison](evidence/path-loop/README.md) found
 byte-identical output for fixed four-way unrolling and a non-inlined sample
 helper. Both candidates took longer at 1440p, so they remain outside the player.
+
+The [four-path compute comparison](../mac-film-ray-scheduling/README.md)
+reproduces the original diffuse result on a shared acceleration structure
+and measures two thread schedules independently of the main fragment.
