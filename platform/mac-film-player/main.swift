@@ -58,6 +58,8 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     let audio: FilmAudioCoordinator
     let window: NSWindow
     let view: PlayerView
+    let caption = NSTextField(wrappingLabelWithString: "")
+    var captionsEnabled = true
     let status = NSTextField(labelWithString: "Waiting for audio timing…")
     let play = NSButton(title: "Pause", target: nil, action: nil)
     let slider = NSSlider(value: 0, minValue: 0, maxValue: 360, target: nil, action: nil)
@@ -134,6 +136,19 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         view.framebufferOnly = false
         view.preferredFramesPerSecond = 60
         view.delegate = self
+        // AppKit composes this after the Metal image, leaving Syphon's clean
+        // pre-overlay texture and the codec's source texture untouched.
+        caption.translatesAutoresizingMaskIntoConstraints=false
+        caption.alignment = .center; caption.textColor = .white
+        caption.font = .boldSystemFont(ofSize: 16)
+        caption.wantsLayer=true;caption.layer?.backgroundColor=NSColor.black.withAlphaComponent(0.72).cgColor
+        caption.layer?.cornerRadius=4;caption.isHidden=true
+        view.addSubview(caption)
+        NSLayoutConstraint.activate([
+            caption.centerXAnchor.constraint(equalTo:view.centerXAnchor),
+            caption.widthAnchor.constraint(lessThanOrEqualTo:view.widthAnchor,multiplier:0.86),
+            caption.bottomAnchor.constraint(equalTo:view.bottomAnchor,constant:-24)
+        ])
         let note = NSTextField(wrappingLabelWithString: "Experimental: incomplete film visuals. Soundtrack playback and film timing are under test; A/V sync is not verified.")
         note.font = .systemFont(ofSize: 11)
         note.textColor = .secondaryLabelColor
@@ -189,6 +204,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             clockFrame = presented.filmFrame; clockTimeline = presented.timelineSequence; clockAvailable = true; clockSamples += 1
             navigationSeek.acknowledged(timeline:presented.timelineSequence)
         } else { clockAvailable = false }
+        updateCaption()
         // The transport can hold exactly at 360s; the renderer's domain is
         // half-open, so keep displaying its final valid sample.
         let renderFrame=min(clockFrame,360*48000-1)
@@ -291,6 +307,21 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         refreshControls()
     }
     @objc func toggleLoop(_ sender: Any?) { audio.isLooping.toggle(); refreshControls() }
+    @objc func toggleCaptions(_ sender: Any?) { captionsEnabled.toggle(); updateCaption();refreshControls() }
+    func updateCaption() {
+        var result=FilmCaption()
+        FilmCaptionEvaluate(clockFrame,captionsEnabled ? 1 : 0,&result)
+        let visible=result.active != 0 && result.alpha > 0.005 && result.text != nil
+        if visible,let text=result.text {
+            let value=String(cString:text)
+            if caption.stringValue != value { caption.stringValue=value }
+            let size=max(14,min(34,view.bounds.width/60))
+            if abs((caption.font?.pointSize ?? 0)-size)>0.5 { caption.font = .boldSystemFont(ofSize:size) }
+            let alpha=CGFloat(result.alpha)
+            if abs(caption.alphaValue-alpha)>0.0005 { caption.alphaValue=alpha }
+        }
+        if caption.isHidden == visible { caption.isHidden = !visible }
+    }
     @objc func toggleMute(_ sender: Any?) { audio.isMuted.toggle(); refreshControls() }
     @objc func volumeDown(_ sender: Any?) { audio.outputVolume=FilmPlaybackVolume.adjusting(audio.outputVolume,direction:-1); refreshControls() }
     @objc func volumeUp(_ sender: Any?) { audio.outputVolume=FilmPlaybackVolume.adjusting(audio.outputVolume,direction:1); refreshControls() }
@@ -495,6 +526,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             "Original city cache — \(pipeline.originalCityCacheStatus).",
             "Mesh materials — Selected: experimental assets; lighting and geometry remain incomplete.",
             "HDR bloom — Selected: experimental graph.",
+            "Captions — \(captionsEnabled ? "On" : "Off"): original Family cues; closing card always enabled. Onscreen presentation remains unverified.",
             audio.presentationTimingInvalid ? "Soundtrack — Timing unavailable: output configuration changed or could not be monitored." :
                 (audio.filmEnded ? "Soundtrack — Ended: film fade completed; Play Again is available." : (audio.isPaused ? "Soundtrack — Paused: \(Int(audio.activeSlot) < soundtrackNames.count ? soundtrackNames[Int(audio.activeSlot)] : "Custom soundtrack")." : "Soundtrack — Selected: \(Int(audio.activeSlot) < soundtrackNames.count ? soundtrackNames[Int(audio.activeSlot)] : "Custom soundtrack"); presentation time is estimated.")),
             "Soundtrack switching — Available: bundled FLACs, procedural score and custom audio import; Windows reverb parity and audible playback remain unverified."
@@ -530,6 +562,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         let appItem = NSMenuItem(); main.addItem(appItem); let app = NSMenu(); appItem.submenu = app
         app.addItem(withTitle: "Quit Boo Sah Sah", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let playbackItem = NSMenuItem(); main.addItem(playbackItem); let playback = NSMenu(title: "Playback"); playbackItem.submenu = playback
+        let captionItem=NSMenuItem(title:"Captions On / Off",action:#selector(toggleCaptions(_:)),keyEquivalent:"k");captionItem.keyEquivalentModifierMask=[];captionItem.target=self;playback.addItem(captionItem)
         let importItem=NSMenuItem(title:"Open Custom Soundtrack…",action:#selector(openSoundtrack(_:)),keyEquivalent:"o");importItem.keyEquivalentModifierMask=[.command];importItem.target=self;playback.addItem(importItem)
         let pauseItem = NSMenuItem(title: "Play / Pause", action: #selector(togglePause(_:)), keyEquivalent: " "); pauseItem.keyEquivalentModifierMask = []; pauseItem.target = self; playback.addItem(pauseItem)
         let loopItem = NSMenuItem(title: "Film Loop On / Off", action: #selector(toggleLoop(_:)), keyEquivalent: "l"); loopItem.keyEquivalentModifierMask = []; loopItem.target=self; playback.addItem(loopItem)
