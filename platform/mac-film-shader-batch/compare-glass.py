@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare native and identical snapshot replay paths before postprocessing."""
 import importlib.util, json, math, pathlib, statistics, struct, sys
-root=pathlib.Path(sys.argv[1]);pane=(sys.argv[2:] == ["pane"])
+root=pathlib.Path(sys.argv[1]);case=sys.argv[2] if len(sys.argv)>2 else "glass";pane=case=="pane"
 width,height=320,180
 def require(b,msg):
     if not b: raise ValueError(msg)
@@ -29,7 +29,7 @@ for ds,back,color,bcolor in [(md,m0,mc,mb),(wd,w0,wc,wb)]:
     for i,(d,bg) in enumerate(zip(ds,back)):
         if d==bg: require(color[i][:3]==bcolor[i][:3],'Background modified on a depth-preserving pixel')
 opaque=sum(m0[i]<3199 and w0[i]<3199 for i in common)
-require(opaque>=5,'No opaque geometry behind the curved glass')
+require(case=='policeInside' or opaque>=5,'No opaque geometry behind the curved glass')
 response=lambda a,b:sum(sum(abs(a[i][c]-b[i][c]) for c in range(3))>.005 for i in common)
 result=dict(metal_glass=len(maskM),d3d_glass=len(maskW),coverage_disagreement=len(maskM^maskW),common_glass=len(common),common_over_opaque=opaque,
             native_snapshot_rgb=metrics(mb,wb,common),native_final_rgb=metrics(mc,wc,common),identical_snapshot_rgb=metrics(mc,fc,common),
@@ -42,6 +42,24 @@ if pane:
     require(scalar('reject-dof.r32f')==md and scalar('reject-d3d-dof.r32f')==wd,'Rejected near depth did not fall back to the pane surface')
     result['metal_focus_behind']=sum(mDof[i]>md[i] for i in maskM)
     result['d3d_focus_behind']=sum(wDof[i]>wd[i] for i in maskW)
+if case in ("canopy","crystal","police","policeInside"):
+    x0,y0,x1,y1=struct.unpack("<4I",(root/"orchid-glass-box.bin").read_bytes())
+    area=(x1-x0)*(y1-y0)
+    require(0<=x0<x1<=width and 0<=y0<y1<=height and (area==width*height or area*100<=width*height*60),"Bad source copy rectangle")
+    for n in ("d3d.rgba16f","d3d-dof.r32f","d3d-distance.r32f","d3d-depth.d32f"):
+        require((root/n).read_bytes()==(root/("crop-"+n)).read_bytes(),"D3D cropped copy changed "+n)
+    cd=scalar("crop-d3d-base.r32f"); cc=data("crop-d3d-base.rgba16f","4e")
+    for i in range(width*height):
+        inside=x0<=i%width<x1 and y0<=i//width<y1
+        require(cd[i]==(w0[i] if inside else -7) and cc[i]==(wb[i] if inside else (9,9,9,9)),"D3D copy extent mismatch")
+    result["copy_rect"]=[x0,y0,x1,y1];result["copied_pixels"]=area
+    result["cropped_output_exact"]=True
+if case in ("police","policeInside"):
+    dm=scalar("one-distance.r32f");dw=scalar("one-d3d-distance.r32f")
+    am={i for i in range(len(md)) if abs(md[i]-dm[i])>.00001};aw={i for i in range(len(wd)) if abs(wd[i]-dw[i])>.00001}
+    if case=="policeInside":require(len(am&aw)>100,"Back face control not exercised")
+    require(len(am^aw)<10,"Back face coverage differs between GPUs")
+    result["two_sided_depth_changes_metal"]=len(am);result["two_sided_depth_changes_d3d"]=len(aw)
 print(json.dumps(result,indent=2));(root/'glass-comparison.json').write_text(json.dumps(result,indent=2)+'\n')
 require(result['coverage_disagreement']<=8 and result['distance']['p99']<.001 and result['distance']['max']<.02,'Glass coverage or distance mismatch')
 for key in ('native_final_rgb','identical_snapshot_rgb','rejected_snapshot_rgb'):

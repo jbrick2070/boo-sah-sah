@@ -28,6 +28,22 @@ int main(){@autoreleasepool{
         auto f=toCPU(focus,4),s=toCPU(distCopy,4),c=toCPU(colCopy,8);[cmd commit];[cmd waitUntilCompleted];check(cmd.status==MTLCommandBufferStatusCompleted,"GPU failed");
         for(unsigned i=0;i<32*width;i++){check(((float*)f.contents)[i]==32&&((float*)s.contents)[i]==32,"Missing seeded focus or distance snapshot");
             auto rgb=((_Float16*)c.contents)+4*i;check(rgb[0]==1.5f&&rgb[1]==.25f&&rgb[2]==0&&rgb[3]==1,"Incorrect HDR snapshot");}
+        cmd=[q commandBuffer];
+        clear.colorAttachments[0].clearColor=MTLClearColorMake(6,.5,0,1);clear.colorAttachments[1].clearColor=MTLClearColorMake(48,0,0,0);
+        [[cmd renderCommandEncoderWithDescriptor:clear] endEncoding];
+        MTLRegion r=MTLRegionMake2D(width/4,8,width/2,16);
+        called=false;e=nil;
+        check(![helper encodeCommand:cmd sceneHDR:hdr sceneDistance:dist hardwareDepth:depth snapshotColor:colCopy snapshotDistance:distCopy
+                    copyRegion:MTLRegionMake2D(width,0,1,1) draw:draw error:&e]&&!called&&e,"Invalid copy rectangle accepted");
+        focus=[helper encodeCommand:cmd sceneHDR:hdr sceneDistance:dist hardwareDepth:depth snapshotColor:colCopy snapshotDistance:distCopy
+                    copyRegion:r draw:draw error:&e];check(focus&&called,"Could not encode rectangle");
+        f=toCPU(focus,4);s=toCPU(distCopy,4);c=toCPU(colCopy,8);[cmd commit];[cmd waitUntilCompleted];check(cmd.status==MTLCommandBufferStatusCompleted,"GPU failed");
+        for(unsigned y=0;y<32;y++)for(unsigned x=0;x<width;x++){
+            auto i=y*width+x;bool in=x>=r.origin.x&&x<r.origin.x+r.size.width&&y>=8&&y<24;
+            check(((float*)f.contents)[i]==48,"Cropped pass did not seed full-sized focus");
+            check(((float*)s.contents)[i]==(in?48:32),"Cropped distance copy boundary");
+            check(((_Float16*)c.contents)[4*i]==(in?6:1.5f),"Cropped HDR copy boundary");
+        }
     }
-    puts("PASS original glass full-frame HDR and distance copies, focus preservation, resize, alias rejection");
+    puts("PASS original glass full and cropped HDR/distance copies, full focus initialization, resize and invalid input rejection");
 }}

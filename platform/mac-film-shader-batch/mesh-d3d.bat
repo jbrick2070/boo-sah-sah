@@ -24,9 +24,12 @@ for %%k in (0 1 2) do (
     ..\mesh-d3d.exe D:\boo-sah-sah\mac-port-source\assets\textures facade || exit /b 1
     popd
 )
-for %%c in (glass pane) do (
+for %%c in (glass pane canopy crystal police policeInside) do (
     pushd %%c || exit /b 1
     for %%g in (glass glass-fixed glass-reject) do ..\mesh-d3d.exe D:\boo-sah-sah\mac-port-source\assets\textures %%g || exit /b 1
+    if exist orchid-glass-box.bin ..\mesh-d3d.exe D:\boo-sah-sah\mac-port-source\assets\textures glass-crop || exit /b 1
+    if "%%c"=="police" ..\mesh-d3d.exe D:\boo-sah-sah\mac-port-source\assets\textures glass-one || exit /b 1
+    if "%%c"=="policeInside" ..\mesh-d3d.exe D:\boo-sah-sah\mac-port-source\assets\textures glass-one || exit /b 1
     popd
 )
 exit /b 0

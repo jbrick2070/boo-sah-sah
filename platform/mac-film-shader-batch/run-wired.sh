@@ -34,11 +34,11 @@ import pathlib,hashlib,sys,json
 base=pathlib.Path(sys.argv[1]);pathlib.Path(sys.argv[2]).write_text(json.dumps({p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in base.glob('*.btex')}))
 PY
 scp -q "${opts[@]}" "$module/mesh-d3d.cpp" "$module/mesh-d3d.bat" "$module/check-textures.ps1" "$work/texture-hashes.json" "$work/build"/orchid-*.bin "$host:$remote/"
-for caseid in cut29 cut36 facade0 facade1 facade2 glass pane; do
+for caseid in cut29 cut36 facade0 facade1 facade2 glass pane canopy crystal police policeInside; do
     ssh "${opts[@]}" "$host" "cd $remote && mkdir $caseid"
     scp -q "${opts[@]}" "$work/build/$caseid"/orchid-*.bin "$host:$remote/$caseid/"
 done
-for caseid in glass pane; do scp -q "${opts[@]}" "$work/build/$caseid/snapshot.rgba16f" "$work/build/$caseid/snapshot.r32f" "$host:$remote/$caseid/"; done
+for caseid in glass pane canopy crystal police policeInside; do scp -q "${opts[@]}" "$work/build/$caseid/snapshot.rgba16f" "$work/build/$caseid/snapshot.r32f" "$host:$remote/$caseid/"; done
 ssh "${opts[@]}" "$host" "cd $remote && powershell -NoProfile -ExecutionPolicy Bypass -File check-textures.ps1 && mesh-d3d.bat" 2>&1 | tee "$work/windows-mesh.txt"
 for file in d3d.rgba16f d3d-distance.r32f d3d-dof.r32f; do scp -q "${opts[@]}" "$host:$remote/$file" "$work/build/$file"; done
 python3 "$module/compare-mesh.py" "$work/build" | tee "$work/mesh-comparison.txt"
@@ -51,7 +51,9 @@ for kit in 0 1 2; do
     scp -q "${opts[@]}" "$host:$remote/$caseid/d3d*" "$work/build/$caseid/"
     python3 "$module/compare-mesh.py" "$work/build/$caseid" --facade | tee "$work/$caseid-comparison.txt"
 done
-for caseid in glass pane; do
+for caseid in glass pane canopy crystal police policeInside; do
     for pattern in 'd3d*' 'fixed-d3d*' 'reject-d3d*'; do scp -q "${opts[@]}" "$host:$remote/$caseid/$pattern" "$work/build/$caseid/"; done
+    case "$caseid" in canopy|crystal|police|policeInside) scp -q "${opts[@]}" "$host:$remote/$caseid/crop-d3d*" "$work/build/$caseid/" ;; esac
+    case "$caseid" in police|policeInside) scp -q "${opts[@]}" "$host:$remote/$caseid/one-d3d*" "$work/build/$caseid/" ;; esac
     python3 "$module/compare-glass.py" "$work/build/$caseid" "$caseid" | tee "$work/$caseid-comparison.txt"
 done

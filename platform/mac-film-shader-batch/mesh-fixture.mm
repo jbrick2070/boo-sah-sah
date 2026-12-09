@@ -6,6 +6,8 @@
 #include "boo/city_modules.hpp"
 #include "boo/btex.hpp"
 #include "../mac-film-mesh/FilmCamera.hpp"
+#include "../mac-film-mesh/ShanghaiScene.hpp"
+#include "../mac-film-original-glass/GlassSnapshotRect.hpp"
 #include "../mac-scene-evaluator/ScenePackets.hpp"
 #include <algorithm>
 #include <bit>
@@ -134,7 +136,8 @@ int main(int argc, char **argv) {
             need(argc == 3 || argc == 4, "mesh-fixture <assets> <build> [29|36]");
             const std::string mode = argc == 4 ? argv[3] : "orchid";
             const bool facade = mode.starts_with("facade"), pane = mode == "pane",
-                       glass = mode == "glass" || pane;
+                       canopy = mode == "canopy", crystal = mode == "crystal", inside = mode == "policeInside", police = mode == "police" || inside,
+                       extra = canopy || crystal || police, glass = mode == "glass" || pane || extra;
             const unsigned kit = facade ? std::stoul(mode.substr(6)) : 0;
             need(kit <= 2, "Invalid facade kit");
             const unsigned cutMat = argc == 4 && !facade && !glass ? std::stoul(mode) : 0;
@@ -191,7 +194,7 @@ int main(int argc, char **argv) {
             need(catalog.has_value(), why.c_str());
             boo::FrameContext frame{};
             const int64_t times[] = {85, 250, 280};
-            frame.samplePosition = (facade ? times[kit] : cutMat ? 175 : pane ? 350 : 105) * 48000;
+            frame.samplePosition = (facade ? times[kit] : cutMat ? 175 : pane || crystal ? 350 : canopy ? 250 : police ? 86 : 105) * 48000;
             frame.motionScale = 1;
             const auto camera = macfilm::filmCamera(frame.samplePosition);
             Scene scene{};
@@ -239,16 +242,15 @@ int main(int argc, char **argv) {
                 throw std::runtime_error(why);
             const boo::Bmesh *original = nullptr;
             boo::Bmesh cutMesh;
-            if (pane) {
+            if (pane || extra) {
                 // Isolate only the original dawn window assembly, including its opaque frame.
                 // Keep the source draw order, material IDs and transforms; omit foliage and other
                 // actors.
                 float largest = 0;
                 Float3 center{}, normal{};
                 float radius = 1;
-                for (const auto &pkt : eval.packets)
-                    if (pkt.kit == 6 && pkt.part == 237 && pkt.material != 36 && pkt.actor == 0) {
-                        const auto &source = catalog->meshes().at(pkt.mesh).data;
+                Float3 lo={1e30f,1e30f,1e30f},hi=-lo;
+                auto append=[&](const boo::scene::Packet& pkt,const boo::Bmesh& source) {
                         auto sub = source.submeshes[pkt.submesh];
                         auto a = instance(pkt);
                         a.meshId = inst.size();
@@ -264,7 +266,11 @@ int main(int argc, char **argv) {
                         cutMesh.submeshes.push_back(sub);
                         inst.push_back(a);
                         offsets.push_back(ib);
-                        if (pkt.material == 40)
+                        if (pkt.material == (pane ? 40u : crystal ? 35u : 18u)) {
+                            for(unsigned j=0;j<sub.vertexCount;j++) {
+                                auto v=worldPoint(a,cutMesh.vertices[start+j].positionMaterial);
+                                lo=simd_min(lo,v);hi=simd_max(hi,v);
+                            }
                             for (unsigned j = 0; j < sub.indexCount; j += 3) {
                                 auto &va = cutMesh.vertices[cutMesh.indices[ib + j]];
                                 auto p = worldPoint(a, va.positionMaterial),
@@ -284,9 +290,29 @@ int main(int argc, char **argv) {
                                 }
                             }
                     }
-                need(largest > 0, "Original morning window missing");
+                    };
+                if (police) {
+                    auto heli=boo::buildShanghaiPoliceHelicopter();
+                    for(unsigned i=0;i<heli.submeshes.size();i++){
+                        const auto& sub=heli.submeshes[i]; if(sub.part!=boo::kShanghaiPoliceCabin)continue;
+                        boo::scene::Packet pp{};pp.submesh=i;pp.material=sub.material;pp.part=sub.part;
+                        pp.world.emplace();macfilm::shanghaiPoliceTransform(pp.part,86.f,pp.world->data());
+                        append(pp,heli);
+                    }
+                } else for(const auto& pkt:eval.packets){
+                    if(pkt.actor!=0 || pkt.material==36 || (crystal && pkt.material==4))continue;
+                    if((pane && pkt.kit==6 && pkt.part==237) || (canopy && pkt.kit==1 && pkt.part==100) ||
+                       (crystal && pkt.kit==6 && pkt.part==233))append(pkt,catalog->meshes().at(pkt.mesh).data);
+                }
+                need(largest > 0, "Original assembly glass missing");
                 original = &cutMesh;
                 auto eye = center + normal * (radius * .6f);
+                if(inside){eye=center-normal*std::max(.25f,radius*.35f);}
+                else if(extra){
+                    center=(lo+hi)*.5f;
+                    auto direction=simd_normalize(Float3{.70f,.32f,-1.f});
+                    eye=center+direction*simd_length(hi-lo)*(canopy ? 2.30f : 1.15f);
+                }
                 f = simd_normalize(center - eye);
                 auto axis = std::abs(f.y) > .9f ? Float3{0, 0, 1} : Float3{0, 1, 0};
                 r = simd_normalize(simd_cross(axis, f));
@@ -408,6 +434,13 @@ int main(int argc, char **argv) {
             scene.moodBloom = frame.moodBloomStrength;
             scene.moodLight = frame.moodIntensity;
             scene.act = eval.activeKit;
+            if(extra) {
+                if(eval.river) { scene.time=eval.sceneTime; scene.show=0; }
+                if(canopy) { scene.show|=64u;scene.moodAccent=.5f;scene.moodBloom=.35f;scene.moodLight=.35f; }
+                if(crystal) scene.day=.84f;
+                uint32_t twoSided=police;
+                save(outdir/"orchid-two-sided.bin",&twoSided,1);
+            }
             auto mk = [&](const void *bytes, NSUInteger len) {
                 auto b = [dev newBufferWithBytes:bytes length:len options:MTLResourceStorageModeShared];
                 need(b, "Buffer allocation failed");
@@ -460,8 +493,26 @@ int main(int argc, char **argv) {
                 sd.maxAnisotropy = [key isEqual:@"anisoWrap"] ? 16 : 1;
                 samplers[key] = [dev newSamplerStateWithDescriptor:sd];
             }
+            macfilm::glass::Bounds cropBounds;
+            if(extra){
+                float clip[12]{},fy=1.f/std::tan(scene.fov*.5f);
+                for(unsigned a=0;a<3;a++){clip[a]=scene.right[a]*fy/scene.aspect;clip[4+a]=scene.up[a]*fy;clip[8+a]=scene.forward[a];}
+                for(int row=0;row<3;row++)for(int a=0;a<3;a++)clip[4*row+3]-=clip[4*row+a]*scene.eye[a];
+                for(unsigned i=0;i<mesh.submeshes.size();i++){
+                    const auto& sub=mesh.submeshes[i];if(sub.material!=18 && sub.material!=35)continue;
+                    float lo[3]={INFINITY,INFINITY,INFINITY},hi[3]={-INFINITY,-INFINITY,-INFINITY};
+                    for(unsigned j=0;j<sub.indexCount;j++){
+                        auto& v=mesh.vertices[mesh.indices[sub.firstIndex+j]];
+                        for(unsigned a=0;a<3;a++){lo[a]=std::min(lo[a],v.positionMaterial[a]);hi[a]=std::max(hi[a],v.positionMaterial[a]);}
+                    }
+                    cropBounds.include(lo,hi,inst[i].world,clip);
+                }
+            }
+            auto box=cropBounds.rectangle(W,H,scene.jitter[0],scene.jitter[1]);
+            if(extra){uint32_t coords[]={box.left,box.top,box.right,box.bottom};save(outdir/"orchid-glass-box.bin",coords,4);
+                printf("Windows glass copy rule selected [%u,%u)-[%u,%u)\n",box.left,box.top,box.right,box.bottom);}
             auto render = [&](unsigned aov, bool materialControl, bool skip,
-                              bool cutout = false) -> Result {
+                              bool cutout = false, bool cropped=false,bool oneSided=false) -> Result {
                 Scene sc = scene;
                 sc.flags = (aov << 8) | (facade && !materialControl ? (1u << 31) : 0);
                 auto col = tex(dev, MTLPixelFormatRGBA16Float), dist = tex(dev, MTLPixelFormatR32Float),
@@ -598,9 +649,16 @@ int main(int argc, char **argv) {
                     };
                     snapColor = snap(MTLPixelFormatRGBA16Float);
                     snapDist = snap(MTLPixelFormatR32Float);
+                    if(cropped){
+                        std::vector<_Float16> poison(W*H*4,9);std::vector<float> near(W*H,-7);
+                        [snapColor replaceRegion:MTLRegionMake2D(0,0,W,H) mipmapLevel:0 withBytes:poison.data() bytesPerRow:W*8];
+                        [snapDist replaceRegion:MTLRegionMake2D(0,0,W,H) mipmapLevel:0 withBytes:near.data() bytesPerRow:W*4];
+                    }
                     auto cp = [cmd blitCommandEncoder];
-                    [cp copyFromTexture:col toTexture:snapColor];
-                    [cp copyFromTexture:dist toTexture:snapDist];
+                    if(cropped) {
+                        auto origin=MTLOriginMake(box.left,box.top,0);auto size=MTLSizeMake(box.right-box.left,box.bottom-box.top,1);
+                        for(int k=0;k<2;k++) [cp copyFromTexture:k?dist:col sourceSlice:0 sourceLevel:0 sourceOrigin:origin sourceSize:size toTexture:k?snapDist:snapColor destinationSlice:0 destinationLevel:0 destinationOrigin:origin];
+                    }else{[cp copyFromTexture:col toTexture:snapColor];[cp copyFromTexture:dist toTexture:snapDist];}
                     [cp endEncoding];
                     for (int j : {0, 1, 7})
                         pass.colorAttachments[j].loadAction = MTLLoadActionLoad;
@@ -620,7 +678,7 @@ int main(int argc, char **argv) {
                     auto g = [cmd renderCommandEncoderWithDescriptor:pass];
                     [g setRenderPipelineState:glassPSO];
                     [g setDepthStencilState:depthState];
-                    [g setCullMode:MTLCullModeBack];
+                    [g setCullMode:police && !oneSided ? MTLCullModeNone : MTLCullModeBack];
                     [g setFrontFacingWinding:MTLWindingClockwise];
                     NSString *fs = @"PSGlass";
                     [g setVertexBytes:&sc length:sizeof sc atIndex:slot(@"VSMain", @"Scene", @"buffer")];
@@ -686,7 +744,12 @@ int main(int argc, char **argv) {
                 }
                 if (pane && materialControl)
                     save(outdir / "reject-dof.r32f", df.data(), df.size());
-                if (glass && !materialControl) {
+                if (cropped) {
+                    std::vector<float> d(W*H);[snapDist getBytes:d.data() bytesPerRow:W*4 fromRegion:region mipmapLevel:0];
+                    for(unsigned y=0;y<H;y++)for(unsigned x=0;x<W;x++)
+                        need((d[y*W+x]==-7)==(x<box.left||x>=box.right||y<box.top||y>=box.bottom),"Cropped snapshot extent mismatch");
+                }
+                if (glass && !materialControl && !cropped && !oneSided) {
                     std::vector<_Float16> src(W * H * 4);
                     std::vector<float> d(W * H);
                     [snapColor getBytes:src.data() bytesPerRow:W * 8 fromRegion:region mipmapLevel:0];
@@ -713,7 +776,7 @@ int main(int argc, char **argv) {
                     printf("Glass depth in front at %zu pixels, including %zu over original opaque "
                            "geometry.\n",
                            fronts, overOpaque);
-                    need(fronts >= 100 && (pane ? focusedBehind == fronts : overOpaque >= 5),
+                    need(fronts >= 100 && (pane ? focusedBehind == fronts : inside || overOpaque >= 5),
                          "Missing refractive coverage");
                 }
                 if (facade && !materialControl)
@@ -728,6 +791,19 @@ int main(int argc, char **argv) {
             };
             if (glass) {
                 auto on = render(0, false, false), reject = render(0, true, false);
+                if(extra){
+                    auto crop=render(0,false,false,false,true);
+                    need(crop.rgb==on.rgb && crop.dist==on.dist && crop.deviceDepth==on.deviceDepth,"Cropped copy changed glass output");
+                    if(canopy)need((box.right-box.left)*(box.bottom-box.top)<W*H,"No actual clipped copy");
+                }
+                if(police) {
+                    auto one=render(0,false,false,false,false,true);
+                    save(outdir/"one-distance.r32f",one.dist.data(),one.dist.size());
+                    save(outdir/"one.rgb32f",one.rgb.data(),one.rgb.size());
+                    size_t changed=0;for(size_t i=0;i<on.dist.size();i++)changed+=(on.dist[i]!=one.dist[i]);
+                    printf("Police two-sided control changed %zu depth pixels.\n",changed);
+                    if(inside)need(changed>=5,"Police back faces not exercised");
+                }
                 need(on.dist == reject.dist, "Snapshot rejection changed glass geometry");
                 size_t changed = 0;
                 for (unsigned i = 0; i < W * H; i++) {

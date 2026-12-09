@@ -72,7 +72,8 @@ int main(int argc, char **argv) {
              facade = argc == 3 && std::string(argv[2]) == "facade";
         const std::string mode = argc == 3 ? argv[2] : "opaque";
         bool glass = mode.starts_with("glass"), replay = mode == "glass-fixed",
-             reject = mode == "glass-reject";
+             reject = mode == "glass-reject", cropped = mode == "glass-crop", oneSided = mode == "glass-one";
+        const bool twoSided = glass && fs::exists("orchid-two-sided.bin") && word(read("orchid-two-sided.bin"),0) == 1;
         fs::path assets = argv[1];
         ComPtr<IDXGIFactory4> factory;
         ComPtr<ID3D12Device> dev;
@@ -128,7 +129,7 @@ int main(int argc, char **argv) {
             return ret;
         };
         auto srv = heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 19, true),
-             rtv = heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 8, false),
+             rtv = heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 10, false),
              dsv = heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false);
         auto handle = [&](auto &h, UINT i) {
             auto c = h->GetCPUDescriptorHandleForHeapStart();
@@ -219,7 +220,7 @@ int main(int argc, char **argv) {
             ck(dev->CreateGraphicsPipelineState(&sky, IID_PPV_ARGS(&skyPipe)), "sky");
             auto g = pd;
             g.PS = {gl.data(), gl.size()};
-            g.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
+            g.RasterizerState.CullMode = twoSided && !oneSided ? D3D12_CULL_MODE_NONE : D3D12_CULL_MODE_BACK;
             ck(dev->CreateGraphicsPipelineState(&g, IID_PPV_ARGS(&glassPipe)), "glass");
         }
         auto upload = [&](const Bytes &data) {
@@ -331,8 +332,13 @@ int main(int argc, char **argv) {
         R snap[2];
         if (glass)
             for (UINT j = 0; j < 2; j++) {
-                auto td = texture(pd.RTVFormats[j], W, H, 1, 1);
-                snap[j] = resource(td, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST);
+                auto td = texture(pd.RTVFormats[j], W, H, 1, 1, cropped ? D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET : D3D12_RESOURCE_FLAG_NONE);
+                snap[j] = resource(td, D3D12_HEAP_TYPE_DEFAULT, cropped ? D3D12_RESOURCE_STATE_RENDER_TARGET : D3D12_RESOURCE_STATE_COPY_DEST);
+                if(cropped){float poison[4]={9,9,9,9};if(j)poison[0]=-7;
+                    auto h=handle(rtv,8+j);dev->CreateRenderTargetView(snap[j].Get(),nullptr,h);
+                    cmd->ClearRenderTargetView(h,poison,0,nullptr);
+                    transition(snap[j],D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_DEST);
+                }
                 if (replay || reject) {
                     texSRV(13 + j, nullptr, D3D12_SRV_DIMENSION_TEXTURE2D);
                 } else {
@@ -403,7 +409,14 @@ int main(int argc, char **argv) {
             for (UINT j = 0; j < 2; j++) {
                 transition(outs[j], D3D12_RESOURCE_STATE_RENDER_TARGET,
                            D3D12_RESOURCE_STATE_COPY_SOURCE);
-                cmd->CopyResource(snap[j].Get(), outs[j].Get());
+                if(cropped){
+                    auto box=read("orchid-glass-box.bin");must(box.size()==16,"invalid copy box");
+                    D3D12_BOX b{word(box,0),word(box,1),0,word(box,2),word(box,3),1};
+                    must(b.right>b.left && b.bottom>b.top && b.right<=W && b.bottom<=H,"invalid copy extent");
+                    D3D12_TEXTURE_COPY_LOCATION to{},from{};to.pResource=snap[j].Get();from.pResource=outs[j].Get();
+                    to.Type=from.Type=D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    cmd->CopyTextureRegion(&to,b.left,b.top,0,&from,&b);
+                } else cmd->CopyResource(snap[j].Get(), outs[j].Get());
                 transition(outs[j], D3D12_RESOURCE_STATE_COPY_SOURCE,
                            D3D12_RESOURCE_STATE_RENDER_TARGET);
                 transition(snap[j], D3D12_RESOURCE_STATE_COPY_DEST,
@@ -465,7 +478,7 @@ int main(int argc, char **argv) {
         for (size_t i = 0; i < readSlots.size(); i++) {
             uint8_t *start;
             ck(reads[i]->Map(0, nullptr, (void **)&start), "readback");
-            std::ofstream out(std::string(replay   ? "fixed-"
+            std::ofstream out(std::string(cropped ? "crop-" : oneSided ? "one-" : replay ? "fixed-"
                                           : reject ? "reject-"
                                                    : "") +
                                   filenames[readSlots[i]],

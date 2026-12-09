@@ -1,0 +1,174 @@
+{
+  "canopy": {
+    "metal_glass": 1193,
+    "d3d_glass": 1193,
+    "coverage_disagreement": 0,
+    "common_glass": 1193,
+    "common_over_opaque": 1056,
+    "native_snapshot_rgb": {
+      "mean": 8.308237975920736e-05,
+      "p99": 0.001708984375,
+      "max": 0.013427734375
+    },
+    "native_final_rgb": {
+      "mean": 0.00010544829409893214,
+      "p99": 0.001953125,
+      "max": 0.02197265625
+    },
+    "identical_snapshot_rgb": {
+      "mean": 6.500227086935072e-05,
+      "p99": 0.0009765625,
+      "max": 0.02197265625
+    },
+    "rejected_snapshot_rgb": {
+      "mean": 6.347809733209347e-05,
+      "p99": 0.0009765625,
+      "max": 0.02197265625
+    },
+    "distance": {
+      "mean": 1.0999630003143336e-06,
+      "p99": 2.86102294921875e-06,
+      "max": 0.0002422332763671875
+    },
+    "metal_rejection_changed": 1164,
+    "d3d_rejection_changed": 1164,
+    "copy_rect": [
+      92,
+      50,
+      229,
+      131
+    ],
+    "copied_pixels": 11097,
+    "cropped_output_exact": true
+  },
+  "crystal": {
+    "metal_glass": 9504,
+    "d3d_glass": 9504,
+    "coverage_disagreement": 0,
+    "common_glass": 9504,
+    "common_over_opaque": 92,
+    "native_snapshot_rgb": {
+      "mean": 3.869284684409196e-07,
+      "p99": 0.0,
+      "max": 0.0009765625
+    },
+    "native_final_rgb": {
+      "mean": 9.369020643994196e-05,
+      "p99": 0.001953125,
+      "max": 0.0234375
+    },
+    "identical_snapshot_rgb": {
+      "mean": 9.368967126916957e-05,
+      "p99": 0.001953125,
+      "max": 0.0234375
+    },
+    "rejected_snapshot_rgb": {
+      "mean": 7.097939850906731e-05,
+      "p99": 0.001953125,
+      "max": 0.02734375
+    },
+    "distance": {
+      "mean": 3.8430853574364274e-07,
+      "p99": 1.2367963790893555e-06,
+      "max": 3.516674041748047e-06
+    },
+    "metal_rejection_changed": 9500,
+    "d3d_rejection_changed": 9502,
+    "copy_rect": [
+      79,
+      0,
+      236,
+      180
+    ],
+    "copied_pixels": 28260,
+    "cropped_output_exact": true
+  },
+  "police": {
+    "metal_glass": 6299,
+    "d3d_glass": 6299,
+    "coverage_disagreement": 0,
+    "common_glass": 6299,
+    "common_over_opaque": 5819,
+    "native_snapshot_rgb": {
+      "mean": 8.792577423468755e-05,
+      "p99": 0.001220703125,
+      "max": 0.005126953125
+    },
+    "native_final_rgb": {
+      "mean": 1.5128786149917976e-05,
+      "p99": 0.000244140625,
+      "max": 0.0009765625
+    },
+    "identical_snapshot_rgb": {
+      "mean": 1.1490319540634756e-06,
+      "p99": 3.0517578125e-05,
+      "max": 0.000732421875
+    },
+    "rejected_snapshot_rgb": {
+      "mean": 3.803190796654231e-07,
+      "p99": 7.62939453125e-06,
+      "max": 0.0001220703125
+    },
+    "distance": {
+      "mean": 2.749289079476281e-06,
+      "p99": 1.0013580322265625e-05,
+      "max": 1.52587890625e-05
+    },
+    "metal_rejection_changed": 5261,
+    "d3d_rejection_changed": 5261,
+    "copy_rect": [
+      50,
+      32,
+      266,
+      180
+    ],
+    "copied_pixels": 31968,
+    "cropped_output_exact": true,
+    "two_sided_depth_changes_metal": 0,
+    "two_sided_depth_changes_d3d": 0
+  },
+  "policeInside": {
+    "metal_glass": 57600,
+    "d3d_glass": 57600,
+    "coverage_disagreement": 0,
+    "common_glass": 57600,
+    "common_over_opaque": 0,
+    "native_snapshot_rgb": {
+      "mean": 3.4773791277850116e-07,
+      "p99": 0.0,
+      "max": 0.0009765625
+    },
+    "native_final_rgb": {
+      "mean": 6.788130159731265e-06,
+      "p99": 0.0001220703125,
+      "max": 0.0006103515625
+    },
+    "identical_snapshot_rgb": {
+      "mean": 6.758018776222511e-06,
+      "p99": 0.0001220703125,
+      "max": 0.0006103515625
+    },
+    "rejected_snapshot_rgb": {
+      "mean": 7.617032086407697e-07,
+      "p99": 3.0517578125e-05,
+      "max": 0.0001220703125
+    },
+    "distance": {
+      "mean": 3.0473252344462605e-06,
+      "p99": 1.0222196578979492e-05,
+      "max": 1.5020370483398438e-05
+    },
+    "metal_rejection_changed": 57600,
+    "d3d_rejection_changed": 57600,
+    "copy_rect": [
+      0,
+      0,
+      320,
+      180
+    ],
+    "copied_pixels": 57600,
+    "cropped_output_exact": true,
+    "two_sided_depth_changes_metal": 57600,
+    "two_sided_depth_changes_d3d": 57600
+  }
+}
