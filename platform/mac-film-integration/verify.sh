@@ -47,7 +47,7 @@ xcrun clang++ -std=c++20 -O2 -fobjc-arc platform/mac-film-dawn/verify.mm -framew
 python3 platform/mac-film-core/translate-cues.py src/core/cues.cpp "$build/cues.cpp"
 python3 platform/mac-film-core/extract-support.py "$build/support.cpp"
 xcrun coremlcompiler compile platform/mac-director-probe/madame_n_director.mlmodel "$build" >/dev/null
-for source in "$build/cues.cpp" "$build/support.cpp" src/core/json.cpp platform/mac-film-city/CityLayout.cpp platform/mac-scene-evaluator/ScenePackets.cpp platform/mac-film-original-city/CityPacking.cpp platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \
+for source in "$build/cues.cpp" "$build/support.cpp" src/core/json.cpp platform/mac-film-city/CityLayout.cpp platform/mac-scene-evaluator/ScenePackets.cpp platform/mac-film-original-city/CityPacking.cpp platform/mac-film-city-cache/CityCache.cpp platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \
     platform/mac-taipei/caustics.cpp platform/mac-taipei/post.cpp src/render/m1_scene.cpp src/render/city_modules.cpp \
     src/render/bmesh.cpp src/render/btex.cpp src/core/baked_physics.cpp src/audio/engine.cpp src/audio/audio_reactive.cpp src/inference/scripted_director.cpp platform/mac-film-director/FilmDirectorAdapter.cpp platform/mac-film-scene-constants/FilmSceneConstants.cpp platform/mac-film-live-controls/LiveControls.cpp platform/mac-film-live-scene/LiveScene.cpp; do
     object="$build/$(basename "${source%.cpp}").o"
@@ -56,6 +56,9 @@ done
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude platform/mac-film-sanctuary/verify.mm "$build/m1_scene.o" "$build/city_modules.o" -framework Foundation -framework Metal -Wl,-dead_strip -o "$build/verify-sanctuary"
 "$build/verify-sanctuary" "$build/film.metallib"
 xcrun clang++ -std=c++20 -O2 -ffp-contract=off -fobjc-arc -Iinclude -c platform/mac-film-original-graph/OriginalOpaqueRenderer.mm -o "$build/OriginalOpaqueRenderer.o"
+for source in platform/mac-film-city-cache/MetalCityBuffers.mm platform/mac-film-city-cache/ExactCityController.mm; do
+    xcrun clang++ -std=c++20 -O2 -ffp-contract=off -fobjc-arc -Iinclude -c "$source" -o "$build/$(basename "${source%.mm}").o"
+done
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -Isrc/core -c platform/mac-film-rotor-wash/RotorWashRenderer.mm -o "$build/RotorWashRenderer.o"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -Isrc/core -c platform/mac-film-particles/FilmParticleRenderer.mm -o "$build/FilmParticleRenderer.o"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-mesh/FilmMeshRenderer.mm -o "$build/FilmMeshRenderer.o"
@@ -69,7 +72,7 @@ xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-live-scen
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-shared-camera/FilmSharedCamera.mm -o "$build/FilmSharedCamera.o"
 xcrun swiftc -O -import-objc-header platform/mac-film-integration/Bridging.h \
     platform/mac-film-integration/main.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-film-tensor/FilmTensorCue.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-film-integration/VerifyFilmCodec.swift platform/mac-taipei/RayProbe.swift \
-    "$build/cues.o" "$build/support.o" "$build/json.o" "$build/RotorWashRenderer.o" "$build/FilmParticleRenderer.o" "$build/CityLayout.o" "$build/ScenePackets.o" "$build/CityPacking.o" "$build/OriginalOpaqueRenderer.o" "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
+    "$build/cues.o" "$build/support.o" "$build/json.o" "$build/RotorWashRenderer.o" "$build/FilmParticleRenderer.o" "$build/CityLayout.o" "$build/ScenePackets.o" "$build/CityPacking.o" "$build/CityCache.o" "$build/MetalCityBuffers.o" "$build/ExactCityController.o" "$build/OriginalOpaqueRenderer.o" "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
     "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/baked_physics.o" "$build/FilmMeshRenderer.o" "$build/FilmRayShadowRenderer.o" "$build/FilmShadowMask.o" "$build/FilmCodec.o" "$build/CodecMailbox.o" "$build/engine.o" "$build/audio_reactive.o" "$build/FilmSceneConstants.o" "$build/LiveControls.o" "$build/LiveScene.o" "$build/FilmLiveScene.o" "$build/FilmSharedCamera.o" "$build/scripted_director.o" "$build/FilmDirectorAdapter.o" "$build/Director.o" "$build/FilmDirectorPilot.o" \
     -lc++ -framework CoreML -framework CoreMedia -framework CoreVideo -framework VideoToolbox -Xlinker -dead_strip -o "$build/verify"
 BOO_DIRECTOR_MODEL="$build/madame_n_director.mlmodelc" BOO_ORCHID_REFERENCE_LIBRARY="$build/prototype-scene.metallib" "$build/verify" "$build/film.metallib" assets "$output"

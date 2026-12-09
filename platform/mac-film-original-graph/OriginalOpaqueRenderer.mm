@@ -14,6 +14,7 @@
 #include "../mac-film-mesh/TaipeiScene.hpp"
 #include "../mac-scene-evaluator/ScenePackets.hpp"
 #include "../mac-film-original-city/CityPacking.hpp"
+#include "../mac-film-city-cache/ExactCityController.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <map>
@@ -165,7 +166,10 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     id<MTLBuffer> _dummy, _counter;
     NSUInteger _opaquePacketCount, _skippedGlassCount, _skippedCutoutCount, _unresolvedCount;
     NSUInteger _cityPacketCount, _cityBatchCount, _citySkippedGlassCount, _citySkippedCutoutCount;
-    std::optional<boo::scene::Catalog> _catalog;
+    std::shared_ptr<const boo::scene::Catalog> _catalog;
+    std::unique_ptr<macfilm::citycache::ExactCityController> _cityCache;
+    NSString *_cityCacheStatus;
+    std::string _cityCacheFailure;
     FilmLiveSceneResult _liveScene, _extendedLiveScene;
     bool _liveSceneValid, _extendedLiveValid;
     BOOL _forceFullGlassCopyForTesting;
@@ -221,7 +225,8 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         auto dd=[MTLDepthStencilDescriptor new]; dd.depthCompareFunction=MTLCompareFunctionLessEqual; dd.depthWriteEnabled=YES;
         _depth=[device newDepthStencilStateWithDescriptor:dd]; need(_depth,"Missing depth state");
         fs::path assets(assetRoot.fileSystemRepresentation); std::string e;
-        _catalog=boo::scene::Catalog::load(assets,e); need(_catalog.has_value(),e.c_str());
+        auto loaded=boo::scene::Catalog::load(assets,e); need(loaded.has_value(),e.c_str());
+        _catalog=std::make_shared<const boo::scene::Catalog>(std::move(*loaded));_cityCacheStatus=@"Off";
         auto mk=[&](const void *p,NSUInteger n) { auto b=[device newBufferWithBytes:p length:n options:MTLResourceStorageModeShared]; need(b,"Buffer allocation failed"); return b; };
         auto vertices=[NSMutableArray new], indices=[NSMutableArray new], firstIndices=[NSMutableArray new];
         for(const auto& item:_catalog->meshes()) {
@@ -282,6 +287,9 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         _liveSceneValid=false;if(error)*error=[NSError errorWithDomain:@"OriginalLiveScene" code:1 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}];return NO;
     }
 }
+- (NSString*)cityCacheStatus {return _cityCacheStatus ?: @"Off";}
+- (void)invalidateCityCache {if(_cityCache)_cityCache->reset();_cityCacheStatus=@"Fallback: live timing or camera unavailable";}
+#include "../mac-film-city-cache/CachedRenderer.inc"
 - (BOOL)encodeCity:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)live sharedCamera:(const FilmSharedCameraSnapshot*)camera error:(NSError **)error {
     try {
         need(camera,"Validated shared camera required");validateLive(live,camera,seconds,width,height);

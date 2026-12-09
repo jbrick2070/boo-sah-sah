@@ -66,6 +66,35 @@ if CommandLine.arguments.contains("--verify-original-live") {
     setenv("BOO_ORIGINAL_CITY","1",1);let city=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets);unsetenv("BOO_ORIGINAL_CITY")
     _ = try city.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),filmTimeline:3,liveScene:live250)
     guard city.originalLiveStatus.contains("validated camera"),city.originalCityStatus.hasPrefix("Encoded"),city.originalCityPackets>0 else {throw PreviewError("Shared source city did not encode: \(city.originalCityStatus)")}
+    // Exercise actual graph scheduling with exact snapshots. The ordinary source
+    // graph is the pixel reference while the cache warms, after seeks, and on
+    // timeline changes. The recent-frame certificate is deliberately disabled.
+    setenv("BOO_ORIGINAL_CITY","1",1);setenv("BOO_ORIGINAL_CITY_CACHE","1",1)
+    let cachedCity=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    unsetenv("BOO_ORIGINAL_CITY_CACHE")
+    let exactCity=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    unsetenv("BOO_ORIGINAL_CITY")
+    for (seconds,sequence,seekInput) in [(Float(105),UInt64(1),live105),(Float(250),UInt64(3),live250)] {
+        let sample=Int64(seconds*48000)
+        _ = try cachedCity.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:sample,filmTimeline:sequence,liveScene:seekInput)
+        guard cachedCity.originalCityCacheStatus.hasPrefix("Fallback"),cachedCity.originalCityStatus.hasPrefix("Encoded") else {throw PreviewError("Seeking did not use source city: \(cachedCity.originalCityCacheStatus)")}
+        var stable=seekInput;stable.seeking=false
+        _ = try exactCity.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:sample,filmTimeline:sequence,liveScene:seekInput)
+        _ = try exactCity.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:sample,filmTimeline:sequence,liveScene:stable)
+        guard exactCity.originalCityStatus.hasPrefix("Encoded"),exactCity.originalLiveStatus.contains("validated camera") else {throw PreviewError("Uncached city reference rejected live input: \(exactCity.originalLiveStatus)")}
+        let expected=pixels()
+        var ready=false
+        for _ in 0..<100 {
+            _ = try cachedCity.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:sample,filmTimeline:sequence,liveScene:stable)
+            guard pixels()==expected else {throw PreviewError("Cached or pending city pixels differ from exact source at \(seconds)s: \(cachedCity.originalCityCacheStatus)")}
+            if cachedCity.originalCityCacheStatus.hasPrefix("Encoded: exact cached") {ready=true;break}
+        }
+        guard ready else {throw PreviewError("Exact city cache did not become ready at \(seconds)s: \(cachedCity.originalCityCacheStatus)")}
+        print("Exact cached city \(seconds)s: cached and fallback output match uncached source pixels")
+    }
+    _ = try cachedCity.renderAndWait(to:target,seconds:105,showParticles:false,filmSample:105*48000)
+    guard cachedCity.originalCityCacheStatus.hasPrefix("Fallback") else {throw PreviewError("Missing timing did not invalidate city cache")}
+    print("PASS exact city cache: seek and missing timing fall back, matching frames reuse exact immutable GPU buffers; recent proof disabled")
     setenv("BOO_ORIGINAL_GLASS","1",1);let glass=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets);unsetenv("BOO_ORIGINAL_GLASS")
     _ = try glass.renderAndWait(to:target,seconds:105,showParticles:false,filmSample:105*48000)
     let glassBaseline=pixels()

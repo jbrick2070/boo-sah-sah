@@ -1,11 +1,12 @@
 # Cached and asynchronous city preparation proof
 
-This isolated CPU module prepares the existing source-derived city packets for
-a future renderer. It is **not connected to the player or film graph**. It
+This module prepares existing source-derived city packets. An experimental
+exact-token path is connected to the opt-in original-city film graph with
+`BOO_ORIGINAL_CITY_CACHE=1` and `BOO_ORIGINAL_CITY=1`. It
 caches the flattened building geometry, indices and submesh lookup once, then
 prepares only the changing selected instances and batches per frame. A bounded
 worker can run the source scene evaluator and that dynamic preparation away from
-the rendering thread. The current player still uses the old per-frame packer.
+the rendering thread. The existing per-frame packer remains the fallback whenever exact preparation is pending, seeking, invalid, or unavailable.
 No frame-rate or latency claim follows from this proof.
 
 `Geometry::create` retains an immutable scene catalog and validates/rebases its
@@ -46,6 +47,28 @@ still performs the time-dependent selection, transforms and instance packing
 for each accepted job. Existing scene inputs with caller-owned pointers need a
 safe ownership design before this path can support them. It also does not build
 ray-tracing structures or port missing glass, cutouts, city lights or particles.
+
+`MetalCityBuffers` is the GPU-lifetime bridge used by this experimental path. It uploads the immutable
+geometry once per Metal device and cache, validates each frame's source IDs and
+batch ranges, and copies changing instances into a fresh shared buffer. Each
+lease owns its static and dynamic buffers, and its command completion handler
+retains them even when the host uses an unretained-reference command buffer.
+The host must pass the lease the render encoder belonging to that command, bind
+the validated source shader pipeline, scene, textures and depth state first, and
+keep the existing city available on any error. Dynamic buffers are not reused
+across distinct frames. An empty valid frame draws nothing. GPU allocation and
+per-frame instance-copy costs have not been measured.
+
+`ExactCityController` is the owner-thread integration for
+that bridge and the strict `Worker`. It reuses a prepared GPU lease only when
+sample, camera, viewport, timeline and relevant source state remain identical;
+changed input submits a new token and returns the existing fallback while work
+is pending. A seek, missing timing, borrowed frame pointer or error also returns
+fallback. Repeated identical frames can reuse the same immutable lease; ordinary
+advancing playback can still fall back every frame. It does not use the recent
+certificate or claim a 60 fps improvement. The entire frame input must remain
+stable while `step` copies it, and changes to source city dependencies
+require reviewing the exact-input comparison.
 
 `RecentSchedule` and `RecentWorker` are a **separate experimental** strategy;
 they leave the strict `Worker` unchanged. They can retain a completed job even
@@ -109,6 +132,9 @@ Run from the repository root:
 ```sh
 bash platform/mac-film-city-cache/verify.sh
 bash platform/mac-film-city-cache/verify-gpu.sh <verified-shader-batch-build>
+bash platform/mac-film-city-cache/verify-metal.sh
+bash platform/mac-film-city-cache/verify-controller.sh
+bash platform/mac-film-city-cache/verify-metal-pixels.sh <verified-shader-batch-build>
 ```
 
 The CPU test compares against the previously verified packer across 102
@@ -141,6 +167,17 @@ fell back because the conservative dawn transform displacement exceeded the
 limit. These are targeted correctness samples, not a film-wide visual-quality
 study.
 
+The Metal lifetime test staged two source frames, mutated and released their
+CPU owners, then submitted two unretained-reference GPU commands in reverse
+order. GPU readback matched 373,632 and 106,848 instance bytes and 2,231,424
+static vertex bytes. It also checked static-buffer sharing, separate frame
+buffers, invalid slots and metadata, empty frames and foreign geometry. The
+exact controller test checked repeat reuse and fallback/invalidation for
+sample, camera, viewport, timeline, seek, invalid timing and input. The lease
+pixel test drew through the actual validated shader binding slots and matched
+the original city fixture byte for byte at 30, 250 and 350 seconds. These are
+offscreen functional checks, not onscreen presentation or performance tests.
+
 The GPU test adapts the existing source-shader fixture to consume cached arrays
 and compares raw RGB and distance byte for byte with the previous packer, at
 Taipei 30s, Shenzhen 250s and dawn 350s. All three matched on this M6. The
@@ -149,3 +186,11 @@ an upload-once graph implementation. The earlier city fixture's limited wired
 D3D comparisons and their edge differences are documented in
 [the original city module](../mac-film-original-city/README.md). No new Windows
 regression, complete scene, visual-quality or sustained-performance claim follows.
+
+The opt-in live film-graph check is run with
+`BOO_TEST_ORIGINAL_LIVE_DIR=<verified shader build> bash platform/mac-film-integration/verify.sh`.
+On the M6 it rendered 105s and 250s with validated live camera/scene snapshots;
+exact-cache output and pending fallback both matched the uncached source-city
+image byte for byte. Seeking and absent presentation timing selected fallback.
+This check uses repeated identical samples, not continuous playback, and does not
+establish a frame-rate improvement or full-film visual parity.

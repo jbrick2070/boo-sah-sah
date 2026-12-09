@@ -12,6 +12,11 @@ NS_ASSUME_NONNULL_BEGIN
 // Draws source city over the existing fallback city using its shared depth.
 - (BOOL)encodeCity:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field error:(NSError **)error;
 - (BOOL)encodeCity:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)live sharedCamera:(const FilmSharedCameraSnapshot*)camera error:(NSError **)error;
+// Exact-only cache; invalid/pending/seek requests synchronously retain the
+// existing city renderer. The command owns the supplied render encoder.
+@property(nonatomic,readonly) NSString* cityCacheStatus;
+- (void)invalidateCityCache;
+- (BOOL)encodeCityCached:(id<MTLRenderCommandEncoder>)encoder command:(id<MTLCommandBuffer>)command seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)live sharedCamera:(const FilmSharedCameraSnapshot*)camera error:(NSError **)error;
 @property(nonatomic,readonly) NSUInteger opaquePacketCount, skippedGlassCount, skippedCutoutCount, unresolvedCount;
 // Retains the original 105-second cross-device fixture only.
 - (BOOL)encodeOrchidDiagnostic:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height error:(NSError **)error;

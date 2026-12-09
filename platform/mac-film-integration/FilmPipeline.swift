@@ -104,6 +104,8 @@ final class TaipeiPipeline {
     private(set) var originalOpaqueStatus = "Off: using the current experimental mesh renderer"
     private(set) var originalLiveStatus = "Inactive: no valid live input"
     private let originalCityRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_CITY"] == "1"
+    private let originalCityCacheRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_CITY_CACHE"] == "1"
+    private(set) var originalCityCacheStatus = "Off"
     private(set) var originalCityStatus = "Off"
     private(set) var originalCityPackets = 0
     private(set) var originalCityBatches = 0
@@ -443,6 +445,10 @@ final class TaipeiPipeline {
         originalCityPackets = 0; originalCityBatches = 0
         originalCityStatus = !originalCityRequested ? "Off" : originalOpaque == nil
             ? "Fallback: original shader library unavailable" : "Inactive outside supported city cues"
+        originalCityCacheStatus = !originalCityCacheRequested ? "Off" : "Fallback: validated live city unavailable; recent proof disabled"
+        if originalCityCacheRequested && (!originalCityRequested || !showMesh || !useOriginalDiagnostic || !OriginalOpaqueRenderer.supportsCitySeconds(seconds) || eligibleLive == nil || shared == nil) {
+            originalOpaque?.invalidateCityCache()
+        }
         var finalDistance = targets.distance
         if showMesh && route != .orbital {
             guard let copy = command.makeBlitCommandEncoder() else { throw PreviewError("Could not copy scene distance.") }
@@ -515,7 +521,12 @@ final class TaipeiPipeline {
                             if var live=eligibleLive, var snapshot=shared {
                                 try withUnsafePointer(to:&live) { livePtr in
                                     try withUnsafePointer(to:&snapshot) { cameraPtr in
-                                        try originalOpaque.encodeCity(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor,liveScene:livePtr,sharedCamera:cameraPtr)
+                                        if originalCityCacheRequested {
+                                            try originalOpaque.encodeCityCached(encoder,command:command,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor,liveScene:livePtr,sharedCamera:cameraPtr)
+                                            originalCityCacheStatus=originalOpaque.cityCacheStatus
+                                        } else {
+                                            try originalOpaque.encodeCity(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor,liveScene:livePtr,sharedCamera:cameraPtr)
+                                        }
                                     }
                                 }
                             } else {

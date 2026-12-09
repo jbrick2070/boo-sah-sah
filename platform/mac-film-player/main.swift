@@ -375,6 +375,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             "Original glass shader — \(pipeline.originalGlassStatus). GPU completion for this specific pass is not tracked.",
             "Original opaque shader — \(pipeline.originalOpaqueStatus). GPU completion for this specific pass is not tracked.",
             "Original city shader — \(pipeline.originalCityStatus). GPU completion for this specific pass is not tracked.",
+            "Original city cache — \(pipeline.originalCityCacheStatus).",
             "Mesh materials — Selected: experimental assets; lighting and geometry remain incomplete.",
             "HDR bloom — Selected: experimental graph.",
             audio.presentationTimingInvalid ? "Soundtrack — Timing unavailable: output configuration changed or could not be monitored." :
