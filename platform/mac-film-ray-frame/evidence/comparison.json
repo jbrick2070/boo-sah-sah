@@ -1,0 +1,614 @@
+{
+  "orchid": {
+    "coverage": {
+      "metal": 3729,
+      "d3d": 3729
+    },
+    "coverage_disagreement": 0,
+    "mask_effect": {
+      "metal": {
+        "geometry_pixels_over_0.001": 3448,
+        "sky_pixels_over_0.001": 73
+      },
+      "d3d": {
+        "geometry_pixels_over_0.001": 3445,
+        "sky_pixels_over_0.001": 73
+      }
+    },
+    "native": {
+      "hdr_rgb": {
+        "mean": 0.0003724529988923213,
+        "p99": 0.00390625,
+        "max": 0.0230712890625
+      },
+      "sky_hdr_rgb": {
+        "mean": 1.6617146361988206e-07,
+        "p99": 0.0,
+        "max": 0.0001220703125
+      },
+      "scene_distance": {
+        "mean": 2.3477420822229483e-06,
+        "p99": 3.4809112548828125e-05,
+        "max": 0.002006053924560547
+      },
+      "hardware_depth": {
+        "mean": 3.478136418108072e-08,
+        "p99": 1.1920928955078125e-07,
+        "max": 6.9141387939453125e-06
+      },
+      "normal_roughness": {
+        "mean": 0.000247707141407951,
+        "p99": 0.00146484375,
+        "max": 0.038870811462402344
+      },
+      "normal_roughness_nonzero_pixels": {
+        "metal": 3729,
+        "d3d": 3729
+      },
+      "diffuse_radiance": {
+        "mean": 1.3324331425252247e-06,
+        "p99": 6.103515625e-05,
+        "max": 0.000152587890625
+      },
+      "diffuse_radiance_hit_distance": {
+        "mean": 7.856496379726468e-07,
+        "p99": 0.0,
+        "max": 0.0029296875
+      },
+      "diffuse_radiance_nonzero_pixels": {
+        "metal": 222,
+        "d3d": 222
+      },
+      "specular_radiance": {
+        "mean": 3.6382329914709875e-05,
+        "p99": 0.0008544921875,
+        "max": 0.01416015625
+      },
+      "specular_radiance_hit_distance": {
+        "mean": 3.969167441840976e-07,
+        "p99": 0.0,
+        "max": 0.0009765625
+      },
+      "specular_radiance_nonzero_pixels": {
+        "metal": 222,
+        "d3d": 222
+      },
+      "packed_modulation": {
+        "mean": 1.7637561577472737e-05,
+        "p99": 0.00048828125,
+        "max": 0.017333984375
+      },
+      "view_z": {
+        "mean": 5.38216036169738e-07,
+        "p99": 9.5367431640625e-07,
+        "max": 0.0018477439880371094
+      },
+      "protect_bit_disagreement": 0,
+      "packed_modulation_nonzero_pixels": {
+        "metal": 3729,
+        "d3d": 3729
+      },
+      "world_motion": {
+        "mean": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "world_motion_nonzero_pixels": {
+        "metal": 0,
+        "d3d": 0
+      },
+      "focus_distance": {
+        "mean": 2.3477420822229483e-06,
+        "p99": 3.4809112548828125e-05,
+        "max": 0.002006053924560547
+      },
+      "focus_distance_nonzero_pixels": {
+        "metal": 3729,
+        "d3d": 3729
+      }
+    },
+    "ray_mask_zero": {
+      "hdr_rgb": {
+        "mean": 0.000332921080053508,
+        "p99": 0.004150390625,
+        "max": 0.030029296875
+      },
+      "sky_hdr_rgb": {
+        "mean": 1.6617146361988206e-07,
+        "p99": 0.0,
+        "max": 0.0001220703125
+      },
+      "scene_distance": {
+        "mean": 2.3477420822229483e-06,
+        "p99": 3.4809112548828125e-05,
+        "max": 0.002006053924560547
+      },
+      "hardware_depth": {
+        "mean": 3.478136418108072e-08,
+        "p99": 1.1920928955078125e-07,
+        "max": 6.9141387939453125e-06
+      },
+      "normal_roughness": {
+        "mean": 0.000247707141407951,
+        "p99": 0.00146484375,
+        "max": 0.038870811462402344
+      },
+      "normal_roughness_nonzero_pixels": {
+        "metal": 3729,
+        "d3d": 3729
+      },
+      "diffuse_radiance": {
+        "mean": 1.4069402805013633e-06,
+        "p99": 6.103515625e-05,
+        "max": 0.00018310546875
+      },
+      "diffuse_radiance_hit_distance": {
+        "mean": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "diffuse_radiance_nonzero_pixels": {
+        "metal": 222,
+        "d3d": 222
+      },
+      "specular_radiance": {
+        "mean": 3.892512043136006e-05,
+        "p99": 0.0008544921875,
+        "max": 0.026123046875
+      },
+      "specular_radiance_hit_distance": {
+        "mean": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "specular_radiance_nonzero_pixels": {
+        "metal": 222,
+        "d3d": 222
+      },
+      "packed_modulation": {
+        "mean": 1.7637561577472737e-05,
+        "p99": 0.00048828125,
+        "max": 0.017333984375
+      },
+      "view_z": {
+        "mean": 5.38216036169738e-07,
+        "p99": 9.5367431640625e-07,
+        "max": 0.0018477439880371094
+      },
+      "protect_bit_disagreement": 0,
+      "packed_modulation_nonzero_pixels": {
+        "metal": 3729,
+        "d3d": 3729
+      },
+      "world_motion": {
+        "mean": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "world_motion_nonzero_pixels": {
+        "metal": 0,
+        "d3d": 0
+      },
+      "focus_distance": {
+        "mean": 2.3477420822229483e-06,
+        "p99": 3.4809112548828125e-05,
+        "max": 0.002006053924560547
+      },
+      "focus_distance_nonzero_pixels": {
+        "metal": 3729,
+        "d3d": 3729
+      }
+    }
+  },
+  "cut29": {
+    "coverage": {
+      "metal": 8355,
+      "d3d": 8357
+    },
+    "coverage_disagreement": 6,
+    "same_device_raster_D32_byte_exact": {
+      "metal": true,
+      "d3d": true
+    },
+    "mask_effect": {
+      "metal": {
+        "geometry_pixels_over_0.001": 401,
+        "sky_pixels_over_0.001": 123
+      },
+      "d3d": {
+        "geometry_pixels_over_0.001": 402,
+        "sky_pixels_over_0.001": 123
+      }
+    },
+    "native": {
+      "hdr_rgb": {
+        "mean": 0.0005014360110383635,
+        "p99": 0.00469970703125,
+        "max": 0.12388229370117188
+      },
+      "sky_hdr_rgb": {
+        "mean": 4.131730079269985e-09,
+        "p99": 0.0,
+        "max": 0.0001220703125
+      },
+      "scene_distance": {
+        "mean": 0.00011730620807678304,
+        "p99": 9.5367431640625e-07,
+        "max": 0.45889031887054443
+      },
+      "hardware_depth": {
+        "mean": 6.483762289654862e-06,
+        "p99": 1.7881393432617188e-07,
+        "max": 0.027213573455810547
+      },
+      "normal_roughness": {
+        "mean": 0.0031227929929937416,
+        "p99": 0.020263671875,
+        "max": 1.06982421875
+      },
+      "normal_roughness_nonzero_pixels": {
+        "metal": 8353,
+        "d3d": 8353
+      },
+      "diffuse_radiance": {
+        "mean": 0.00011990927485353316,
+        "p99": 0.0008544921875,
+        "max": 0.038421630859375
+      },
+      "diffuse_radiance_hit_distance": {
+        "mean": 2.0342616425236443e-05,
+        "p99": 0.0,
+        "max": 0.169921875
+      },
+      "diffuse_radiance_nonzero_pixels": {
+        "metal": 8353,
+        "d3d": 8353
+      },
+      "specular_radiance": {
+        "mean": 0.0010498277044690156,
+        "p99": 0.0142822265625,
+        "max": 0.752838134765625
+      },
+      "specular_radiance_hit_distance": {
+        "mean": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "specular_radiance_nonzero_pixels": {
+        "metal": 8353,
+        "d3d": 8353
+      },
+      "packed_modulation": {
+        "mean": 0.001712840326224641,
+        "p99": 0.0150146484375,
+        "max": 0.3798828125
+      },
+      "view_z": {
+        "mean": 0.00011530830719421599,
+        "p99": 8.344650268554688e-07,
+        "max": 0.44873762130737305
+      },
+      "protect_bit_disagreement": 0,
+      "packed_modulation_nonzero_pixels": {
+        "metal": 8353,
+        "d3d": 8353
+      },
+      "world_motion": {
+        "mean": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "world_motion_nonzero_pixels": {
+        "metal": 0,
+        "d3d": 0
+      },
+      "focus_distance": {
+        "mean": 0.00011730620807678304,
+        "p99": 9.5367431640625e-07,
+        "max": 0.45889031887054443
+      },
+      "focus_distance_nonzero_pixels": {
+        "metal": 8353,
+        "d3d": 8353
+      }
+    },
+    "ray_mask_zero": {
+      "hdr_rgb": {
+        "mean": 0.0005209104866092682,
+        "p99": 0.00482177734375,
+        "max": 0.09283447265625
+      },
+      "sky_hdr_rgb": {
+        "mean": 4.131730079269985e-09,
+        "p99": 0.0,
+        "max": 0.0001220703125
+      },
+      "scene_distance": {
+        "mean": 0.00011730620807678304,
+        "p99": 9.5367431640625e-07,
+        "max": 0.45889031887054443
+      },
+      "hardware_depth": {
+        "mean": 6.483762289654862e-06,
+        "p99": 1.7881393432617188e-07,
+        "max": 0.027213573455810547
+      },
+      "normal_roughness": {
+        "mean": 0.0031227929929937416,
+        "p99": 0.020263671875,
+        "max": 1.06982421875
+      },
+      "normal_roughness_nonzero_pixels": {
+        "metal": 8353,
+        "d3d": 8353
+      },
+      "diffuse_radiance": {
+        "mean": 0.00011985325471730465,
+        "p99": 0.0008544921875,
+        "max": 0.038421630859375
+      },
+      "diffuse_radiance_hit_distance": {
+        "mean": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "diffuse_radiance_nonzero_pixels": {
+        "metal": 8353,
+        "d3d": 8353
+      },
+      "specular_radiance": {
+        "mean": 0.0010561445837433032,
+        "p99": 0.0142822265625,
+        "max": 0.752838134765625
+      },
+      "specular_radiance_hit_distance": {
+        "mean": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "specular_radiance_nonzero_pixels": {
+        "metal": 8353,
+        "d3d": 8353
+      },
+      "packed_modulation": {
+        "mean": 0.001712840326224641,
+        "p99": 0.0150146484375,
+        "max": 0.3798828125
+      },
+      "view_z": {
+        "mean": 0.00011530830719421599,
+        "p99": 8.344650268554688e-07,
+        "max": 0.44873762130737305
+      },
+      "protect_bit_disagreement": 0,
+      "packed_modulation_nonzero_pixels": {
+        "metal": 8353,
+        "d3d": 8353
+      },
+      "world_motion": {
+        "mean": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "world_motion_nonzero_pixels": {
+        "metal": 0,
+        "d3d": 0
+      },
+      "focus_distance": {
+        "mean": 0.00011730620807678304,
+        "p99": 9.5367431640625e-07,
+        "max": 0.45889031887054443
+      },
+      "focus_distance_nonzero_pixels": {
+        "metal": 8353,
+        "d3d": 8353
+      }
+    }
+  },
+  "cut36": {
+    "coverage": {
+      "metal": 2581,
+      "d3d": 2581
+    },
+    "coverage_disagreement": 24,
+    "same_device_raster_D32_byte_exact": {
+      "metal": true,
+      "d3d": true
+    },
+    "mask_effect": {
+      "metal": {
+        "geometry_pixels_over_0.001": 678,
+        "sky_pixels_over_0.001": 228
+      },
+      "d3d": {
+        "geometry_pixels_over_0.001": 678,
+        "sky_pixels_over_0.001": 228
+      }
+    },
+    "native": {
+      "hdr_rgb": {
+        "mean": 0.0011799035716400206,
+        "p99": 0.00946044921875,
+        "max": 0.10258197784423828
+      },
+      "sky_hdr_rgb": {
+        "mean": 2.9589037152847212e-09,
+        "p99": 0.0,
+        "max": 0.0001220703125
+      },
+      "scene_distance": {
+        "mean": 0.0009688016921919856,
+        "p99": 0.0016665458679199219,
+        "max": 0.44634485244750977
+      },
+      "hardware_depth": {
+        "mean": 3.7443735294186127e-06,
+        "p99": 6.4373016357421875e-06,
+        "max": 0.0020470619201660156
+      },
+      "normal_roughness": {
+        "mean": 0.008617410032421571,
+        "p99": 0.0419921875,
+        "max": 1.87158203125
+      },
+      "normal_roughness_nonzero_pixels": {
+        "metal": 2569,
+        "d3d": 2569
+      },
+      "diffuse_radiance": {
+        "mean": 0.0003642380059701205,
+        "p99": 0.00213623046875,
+        "max": 0.10406494140625
+      },
+      "diffuse_radiance_hit_distance": {
+        "mean": 0.002752735439373297,
+        "p99": 0.0,
+        "max": 1.46630859375
+      },
+      "diffuse_radiance_nonzero_pixels": {
+        "metal": 2569,
+        "d3d": 2569
+      },
+      "specular_radiance": {
+        "mean": 0.0007318318764090276,
+        "p99": 0.004638671875,
+        "max": 0.119659423828125
+      },
+      "specular_radiance_hit_distance": {
+        "mean": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "specular_radiance_nonzero_pixels": {
+        "metal": 2569,
+        "d3d": 2569
+      },
+      "packed_modulation": {
+        "mean": 0.00387633231977119,
+        "p99": 0.03857421875,
+        "max": 0.274169921875
+      },
+      "view_z": {
+        "mean": 0.0009583520165395532,
+        "p99": 0.0016160011291503906,
+        "max": 0.4444565773010254
+      },
+      "protect_bit_disagreement": 0,
+      "packed_modulation_nonzero_pixels": {
+        "metal": 2569,
+        "d3d": 2569
+      },
+      "world_motion": {
+        "mean": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "world_motion_nonzero_pixels": {
+        "metal": 0,
+        "d3d": 0
+      },
+      "focus_distance": {
+        "mean": 0.0009688016921919856,
+        "p99": 0.0016665458679199219,
+        "max": 0.44634485244750977
+      },
+      "focus_distance_nonzero_pixels": {
+        "metal": 2569,
+        "d3d": 2569
+      }
+    },
+    "ray_mask_zero": {
+      "hdr_rgb": {
+        "mean": 0.0013191056836203594,
+        "p99": 0.010467529296875,
+        "max": 0.0943145751953125
+      },
+      "sky_hdr_rgb": {
+        "mean": 2.9589037152847212e-09,
+        "p99": 0.0,
+        "max": 0.0001220703125
+      },
+      "scene_distance": {
+        "mean": 0.0009688016921919856,
+        "p99": 0.0016665458679199219,
+        "max": 0.44634485244750977
+      },
+      "hardware_depth": {
+        "mean": 3.7443735294186127e-06,
+        "p99": 6.4373016357421875e-06,
+        "max": 0.0020470619201660156
+      },
+      "normal_roughness": {
+        "mean": 0.008617410032421571,
+        "p99": 0.0419921875,
+        "max": 1.87158203125
+      },
+      "normal_roughness_nonzero_pixels": {
+        "metal": 2569,
+        "d3d": 2569
+      },
+      "diffuse_radiance": {
+        "mean": 0.0003455689062601369,
+        "p99": 0.00238037109375,
+        "max": 0.09613037109375
+      },
+      "diffuse_radiance_hit_distance": {
+        "mean": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "diffuse_radiance_nonzero_pixels": {
+        "metal": 2569,
+        "d3d": 2569
+      },
+      "specular_radiance": {
+        "mean": 0.000800976543493334,
+        "p99": 0.005126953125,
+        "max": 0.076416015625
+      },
+      "specular_radiance_hit_distance": {
+        "mean": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "specular_radiance_nonzero_pixels": {
+        "metal": 2569,
+        "d3d": 2569
+      },
+      "packed_modulation": {
+        "mean": 0.00387633231977119,
+        "p99": 0.03857421875,
+        "max": 0.274169921875
+      },
+      "view_z": {
+        "mean": 0.0009583520165395532,
+        "p99": 0.0016160011291503906,
+        "max": 0.4444565773010254
+      },
+      "protect_bit_disagreement": 0,
+      "packed_modulation_nonzero_pixels": {
+        "metal": 2569,
+        "d3d": 2569
+      },
+      "world_motion": {
+        "mean": 0.0,
+        "p99": 0.0,
+        "max": 0.0
+      },
+      "world_motion_nonzero_pixels": {
+        "metal": 0,
+        "d3d": 0
+      },
+      "focus_distance": {
+        "mean": 0.0009688016921919856,
+        "p99": 0.0016665458679199219,
+        "max": 0.44634485244750977
+      },
+      "focus_distance_nonzero_pixels": {
+        "metal": 2569,
+        "d3d": 2569
+      }
+    }
+  },
+  "diagnostic_failures": []
+}
