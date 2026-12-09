@@ -1,0 +1,102 @@
+{
+  "stages": {
+    "PSRay": {
+      "DXIL": true,
+      "SPIR-V": true,
+      "reflect": 0,
+      "MSL": 0,
+      "Metal": 0,
+      "metallib": 0
+    },
+    "PSRayCutout": {
+      "DXIL": true,
+      "SPIR-V": true,
+      "reflect": 0,
+      "MSL": 0,
+      "Metal": 0,
+      "metallib": 0
+    },
+    "PSRaySky": {
+      "DXIL": true,
+      "SPIR-V": true,
+      "reflect": 0,
+      "MSL": 0,
+      "Metal": 0,
+      "metallib": 0
+    },
+    "CSAmbient": {
+      "DXIL": true,
+      "SPIR-V": true,
+      "reflect": 0,
+      "MSL": 0,
+      "Metal": 0,
+      "metallib": 0
+    },
+    "CSShadow": {
+      "DXIL": true,
+      "SPIR-V": true,
+      "reflect": 0,
+      "MSL": 0,
+      "Metal": 0,
+      "metallib": 0
+    }
+  },
+  "materials": {
+    "cut29": {
+      "material": 29,
+      "rays": 2304,
+      "triangles": 7920,
+      "source_albedo_sha256": "8d6f07ac515ca1890deb4edc6995b63103ea1356d9089606007c06a8869067c2",
+      "max_distance": 3.589384488930407,
+      "metal": {
+        "geometry_hits": 340,
+        "shadow_hits": 332,
+        "alpha_rejected": 8,
+        "wrong_mask_hits": 0,
+        "cpu_hit_disagreement": 0,
+        "cpu_ambient_error_max": 1.1920928955078125e-07
+      },
+      "d3d": {
+        "geometry_hits": 340,
+        "shadow_hits": 332,
+        "alpha_rejected": 8,
+        "wrong_mask_hits": 0,
+        "cpu_hit_disagreement": 0,
+        "cpu_ambient_error_max": 1.1920928955078125e-07
+      },
+      "cpu_geometry_hits": 340,
+      "geometry_disagreement": 0,
+      "shadow_disagreement": 0,
+      "ambient_error_mean": 2.4192473467658548e-08,
+      "ambient_error_max": 1.1920928955078125e-07
+    },
+    "cut36": {
+      "material": 36,
+      "rays": 2304,
+      "triangles": 17656,
+      "source_albedo_sha256": "8d6f07ac515ca1890deb4edc6995b63103ea1356d9089606007c06a8869067c2",
+      "max_distance": 12.287558837268389,
+      "metal": {
+        "geometry_hits": 132,
+        "shadow_hits": 94,
+        "alpha_rejected": 38,
+        "wrong_mask_hits": 0,
+        "cpu_hit_disagreement": 0,
+        "cpu_ambient_error_max": 1.1920928955078125e-07
+      },
+      "d3d": {
+        "geometry_hits": 132,
+        "shadow_hits": 94,
+        "alpha_rejected": 38,
+        "wrong_mask_hits": 0,
+        "cpu_hit_disagreement": 0,
+        "cpu_ambient_error_max": 1.7881393432617188e-07
+      },
+      "cpu_geometry_hits": 132,
+      "geometry_disagreement": 0,
+      "shadow_disagreement": 0,
+      "ambient_error_mean": 2.84476713700728e-08,
+      "ambient_error_max": 1.1920928955078125e-07
+    }
+  }
+}
