@@ -118,7 +118,7 @@ id<MTLTexture> tex(id<MTLDevice> d, MTLPixelFormat fmt, bool depth = false, bool
     return t;
 }
 struct Result {
-    std::vector<float> dist;
+    std::vector<float> dist, deviceDepth;
     std::vector<float> rgb;
     size_t visible = 0;
 };
@@ -130,8 +130,12 @@ template <typename T> void save(const fs::path &path, const T *ptr, size_t count
 int main(int argc, char **argv) {
     @autoreleasepool {
         try {
-            need(argc == 3, "mesh-fixture <assets> <build>");
-            fs::path assets = argv[1], build = argv[2];
+            need(argc == 3 || argc == 4, "mesh-fixture <assets> <build> [29|36]");
+            const unsigned cutMat = argc == 4 ? std::stoul(argv[3]) : 0;
+            need(!cutMat || cutMat == 29 || cutMat == 36, "Unknown cutout material");
+            fs::path assets = argv[1], build = argv[2],
+                     outdir = cutMat ? build / ("cut" + std::to_string(cutMat)) : build;
+            fs::create_directories(outdir);
             auto dev = MTLCreateSystemDefaultDevice();
             auto queue = [dev newCommandQueue];
             need(dev && queue, "Metal unavailable");
@@ -161,19 +165,30 @@ int main(int argc, char **argv) {
             dd.depthCompareFunction = MTLCompareFunctionLessEqual;
             dd.depthWriteEnabled = YES;
             auto depthState = [dev newDepthStencilStateWithDescriptor:dd];
+            dd.depthCompareFunction = MTLCompareFunctionEqual;
+            dd.depthWriteEnabled = NO;
+            auto equalState = [dev newDepthStencilStateWithDescriptor:dd];
+            pd.fragmentFunction = [lib newFunctionWithName:@"PSCutout"];
+            auto cutPSO = [dev newRenderPipelineStateWithDescriptor:pd error:&error];
+            need(cutPSO, error.localizedDescription.UTF8String);
+            for (auto j : {0, 1, 7})
+                pd.colorAttachments[j].pixelFormat = MTLPixelFormatInvalid;
+            pd.fragmentFunction = [lib newFunctionWithName:@"PSDepthCutout"];
+            auto depthPSO = [dev newRenderPipelineStateWithDescriptor:pd error:&error];
+            need(depthPSO, error.localizedDescription.UTF8String);
             for (auto t : {@"VSMain", @"PSMain"})
                 need(bindings[t] != nil, "Stage metadata absent");
             std::string why;
             auto catalog = boo::scene::Catalog::load(assets, why);
             need(catalog.has_value(), why.c_str());
             boo::FrameContext frame{};
-            frame.samplePosition = 105LL * 48000;
+            frame.samplePosition = (cutMat ? 175LL : 105LL) * 48000;
             frame.motionScale = 1;
-            const auto camera = macfilm::filmCamera(105LL * 48000);
+            const auto camera = macfilm::filmCamera(frame.samplePosition);
             Scene scene{};
             scene.fov = camera.fovYRadians;
             scene.aspect = float(W) / H;
-            scene.time = 105;
+            scene.time = float(frame.samplePosition) / 48000;
             scene.width = W;
             scene.height = H;
             scene.act = 2;
@@ -192,8 +207,44 @@ int main(int argc, char **argv) {
             if (!boo::scene::evaluate(*catalog, frame, camera, eval, why))
                 throw std::runtime_error(why);
             const boo::Bmesh *original = nullptr;
-            for (const auto &p : eval.packets)
-                if (p.kit == 3 && p.actor == 0) {
+            boo::Bmesh cutMesh;
+            for (const auto &p : eval.packets) {
+                if (cutMat) {
+                    if (p.kit != 5 || p.part != 224 || p.material != cutMat || p.actor != 0)
+                        continue;
+                    need(!original && p.cutout, "Ambiguous cutout packet");
+                    auto &source = catalog->meshes().at(p.mesh).data;
+                    auto sub = source.submeshes.at(p.submesh);
+                    cutMesh.vertices.assign(source.vertices.begin() + sub.firstVertex,
+                                            source.vertices.begin() + sub.firstVertex + sub.vertexCount);
+                    for (unsigned j = 0; j < sub.indexCount; j++)
+                        cutMesh.indices.push_back(source.indices[sub.firstIndex + j] - sub.firstVertex);
+                    sub.firstVertex = sub.firstIndex = 0;
+                    cutMesh.submeshes.push_back(sub);
+                    original = &cutMesh;
+                    auto a = instance(p);
+                    a.meshId = 0;
+                    inst.push_back(a);
+                    offsets.push_back(0);
+                    // A controlled close view isolates the selected leaf material and fills the fixture.
+                    Float3 lo = {1e8f, 1e8f, 1e8f}, hi = -lo;
+                    for (auto &v : cutMesh.vertices) {
+                        auto w = worldPoint(a, v.positionMaterial);
+                        lo = simd_min(lo, w);
+                        hi = simd_max(hi, w);
+                    }
+                    auto center = (lo + hi) * .5f;
+                    auto eye =
+                        center + simd_normalize(Float3{.35f, .6f, -1.f}) * simd_length(hi - lo) * 1.1f;
+                    f = simd_normalize(center - eye);
+                    r = simd_normalize(simd_cross(Float3{0, 1, 0}, f));
+                    u = simd_cross(f, r);
+                    set3(scene.eye, eye);
+                    set3(scene.forward, f);
+                    set3(scene.up, u);
+                    set3(scene.right, r);
+                    scene.fov = .62f;
+                } else if (p.kit == 3 && p.actor == 0) {
                     auto &source = catalog->meshes().at(p.mesh);
                     need(source.name == "glass_orchid_hero" && p.submesh == inst.size(),
                          "Unexpected orchid packet order");
@@ -201,8 +252,9 @@ int main(int argc, char **argv) {
                     inst.push_back(instance(p));
                     offsets.push_back(p.firstIndex);
                 }
+            }
             need(original && inst.size() == original->submeshes.size(),
-                 "Incomplete hero orchid packet set");
+                 "Incomplete selected packet set");
             const auto &mesh = *original;
             scene.pulse = camera.emissivePulse;
             scene.moodAccent = frame.moodPaletteAccent;
@@ -261,7 +313,8 @@ int main(int argc, char **argv) {
                 sd.maxAnisotropy = [key isEqual:@"anisoWrap"] ? 16 : 1;
                 samplers[key] = [dev newSamplerStateWithDescriptor:sd];
             }
-            auto render = [&](unsigned aov, bool materialControl, bool skip) -> Result {
+            auto render = [&](unsigned aov, bool materialControl, bool skip,
+                              bool cutout = false) -> Result {
                 Scene sc = scene;
                 sc.flags = aov << 8;
                 auto col = tex(dev, MTLPixelFormatRGBA16Float), dist = tex(dev, MTLPixelFormatR32Float),
@@ -282,23 +335,63 @@ int main(int argc, char **argv) {
                 pass.depthAttachment.storeAction = MTLStoreActionDontCare;
                 pass.depthAttachment.clearDepth = 1;
                 auto cmd = [queue commandBuffer];
+                auto drawParts = [&](id<MTLRenderCommandEncoder> e, NSString *frag) {
+                    if (skip)
+                        return;
+                    for (unsigned i = 0; i < mesh.submeshes.size(); i++) {
+                        Draw d{{18.5, 0, 60, .08}, i};
+                        [e setVertexBytes:&d length:20 atIndex:slot(@"VSMain", @"Draw", @"buffer")];
+                        if (bindings[frag][@"Draw"])
+                            [e setFragmentBytes:&d length:20 atIndex:slot(frag, @"Draw", @"buffer")];
+                        [e drawPrimitives:MTLPrimitiveTypeTriangle
+                              vertexStart:0
+                              vertexCount:mesh.submeshes[i].indexCount];
+                    }
+                };
+                if (cutout) {
+                    auto pre = [MTLRenderPassDescriptor renderPassDescriptor];
+                    pre.depthAttachment.texture = depth;
+                    pre.depthAttachment.loadAction = MTLLoadActionClear;
+                    pre.depthAttachment.storeAction = MTLStoreActionStore;
+                    pre.depthAttachment.clearDepth = 1;
+                    auto e = [cmd renderCommandEncoderWithDescriptor:pre];
+                    [e setRenderPipelineState:depthPSO];
+                    [e setDepthStencilState:depthState];
+                    [e setCullMode:MTLCullModeNone];
+                    [e setFrontFacingWinding:MTLWindingClockwise];
+                    [e setVertexBytes:&sc length:sizeof sc atIndex:slot(@"VSMain", @"Scene", @"buffer")];
+                    NSString *frag = @"PSDepthCutout";
+                    [e setFragmentBytes:&sc length:sizeof sc atIndex:slot(frag, @"Scene", @"buffer")];
+                    for (NSString *n in vb)
+                        [e setVertexBuffer:vb[n] offset:0 atIndex:slot(@"VSMain", n, @"buffer")];
+                    [e setFragmentTexture:textures[@"gAlbedoAlphaTex"]
+                                  atIndex:slot(frag, @"gAlbedoAlphaTex", @"texture")];
+                    for (NSString *n in samplers)
+                        if (bindings[frag][n])
+                            [e setFragmentSamplerState:samplers[n] atIndex:slot(frag, n, @"sampler")];
+                    drawParts(e, frag);
+                    [e endEncoding];
+                    pass.depthAttachment.loadAction = MTLLoadActionLoad;
+                    pass.depthAttachment.storeAction = MTLStoreActionStore;
+                }
+                NSString *frag = cutout ? @"PSCutout" : @"PSMain";
                 auto enc = [cmd renderCommandEncoderWithDescriptor:pass];
-                [enc setRenderPipelineState:pso];
-                [enc setDepthStencilState:depthState];
+                [enc setRenderPipelineState:cutout ? cutPSO : pso];
+                [enc setDepthStencilState:cutout ? equalState : depthState];
                 [enc setCullMode:MTLCullModeNone];
                 // Windows uses clockwise front faces. Keep the diagnostic two-sided to include the whole
                 // orchid.
                 [enc setFrontFacingWinding:MTLWindingClockwise];
                 [enc setVertexBytes:&sc length:sizeof sc atIndex:slot(@"VSMain", @"Scene", @"buffer")];
-                [enc setFragmentBytes:&sc length:sizeof sc atIndex:slot(@"PSMain", @"Scene", @"buffer")];
+                [enc setFragmentBytes:&sc length:sizeof sc atIndex:slot(frag, @"Scene", @"buffer")];
                 for (NSString *n in vb)
                     [enc setVertexBuffer:vb[n] offset:0 atIndex:slot(@"VSMain", n, @"buffer")];
                 for (NSString *n in fb)
-                    [enc setFragmentBuffer:fb[n] offset:0 atIndex:slot(@"PSMain", n, @"buffer")];
+                    [enc setFragmentBuffer:fb[n] offset:0 atIndex:slot(frag, n, @"buffer")];
                 for (NSString *n in textures)
-                    [enc setFragmentTexture:textures[n] atIndex:slot(@"PSMain", n, @"texture")];
+                    [enc setFragmentTexture:textures[n] atIndex:slot(frag, n, @"texture")];
                 for (NSString *n in samplers)
-                    [enc setFragmentSamplerState:samplers[n] atIndex:slot(@"PSMain", n, @"sampler")];
+                    [enc setFragmentSamplerState:samplers[n] atIndex:slot(frag, n, @"sampler")];
                 if (materialControl) {
                     auto altered = inst;
                     for (auto &x : altered)
@@ -308,22 +401,34 @@ int main(int argc, char **argv) {
                                   offset:0
                                  atIndex:slot(@"VSMain", @"sceneInstances", @"buffer")];
                 }
-                if (!skip)
-                    for (unsigned i = 0; i < mesh.submeshes.size(); i++) {
-                        Draw d{{18.5, 0, 60, .08}, i};
-                        [enc setVertexBytes:&d length:20 atIndex:slot(@"VSMain", @"Draw", @"buffer")];
-                        [enc setFragmentBytes:&d length:20 atIndex:slot(@"PSMain", @"Draw", @"buffer")];
-                        [enc drawPrimitives:MTLPrimitiveTypeTriangle
-                                vertexStart:0
-                                vertexCount:mesh.submeshes[i].indexCount];
-                    }
+                drawParts(enc, frag);
                 [enc endEncoding];
+                id<MTLBuffer> actualDepth = nil;
+                if (cutout) {
+                    actualDepth = [dev newBufferWithLength:W * H * 4
+                                                   options:MTLResourceStorageModeShared];
+                    auto blit = [cmd blitCommandEncoder];
+                    [blit copyFromTexture:depth
+                                     sourceSlice:0
+                                     sourceLevel:0
+                                    sourceOrigin:MTLOriginMake(0, 0, 0)
+                                      sourceSize:MTLSizeMake(W, H, 1)
+                                        toBuffer:actualDepth
+                               destinationOffset:0
+                          destinationBytesPerRow:W * 4
+                        destinationBytesPerImage:W * H * 4];
+                    [blit endEncoding];
+                }
                 [cmd commit];
                 [cmd waitUntilCompleted];
                 need(cmd.status == MTLCommandBufferStatusCompleted,
                      cmd.error.localizedDescription.UTF8String);
                 auto region = MTLRegionMake2D(0, 0, W, H);
                 Result result;
+                if (actualDepth) {
+                    auto ptr = (float *)actualDepth.contents;
+                    result.deviceDepth.assign(ptr, ptr + W * H);
+                }
                 result.dist.resize(W * H);
                 result.rgb.resize(W * H * 3);
                 std::vector<float> df(W * H);
@@ -342,82 +447,106 @@ int main(int argc, char **argv) {
                 }
                 return result;
             };
-            auto beauty = render(0, false, false), again = render(0, false, false),
-                 albedo = render(1, false, false), altered = render(1, true, false),
-                 empty = render(0, false, true);
-            need(empty.visible == 0 && beauty.visible > 80 && beauty.visible < W * H * .9,
-                 "Missing mesh or clear background");
-            need(beauty.rgb == again.rgb && beauty.dist == again.dist, "Repeat mesh draws differ");
-            need(albedo.dist == altered.dist && albedo.dist == beauty.dist, "Material changed depth");
-            size_t changed = 0, lit = 0;
-            for (unsigned i = 0; i < W * H; i++)
-                if (beauty.dist[i] > 0) {
-                    float e = 0, v = 0;
-                    for (int c = 0; c < 3; c++) {
-                        e += std::abs(albedo.rgb[i * 3 + c] - altered.rgb[i * 3 + c]);
-                        v += beauty.rgb[i * 3 + c];
+            if (cutMat) {
+                auto uncut = render(0, false, false), cut = render(0, false, false, true);
+                size_t erased = 0, retained = 0;
+                for (unsigned i = 0; i < W * H; i++) {
+                    need((cut.deviceDepth[i] < 1) == (cut.dist[i] > 0),
+                         "Cutout prepass and color coverage differ");
+                    if (uncut.dist[i] > 0 && cut.dist[i] <= 0)
+                        erased++;
+                    if (cut.dist[i] > 0) {
+                        need(uncut.dist[i] > 0, "Cutout color outside opaque control");
+                        retained++;
                     }
-                    changed += e > .03f;
-                    lit += v > .02f;
                 }
-            need(changed > beauty.visible * .1 && lit > beauty.visible * .1,
-                 "Material substitution or shaded output check failed");
-            std::vector<Float3> triangles;
-            for (unsigned i = 0; i < inst.size(); i++) {
-                auto &s = mesh.submeshes[i];
-                for (unsigned j = 0; j < s.indexCount; j++)
-                    triangles.push_back(worldPoint(
-                        inst[i], mesh.vertices[mesh.indices[s.firstIndex + j]].positionMaterial));
+                printf("Material %u: %zu source triangles, %zu covered, %zu discarded pixels, %zu "
+                       "opaque coverage.\n",
+                       cutMat, mesh.indices.size() / 3, retained, erased, uncut.visible);
+                need(erased >= 4 && retained >= 64, "Cutout failed to retain and remove real geometry");
+                save(outdir / "orchid-beauty.rgb32f", cut.rgb.data(), cut.rgb.size());
+                save(outdir / "orchid-distance.r32f", cut.dist.data(), cut.dist.size());
+                save(outdir / "metal-depth.d32f", cut.deviceDepth.data(), cut.deviceDepth.size());
+            } else {
+                auto beauty = render(0, false, false), again = render(0, false, false),
+                     albedo = render(1, false, false), altered = render(1, true, false),
+                     empty = render(0, false, true);
+                need(empty.visible == 0 && beauty.visible > 80 && beauty.visible < W * H * .9,
+                     "Missing mesh or clear background");
+                need(beauty.rgb == again.rgb && beauty.dist == again.dist, "Repeat mesh draws differ");
+                need(albedo.dist == altered.dist && albedo.dist == beauty.dist,
+                     "Material changed depth");
+                size_t changed = 0, lit = 0;
+                for (unsigned i = 0; i < W * H; i++)
+                    if (beauty.dist[i] > 0) {
+                        float e = 0, v = 0;
+                        for (int c = 0; c < 3; c++) {
+                            e += std::abs(albedo.rgb[i * 3 + c] - altered.rgb[i * 3 + c]);
+                            v += beauty.rgb[i * 3 + c];
+                        }
+                        changed += e > .03f;
+                        lit += v > .02f;
+                    }
+                need(changed > beauty.visible * .1 && lit > beauty.visible * .1,
+                     "Material substitution or shaded output check failed");
+                std::vector<Float3> triangles;
+                for (unsigned i = 0; i < inst.size(); i++) {
+                    auto &s = mesh.submeshes[i];
+                    for (unsigned j = 0; j < s.indexCount; j++)
+                        triangles.push_back(worldPoint(
+                            inst[i], mesh.vertices[mesh.indices[s.firstIndex + j]].positionMaterial));
+                }
+                size_t matched = 0;
+                float maxError = 0;
+                auto eye = xyz(scene.eye);
+                for (unsigned y = 3; y < H; y += 7)
+                    for (unsigned x = 3; x < W; x += 7) {
+                        float gd = beauty.dist[y * W + x];
+                        if (gd <= 0)
+                            continue;
+                        float px = (2 * ((x + .5f) / W) - 1) * scene.aspect * std::tan(scene.fov * .5f),
+                              py = (1 - 2 * ((y + .5f) / H)) * std::tan(scene.fov * .5f);
+                        auto ray = simd_normalize(f + r * px + u * py);
+                        float nearest = 1e12f;
+                        for (size_t k = 0; k < triangles.size(); k += 3) {
+                            auto v0 = triangles[k], e1 = triangles[k + 1] - v0,
+                                 e2 = triangles[k + 2] - v0, h = simd_cross(ray, e2);
+                            float det = simd_dot(e1, h);
+                            if (std::abs(det) < 1e-8f)
+                                continue;
+                            auto v = eye - v0;
+                            float b = simd_dot(v, h) / det;
+                            if (b < 0 || b > 1)
+                                continue;
+                            auto q = simd_cross(v, e1);
+                            float c = simd_dot(ray, q) / det;
+                            if (c < 0 || b + c > 1)
+                                continue;
+                            float d = simd_dot(e2, q) / det;
+                            if (d > .1f)
+                                nearest = std::min(nearest, d);
+                        }
+                        need(nearest < 1e10f, "CPU ray missed a GPU-covered mesh pixel");
+                        maxError = std::max(maxError, std::abs(nearest - gd));
+                        matched++;
+                    }
+                printf(
+                    "Mesh fixture: %lu covered, %lu lit, %lu material-control pixels changed, %lu CPU "
+                    "hits, max distance error %.6f; %lu original triangles\n",
+                    beauty.visible, lit, changed, matched, maxError, triangles.size() / 3);
+                need(matched >= 4 && maxError < .03, "CPU and Metal mesh distances diverge");
+                save(outdir / "orchid-beauty.rgb32f", beauty.rgb.data(), beauty.rgb.size());
+                save(outdir / "orchid-distance.r32f", beauty.dist.data(), beauty.dist.size());
             }
-            size_t matched = 0;
-            float maxError = 0;
-            auto eye = xyz(scene.eye);
-            for (unsigned y = 3; y < H; y += 7)
-                for (unsigned x = 3; x < W; x += 7) {
-                    float gd = beauty.dist[y * W + x];
-                    if (gd <= 0)
-                        continue;
-                    float px = (2 * ((x + .5f) / W) - 1) * scene.aspect * std::tan(scene.fov * .5f),
-                          py = (1 - 2 * ((y + .5f) / H)) * std::tan(scene.fov * .5f);
-                    auto ray = simd_normalize(f + r * px + u * py);
-                    float nearest = 1e12f;
-                    for (size_t k = 0; k < triangles.size(); k += 3) {
-                        auto v0 = triangles[k], e1 = triangles[k + 1] - v0, e2 = triangles[k + 2] - v0,
-                             h = simd_cross(ray, e2);
-                        float det = simd_dot(e1, h);
-                        if (std::abs(det) < 1e-8f)
-                            continue;
-                        auto v = eye - v0;
-                        float b = simd_dot(v, h) / det;
-                        if (b < 0 || b > 1)
-                            continue;
-                        auto q = simd_cross(v, e1);
-                        float c = simd_dot(ray, q) / det;
-                        if (c < 0 || b + c > 1)
-                            continue;
-                        float d = simd_dot(e2, q) / det;
-                        if (d > .1f)
-                            nearest = std::min(nearest, d);
-                    }
-                    need(nearest < 1e10f, "CPU ray missed a GPU-covered mesh pixel");
-                    maxError = std::max(maxError, std::abs(nearest - gd));
-                    matched++;
-                }
-            printf("Mesh fixture: %lu covered, %lu lit, %lu material-control pixels changed, %lu CPU "
-                   "hits, max distance error %.6f; %lu original triangles\n",
-                   beauty.visible, lit, changed, matched, maxError, triangles.size() / 3);
-            need(matched >= 4 && maxError < .03, "CPU and Metal mesh distances diverge");
-            save(build / "orchid-beauty.rgb32f", beauty.rgb.data(), beauty.rgb.size());
-            save(build / "orchid-distance.r32f", beauty.dist.data(), beauty.dist.size());
             std::vector<uint32_t> counts;
             for (auto &s : mesh.submeshes)
                 counts.push_back(s.indexCount);
-            save(build / "orchid-vertices.bin", mesh.vertices.data(), mesh.vertices.size());
-            save(build / "orchid-indices.bin", mesh.indices.data(), mesh.indices.size());
-            save(build / "orchid-offsets.bin", offsets.data(), offsets.size());
-            save(build / "orchid-counts.bin", counts.data(), counts.size());
-            save(build / "orchid-instances.bin", inst.data(), inst.size());
-            save(build / "orchid-scene.bin", &scene, 1);
+            save(outdir / "orchid-vertices.bin", mesh.vertices.data(), mesh.vertices.size());
+            save(outdir / "orchid-indices.bin", mesh.indices.data(), mesh.indices.size());
+            save(outdir / "orchid-offsets.bin", offsets.data(), offsets.size());
+            save(outdir / "orchid-counts.bin", counts.data(), counts.size());
+            save(outdir / "orchid-instances.bin", inst.data(), inst.size());
+            save(outdir / "orchid-scene.bin", &scene, 1);
             return 0;
         } catch (const std::exception &e) {
             fprintf(stderr, "mesh fixture failed: %s\n", e.what());

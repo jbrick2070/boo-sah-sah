@@ -43,6 +43,18 @@ This verifies one original mesh through the shared raster family. Both fixtures 
 
 ## Variants and the next batch
 
-The manifest also builds the CMake alpha-cutout, depth-cutout, glass-refraction and media-façade shaders. All four link into their respective Metal render pipeline states. Their pixel outputs have not yet been compared. The façade needs all eight color targets, including the unsigned-integer attachment at index 5. Depth cutout writes no color. The first next step is to render and compare actual cutout, glass and façade batches with their correct inputs and pass order, then put the verified opaque path behind an experimental graph switch. Ray queries, GPU neural work and vendor runtime services require separate verification.
+The cutout and depth-cutout entries now draw two original sanctuary foliage batches from part 224. The source evaluator provides the transforms at 175 seconds. The fixture places a diagnostic camera near each batch so both the leaf interior and the gaps are measurable. Vertices, indices, UVs, material IDs, mip chains, texture formats and anisotropic sampling are supplied identically. Each backend first draws the source depth-only alpha test into a cleared D32 surface, then draws the full alpha-tested material with depth equal and writes disabled. Both stages use the source shader's 0.44 alpha threshold. The verifier reads the hardware depth surface independently and requires the prepass mask and shaded coverage to agree **at every pixel on each backend**.
+
+| Original material | M6 covered / discarded versus opaque | Windows covered | Coverage intersection over union | Covered RGB mean error | Covered depth p99 / maximum, scene units |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Calathea, 29 (7,920 triangles) | 8,355 / 220 | 8,357 | 99.93% | 0.000823 | 0.00000095 / 0.459 |
+| Fern, 36 (17,656 triangles) | 2,581 / 832 | 2,581 | 99.07% | 0.00201 | 0.00193 / 0.446 |
+
+Six mask pixels differed on the Calathea and 24 on the fern. At a small number of shared pixels the two devices selected surfaces at different depths. This produces much larger maximum errors than the p99 values. The observed results establish similar coverage on this fixture and do not establish identical alpha decisions at every edge. The [Calathea comparison](evidence/cut29-comparison.json) and [fern comparison](evidence/cut36-comparison.json) include both full shared-mask statistics and color on depth-matched surfaces.
+
+![Calathea draw on M6 and D3D12](evidence/cut29-m6-left-d3d-right.png)
+![Fern draw on M6 and D3D12](evidence/cut36-m6-left-d3d-right.png)
+
+The glass-refraction and media-façade shaders create the intended Metal pipeline states. Their pixel outputs are still outstanding. The façade needs all eight color targets, including the unsigned-integer attachment at index 5. Next compare glass and façade batches with the correct copied scene textures and pass order, then put verified raster paths behind an experimental graph switch. Ray queries, GPU neural work and vendor runtime services need separate verification. This diagnostic does not measure playback performance.
 
 The compact stage-specific resource map comes from the generated Metal source. The manifest supports multiple variants of a shared HLSL entry using unique names and preprocessor defines. Treat any new input or output layout as an explicit ABI change. Generated shader binaries are temporary. Only the small comparison image and metrics are checked in.

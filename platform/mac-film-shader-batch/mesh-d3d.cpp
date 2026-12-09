@@ -67,7 +67,8 @@ D3D12_RESOURCE_DESC texture(DXGI_FORMAT fmt, UINT w, UINT h, UINT a, UINT m,
 }
 int main(int argc, char **argv) {
     try {
-        must(argc == 2, "mesh-d3d <original-texture-directory>");
+        must(argc == 2 || argc == 3, "mesh-d3d <original-texture-directory> [cut]");
+        bool cut = argc == 3 && std::string(argv[2]) == "cut";
         fs::path assets = argv[1];
         ComPtr<IDXGIFactory4> factory;
         ComPtr<ID3D12Device> dev;
@@ -161,7 +162,7 @@ int main(int argc, char **argv) {
         ck(dev->CreateRootSignature(0, root->GetBufferPointer(), root->GetBufferSize(),
                                     IID_PPV_ARGS(&signature)),
            "root");
-        auto vs = read("vs.cso"), ps = read("ps.cso");
+        auto vs = read(cut ? "../vs.cso" : "vs.cso"), ps = read(cut ? "../cut.cso" : "ps.cso");
         D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
         pd.pRootSignature = signature.Get();
         pd.VS = {vs.data(), vs.size()};
@@ -184,6 +185,21 @@ int main(int argc, char **argv) {
         pd.SampleDesc.Count = 1;
         ComPtr<ID3D12PipelineState> pipeline;
         ck(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&pipeline)), "PSO");
+        ComPtr<ID3D12PipelineState> prepass, cutColor;
+        if (cut) {
+            auto pre = pd;
+            auto code = read("../depth-cut.cso");
+            pre.PS = {code.data(), code.size()};
+            pre.NumRenderTargets = 0;
+            for (auto &fmt : pre.RTVFormats)
+                fmt = DXGI_FORMAT_UNKNOWN;
+            ck(dev->CreateGraphicsPipelineState(&pre, IID_PPV_ARGS(&prepass)), "depth-only cutout PSO");
+            auto col = pd;
+            col.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
+            col.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+            ck(dev->CreateGraphicsPipelineState(&col, IID_PPV_ARGS(&cutColor)),
+               "depth-equal cutout PSO");
+        }
         auto upload = [&](const Bytes &data) {
             auto r =
                 resource(buffer(data.size()), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -313,19 +329,34 @@ int main(int argc, char **argv) {
         auto scene = read("orchid-scene.bin"), counts = read("orchid-counts.bin");
         must(scene.size() == 160 && counts.size() % 4 == 0, "packet size");
         cmd->SetGraphicsRoot32BitConstants(0, 40, scene.data(), 0);
-        for (UINT n = 0; n < counts.size() / 4; n++) {
-            struct {
-                float kit[4];
-                UINT base;
-            } draw{{18.5f, 0, 60, .08f}, n};
-            cmd->SetGraphicsRoot32BitConstants(1, 5, &draw, 0);
-            cmd->DrawInstanced(word(counts, n), 1, 0, 0);
+        auto drawAll = [&]() {
+            for (UINT n = 0; n < counts.size() / 4; n++) {
+                struct {
+                    float kit[4];
+                    UINT base;
+                } draw{{18.5f, 0, 60, .08f}, n};
+                cmd->SetGraphicsRoot32BitConstants(1, 5, &draw, 0);
+                cmd->DrawInstanced(word(counts, n), 1, 0, 0);
+            }
+        };
+        if (cut) {
+            cmd->OMSetRenderTargets(0, nullptr, FALSE, &dh);
+            cmd->SetPipelineState(prepass.Get());
+            drawAll();
+            cmd->OMSetRenderTargets(8, c, FALSE, &dh);
+            cmd->SetPipelineState(cutColor.Get());
         }
+        drawAll();
         std::vector<R> reads;
         std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> layouts;
-        for (UINT i : {0u, 1u, 7u}) {
-            transition(outs[i], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-            auto desc = outs[i]->GetDesc();
+        for (UINT i : {0u, 1u, 7u, 8u}) {
+            if (i == 8 && !cut)
+                continue;
+            auto readTarget = i == 8 ? dt : outs[i];
+            transition(readTarget,
+                       i == 8 ? D3D12_RESOURCE_STATE_DEPTH_WRITE : D3D12_RESOURCE_STATE_RENDER_TARGET,
+                       D3D12_RESOURCE_STATE_COPY_SOURCE);
+            auto desc = readTarget->GetDesc();
             D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;
             UINT64 size;
             dev->GetCopyableFootprints(&desc, 0, 1, 0, &fp, nullptr, nullptr, &size);
@@ -334,7 +365,7 @@ int main(int argc, char **argv) {
             d.pResource = dest.Get();
             d.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
             d.PlacedFootprint = fp;
-            s.pResource = outs[i].Get();
+            s.pResource = readTarget.Get();
             s.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
             cmd->CopyTextureRegion(&d, 0, 0, 0, &s, nullptr);
             reads.push_back(dest);
@@ -351,8 +382,8 @@ int main(int argc, char **argv) {
         must(WaitForSingleObject(event, 30000) == WAIT_OBJECT_0, "timeout");
         CloseHandle(event);
         ck(dev->GetDeviceRemovedReason(), "completed draw");
-        const char *filenames[] = {"d3d.rgba16f", "d3d-distance.r32f", "d3d-dof.r32f"};
-        for (int i = 0; i < 3; i++) {
+        const char *filenames[] = {"d3d.rgba16f", "d3d-distance.r32f", "d3d-dof.r32f", "d3d-depth.d32f"};
+        for (int i = 0; i < (cut ? 4 : 3); i++) {
             uint8_t *start;
             ck(reads[i]->Map(0, nullptr, (void **)&start), "readback");
             std::ofstream out(filenames[i], std::ios::binary);

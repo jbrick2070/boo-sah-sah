@@ -34,6 +34,14 @@ import pathlib,hashlib,sys,json
 base=pathlib.Path(sys.argv[1]);pathlib.Path(sys.argv[2]).write_text(json.dumps({p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in base.glob('*.btex')}))
 PY
 scp -q "${opts[@]}" "$module/mesh-d3d.cpp" "$module/mesh-d3d.bat" "$module/check-textures.ps1" "$work/texture-hashes.json" "$work/build"/orchid-*.bin "$host:$remote/"
+for mat in 29 36; do
+    ssh "${opts[@]}" "$host" "mkdir $remote\cut$mat"
+    scp -q "${opts[@]}" "$work/build/cut$mat"/orchid-*.bin "$host:$remote/cut$mat/"
+done
 ssh "${opts[@]}" "$host" "cd $remote && powershell -NoProfile -ExecutionPolicy Bypass -File check-textures.ps1 && mesh-d3d.bat" 2>&1 | tee "$work/windows-mesh.txt"
 for file in d3d.rgba16f d3d-distance.r32f d3d-dof.r32f; do scp -q "${opts[@]}" "$host:$remote/$file" "$work/build/$file"; done
 python3 "$module/compare-mesh.py" "$work/build" | tee "$work/mesh-comparison.txt"
+for mat in 29 36; do
+    for file in d3d.rgba16f d3d-distance.r32f d3d-dof.r32f d3d-depth.d32f; do scp -q "${opts[@]}" "$host:$remote/cut$mat/$file" "$work/build/cut$mat/$file"; done
+    python3 "$module/compare-mesh.py" "$work/build/cut$mat" --cutout | tee "$work/cut$mat-comparison.txt"
+done

@@ -85,5 +85,7 @@ def main():
         *(root/name for name in ['src/render/bmesh.cpp','src/render/btex.cpp','src/render/m1_scene.cpp','src/render/city_modules.cpp','src/core/baked_physics.cpp']),
         '-Wl,-dead_strip','-framework','Metal','-framework','Foundation','-o',build/'mesh-fixture')
     run(build/'mesh-fixture',root/'assets',build)
+    for material in ('29','36'):
+        run(build/'mesh-fixture',root/'assets',build,material)
 if __name__=='__main__':
     main()
