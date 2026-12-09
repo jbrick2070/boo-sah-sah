@@ -1,0 +1,5 @@
+t=105 draws=88 instances=96 pathOffQueries=321102 lowQueries=325074 highQueries=419319 lowChangedHDR=23269 highChangedHDR=23267 highMarker=1 depth/distance/focus=identical
+t=175 draws=126 instances=134 pathOffQueries=205022 lowQueries=200053 highQueries=396197 lowChangedHDR=46248 highChangedHDR=46245 highMarker=1 depth/distance/focus=identical
+t=86 draws=40 instances=40 pathOffQueries=113610 lowQueries=170926 highQueries=342118 lowChangedHDR=32430 highChangedHDR=32430 highMarker=1 depth/distance/focus=identical
+t=250 draws=96 instances=96 pathOffQueries=41340 lowQueries=95263 highQueries=261677 lowChangedHDR=34236 highChangedHDR=34168 highMarker=1 depth/distance/focus=identical
+PASS missing coverage, stale source identity and invalidated scene preserve all fallback pixels
