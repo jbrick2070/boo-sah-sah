@@ -106,6 +106,11 @@ final class TaipeiPipeline {
     private(set) var originalCityPackets = 0
     private(set) var originalCityBatches = 0
     private let originalGlassRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_GLASS"] == "1"
+    private let extendedGlassRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_GLASS_EXTENDED"] == "1"
+    private(set) var extendedGlassStatus = "Off"
+    private(set) var extendedGlassCopiedPixels = 0
+    // Set only by the offscreen verifier. Exercises recovery after legacy geometry was omitted.
+    var failExtendedGlassForTesting = false
     private(set) var originalGlassStatus = "Off"
     private(set) var originalGlassPackets = 0
     private var originalDistance: MTLTexture?
@@ -249,6 +254,11 @@ final class TaipeiPipeline {
     }
 
     func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil) throws {
+        try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,showDawnClouds:showDawnClouds,
+            showParticles:showParticles,filmSample:filmSample,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
+            showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,allowExtended:true)
+    }
+    private func encodeFrame(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, allowExtended: Bool) throws {
         guard let destination = output.colorAttachments[0].texture else {
             throw PreviewError("The Taipei render needs an output texture.")
         }
@@ -348,7 +358,9 @@ final class TaipeiPipeline {
             }
         }
         let wantOrchidGlass = seconds >= 90 && seconds < 245 && showMesh && showOrchidGlass && mesh.orchidGlassAvailable
-        if showMesh && ((route == .dawnClearSky && showDawnGlass) || wantOrchidGlass) && glassSnapshot == nil {
+        let wantExtended = allowExtended && extendedGlassRequested && originalGlassRequested && showMesh &&
+            OriginalOpaqueRenderer.supportsExtendedGlassSeconds(seconds) && (route != .dawnClearSky || showDawnGlass)
+        if showMesh && ((route == .dawnClearSky && showDawnGlass) || wantOrchidGlass || wantExtended) && glassSnapshot == nil {
             func snapshot(_ format: MTLPixelFormat) -> MTLTexture? {
                 let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:format,width:width,height:height,mipmapped:false)
                 d.storageMode = .private; d.usage = .shaderRead
@@ -362,7 +374,19 @@ final class TaipeiPipeline {
         dawnWindowActive = useDawnWindow
         let useOrchidGlass = wantOrchidGlass && glassSnapshot != nil
         orchidGlassActive = useOrchidGlass
-        let useGlass = useDawnWindow || useOrchidGlass
+        var useExtended = false
+        extendedGlassCopiedPixels = 0
+        extendedGlassStatus = extendedGlassRequested ? "Inactive" : "Off"
+        if wantExtended {
+            if let renderer=originalOpaque, glassSnapshot != nil {
+                do {
+                    try renderer.prepareExtendedGlass(seconds,width:UInt(width),height:UInt(height))
+                    useExtended=true
+                } catch { extendedGlassStatus="Fallback before omission: \(error.localizedDescription)" }
+            } else { extendedGlassStatus="Fallback before omission: shader library or snapshots unavailable" }
+        }
+        let legacyGlass = useDawnWindow || useOrchidGlass
+        let useGlass = legacyGlass || useExtended
         var focusDistance: MTLTexture?
         originalGlassPackets = 0
         originalGlassStatus = !originalGlassRequested ? "Off" : originalOpaque == nil
@@ -388,7 +412,7 @@ final class TaipeiPipeline {
             meshPass.depthAttachment.storeAction = (useGlass || useOriginalDiagnostic) ? .store : .dontCare
             guard let base = command.makeRenderCommandEncoder(descriptor:meshPass) else { throw PreviewError("Could not start the film mesh pass.") }
             mesh.encode(base, seconds: seconds, aspect: Float(width)/Float(height), materialOptions:7,
-                        sceneOptions:431 | (useDawnWindow ? 1024 : 0) | (useOrchidGlass ? 4096 : 0), sceneDistance:targets.distance)
+                        sceneOptions:431 | (useDawnWindow ? 1024 : 0) | (useOrchidGlass ? 4096 : 0) | (useExtended ? 32768 : 0), sceneDistance:targets.distance)
             base.endEncoding()
             if useOriginalDiagnostic, let originalOpaque {
                 if originalDistance == nil {
@@ -428,7 +452,28 @@ final class TaipeiPipeline {
             }
             finalDistance = targets.meshDistance
             // Keep the existing fallback paths when disabled, unsupported, or validation fails.
-            if originalGlassRequested && useGlass, sourceOpaqueEncoded, let renderer=originalOpaque, let snapshot=glassSnapshot {
+            if useExtended {
+                do {
+                    guard sourceOpaqueEncoded, let renderer=originalOpaque, let snapshot=glassSnapshot else { throw PreviewError("Source opaque pass unavailable") }
+                    focusDistance=try renderer.encodeExtendedGlass(command,seconds:seconds,sceneHDR:targets.hdr,sceneDistance:targets.meshDistance,
+                        hardwareDepth:targets.depth,snapshotColor:snapshot.color,snapshotDistance:snapshot.distance,tensorField:originalTensor)
+                    if failExtendedGlassForTesting { throw PreviewError("Injected failure after source draw") }
+                    originalGlassPackets=Int(renderer.originalGlassPacketCount)
+                    extendedGlassCopiedPixels=Int(renderer.originalGlassCopiedPixels)
+                    originalGlassStatus="Encoded \(originalGlassPackets) source glass packets"
+                    extendedGlassStatus="Encoded \(extendedGlassCopiedPixels) of \(width*height) snapshot pixels"
+                } catch {
+                    // The pre-glass buffer no longer contains the legacy opaque version. Restart
+                    // from the scene clear before shadows, particles, codec or output presentation.
+                    // Disabling the extended branch guarantees at most one retry and restores even
+                    // coincident surfaces and original-versus-legacy depth ties in original order.
+                    try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,showDawnClouds:showDawnClouds,
+                        showParticles:showParticles,filmSample:filmSample,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
+                        showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,allowExtended:false)
+                    extendedGlassStatus="Fallback after omission: restored prior frame (\(error.localizedDescription))"
+                    return
+                }
+            } else if originalGlassRequested && legacyGlass, sourceOpaqueEncoded, let renderer=originalOpaque, let snapshot=glassSnapshot {
                 do {
                     focusDistance = try renderer.encodeOriginalGlass(command,seconds:seconds,sceneHDR:targets.hdr,
                         sceneDistance:targets.meshDistance,hardwareDepth:targets.depth,snapshotColor:snapshot.color,
@@ -438,10 +483,10 @@ final class TaipeiPipeline {
                 } catch {
                     originalGlassStatus = "Fallback: source glass unavailable (\(error.localizedDescription))"
                 }
-            } else if originalGlassRequested && useGlass && !sourceOpaqueEncoded {
+            } else if originalGlassRequested && legacyGlass && !sourceOpaqueEncoded {
                 originalGlassStatus = "Fallback: original opaque pass unavailable"
             }
-            if useGlass && focusDistance == nil, let snapshot=glassSnapshot {
+            if legacyGlass && focusDistance == nil, let snapshot=glassSnapshot {
                 guard let copy=command.makeBlitCommandEncoder() else { throw PreviewError("Could not snapshot dawn glass background.") }
                 let size=MTLSize(width:width,height:height,depth:1)
                 copy.copy(from:targets.hdr,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(),sourceSize:size,

@@ -354,6 +354,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             codec,
             syphon.technologyStatus,
             "MetalFX upscaling — Awaiting integration: not active in this graph.",
+            "Extended glass — \(pipeline.extendedGlassStatus)",
             "Original glass shader — \(pipeline.originalGlassStatus). GPU completion for this specific pass is not tracked.",
             "Original opaque shader — \(pipeline.originalOpaqueStatus). GPU completion for this specific pass is not tracked.",
             "Original city shader — \(pipeline.originalCityStatus). GPU completion for this specific pass is not tracked.",

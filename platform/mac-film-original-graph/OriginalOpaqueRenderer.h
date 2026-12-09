@@ -21,5 +21,13 @@ NS_ASSUME_NONNULL_BEGIN
     sceneHDR:(id<MTLTexture>)hdr sceneDistance:(id<MTLTexture>)distance hardwareDepth:(id<MTLTexture>)depth
     snapshotColor:(id<MTLTexture>)colorCopy snapshotDistance:(id<MTLTexture>)distanceCopy
     dawnWindow:(BOOL)dawn tensorField:(nullable id<MTLTexture>)field error:(NSError **)error;
+// Preflight must succeed for the exact frame and size before the legacy opaque draw is omitted.
++ (BOOL)supportsExtendedGlassSeconds:(float)seconds;
+- (BOOL)prepareExtendedGlass:(float)seconds width:(NSUInteger)width height:(NSUInteger)height error:(NSError **)error;
+@property(nonatomic,readonly) NSUInteger originalGlassCopiedPixels;
+- (nullable id<MTLTexture>)encodeExtendedGlass:(id<MTLCommandBuffer>)command seconds:(float)seconds
+    sceneHDR:(id<MTLTexture>)hdr sceneDistance:(id<MTLTexture>)distance hardwareDepth:(id<MTLTexture>)depth
+    snapshotColor:(id<MTLTexture>)colorCopy snapshotDistance:(id<MTLTexture>)distanceCopy
+    tensorField:(nullable id<MTLTexture>)field error:(NSError **)error;
 @end
 NS_ASSUME_NONNULL_END

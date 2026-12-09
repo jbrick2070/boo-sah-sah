@@ -49,3 +49,6 @@ The separate developer-only `BOO_ORIGINAL_CITY=1` switch, used with
 for selected cues. It repeats work, retains the old city as fallback and is not
 a release-quality scene or performance claim. See `mac-film-original-city`
 for cue, depth and cross-device evidence.
+
+
+For a separate experimental build, the [source glass controls](../mac-film-original-glass/README.md#extended-source-glass) can enable the original orchid and dawn window shaders, followed optionally by the Shanghai police cabin, Shenzhen canopy and dawn crystal. These switches default to off and require the validated external shader batch. The Technologies panel reports preflight, source encoding and fallback status for the extended route.

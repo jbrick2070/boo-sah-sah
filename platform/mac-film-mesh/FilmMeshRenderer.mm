@@ -3,6 +3,7 @@
 #include "TaipeiScene.hpp"
 #include "ShenzhenScene.hpp"
 #include "ShanghaiScene.hpp"
+#include "../mac-film-original-glass/ExtendedSelection.hpp"
 #include "SanctuaryScene.hpp"
 #include "ParcelScene.hpp"
 #include "OrchidPlanters.hpp"
@@ -292,6 +293,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     if ((sceneOptions&8u) && macfilm::shenzhenActive(seconds)) {
         [encoder setVertexBuffer:_shenzhenVertices offset:0 atIndex:0];
         for (const auto& part : _shenzhenSubmeshes) {
+            if((sceneOptions&32768u) && macfilm::glass::matches(macfilm::glass::at(seconds),1u,part.part,part.material)) continue;
             if ((sceneOptions&16u) && part.part>=100 && part.part<=125) continue;
             macfilm::shenzhenPartTransform(part.part,seconds,uniform.rows);
             [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
@@ -307,6 +309,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
         if (!(sceneOptions&64u)) {
             [encoder setVertexBuffer:_policeVertices offset:0 atIndex:0];
             for (const auto& part : _policeSubmeshes) {
+            if((sceneOptions&32768u) && macfilm::glass::matches(macfilm::glass::at(seconds),0u,part.part,part.material)) continue;
                 macfilm::shanghaiPoliceTransform(part.part,seconds,uniform.rows);
                 [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
                 [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32
@@ -329,6 +332,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
         [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
         [encoder setVertexBuffer:_dawnVertices offset:0 atIndex:0];
         for (const auto& part : _dawnSubmeshes) {
+            if((sceneOptions&32768u) && macfilm::glass::matches(macfilm::glass::at(seconds),6u,part.part,part.material)) continue;
             if (!macfilm::dawnActive(part.part,seconds)) continue;
             if ((sceneOptions&1024u) && part.part==237 && part.material==40) continue;
             [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32

@@ -46,6 +46,54 @@ if CommandLine.arguments.contains("--verify-original-city") {
     print("PASS original city graph pixels changed vs existing city: \(summary.joined(separator:", ")); source glass, seek, cue and missing-shader fallback passed")
     exit(0)
 }
+if CommandLine.arguments.contains("--verify-extended-glass") {
+    let film=URL(fileURLWithPath:CommandLine.arguments[1]), assets=URL(fileURLWithPath:CommandLine.arguments[2])
+    guard let path=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"] else {throw PreviewError("Source shader directory required")}
+    let ref=URL(fileURLWithPath:path),bad=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at:bad,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:bad)}
+    try FileManager.default.copyItem(at:ref.appendingPathComponent("raster.metallib"),to:bad.appendingPathComponent("raster.metallib"))
+    var bindings=try JSONSerialization.jsonObject(with:Data(contentsOf:ref.appendingPathComponent("metal-bindings.json"))) as! [String:Any]
+    bindings.removeValue(forKey:"PSGlass");try JSONSerialization.data(withJSONObject:bindings).write(to:bad.appendingPathComponent("metal-bindings.json"))
+    struct Sample {let t:Float;let w:Int;let active:Bool;let dawn:Bool}
+    let samples=[Sample(t:86,w:320,active:true,dawn:true),Sample(t:90,w:320,active:false,dawn:true),
+        Sample(t:250,w:320,active:true,dawn:true),Sample(t:275,w:320,active:false,dawn:true),
+        Sample(t:350,w:448,active:true,dawn:true),Sample(t:350,w:320,active:false,dawn:false),Sample(t:86,w:320,active:true,dawn:true)]
+    func captures(_ dir:String,_ extended:Bool,_ inject:Bool,_ badMap:Bool)throws->[[UInt8]]{
+        setenv("BOO_ORIGINAL_OPAQUE_DIR",dir,1);setenv("BOO_ORIGINAL_GLASS","1",1);setenv("BOO_ORIGINAL_CITY","1",1)
+        setenv("BOO_ORIGINAL_GLASS_EXTENDED",extended ? "1":"0",1)
+        let g=try TaipeiPipeline(libraryURL:film,useNeuralCaustics:false,assetRoot:assets);g.failExtendedGlassForTesting=inject
+        var rows=[[UInt8]]()
+        for s in samples {
+            let h=s.w*9/16,d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:s.w,height:h,mipmapped:false)
+            d.usage = .renderTarget;d.storageMode = .shared
+            guard let dest=g.device.makeTexture(descriptor:d) else{throw PreviewError("Output allocation failed")}
+            _ = try g.renderAndWait(to:dest,seconds:s.t,showDawnGlass:s.dawn,showParticles:false)
+            if s.active && extended {
+                let tag=badMap ? "Fallback before omission" : inject ? "Fallback after omission" : "Encoded"
+                guard g.extendedGlassStatus.hasPrefix(tag) else{throw PreviewError("Extended glass state at \(s.t): \(g.extendedGlassStatus)")}
+                if !badMap && !inject {
+                    guard g.extendedGlassCopiedPixels>0 && g.extendedGlassCopiedPixels*100<=s.w*h*60 && g.originalGlassPackets==(s.t==350 ? 2:1) else{throw PreviewError("Invalid accepted glass plan")}
+                    print("Extended glass at \(s.t)s encoded \(g.originalGlassPackets) packets and copied \(g.extendedGlassCopiedPixels) of \(s.w*h) pixels")
+                }
+            } else if g.extendedGlassCopiedPixels != 0 {throw PreviewError("Glass copy outside enabled cue")}
+            var a=[UInt8](repeating:0,count:s.w*h*4)
+            a.withUnsafeMutableBytes{dest.getBytes($0.baseAddress!,bytesPerRow:s.w*4,from:MTLRegionMake2D(0,0,s.w,h),mipmapLevel:0)}
+            rows.append(a)
+        }
+        return rows
+    }
+    let old=try captures(path,false,false,false), active=try captures(path,true,false,false),recovered=try captures(path,true,true,false)
+    let badOld=try captures(bad.path,false,false,true), badNew=try captures(bad.path,true,false,true)
+    guard old==recovered && badOld==badNew && active.first==active.last else{throw PreviewError("Extended fallback, GPU recovery or reseek mismatch")}
+    for i in samples.indices {
+        let delta=stride(from:0,to:old[i].count,by:4).filter{j in (0..<3).contains{old[i][j+$0] != active[i][j+$0]}}.count
+        print("Extended glass at \(samples[i].t)s: \(delta) final RGB pixels changed")
+        if !samples[i].active && delta != 0 {throw PreviewError("Extended glass leaked outside cue")}
+        if samples[i].active && delta==0 {throw PreviewError("No visible extended glass at \(samples[i].t)")}
+    }
+    print("PASS extended glass scene selection, full and cropped copies, missing-ABI fallback, exact recovery after draws, resize and seek")
+    exit(0)
+}
 if CommandLine.arguments.contains("--verify-original-glass") {
     let film=URL(fileURLWithPath:CommandLine.arguments[1]), assets=URL(fileURLWithPath:CommandLine.arguments[2])
     guard let path=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"] else {throw PreviewError("Source shader directory required")}
