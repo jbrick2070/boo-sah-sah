@@ -11,11 +11,13 @@ if CommandLine.arguments.contains("--verify-original-live") {
     let library=URL(fileURLWithPath:CommandLine.arguments[1]),assets=URL(fileURLWithPath:CommandLine.arguments[2])
     guard let shader=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"],!shader.isEmpty,
           let model=ProcessInfo.processInfo.environment["BOO_DIRECTOR_MODEL"] else { throw PreviewError("Live source graph needs shader and director model") }
-    unsetenv("BOO_ORIGINAL_CITY");unsetenv("BOO_ORIGINAL_GLASS");unsetenv("BOO_ORIGINAL_GLASS_EXTENDED")
+    unsetenv("BOO_ORIGINAL_CITY");unsetenv("BOO_ORIGINAL_GLASS");unsetenv("BOO_ORIGINAL_GLASS_EXTENDED");unsetenv("BOO_ORIGINAL_WETNESS")
     let graph=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
     setenv("BOO_ORIGINAL_OPAQUE_DIR","/nonexistent-boo-shaders",1)
     let pureFallback=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
-    setenv("BOO_ORIGINAL_OPAQUE_DIR",shader,1)
+    setenv("BOO_ORIGINAL_OPAQUE_DIR",shader,1);setenv("BOO_ORIGINAL_WETNESS","0",1)
+    let dryGraph=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    unsetenv("BOO_ORIGINAL_WETNESS")
     let director=try FilmLiveScene(cuePath:assets.appendingPathComponent("cues/film_360s.json").path,modelPath:model)
     let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
     desc.storageMode = .shared;desc.usage = .renderTarget
@@ -74,6 +76,16 @@ if CommandLine.arguments.contains("--verify-original-live") {
     withUnsafeMutableBytes(of:&corrupted.scene.bytes) { $0[0] ^= 1 }
     let corruptedOutput=try render(250,corrupted,Int64(frame),3)
     guard graph.originalLiveStatus.hasPrefix("Fallback"),corruptedOutput==baseline250 else {throw PreviewError("Corrupt Scene did not preserve neutral graph")}
+    let liteSequence:UInt64=99;let liteFrame:UInt64=250*48000
+    director.beginSeek(liteSequence);bands.timelineSequence=liteSequence;bands.filmFrameStart=liteFrame;bands.hostTime=mach_absolute_time()
+    let lite=director.updateFrame(liteFrame,timelineSequence:liteSequence,timingValid:true,dtSeconds:0.016,paused:false,muted:false,
+        reducedFlash:false,midnight:false,hasBands:true,bands:bands,width:320,height:180,motionScale:1,quality:4,effectsDetail:1,scalarTensor:true)
+    guard lite.valid.boolValue else {throw PreviewError("Lite director result unavailable")}
+    let liteEnabled=try render(250,lite,Int64(liteFrame),liteSequence,particles:false)
+    guard graph.originalOpaqueStatus.contains("wetness-v2 off"),graph.originalLiveStatus.contains("validated camera") else {throw PreviewError("Lite source draw enabled wetness")}
+    _ = try dryGraph.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(liteFrame),filmTimeline:liteSequence,liveScene:lite)
+    guard pixels()==liteEnabled else {throw PreviewError("Lite source wetness differs from disabled control")}
+    print("PASS source wetness: Lite quality is disabled and matches dry control")
     setenv("BOO_ORIGINAL_CITY","1",1);let city=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets);unsetenv("BOO_ORIGINAL_CITY")
     _ = try city.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),filmTimeline:3,liveScene:live250)
     guard city.originalLiveStatus.contains("validated camera"),city.originalCityStatus.hasPrefix("Encoded"),city.originalCityPackets>0 else {throw PreviewError("Shared source city did not encode: \(city.originalCityStatus)")}
@@ -154,9 +166,11 @@ if CommandLine.arguments.contains("--verify-original-live") {
 if CommandLine.arguments.contains("--verify-original-city") {
     let library=URL(fileURLWithPath:CommandLine.arguments[1]),assets=URL(fileURLWithPath:CommandLine.arguments[2])
     guard let shader=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"], !shader.isEmpty else {throw PreviewError("Original shader directory required")}
-    setenv("BOO_ORIGINAL_GLASS","1",1);setenv("BOO_ORIGINAL_CITY","1",1)
+    setenv("BOO_ORIGINAL_GLASS","1",1);setenv("BOO_ORIGINAL_CITY","1",1);unsetenv("BOO_ORIGINAL_WETNESS")
     let city=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
-    setenv("BOO_ORIGINAL_CITY","0",1)
+    setenv("BOO_ORIGINAL_WETNESS","0",1)
+    let dryCity=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    unsetenv("BOO_ORIGINAL_WETNESS");setenv("BOO_ORIGINAL_CITY","0",1)
     let normal=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
     setenv("BOO_ORIGINAL_CITY","1",1);setenv("BOO_ORIGINAL_OPAQUE_DIR","/nonexistent-boo-shaders",1)
     let missing=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
@@ -174,6 +188,15 @@ if CommandLine.arguments.contains("--verify-original-city") {
         if seconds==105 || seconds==175 || seconds==350 {guard city.originalGlassPackets>0 else {throw PreviewError("City overlay interrupted original glass at \(seconds): \(city.originalGlassStatus)")}}
         var actual=[UInt8](repeating:0,count:320*180*4);target.getBytes(&actual,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
         if seconds==105 {if let first105 {guard first105==actual else {throw PreviewError("City overlay seek/repeat differs")}} else {first105=actual}}
+        if seconds==250 {
+            guard city.originalOpaqueStatus.contains("wetness-v2 active") else {throw PreviewError("Source wetness not reported active")}
+            _ = try dryCity.renderAndWait(to:target,seconds:seconds,showParticles:false)
+            guard dryCity.originalOpaqueStatus.contains("wetness-v2 off") else {throw PreviewError("Disabled source wetness not reported")}
+            var dry=[UInt8](repeating:0,count:actual.count);target.getBytes(&dry,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+            let changes=stride(from:0,to:actual.count,by:4).filter{actual[$0] != dry[$0] || actual[$0+1] != dry[$0+1] || actual[$0+2] != dry[$0+2]}.count
+            guard changes>100 else {throw PreviewError("Source wetness changed only \(changes) pixels")}
+            print("Source wetness on/off changed \(changes) pixels at 250s")
+        }
         _ = try normal.renderAndWait(to:target,seconds:seconds,showParticles:false)
         var base=[UInt8](repeating:0,count:actual.count);target.getBytes(&base,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
         let changed=stride(from:0,to:base.count,by:4).filter{base[$0] != actual[$0] || base[$0+1] != actual[$0+1] || base[$0+2] != actual[$0+2]}.count

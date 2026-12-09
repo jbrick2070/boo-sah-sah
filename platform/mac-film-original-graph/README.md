@@ -18,8 +18,12 @@ generated city modules and geometry absent from the source evaluator are left
 to the existing graph. Their current renderer is itself incomplete. Other original
 packets and the old pass can overlap; shared depth reduces visible conflicts but
 does not establish matching occlusion or pass-order parity. The overlay uses the graph-provided tensor field when available, with zero
-as its fallback. Practical-light inputs remain zero and director inputs use
-defaults. The [separate glass switch](../mac-film-original-glass/README.md)
+as its fallback. In this graph, the original source wetness-v2 branch is
+active on non-Lite non-orbital source draws, matching the ordinary Windows
+raster condition. This also affects procedural building windows. Set
+`BOO_ORIGINAL_WETNESS=0` to disable it for diagnostics. Original practical-light
+inputs remain zero. A valid shared director scene is used when supplied;
+otherwise source draws use their existing fallback constants. The [separate glass switch](../mac-film-original-glass/README.md)
 can replace the existing orchid and dawn glass passes. Source opaque shading
 alone does not establish path tracing or complete scene parity.
 

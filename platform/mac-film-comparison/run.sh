@@ -35,7 +35,7 @@ if [[ "$mode" == fresh || "$mode" == source ]]; then
         shader="$3"
         [[ -f "$shader/raster.metallib" && -f "$shader/metal-bindings.json" ]] || { printf 'Missing raster.metallib or metal-bindings.json in %s\n' "$shader" >&2; exit 2; }
         state='renderer inputs clean at recorded revision; source opaque, city and glass requested; scripted fresh-seek director and analytical audio; codec off'
-        if ! bash platform/mac-film-comparison/source-capture/build-and-capture.sh "$prefix" "$tmp/report/capture.json" "$shader" "$revision" "$tmp/source-build" >"$tmp/capture.log" 2>&1; then
+        if ! BOO_ORIGINAL_WETNESS=1 bash platform/mac-film-comparison/source-capture/build-and-capture.sh "$prefix" "$tmp/report/capture.json" "$shader" "$revision" "$tmp/source-build" >"$tmp/capture.log" 2>&1; then
             tail -n 60 "$tmp/capture.log" >&2; exit 1
         fi
     else

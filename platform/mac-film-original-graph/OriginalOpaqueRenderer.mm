@@ -172,7 +172,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     std::string _cityCacheFailure;
     FilmLiveSceneResult _liveScene, _extendedLiveScene;
     bool _liveSceneValid, _extendedLiveValid;
-    BOOL _forceFullGlassCopyForTesting;
+    BOOL _forceFullGlassCopyForTesting, _sourceWetnessEnabled, _sourceWetnessActive;
 }
 @end
 @implementation OriginalOpaqueRenderer
@@ -182,6 +182,14 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 - (NSUInteger)cityBatchCount {return _cityBatchCount;}
 - (NSUInteger)citySkippedGlassCount {return _citySkippedGlassCount;}
 - (NSUInteger)citySkippedCutoutCount {return _citySkippedCutoutCount;}
+- (BOOL)sourceWetnessEnabled { return _sourceWetnessEnabled; }
+- (void)setSourceWetnessEnabled:(BOOL)enabled { _sourceWetnessEnabled=enabled; }
+- (BOOL)sourceWetnessActive { return _sourceWetnessActive; }
+- (void)applySourceWetness:(Scene*)scene {
+    // The source enables this only on non-Lite raster, non-orbital AOV 0.
+    _sourceWetnessActive = _sourceWetnessEnabled && !(scene->flags & (1u<<20)) && !(scene->show & 128u) && ((scene->flags>>8u)&15u)==0;
+    if(_sourceWetnessActive) scene->flags |= 1u<<24;
+}
 - (NSUInteger)opaquePacketCount { return _opaquePacketCount; }
 - (NSUInteger)opaqueTaipeiPoolPacketCount { return _opaqueTaipeiPoolPacketCount; }
 - (BOOL)canReplaceTaipeiPoolAtSeconds:(float)seconds {
@@ -341,6 +349,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         auto f=simd_normalize(xyz(camera.target)-xyz(camera.eye));auto r=simd_normalize(simd_cross(xyz(camera.up),f));auto u=simd_cross(f,r);
         set3(scene.eye,xyz(camera.eye));set3(scene.forward,f);set3(scene.right,r);set3(scene.up,u);
         if(_liveSceneValid){Scene actual{};std::memcpy(&actual,_liveScene.scene.bytes,sizeof(actual));need(actual.act==eval.activeKit,"Live city scene route mismatch");scene=actual;}
+        [self applySourceWetness:&scene];
         [encoder setRenderPipelineState:_pipeline];[encoder setDepthStencilState:_depth];[encoder setCullMode:MTLCullModeNone];[encoder setFrontFacingWinding:MTLWindingClockwise];
         [encoder setVertexBytes:&scene length:sizeof(scene) atIndex:[self slot:@"VSMain" name:@"Scene" kind:@"buffer"]];
         [encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:[self slot:@"PSMain" name:@"Scene" kind:@"buffer"]];
@@ -408,7 +417,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 }
 - (BOOL)encodeImpl:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height diagnostic:(BOOL)diagnostic glass:(BOOL)glass extended:(BOOL)extended dawn:(BOOL)dawn colorCopy:(id<MTLTexture>)colorCopy distanceCopy:(id<MTLTexture>)distanceCopy tensorField:(id<MTLTexture>)field error:(NSError **)error {
     try {
-        if(!glass)_opaquePacketCount=_skippedGlassCount=_skippedCutoutCount=_unresolvedCount=_opaqueTaipeiPoolPacketCount=0;
+        if(!glass){_opaquePacketCount=_skippedGlassCount=_skippedCutoutCount=_unresolvedCount=_opaqueTaipeiPoolPacketCount=0;_sourceWetnessActive=NO;}
         if(field)need(field.device==_device && field.textureType==MTLTextureType2D && field.sampleCount==1 && (field.usage&MTLTextureUsageShaderRead),"Invalid original tensor texture");
         if(glass && !extended)need(dawn ? seconds>=335.5f&&seconds<360.f : seconds>=90.f&&seconds<245.f,"Original glass outside supported cue");
         need(width && height && (diagnostic ? seconds>=104 && seconds<106 : [OriginalOpaqueRenderer supportsSeconds:seconds]),"Original opaque overlay outside supported cue");
@@ -470,6 +479,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
             need(liveBytes.act==eval.activeKit,"Live Scene and authored packet route disagree");scene=liveBytes;
         }
         NSString* fs=glass?@"PSGlass":@"PSMain";
+        [self applySourceWetness:&scene];
         [encoder setRenderPipelineState:glass?_glassPipeline:_pipeline]; [encoder setDepthStencilState:_depth]; [encoder setCullMode:glass?MTLCullModeBack:MTLCullModeNone]; [encoder setFrontFacingWinding:MTLWindingClockwise];
         [encoder setVertexBytes:&scene length:sizeof(scene) atIndex:[self slot:@"VSMain" name:@"Scene" kind:@"buffer"]];
         [encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:[self slot:fs name:@"Scene" kind:@"buffer"]];

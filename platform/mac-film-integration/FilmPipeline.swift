@@ -143,8 +143,10 @@ final class TaipeiPipeline {
         filmTensorCues = try? FilmTensorCueSheet(url: assetRoot.appendingPathComponent("cues/film_360s.json"))
         if let dir = ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"], !dir.isEmpty {
             do {
-                originalOpaque = try OriginalOpaqueRenderer(device:device, assetRoot:assetRoot,
+                let renderer = try OriginalOpaqueRenderer(device:device, assetRoot:assetRoot,
                     shaderDirectory:URL(fileURLWithPath:dir,isDirectory:true))
+                renderer.sourceWetnessEnabled = ProcessInfo.processInfo.environment["BOO_ORIGINAL_WETNESS"] != "0"
+                originalOpaque = renderer
                 originalOpaqueStatus = "Configured: source opaque overlay in selected scenes; glass, cutouts and other geometry use fallback"
             } catch {
                 originalOpaque = nil
@@ -517,7 +519,7 @@ final class TaipeiPipeline {
                         }
                         if replaceTaipeiPool && (originalOpaque.opaqueTaipeiPoolPacketCount != 1 || failSourcePoolForTesting) { throw PreviewError("Source pool draw failed validation") }
                         sourceOpaqueEncoded = true
-                        originalOpaqueStatus="Encoded: \(originalOpaque.opaquePacketCount) source opaque packets\(replaceTaipeiPool ? "; reflecting pool replaced" : ""); \(originalOpaque.skippedGlassCount) glass and \(originalOpaque.skippedCutoutCount) cutout packets excluded from opaque; \(originalOpaque.unresolvedCount) unresolved"
+                        originalOpaqueStatus="Encoded: \(originalOpaque.opaquePacketCount) source opaque packets\(replaceTaipeiPool ? "; reflecting pool replaced" : ""); wetness-v2 \(originalOpaque.sourceWetnessActive ? "active" : "off"); \(originalOpaque.skippedGlassCount) glass and \(originalOpaque.skippedCutoutCount) cutout packets excluded from opaque; \(originalOpaque.unresolvedCount) unresolved"
                     } catch {
                         if replaceTaipeiPool {
                             encoder.endEncoding()

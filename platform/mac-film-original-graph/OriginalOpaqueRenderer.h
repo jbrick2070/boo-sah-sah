@@ -18,6 +18,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)invalidateCityCache;
 - (BOOL)encodeCityCached:(id<MTLRenderCommandEncoder>)encoder command:(id<MTLCommandBuffer>)command seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)live sharedCamera:(const FilmSharedCameraSnapshot*)camera error:(NSError **)error;
 @property(nonatomic,readonly) NSUInteger opaquePacketCount, skippedGlassCount, skippedCutoutCount, unresolvedCount, opaqueTaipeiPoolPacketCount;
+// Graph opt-in: Windows wetness-v2 shader branch on non-Lite source draws.
+// Direct diagnostic fixtures default to NO to preserve their recorded inputs.
+@property(nonatomic) BOOL sourceWetnessEnabled;
+@property(nonatomic,readonly) BOOL sourceWetnessActive;
 // Exact, source-validated reflecting pool only; no fallback should be omitted
 // unless the corresponding opaque source draw subsequently succeeds.
 - (BOOL)canReplaceTaipeiPoolAtSeconds:(float)seconds;

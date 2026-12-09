@@ -14,6 +14,7 @@
                 if(field)need(field.device==_device && field.textureType==MTLTextureType2D && field.sampleCount==1 && (field.usage&MTLTextureUsageShaderRead),"Invalid cached city tensor texture");
                 Scene scene{};std::memcpy(&scene,live->scene.bytes,sizeof(scene));const float t=float(double(frame.samplePosition)/frame.sampleRate);
                 const uint32_t expectedKit=(t>=245.f&&t<275.f)?1u:2u;need(scene.act==expectedKit,"Cached city scene route mismatch");
+                [self applySourceWetness:&scene];
                 [encoder setRenderPipelineState:_pipeline];[encoder setDepthStencilState:_depth];[encoder setCullMode:MTLCullModeNone];[encoder setFrontFacingWinding:MTLWindingClockwise];
                 [encoder setVertexBytes:&scene length:sizeof(scene) atIndex:[self slot:@"VSMain" name:@"Scene" kind:@"buffer"]];[encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:[self slot:@"PSMain" name:@"Scene" kind:@"buffer"]];
                 NSDictionary* fb=@{@"verified":_counter,@"gCityLights":_dummy,@"gCityLightCells":_dummy};

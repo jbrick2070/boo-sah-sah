@@ -1,0 +1,422 @@
+{
+  "capture" : {
+    "audio" : "analytical fallback; no live snapshot",
+    "bindingMapSHA256" : "ed8f2f4a30e9883dbc58c610864d569459fba3771abde96c1cd9732803a81ef4",
+    "codec" : "off",
+    "device" : "Apple M6",
+    "directorMode" : "scripted fallback, fresh seek for every frame",
+    "filmLibrarySHA256" : "10c70e08e43971cf551f5098758efc5adb29fefea327858d0ec26d083e571926",
+    "frames" : [
+      {
+        "audio" : "analytical fallback",
+        "caustics" : "Encoded: source overlay SIREN field",
+        "city" : "Inactive outside supported city cues",
+        "cityPackets" : 0,
+        "director" : "scripted fallback",
+        "extendedCopiedPixels" : 14224,
+        "extendedGlass" : "Encoded 14224 of 230400 snapshot pixels",
+        "file" : ".shanghai.png",
+        "frame" : 4128000,
+        "glass" : "Encoded 1 source glass packets",
+        "glassPackets" : 1,
+        "opaque" : "Encoded: 40 source opaque packets; wetness-v2 active; 0 glass and 0 cutout packets excluded from opaque; 0 unresolved",
+        "seconds" : 86,
+        "sharedCamera" : "Encoded: source Scene, sky and fallback meshes use the validated camera; city, glass and particles use it when active; GPU completion not separately tracked",
+        "timeline" : 1
+      },
+      {
+        "audio" : "analytical fallback",
+        "caustics" : "Encoded: source overlay SIREN field",
+        "city" : "Encoded: 3566 source city instances in 99 batches over fallback; 0 glass and 0 cutout instances excluded",
+        "cityPackets" : 3566,
+        "director" : "scripted fallback",
+        "extendedCopiedPixels" : 0,
+        "extendedGlass" : "Inactive",
+        "file" : ".orchid-105.png",
+        "frame" : 5040000,
+        "glass" : "Encoded 21 source glass packets (orchid)",
+        "glassPackets" : 21,
+        "opaque" : "Encoded: 100 source opaque packets; reflecting pool replaced; wetness-v2 active; 21 glass and 2 cutout packets excluded from opaque; 0 unresolved",
+        "seconds" : 105,
+        "sharedCamera" : "Encoded: source Scene, sky and fallback meshes use the validated camera; city, glass and particles use it when active; GPU completion not separately tracked",
+        "timeline" : 2
+      },
+      {
+        "audio" : "analytical fallback",
+        "caustics" : "Encoded: source overlay SIREN field",
+        "city" : "Encoded: 2826 source city instances in 94 batches over fallback; 0 glass and 0 cutout instances excluded",
+        "cityPackets" : 2826,
+        "director" : "scripted fallback",
+        "extendedCopiedPixels" : 0,
+        "extendedGlass" : "Inactive",
+        "file" : ".orchid-148.png",
+        "frame" : 7104000,
+        "glass" : "Encoded 21 source glass packets (orchid)",
+        "glassPackets" : 21,
+        "opaque" : "Encoded: 100 source opaque packets; reflecting pool replaced; wetness-v2 active; 21 glass and 2 cutout packets excluded from opaque; 0 unresolved",
+        "seconds" : 148,
+        "sharedCamera" : "Encoded: source Scene, sky and fallback meshes use the validated camera; city, glass and particles use it when active; GPU completion not separately tracked",
+        "timeline" : 3
+      },
+      {
+        "audio" : "analytical fallback",
+        "caustics" : "Encoded: source overlay SIREN field",
+        "city" : "Encoded: 2936 source city instances in 93 batches over fallback; 0 glass and 0 cutout instances excluded",
+        "cityPackets" : 2936,
+        "director" : "scripted fallback",
+        "extendedCopiedPixels" : 0,
+        "extendedGlass" : "Inactive",
+        "file" : ".orchid-154.png",
+        "frame" : 7392000,
+        "glass" : "Encoded 21 source glass packets (orchid)",
+        "glassPackets" : 21,
+        "opaque" : "Encoded: 134 source opaque packets; reflecting pool replaced; wetness-v2 active; 21 glass and 10 cutout packets excluded from opaque; 0 unresolved",
+        "seconds" : 154,
+        "sharedCamera" : "Encoded: source Scene, sky and fallback meshes use the validated camera; city, glass and particles use it when active; GPU completion not separately tracked",
+        "timeline" : 4
+      },
+      {
+        "audio" : "analytical fallback",
+        "caustics" : "Encoded: source overlay SIREN field",
+        "city" : "Encoded: 303 source city instances in 7 batches over fallback; 0 glass and 0 cutout instances excluded",
+        "cityPackets" : 303,
+        "director" : "scripted fallback",
+        "extendedCopiedPixels" : 0,
+        "extendedGlass" : "Inactive",
+        "file" : ".microbial.png",
+        "frame" : 8400000,
+        "glass" : "Encoded 21 source glass packets (orchid)",
+        "glassPackets" : 21,
+        "opaque" : "Encoded: 134 source opaque packets; reflecting pool replaced; wetness-v2 active; 21 glass and 10 cutout packets excluded from opaque; 0 unresolved",
+        "seconds" : 175,
+        "sharedCamera" : "Encoded: source Scene, sky and fallback meshes use the validated camera; city, glass and particles use it when active; GPU completion not separately tracked",
+        "timeline" : 5
+      },
+      {
+        "audio" : "analytical fallback",
+        "caustics" : "Encoded: source overlay SIREN field",
+        "city" : "Encoded: 3970 source city instances in 94 batches over fallback; 0 glass and 0 cutout instances excluded",
+        "cityPackets" : 3970,
+        "director" : "scripted fallback",
+        "extendedCopiedPixels" : 0,
+        "extendedGlass" : "Inactive",
+        "file" : ".orchid-196.png",
+        "frame" : 9408000,
+        "glass" : "Encoded 21 source glass packets (orchid)",
+        "glassPackets" : 21,
+        "opaque" : "Encoded: 92 source opaque packets; reflecting pool replaced; wetness-v2 active; 21 glass and 2 cutout packets excluded from opaque; 0 unresolved",
+        "seconds" : 196,
+        "sharedCamera" : "Encoded: source Scene, sky and fallback meshes use the validated camera; city, glass and particles use it when active; GPU completion not separately tracked",
+        "timeline" : 6
+      },
+      {
+        "audio" : "analytical fallback",
+        "caustics" : "Encoded: source overlay SIREN field",
+        "city" : "Encoded: 954 source city instances in 46 batches over fallback; 0 glass and 0 cutout instances excluded",
+        "cityPackets" : 954,
+        "director" : "scripted fallback",
+        "extendedCopiedPixels" : 29000,
+        "extendedGlass" : "Encoded 29000 of 230400 snapshot pixels",
+        "file" : "",
+        "frame" : 12000000,
+        "glass" : "Encoded 1 source glass packets",
+        "glassPackets" : 1,
+        "opaque" : "Encoded: 96 source opaque packets; wetness-v2 active; 1 glass and 0 cutout packets excluded from opaque; 0 unresolved",
+        "seconds" : 250,
+        "sharedCamera" : "Encoded: source Scene, sky and fallback meshes use the validated camera; city, glass and particles use it when active; GPU completion not separately tracked",
+        "timeline" : 7
+      }
+    ],
+    "height" : 360,
+    "model" : "intentionally unavailable; no model inference",
+    "operatingSystem" : "Version 27.2.1 (Build 26B131)",
+    "particleMode" : "graph defaults; rain\/motes or rotor wash where selected",
+    "renderMode" : "source opaque\/city\/glass\/extended opt-in; non-Lite wetness on; city cache off; 640x360 offscreen",
+    "shaderDirectory" : "\/var\/folders\/v6\/x68z01mx0j9fjkxsxl98zt3c0000gn\/T\/\/boo-m2-batch.eFYzRp\/build",
+    "shaderLibrarySHA256" : "6f9963ef960ae735678797d09d57415cd2b69018bb19f76e557c2aaa099a48e8",
+    "shaderProvenance" : "supplied prebuilt artifact; hashes recorded; source correspondence not independently attested by capture",
+    "sourceRevision" : "c36f5ca7275d8156e27a587bbce38eff31fe887e",
+    "width" : 640
+  },
+  "height" : 360,
+  "interpretation" : "Windows 1440p raster references were downsampled to 640×360; Mac frames were rendered at 640×360. Capture binary provenance, antialiasing, lighting, director and effects are not fully matched. RGB errors are triage signals, not perceptual scores or proof of parity.",
+  "mode" : "source",
+  "records" : [
+    {
+      "hotspots" : [
+        {
+          "errorSharePercent" : 13.281137567769235,
+          "height" : 120,
+          "mae" : 24.785763888888887,
+          "width" : 160,
+          "x" : 0,
+          "y" : 240
+        },
+        {
+          "errorSharePercent" : 10.635757039074543,
+          "height" : 120,
+          "mae" : 19.848854166666666,
+          "width" : 160,
+          "x" : 160,
+          "y" : 240
+        },
+        {
+          "errorSharePercent" : 10.568247117013756,
+          "height" : 120,
+          "mae" : 19.722864583333333,
+          "width" : 160,
+          "x" : 320,
+          "y" : 240
+        }
+      ],
+      "macSHA256" : "2a5ff40318ba7bc247662e337a2d01715ace25296901e28f36dc55b86fd50715",
+      "macSource" : "generated 640×360 offscreen source graph at 86s",
+      "mae" : 15.551983506944444,
+      "p95ChannelError" : 48,
+      "pixelsOver32Percent" : 14.04513888888889,
+      "provenance" : "platform\/mac-film-shanghai-sky\/evidence\/README.md",
+      "rmse" : 22.42688819133763,
+      "seconds" : 86,
+      "windowsPath" : "platform\/mac-film-shanghai-sky\/evidence\/windows-86.png",
+      "windowsSHA256" : "f0dbcfd370303f3a9b4112aa667012a19bad772b6aabc88a00fe43c41fca2138"
+    },
+    {
+      "hotspots" : [
+        {
+          "errorSharePercent" : 15.929113485466074,
+          "height" : 120,
+          "mae" : 15.707743055555556,
+          "width" : 160,
+          "x" : 0,
+          "y" : 0
+        },
+        {
+          "errorSharePercent" : 14.498819708335564,
+          "height" : 120,
+          "mae" : 14.297326388888889,
+          "width" : 160,
+          "x" : 480,
+          "y" : 0
+        },
+        {
+          "errorSharePercent" : 10.725231480829416,
+          "height" : 120,
+          "mae" : 10.576180555555556,
+          "width" : 160,
+          "x" : 320,
+          "y" : 120
+        }
+      ],
+      "macSHA256" : "2231b57984d135e9b2269a2e1bd654be08c98bfc84457bb230f6d95b2a0a5d57",
+      "macSource" : "generated 640×360 offscreen source graph at 105s",
+      "mae" : 8.217523148148148,
+      "p95ChannelError" : 38,
+      "pixelsOver32Percent" : 9.471354166666666,
+      "provenance" : "platform\/mac-film-integration\/evidence\/README.md",
+      "rmse" : 16.65449668521877,
+      "seconds" : 105,
+      "windowsPath" : "platform\/mac-film-integration\/evidence\/windows_105_raster_640.png",
+      "windowsSHA256" : "efd84f028770d40e08d91405b6f06a1118be3944801059a2216f132a6f96b212"
+    },
+    {
+      "hotspots" : [
+        {
+          "errorSharePercent" : 13.669133179498088,
+          "height" : 120,
+          "mae" : 17.514027777777777,
+          "width" : 160,
+          "x" : 480,
+          "y" : 240
+        },
+        {
+          "errorSharePercent" : 12.935818725534167,
+          "height" : 120,
+          "mae" : 16.574444444444445,
+          "width" : 160,
+          "x" : 480,
+          "y" : 120
+        },
+        {
+          "errorSharePercent" : 11.822066911556478,
+          "height" : 120,
+          "mae" : 15.147413194444445,
+          "width" : 160,
+          "x" : 320,
+          "y" : 0
+        }
+      ],
+      "macSHA256" : "b08786ab2805f3fc2dacfa1ec8ef0c6165a41360a8846c7faf0b25aedf67be79",
+      "macSource" : "generated 640×360 offscreen source graph at 148s",
+      "mae" : 10.677358217592593,
+      "p95ChannelError" : 47,
+      "pixelsOver32Percent" : 13.54079861111111,
+      "provenance" : "platform\/mac-film-sanctuary\/evidence\/wall-route\/README.md",
+      "rmse" : 20.620953797834073,
+      "seconds" : 148,
+      "windowsPath" : "platform\/mac-film-sanctuary\/evidence\/wall-route\/windows-148.png",
+      "windowsSHA256" : "c80f2e0b0f7ac09be929faa1eed74d3e01282d147b1e6fba7c003b16cc63e40e"
+    },
+    {
+      "hotspots" : [
+        {
+          "errorSharePercent" : 24.91186423923254,
+          "height" : 120,
+          "mae" : 31.588715277777776,
+          "width" : 160,
+          "x" : 0,
+          "y" : 240
+        },
+        {
+          "errorSharePercent" : 19.310661904389626,
+          "height" : 120,
+          "mae" : 24.486284722222223,
+          "width" : 160,
+          "x" : 480,
+          "y" : 240
+        },
+        {
+          "errorSharePercent" : 10.695106334534035,
+          "height" : 120,
+          "mae" : 13.561597222222222,
+          "width" : 160,
+          "x" : 160,
+          "y" : 240
+        }
+      ],
+      "macSHA256" : "e3a10dae908b21c5af2fe392b02c6015be3ddb7af7ac2478885f815e2787ef51",
+      "macSource" : "generated 640×360 offscreen source graph at 154s",
+      "mae" : 10.566824363425926,
+      "p95ChannelError" : 59,
+      "pixelsOver32Percent" : 12.036024305555555,
+      "provenance" : "platform\/mac-film-sanctuary\/evidence\/wall-route\/README.md",
+      "rmse" : 24.688274630369314,
+      "seconds" : 154,
+      "windowsPath" : "platform\/mac-film-sanctuary\/evidence\/wall-route\/windows-154.png",
+      "windowsSHA256" : "6fd51e5952289e5ddc5c03e95c38b4a239ec48b377356671c32e46920306f5dd"
+    },
+    {
+      "hotspots" : [
+        {
+          "errorSharePercent" : 22.544866052638877,
+          "height" : 120,
+          "mae" : 16.088055555555556,
+          "width" : 160,
+          "x" : 160,
+          "y" : 120
+        },
+        {
+          "errorSharePercent" : 11.96527007702028,
+          "height" : 120,
+          "mae" : 8.5384375,
+          "width" : 160,
+          "x" : 320,
+          "y" : 120
+        },
+        {
+          "errorSharePercent" : 11.841630850541536,
+          "height" : 120,
+          "mae" : 8.450208333333334,
+          "width" : 160,
+          "x" : 160,
+          "y" : 240
+        }
+      ],
+      "macSHA256" : "eb4b72c9aa83f17390b29dc7a6f95088c9a1aa923a38552ca74439d0ac7033ac",
+      "macSource" : "generated 640×360 offscreen source graph at 175s",
+      "mae" : 5.94668113425926,
+      "p95ChannelError" : 23,
+      "pixelsOver32Percent" : 5.101996527777778,
+      "provenance" : "platform\/mac-film-sanctuary\/evidence\/README.md",
+      "rmse" : 13.580913426229502,
+      "seconds" : 175,
+      "windowsPath" : "platform\/mac-film-sanctuary\/evidence\/windows_175_raster_640.png",
+      "windowsSHA256" : "e038a0c89e08c47e97bd9e53518d9ee6eef4c295ac262c0f07bdb627c333d044"
+    },
+    {
+      "hotspots" : [
+        {
+          "errorSharePercent" : 11.733841798621603,
+          "height" : 120,
+          "mae" : 9.1325,
+          "width" : 160,
+          "x" : 320,
+          "y" : 120
+        },
+        {
+          "errorSharePercent" : 11.25452344428426,
+          "height" : 120,
+          "mae" : 8.759444444444444,
+          "width" : 160,
+          "x" : 160,
+          "y" : 120
+        },
+        {
+          "errorSharePercent" : 9.884781129204269,
+          "height" : 120,
+          "mae" : 7.693368055555555,
+          "width" : 160,
+          "x" : 160,
+          "y" : 0
+        }
+      ],
+      "macSHA256" : "bf28ee22a48c2037177f09a4ed07771f6037f1649893745e83fc5387c62c88b2",
+      "macSource" : "generated 640×360 offscreen source graph at 196s",
+      "mae" : 6.485869502314815,
+      "p95ChannelError" : 18,
+      "pixelsOver32Percent" : 3.1710069444444446,
+      "provenance" : "platform\/mac-film-sanctuary\/evidence\/wall-route\/README.md",
+      "rmse" : 10.940738872295565,
+      "seconds" : 196,
+      "windowsPath" : "platform\/mac-film-sanctuary\/evidence\/wall-route\/windows-196.png",
+      "windowsSHA256" : "537fc6cb1f0528213bc01be9b27d94014628011b9ed86a6b19bff948d5e160bf"
+    },
+    {
+      "hotspots" : [
+        {
+          "errorSharePercent" : 14.245317232388775,
+          "height" : 120,
+          "mae" : 28.76421875,
+          "width" : 160,
+          "x" : 0,
+          "y" : 0
+        },
+        {
+          "errorSharePercent" : 12.742456938244576,
+          "height" : 120,
+          "mae" : 25.729635416666667,
+          "width" : 160,
+          "x" : 0,
+          "y" : 120
+        },
+        {
+          "errorSharePercent" : 10.213838950315813,
+          "height" : 120,
+          "mae" : 20.623836805555555,
+          "width" : 160,
+          "x" : 320,
+          "y" : 0
+        }
+      ],
+      "macSHA256" : "ddd804d2952dc373f3468369b437b56f7a21c1d50c2143745933a814748402d1",
+      "macSource" : "generated 640×360 offscreen source graph at 250s",
+      "mae" : 16.826710069444445,
+      "p95ChannelError" : 51,
+      "pixelsOver32Percent" : 15.035590277777779,
+      "provenance" : "platform\/mac-film-shenzhen-sky\/evidence\/README.md",
+      "rmse" : 24.12015219475508,
+      "seconds" : 250,
+      "windowsPath" : "platform\/mac-film-shenzhen-sky\/evidence\/windows-250.png",
+      "windowsSHA256" : "62caff80670e8a492da4a5ebd8f56602c537a9a1879367febeafa1c091b25a51"
+    }
+  ],
+  "repositoryRevision" : "c36f5ca7275d8156e27a587bbce38eff31fe887e",
+  "sourceState" : "working-tree wetness-on same-binary experiment",
+  "width" : 640,
+  "workflowSHA256" : {
+    "compare.swift" : "f506e269fa9cd937ebadb9f996b001514310c51ed53c1dcf94f43533b218c337",
+    "manifest.json" : "356ad7cb9d60aef7e4a4614697596309288fe5a158cc7c4e88c57b15ed764c5b",
+    "run.sh" : "55c662ca56ff49f4a8711ad70e249c6411d3bc2e577ca1bf5e54eee838fb26ce",
+    "source-capture\/build-and-capture.sh" : "d2578840f5704c732d74bfeddd6617f3df745fceb22d7d8554451c0984613c33",
+    "source-capture\/main.swift" : "f077c295e25559b6eab416764446f6043d2d4757cf9b276ab4548dd520620fa4"
+  }
+}
