@@ -1,0 +1,44 @@
+Apple M6: source city-motion solids in the partial Metal ray scene
+2026-12-08. Functional offscreen tests; no playback/frame-time claims.
+
+Commands (run from checkout; paths name prebuilt converted source shaders):
+  bash platform/mac-film-city-motion/verify.sh
+  bash platform/mac-film-city-motion/verify-gpu.sh
+  bash platform/mac-film-ray-vehicles/verify.sh "$TMPDIR/boo-ray-query.aAHjTc/out"
+  BOO_BUILD_ORIGINAL_RAYS=1 BOO_TEST_ORIGINAL_RAYS=1 \
+    BOO_ORIGINAL_OPAQUE_DIR="$TMPDIR/boo-m2-batch.eFYzRp/build" \
+    BOO_ORIGINAL_RAY_DIR="$TMPDIR/boo-ray-query.aAHjTc/out" \
+    BOO_ALLOW_PARTIAL_RAY_SCENE=1 \
+    bash platform/mac-film-integration/verify.sh /tmp/boo-city-motion-ray-coverage.png
+
+The source-derived city-motion evaluator matched 336 Windows-source frame,
+camera and control cases. Geometry buffers, instance ABI, seek and atomic
+preparation failure passed. Camera-aware ray packets exactly matched their
+raster source: Shanghai 86s original camera 0, a custom visible camera 7;
+Shenzhen 245/250/274s 23 each; 275s 0. Raster-only traffic/wakes were excluded.
+All 76 emitted solid instances passed independent closest-triangle CPU versus
+Metal hit/miss tests and wrong-mask controls. At 250s the original converted
+ambient shader on the combined TLAS produced 23 hits and 41 misses matching
+native traversal; maximum distance-weight error was 5.9604645e-08.
+
+The offscreen full graph verified 105s and 250s and source motion + original
+rays at 250s. Of 341 detected motion-signal pixels, 338 remained closer to the
+motion-enabled raster control than the motion-disabled one. Seek and inactive
+cue, injected preparation failure with byte-identical raster rollback, recovery,
+and the existing practical-light fallback passed. A completed graph also encoded
+with the low path setting and 23 matching solids; low does not produce the
+high-setting query receipt, so this is not evidence of individual path queries.
+This pixel test is a signal
+check, not complete image parity or proof that every boat surface is shaded by
+rays. Vessel/buoy primary shading remains raster; these solids participate in
+ray intersections. Other source geometry is still missing from the partial ray
+scene; raster-only wakes/traffic remain outside it.
+
+Provenance: worktree based on f09af1f5955c2e8f217eb110a8b84e080a7ef241 with
+uncommitted integration and separate in-progress RayOverlay changes. The complete
+ray-enabled graph test was independently rerun in an APFS-cloned scratch copy
+with RayOverlay.hpp and RayOverlay.mm restored directly from that committed
+HEAD; all of the same graph checks passed and the scratch copy was removed. Source
+CityMotion.hpp SHA-256 16422447603a68ad48d468b27b90a48cc071aa681907c7daab670cec72066ee5;
+verify-city-motion.mm 14a3901acc6096f13f70f532fe59fa0ca43380af62c9ef1ee6e8e9b386e5b315;
+CSAmbient.metallib f80e11e86832a27b5868d732c46f0e49efeeeb4ecdadedf3ee77186800a11de2.

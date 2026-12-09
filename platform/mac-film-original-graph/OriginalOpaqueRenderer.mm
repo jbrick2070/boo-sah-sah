@@ -180,7 +180,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     boo::FrameContext _lastMotionFrame;
     boo::M1CameraState _lastMotionCamera;
     std::unique_ptr<macfilm::citymotion::GpuScene> _cityMotion;
-    NSUInteger _sourceCityMotionPackets,_sourceCityMotionRayOmissions;
+    NSUInteger _sourceCityMotionPackets,_sourceCityMotionSolidPackets;
     BOOL _sourceCityMotionEnabled,_failCityMotionForTesting;
     NSString *_sourceCityMotionStatus;
     float _lastOpaqueSeconds;

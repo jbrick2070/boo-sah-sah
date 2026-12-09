@@ -20,7 +20,7 @@ if CommandLine.arguments.contains("--verify-original-city-motion") {
     for seconds:Float in [86,105,250,275,250] {
         _ = try enabled.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:Int64(seconds*48000));let actual=read(),selected=seconds==250
         guard enabled.originalCityMotionStatus.hasPrefix(selected ? "Encoded" : "Inactive") else {throw PreviewError("City-motion route at \(seconds): \(enabled.originalCityMotionStatus)")}
-        guard selected ? enabled.originalCityMotionRayOmissions>0 : enabled.originalCityMotionRayOmissions==0 else {throw PreviewError("Incorrect city-motion ray coverage")}
+        guard selected ? enabled.originalCityMotionSolidPackets>0 : enabled.originalCityMotionSolidPackets==0 else {throw PreviewError("Incorrect city-motion solid packet count")}
         if seconds==250 {if let first250 {guard actual==first250 else{throw PreviewError("City-motion seek/repeat differs")}}else{first250=actual}}
         _ = try disabled.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:Int64(seconds*48000));let baseline=read()
         let changed=stride(from:0,to:actual.count,by:4).filter{actual[$0] != baseline[$0] || actual[$0+1] != baseline[$0+1] || actual[$0+2] != baseline[$0+2]}.count
@@ -29,7 +29,7 @@ if CommandLine.arguments.contains("--verify-original-city-motion") {
             enabled.failCityMotionForTesting=true
             _ = try enabled.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:Int64(seconds*48000));let recovered=read()
             enabled.failCityMotionForTesting=false
-            guard enabled.originalCityMotionStatus.hasPrefix("Fallback"),enabled.originalCityMotionRayOmissions==0,recovered==baseline else {throw PreviewError("City-motion preparation failure did not preserve source frame")}
+            guard enabled.originalCityMotionStatus.hasPrefix("Fallback"),enabled.originalCityMotionSolidPackets==0,recovered==baseline else {throw PreviewError("City-motion preparation failure did not preserve source frame")}
             _ = try enabled.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:Int64(seconds*48000));guard read()==actual else{throw PreviewError("City motion did not recover after failure")}
         }
         print("City-motion graph \(seconds)s: \(changed) changed pixels; \(enabled.originalCityMotionStatus)")

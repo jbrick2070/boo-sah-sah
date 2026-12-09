@@ -1,4 +1,4 @@
-# Original aircraft and lifts in the Metal ray scene
+# Original generated vehicles in the Metal ray scene
 
 This optional geometry provider adds the source-generated rigid aircraft and mechanical lifts to the existing film ray atlas. The baseline evaluator already supplies authored city and hero meshes, the surveyed Taipei basin, its animated damper, and camera-selected visible and ray-only city modules. It does not need a second copy of those meshes.
 
@@ -40,8 +40,16 @@ The optional path supplies the previously compiled original ambient shader and r
 
 At 86 s the original converted ambient shader consumed all 59 combined instances. Its 18 hits and 46 misses agreed with a separate native traversal using the same ray minimum and maximum distances. The maximum ambient weight difference was below 0.000001. No fresh RTX comparison or rendered image of these generated objects was produced here.
 
-The English fixture increases the shared vertex/index/offset buffers from 152,432,404 to 154,163,896 bytes, an additional 1.65 MiB. CPU meshes, per-frame instances, BLAS/TLAS and scratch are extra. The test makes no performance or live-playback claim. No player or graph code is changed.
+The English fixture increases the shared vertex/index/offset buffers from 152,432,404 to 154,163,896 bytes, an additional 1.65 MiB. CPU meshes, per-frame instances, BLAS/TLAS and scratch are extra. The test makes no performance or live-playback claim. These counts precede the later city-motion addition below.
+
+## Source vessel and buoy ray coverage
+
+The `makeFilmVehicles(languageTag, enableCorridorJets, includeCityMotion, error)` overload optionally includes the original solid Shanghai vessel, Shenzhen patrol craft and port/starboard buoy meshes. The provider evaluates them using the exact frame, camera and viewport aspect supplied to the atlas, matching the original raster packet transforms, actor IDs, materials and masks. A camera-free provider call is rejected when this option is enabled. The original overload preserves its prior behavior. Wakes and far traffic remain raster-only, as in the source.
+
+The opt-in graph enables this coverage only when source city motion is ready. The original ray pass intersects these solids, while the vessel and buoy primary surfaces remain raster. If matching raster preparation fails, the graph invalidates and skips the ray pass to prevent invisible ray-only geometry; it can recover on a later valid frame. The original practical-light compatibility fallback remains in place. Other geometry remains outside this partial ray scene; this is not complete ray or path coverage.
+
+[City-motion hardware evidence](evidence/city-motion.txt) records the exact source-packet comparisons, camera/cue controls and isolated GPU ray tests. It does not claim live-playback performance.
 
 ## Still outside this provider
 
-The remaining ray-scene gaps include procedural birds and wing poses, boat hulls and buoys, parcel hardware and the winch, loose orchid petals, the opening banner, deforming cloth and live physics bodies. Model geometry that deforms requires a vertex update and the corresponding BLAS rebuild/refit before publication. The rigid provider only changes instance transforms. Source raster-only wakes, far traffic capsules, airspace pods, media façades, rooftop strobes and horizon sectors should stay outside the TLAS. This fixture does not supply missing lighting, denoising, or the graph-wide mapping between raster draw IDs and ray-hit IDs.
+The remaining ray-scene gaps include procedural birds and wing poses, parcel hardware and the winch, loose orchid petals, the opening banner, deforming cloth and live physics bodies. Model geometry that deforms requires a vertex update and the corresponding BLAS rebuild/refit before publication. The rigid provider only changes instance transforms. Source raster-only wakes, far traffic capsules, airspace pods, media façades, rooftop strobes and horizon sectors should stay outside the TLAS. This fixture does not supply missing lighting, denoising, or the graph-wide mapping between raster draw IDs and ray-hit IDs.

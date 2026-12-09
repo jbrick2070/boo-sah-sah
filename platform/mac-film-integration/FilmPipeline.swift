@@ -131,7 +131,7 @@ final class TaipeiPipeline {
 
 #endif
     private(set) var originalCityMotionStatus = "Off"
-    private(set) var originalCityMotionRayOmissions = 0
+    private(set) var originalCityMotionSolidPackets = 0
     private let originalCityMotionRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_CITY_MOTION"] == "1"
     var failCityMotionForTesting = false
     private(set) var originalFacadeStatus = "Off"
@@ -518,7 +518,7 @@ final class TaipeiPipeline {
         originalGlassStatus = !originalGlassRequested ? "Off" : originalOpaque == nil
             ? "Fallback: original shader library unavailable" : "Inactive outside enabled orchid and dawn window passes"
         var sourceOpaqueEncoded = false
-        originalCityMotionRayOmissions = 0
+        originalCityMotionSolidPackets = 0
         originalCityMotionStatus = !originalCityMotionRequested ? "Off" : originalOpaque == nil ? "Fallback: source shader unavailable" : "Inactive: source opaque pass unavailable"
         originalFacadeStatus = !originalFacadeRequested ? "Off" : originalOpaque == nil ? "Fallback: source shader unavailable" : "Inactive: source opaque pass unavailable"
         originalCityPackets = 0; originalCityBatches = 0
@@ -639,7 +639,7 @@ final class TaipeiPipeline {
                     }
                     if originalCityMotionRequested && sourceOpaqueEncoded {
                         originalOpaque.failCityMotionForTesting=failCityMotionForTesting
-                        do { try originalOpaque.encodeSourceCityMotion(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor);originalCityMotionStatus=originalOpaque.sourceCityMotionStatus;originalCityMotionRayOmissions=Int(originalOpaque.sourceCityMotionRayOmissions) }
+                        do { try originalOpaque.encodeSourceCityMotion(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor);originalCityMotionStatus=originalOpaque.sourceCityMotionStatus;originalCityMotionSolidPackets=Int(originalOpaque.sourceCityMotionSolidPackets) }
                         catch { originalCityMotionStatus=originalOpaque.sourceCityMotionStatus }
                     }
                     encoder.endEncoding()
@@ -652,9 +652,14 @@ final class TaipeiPipeline {
                 originalOpaqueStatus="Inactive for this background; using current renderer"
             }
 #if BOO_ORIGINAL_RAY_OVERLAY
-            if sourceOpaqueEncoded && originalCityMotionRayOmissions > 0 && originalRayPass != nil {
+            if sourceOpaqueEncoded, let ray = originalRayPass, originalCityMotionSolidPackets > 0 && !ray.includesCityMotion {
+                ray.invalidate()
                 originalRayEncoded = false
                 originalRayStatus = "Ray fallback: source vessels and buoys are absent from the ray scene"
+            } else if sourceOpaqueEncoded, let ray = originalRayPass, originalCityMotionRequested && ray.includesCityMotion && originalCityMotionStatus.hasPrefix("Fallback") {
+                ray.invalidate()
+                originalRayEncoded = false
+                originalRayStatus = "Ray fallback: source city-motion raster preparation failed"
             } else if sourceOpaqueEncoded && originalOpaque?.sourcePracticalActive == true && originalRayPass != nil {
                 originalRayEncoded = false
                 originalRayStatus = "Ray fallback: source practical lights unavailable to ray shading"

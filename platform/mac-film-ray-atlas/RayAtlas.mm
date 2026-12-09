@@ -344,7 +344,7 @@ std::shared_ptr<const Snapshot> Atlas::prepare(const FrameContext &f, const M1Ca
         if (!scene::evaluate(*p_->catalog, f, c, e, why, {aspect, true}))
             return {};
         std::vector<scene::Packet> extra;
-        if (p_->provider && !p_->provider->packets(f, e, extra, why))
+        if (p_->provider && !p_->provider->packets(f, e, c, aspect, extra, why))
             return {};
         return prepare(e, extra, why);
     } catch (const std::exception &ex) {

@@ -6,5 +6,6 @@
                       materials:(macfilm::rays::Materials)materials
                          raster:(NSURL *)raster
                            rays:(NSURL *)rays
+                     cityMotion:(BOOL)cityMotion
                           error:(NSError **)error;
 @end

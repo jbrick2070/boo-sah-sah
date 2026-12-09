@@ -15,6 +15,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Must mirror the corresponding original opaque renderer for both prefetch and draw.
 @property(nonatomic) BOOL sourceWetnessEnabled;
 @property(nonatomic, readonly) NSString *status;
+@property(nonatomic, readonly) BOOL includesCityMotion;
 @property(nonatomic, readonly) NSUInteger drawCount, instanceCount;
 - (instancetype)init NS_UNAVAILABLE;
 - (void)invalidate;

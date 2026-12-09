@@ -33,6 +33,11 @@ class GeneratedGeometry {
     virtual const std::vector<boo::scene::Mesh> &meshes() const noexcept = 0;
     virtual bool packets(const boo::FrameContext &, const boo::scene::Evaluation &,
                          std::vector<boo::scene::Packet> &, std::string &) const = 0;
+    // Camera-aware providers can reproduce source frustum selection. Existing
+    // providers continue to use their frame-only implementation.
+    virtual bool packets(const boo::FrameContext &frame, const boo::scene::Evaluation &evaluation,
+                         const boo::M1CameraState &, float, std::vector<boo::scene::Packet> &out,
+                         std::string &error) const { return packets(frame,evaluation,out,error); }
 };
 // Use from one preparation worker. Preparing a snapshot waits for GPU builds.
 // Unsuccessful/empty evaluations return null, even after a successful frame.

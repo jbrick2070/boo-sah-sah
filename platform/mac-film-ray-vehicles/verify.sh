@@ -27,3 +27,11 @@ xcrun clang++ -std=c++20 -O2 -ffp-contract=off -fobjc-arc -ffunction-sections -f
     platform/mac-scene-evaluator/ScenePackets.cpp platform/mac-film-city/CityLayout.cpp platform/mac-film-scene-constants/FilmSceneConstants.cpp \
     src/render/bmesh.cpp src/render/m1_scene.cpp src/render/city_modules.cpp src/core/baked_physics.cpp src/audio/audio_reactive.cpp -framework Foundation -framework Metal -o "$w/verify"
 "$w/verify" "$w" "$@"
+
+if [[ $# -gt 0 ]]; then
+    xcrun clang++ -std=c++20 -O2 -ffp-contract=off -fobjc-arc -ffunction-sections -fdata-sections -Wl,-dead_strip -Iinclude \
+        "$m/Vehicles.mm" "$m/verify-city-motion.mm" "$w/transform.cpp" "$w/selector.cpp" platform/mac-film-ray-atlas/RayAtlas.mm platform/mac-film-ray-coordinator/Coordinator.mm \
+        platform/mac-scene-evaluator/ScenePackets.cpp platform/mac-film-city/CityLayout.cpp platform/mac-film-scene-constants/FilmSceneConstants.cpp \
+        src/render/bmesh.cpp src/render/m1_scene.cpp src/render/city_modules.cpp src/core/baked_physics.cpp src/audio/audio_reactive.cpp -framework Foundation -framework Metal -o "$w/verify-city-motion"
+    "$w/verify-city-motion" "$w" "$1"
+fi

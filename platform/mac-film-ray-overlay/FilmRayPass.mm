@@ -81,12 +81,14 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
     std::optional<uint64_t> _timeline;
     NSString *_status;
     NSUInteger _drawCount, _instanceCount;
+    BOOL _includesCityMotion;
 }
 - (instancetype)initWithCatalog:(std::shared_ptr<const boo::scene::Catalog>)catalog
                          device:(id<MTLDevice>)device
                       materials:(Materials)materials
                          raster:(NSURL *)raster
                            rays:(NSURL *)rays
+                     cityMotion:(BOOL)cityMotion
                           error:(NSError **)error {
     if (!(self = [super init]))
         return nil;
@@ -95,7 +97,8 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
         _overlay = RayOverlay::create(device, raster.fileSystemRepresentation,
                                       rays.fileSystemRepresentation, why);
         require(bool(_overlay), why.c_str());
-        auto vehicles = makeFilmVehicles("en-US", true, why);
+        auto vehicles = makeFilmVehicles("en-US", true, bool(cityMotion), why);
+        _includesCityMotion = cityMotion;
         require(bool(vehicles), why.c_str());
         _coordinator = Coordinator::create(device, std::move(catalog), std::move(vehicles), 3, why);
         require(bool(_coordinator), why.c_str());
@@ -110,6 +113,7 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
         return nil;
     }
 }
+- (BOOL)includesCityMotion { return _includesCityMotion; }
 - (FilmPathEvidence *)lastPathEvidence { return _lastPathEvidence; }
 - (BOOL)configurePathLevel:(NSUInteger)level varySeed:(BOOL)vary seed:(uint32_t)seed {
     if (level > 3 || (vary && !level) || (!vary && seed)) return NO;
@@ -174,7 +178,7 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
         _drawCount = r.draws;
         _instanceCount = r.instances;
         _status = r.encoded
-                      ? @"Encoded original rays on authored opaque surfaces; scene geometry partial"
+                      ? (_includesCityMotion ? @"Encoded original rays on authored opaque surfaces; scene geometry partial; vessel/buoy ray coverage configured, primary surfaces remain raster" : @"Encoded original rays on authored opaque surfaces; scene geometry partial")
                       : @(r.reason.c_str());
         return r.encoded;
     } catch (const std::exception &e) {

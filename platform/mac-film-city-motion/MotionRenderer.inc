@@ -2,18 +2,18 @@
 - (BOOL)sourceCityMotionEnabled{return _sourceCityMotionEnabled;}
 - (NSString*)sourceCityMotionStatus{return _sourceCityMotionStatus ?: @"Off";}
 - (NSUInteger)sourceCityMotionPackets{return _sourceCityMotionPackets;}
-- (NSUInteger)sourceCityMotionRayOmissions{return _sourceCityMotionRayOmissions;}
+- (NSUInteger)sourceCityMotionSolidPackets{return _sourceCityMotionSolidPackets;}
 - (BOOL)failCityMotionForTesting{return _failCityMotionForTesting;}
 - (void)setFailCityMotionForTesting:(BOOL)fail{_failCityMotionForTesting=fail;}
 - (void)setSourceCityMotionEnabled:(BOOL)enabled {
-    _sourceCityMotionEnabled=enabled;_sourceCityMotionPackets=_sourceCityMotionRayOmissions=0;
+    _sourceCityMotionEnabled=enabled;_sourceCityMotionPackets=_sourceCityMotionSolidPackets=0;
     if(!enabled){_sourceCityMotionStatus=@"Off";return;}
     if(_cityMotion){_sourceCityMotionStatus=@"Ready: source vessel, buoy, wake and traffic meshes";return;}
     std::string why;_cityMotion=macfilm::citymotion::GpuScene::create(_device,why);
     _sourceCityMotionStatus=_cityMotion ? @"Ready: source vessel, buoy, wake and traffic meshes" : [NSString stringWithFormat:@"Fallback: source city motion unavailable (%s)",why.c_str()];
 }
 - (BOOL)encodeSourceCityMotion:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(id<MTLTexture>)field error:(NSError**)error {
-    _sourceCityMotionPackets=_sourceCityMotionRayOmissions=0;
+    _sourceCityMotionPackets=_sourceCityMotionSolidPackets=0;
     try {
         need(_sourceCityMotionEnabled && _cityMotion,"Source city motion is disabled or unavailable");
         need(_lastOpaqueSceneValid && seconds==_lastOpaqueSeconds && width==_lastOpaqueWidth && height==_lastOpaqueHeight,"Matching source city-motion Scene unavailable");
@@ -35,8 +35,8 @@
             Draw d{{kit.x,kit.y,kit.z,.08f/kit.scale},i};[encoder setVertexBytes:&d length:sizeof(d) atIndex:[self slot:@"VSMain" name:@"Draw" kind:@"buffer"]];[encoder setFragmentBytes:&d length:sizeof(d) atIndex:[self slot:@"PSMain" name:@"Draw" kind:@"buffer"]];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:sub.indexCount];
         }
-        _sourceCityMotionPackets=prepared.packets.size();_sourceCityMotionRayOmissions=std::count_if(prepared.packets.begin(),prepared.packets.end(),[](const auto& p){return !p.rasterOnly;});
-        _sourceCityMotionStatus=[NSString stringWithFormat:@"Encoded: %zu source vessel, buoy, wake and traffic packets; %zu solid packets absent from ray scene; GPU completion not separately tracked",prepared.packets.size(),(size_t)_sourceCityMotionRayOmissions];return YES;
+        _sourceCityMotionPackets=prepared.packets.size();_sourceCityMotionSolidPackets=std::count_if(prepared.packets.begin(),prepared.packets.end(),[](const auto& p){return !p.rasterOnly;});
+        _sourceCityMotionStatus=[NSString stringWithFormat:@"Encoded: %zu source vessel, buoy, wake and traffic packets; %zu solid packets; GPU completion not separately tracked",prepared.packets.size(),(size_t)_sourceCityMotionSolidPackets];return YES;
     }catch(const std::exception& ex){
         _sourceCityMotionStatus=[NSString stringWithFormat:@"Fallback: source city motion unavailable (%s)",ex.what()];
         if(error)*error=[NSError errorWithDomain:@"OriginalCityMotion" code:1 userInfo:@{NSLocalizedDescriptionKey:_sourceCityMotionStatus}];return NO;

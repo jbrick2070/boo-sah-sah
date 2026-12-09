@@ -1,4 +1,5 @@
 #include "Vehicles.hpp"
+#include "../mac-film-city-motion/CityMotion.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -8,10 +9,13 @@ using namespace boo;
 #include "VehiclePose.inc"
 class Vehicles final : public GeneratedGeometry {
     std::vector<scene::Mesh> models;
-    bool corridors;
+    bool corridors, includeCityMotion;
+    size_t baseModelCount=0;
+    citymotion::Scene cityMotion;
+    std::array<uint32_t,citymotion::MeshCount> cityMeshIds{};
 
   public:
-    Vehicles(std::string_view language, bool enable) : corridors(enable) {
+    Vehicles(std::string_view language, bool enable, bool motion) : corridors(enable), includeCityMotion(motion) {
         auto add = [&](uint32_t kit, const char *name, Bmesh m) {
             std::string why;
             if (!validateBmesh(m, &why) || m.submeshes.empty())
@@ -39,10 +43,23 @@ class Vehicles final : public GeneratedGeometry {
                 add(kit, "Taipei blimp", buildCityBlimp(cityBlimpSigns(language)));
             }
         }
+        baseModelCount=models.size();cityMeshIds.fill(UINT32_MAX);
+        if(includeCityMotion){
+            std::string why;if(!citymotion::Scene::create(cityMotion,why))throw std::runtime_error(why);
+            for(auto mesh : {citymotion::ShanghaiVessel,citymotion::ShenzhenPatrol,citymotion::PortBuoy,citymotion::StarboardBuoy}){
+                const auto kit=mesh==citymotion::ShanghaiVessel ? 0u : 1u;
+                cityMeshIds[mesh]=uint32_t(models.size());
+                add(kit,"Original city-motion solid",cityMotion.meshes()[mesh]);
+            }
+        }
     }
     const std::vector<scene::Mesh> &meshes() const noexcept override { return models; }
     bool packets(const FrameContext &f, const scene::Evaluation &e, std::vector<scene::Packet> &out,
                  std::string &why) const override {
+        if(includeCityMotion){why="City-motion ray packets require the validated camera and viewport";out.clear();return false;}
+        return vehiclePackets(f,e,out,why);
+    }
+    bool vehiclePackets(const FrameContext &f,const scene::Evaluation &e,std::vector<scene::Packet>&out,std::string&why) const {
         why.clear();
         out.clear();
         constexpr auto mode = ShowVisualMode::FullFilm360s;
@@ -70,7 +87,7 @@ class Vehicles final : public GeneratedGeometry {
             isAirspaceCorridorsActive(mode, act, t, orbital, river >= 0, false, false, switches) &&
             (act == 0 || act == 2);
         std::vector<scene::Packet> more;
-        for (unsigned i = 0; i < models.size(); i++) {
+        for (unsigned i = 0; i < baseModelCount; i++) {
             auto &m = models[i];
             for (unsigned j = 0; j < m.data.submeshes.size(); j++) {
                 auto &sub = m.data.submeshes[j];
@@ -99,13 +116,33 @@ class Vehicles final : public GeneratedGeometry {
         out.insert(out.end(), more.begin(), more.end());
         return true;
     }
+    bool packets(const FrameContext& f,const scene::Evaluation& e,const M1CameraState& camera,float aspect,
+                 std::vector<scene::Packet>& out,std::string& why) const override {
+        if(!vehiclePackets(f,e,out,why))return false;
+        if(!includeCityMotion)return true;
+        std::vector<citymotion::Packet> motion;
+        if(!cityMotion.evaluate(f,camera,aspect,motion,why)){out.clear();return false;}
+        for(const auto& p:motion){
+            if(p.rasterOnly)continue;
+            auto id=cityMeshIds.at(p.mesh);
+            if(id==UINT32_MAX || id>=models.size() || p.submesh>=models[id].data.submeshes.size()){
+                out.clear();why="City-motion ray mesh identity unavailable";return false;
+            }
+            const auto& model=models[id];const auto& sub=model.data.submeshes[p.submesh];
+            out.push_back({id,p.submesh,model.kit,sub.part,sub.material,p.actor,sub.firstIndex,sub.indexCount,false,false,p.world});
+        }
+        return true;
+    }
 };
 } // namespace
 std::shared_ptr<const GeneratedGeometry> makeFilmVehicles(std::string_view tag, bool corridors,
                                                           std::string &why) {
+    return makeFilmVehicles(tag,corridors,false,why);
+}
+std::shared_ptr<const GeneratedGeometry> makeFilmVehicles(std::string_view tag,bool corridors,bool includeCityMotion,std::string&why) {
     why.clear();
     try {
-        return std::make_shared<Vehicles>(tag, corridors);
+        return std::make_shared<Vehicles>(tag, corridors, includeCityMotion);
     } catch (const std::exception &e) {
         why = e.what();
         return {};

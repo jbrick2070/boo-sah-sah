@@ -21,13 +21,12 @@ and fallback states without claiming a separate GPU completion.
 
 At 250s the source selected 90 submesh packets: 23 solid vessel/buoy packets
 and 67 raster-only wake/traffic packets. At 86s the original Shanghai camera
-culls the vessel. The current original-ray atlas does not contain the solid
-vessels and buoys. When any are active the graph retains the raster result and
-reports ray fallback; when the category is inactive or preparation fails,
-original rays remain available. This is a temporary coverage limitation, not a
-quality or performance optimization. Restoring ray/path coverage requires
-adding these original solid meshes and poses to the exact ray scene, then
-revalidating the combined frame.
+culls the vessel. When both city motion and the partial original ray pass are
+opted in, the ray scene also includes these solids with their matching source
+transforms and camera selection. Vessel and buoy primary surfaces remain raster.
+An unavailable raster preparation invalidates and skips the ray pass, avoiding
+invisible ray-only solids; the graph resumes when preparation recovers. Other
+ray-scene omissions and the practical-light fallback still apply.
 
 ```sh
 bash platform/mac-film-city-motion/verify.sh
@@ -43,8 +42,7 @@ invalid/uninitialized camera rejection. The Metal preparation check validates
 immutable geometry buffers, exact source instance ABI, seek and atomic failure;
 it does not itself run a shader. The GPU-completed graph check exercises the
 source shader, source glass/façades, disabled and injected-preparation fallback,
-seek/repeat, and a missing shader. The ray-enabled graph check confirms both
-active-solid fallback and continued ray rendering when the category is
-inactive or fails to prepare. [Seven-shot evidence](evidence/README.md) records
+seek/repeat, and a missing shader. The ray-enabled graph check exercises combined ray and raster motion,
+inactive cues, seek, failure rollback and recovery. [Seven-shot evidence](evidence/README.md) records
 the small measured 250s difference and reference limitations. No performance,
 complete ray coverage or full-film parity claim follows from these checks.

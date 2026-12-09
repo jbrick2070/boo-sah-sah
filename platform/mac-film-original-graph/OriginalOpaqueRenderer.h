@@ -38,7 +38,7 @@ NS_ASSUME_NONNULL_BEGIN
 // atomic; omitted ray-geometry count is reported separately.
 @property(nonatomic) BOOL sourceCityMotionEnabled, failCityMotionForTesting;
 @property(nonatomic,readonly) NSString* sourceCityMotionStatus;
-@property(nonatomic,readonly) NSUInteger sourceCityMotionPackets, sourceCityMotionRayOmissions;
+@property(nonatomic,readonly) NSUInteger sourceCityMotionPackets, sourceCityMotionSolidPackets;
 - (BOOL)encodeSourceCityMotion:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field error:(NSError**)error;
 // Optional original, raster-only story-synced media facades.
 @property(nonatomic) BOOL sourceFacadeEnabled;

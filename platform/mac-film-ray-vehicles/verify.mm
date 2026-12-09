@@ -204,11 +204,12 @@ void originalAmbient(GPU &gpu, fs::path libs, const Snapshot &snap, const Genera
         nh += actual > 0;
     }
     ok(nh && maximum < .00001f, "Original ambient result outside tolerance");
-    printf("Original ambient shader on combined 86s TLAS: %zu hits/%zu misses, max distance-weight "
+    printf("Original ambient shader on combined TLAS: %zu hits/%zu misses, max distance-weight "
            "error %.8g\n",
            nh, 64 - nh, maximum);
 }
 } // namespace
+#ifndef BOO_VEHICLE_TEST_LIBRARY
 int main(int argc, char **argv) {
     @autoreleasepool {
         try {
@@ -367,3 +368,5 @@ int main(int argc, char **argv) {
         }
     }
 }
+
+#endif
