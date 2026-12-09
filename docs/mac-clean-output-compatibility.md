@@ -54,6 +54,32 @@ ID do not by themselves prove interoperability or store acceptance. Do not
 bypass sandbox protections or rely on an unapproved entitlement. Keep a direct
 Mac build's existing Syphon path while testing an App Store build separately.
 
+Apple's archived [temporary-exception reference](https://developer.apple.com/library/archive/documentation/Miscellaneous/Reference/EntitlementKeyReference/Chapters/AppSandboxTemporaryExceptionEntitlements.html)
+describes named global Mach registration and lookup exceptions, subject to an
+issue report and App Store Connect disclosure. Apple's later
+[developer-support guidance](https://developer.apple.com/forums/thread/808940)
+recommends app-group-scoped names for sandboxed Mac App Store apps instead of
+relying on these exceptions. Neither source establishes that an exception would
+be accepted for this product. Moreover, the pinned Syphon protocol generates
+per-server and per-client UUID names and [sends server descriptions as distributed
+notification `userInfo`](https://github.com/Syphon/Syphon-Framework/blob/f4761677a45b8034a3c2069ec0f3d2553da81fba/SyphonServerBase.m#L320-L334);
+the unchanged [server directory reads that dictionary](https://github.com/Syphon/Syphon-Framework/blob/f4761677a45b8034a3c2069ec0f3d2553da81fba/SyphonServerDirectory.m#L210-L216).
+[Apple explicitly disallows that dictionary from a sandboxed sender](https://developer.apple.com/documentation/security/protecting-user-data-with-app-sandbox).
+Permitting a named Mach registration alone therefore would not establish the
+unchanged client's discovery or end-to-end frame delivery. App-group naming
+would require compatible participants and appropriate signing. No temporary
+exception or entitlement has been added or tested, and neither Apple review
+acceptance nor an absolute impossibility of all future Syphon approaches is
+asserted.
+
+Until an unmodified receiver test proves otherwise, the concrete distribution
+plan is to retain the existing Syphon output in the directly distributed Mac
+build and expose a truthful unavailable status for it in any sandboxed store
+candidate. A separately tested supplemental output may be offered there, but
+must be named for its actual transport and cannot be described as Syphon or as
+shared-texture compatibility. Both builds still need their own signing,
+licensing, clean-frame and real-receiver verification.
+
 ### 2. Core Media I/O virtual camera — supplemental video feed
 
 Apple documents a [sandboxed camera extension packaged with an app, including
