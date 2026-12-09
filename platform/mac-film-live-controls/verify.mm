@@ -67,6 +67,18 @@ int main(int argc,char** argv) { @autoreleasepool {
     b.hostTime=mach_absolute_time();b.filmFrameStart=105*48000;b.timelineSequence=4;
     auto c=[wrapper updateFrame:b.filmFrameStart timelineSequence:4 timingValid:YES dtSeconds:.016 paused:NO muted:NO reducedFlash:NO midnight:NO hasBands:YES bands:b];
     check(c.valid && c.liveBands && c.seeking && std::isfinite(c.irisAngle) && std::isfinite(c.cutAccent),"Objective-C bridge rejected fresh first frame");
+    LiveControls fallbackCpp(argv[2],"/nonexistent-boo-model");
+    FilmLiveControls* fallbackObjc=[[FilmLiveControls alloc] initWithCuePath:@(argv[2]) modelPath:@"/nonexistent-boo-model" error:&error];
+    check(fallbackObjc!=nil,"Fallback wrapper init failed");
+    mach_timebase_info_data_t base{};check(mach_timebase_info(&base)==KERN_SUCCESS && base.denom,"Timebase unavailable");
+    LiveControls::Input bridgeInput{};bridgeInput.timingValid=true;bridgeInput.frame=b.filmFrameStart;bridgeInput.timeline=4;
+    bridgeInput.nowTicks=mach_absolute_time();bridgeInput.nanosecondsPerTick=double(base.numer)/base.denom;bridgeInput.dt=.016;bridgeInput.bands=b;
+    auto cppOutput=fallbackCpp.update(bridgeInput);
+    auto objcOutput=[fallbackObjc updateFrame:b.filmFrameStart timelineSequence:4 timingValid:YES dtSeconds:.016 paused:NO muted:NO reducedFlash:NO midnight:NO hasBands:YES bands:b];
+    check(objcOutput.valid && objcOutput.liveBands && cppOutput.liveBands && objcOutput.irisAngle==cppOutput.mood.irisAngle &&
+          objcOutput.lightTension==cppOutput.mood.lightTension && objcOutput.spectralShift==cppOutput.mood.spectralShift &&
+          objcOutput.bloom==cppOutput.mood.bloomStrength && objcOutput.cutAccent==cppOutput.mood.cutAccent &&
+          objcOutput.packedAudio==AudioReactiveFollower::pack(cppOutput.frame.audioReactive),"Objective-C bridge changed output mapping");
     [wrapper beginSeek:8];c=[wrapper updateFrame:b.filmFrameStart timelineSequence:4 timingValid:YES dtSeconds:.016 paused:NO muted:NO reducedFlash:NO midnight:NO hasBands:YES bands:b];
     check(!c.valid,"Objective-C bridge accepted pre-seek timeline");
     // Manual rendering has no presentation clock. Exercise real source bands
