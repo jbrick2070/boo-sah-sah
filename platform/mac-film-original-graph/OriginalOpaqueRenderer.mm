@@ -19,9 +19,11 @@
 #include "../mac-film-original-city/CityPacking.hpp"
 #include "../mac-film-city-cache/ExactCityController.hpp"
 #include "../mac-film-practical-lights/MetalLights.hpp"
+#include "../mac-film-media-facade/FacadePass.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <map>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 namespace fs = std::filesystem;
@@ -172,6 +174,12 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     NSUInteger _cityPacketCount, _cityBatchCount, _citySkippedGlassCount, _citySkippedCutoutCount;
     std::shared_ptr<const boo::scene::Catalog> _catalog;
     macfilm::lights::MetalLights _practicalLights;
+    std::unique_ptr<macfilm::facade::Pass> _facades;
+    Scene _lastOpaqueScene;
+    float _lastOpaqueSeconds;
+    NSUInteger _lastOpaqueWidth,_lastOpaqueHeight,_sourceFacadePackets;
+    BOOL _lastOpaqueSceneValid,_sourceFacadeEnabled;
+    NSString *_sourceFacadeStatus;
     NSString *_sourcePracticalStatus;
     std::unique_ptr<macfilm::citycache::ExactCityController> _cityCache;
     NSString *_cityCacheStatus;
@@ -188,6 +196,31 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 - (NSUInteger)cityBatchCount {return _cityBatchCount;}
 - (NSUInteger)citySkippedGlassCount {return _citySkippedGlassCount;}
 - (NSUInteger)citySkippedCutoutCount {return _citySkippedCutoutCount;}
+- (BOOL)sourceFacadeEnabled {return _sourceFacadeEnabled;}
+- (NSString*)sourceFacadeStatus {return _sourceFacadeStatus ?: @"Off";}
+- (NSUInteger)sourceFacadePackets {return _sourceFacadePackets;}
+- (void)setSourceFacadeEnabled:(BOOL)enabled {
+    _sourceFacadeEnabled=enabled;_sourceFacadePackets=0;
+    if(!enabled){_sourceFacadeStatus=@"Off";return;}
+    if(_facades){_sourceFacadeStatus=@"Ready: original media facade shaders and meshes";return;}
+    std::string why;_facades=macfilm::facade::Pass::create(_device,_originalLibrary,_bindings,*_catalog,why);
+    _sourceFacadeStatus=_facades ? @"Ready: original media facade shaders and meshes" : [NSString stringWithFormat:@"Fallback: original media facades unavailable (%s)",why.c_str()];
+}
+- (BOOL)encodeSourceFacades:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height error:(NSError**)error {
+    _sourceFacadePackets=0;
+    if(!_sourceFacadeEnabled || !_facades){if(error)*error=[NSError errorWithDomain:@"OriginalMediaFacade" code:1 userInfo:@{NSLocalizedDescriptionKey:[self sourceFacadeStatus]}];return NO;}
+    if(!_lastOpaqueSceneValid || seconds!=_lastOpaqueSeconds || width!=_lastOpaqueWidth || height!=_lastOpaqueHeight){
+        _sourceFacadeStatus=@"Fallback: matching source opaque scene unavailable";if(error)*error=[NSError errorWithDomain:@"OriginalMediaFacade" code:2 userInfo:@{NSLocalizedDescriptionKey:_sourceFacadeStatus}];return NO;
+    }
+    static_assert(sizeof(Scene)==sizeof(boo::mac::FilmSceneConstants));boo::mac::FilmSceneConstants scene{};std::memcpy(&scene,&_lastOpaqueScene,sizeof(scene));
+    std::string why;size_t count=0;
+    if(!_facades->encode(encoder,scene,seconds,true,std::numeric_limits<size_t>::max(),count,why)){
+        _sourceFacadeStatus=[NSString stringWithFormat:@"Fallback: source media facade draw unavailable (%s)",why.c_str()];if(error)*error=[NSError errorWithDomain:@"OriginalMediaFacade" code:3 userInfo:@{NSLocalizedDescriptionKey:_sourceFacadeStatus}];return NO;
+    }
+    _sourceFacadePackets=count;
+    _sourceFacadeStatus=count ? [NSString stringWithFormat:@"Encoded: %zu original media facade packets; GPU completion not separately tracked",count] : @"Inactive: source media facade cue or mode";
+    return YES;
+}
 - (BOOL)sourcePracticalEnabled { return _sourcePracticalEnabled; }
 - (BOOL)sourcePracticalReady { return _practicalLights.lights && _practicalLights.cells; }
 - (BOOL)sourcePracticalActive { return _sourcePracticalActive; }
@@ -441,7 +474,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 }
 - (BOOL)encodeImpl:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height diagnostic:(BOOL)diagnostic glass:(BOOL)glass extended:(BOOL)extended dawn:(BOOL)dawn colorCopy:(id<MTLTexture>)colorCopy distanceCopy:(id<MTLTexture>)distanceCopy tensorField:(id<MTLTexture>)field error:(NSError **)error {
     try {
-        if(!glass){_opaquePacketCount=_skippedGlassCount=_skippedCutoutCount=_unresolvedCount=_opaqueTaipeiPoolPacketCount=0;_sourceWetnessActive=NO;_sourcePracticalActive=NO;}
+        if(!glass){_opaquePacketCount=_skippedGlassCount=_skippedCutoutCount=_unresolvedCount=_opaqueTaipeiPoolPacketCount=0;_sourceWetnessActive=NO;_sourcePracticalActive=NO;_lastOpaqueSceneValid=NO;}
         if(field)need(field.device==_device && field.textureType==MTLTextureType2D && field.sampleCount==1 && (field.usage&MTLTextureUsageShaderRead),"Invalid original tensor texture");
         if(glass && !extended)need(dawn ? seconds>=335.5f&&seconds<360.f : seconds>=90.f&&seconds<245.f,"Original glass outside supported cue");
         need(width && height && (diagnostic ? seconds>=104 && seconds<106 : [OriginalOpaqueRenderer supportsSeconds:seconds]),"Original opaque overlay outside supported cue");
@@ -528,6 +561,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:p.indexCount];
         }
         if(glass)_originalGlassPacketCount=draws.size();
+        else if(!diagnostic){_lastOpaqueScene=scene;_lastOpaqueSeconds=seconds;_lastOpaqueWidth=width;_lastOpaqueHeight=height;_lastOpaqueSceneValid=YES;}
         return YES;
     } catch(const std::exception& ex) { if(error) *error=[NSError errorWithDomain:@"OriginalOpaqueRenderer" code:2 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}]; return NO; }
 }

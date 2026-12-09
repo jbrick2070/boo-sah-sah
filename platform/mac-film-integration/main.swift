@@ -7,6 +7,40 @@ struct PreviewError: Error, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }
 }
+if CommandLine.arguments.contains("--verify-original-facades") {
+    let library=URL(fileURLWithPath:CommandLine.arguments[1]),assets=URL(fileURLWithPath:CommandLine.arguments[2])
+    guard let shader=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"],!shader.isEmpty else {throw PreviewError("Source shader directory required")}
+    setenv("BOO_ORIGINAL_CITY","1",1);setenv("BOO_ORIGINAL_GLASS","1",1);setenv("BOO_ORIGINAL_GLASS_EXTENDED","1",1)
+    setenv("BOO_ORIGINAL_FACADES","1",1);let enabled=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    setenv("BOO_ORIGINAL_FACADES","0",1);let disabled=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false);d.storageMode = .shared;d.usage = .renderTarget
+    guard let target=enabled.device.makeTexture(descriptor:d) else {throw PreviewError("Facade test output unavailable")}
+    func read()->[UInt8]{var p=[UInt8](repeating:0,count:320*180*4);target.getBytes(&p,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0);return p}
+    var first250:[UInt8]?=nil
+    for seconds:Float in [86,105,250,275,250] {
+        _ = try enabled.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:Int64(seconds*48000))
+        let actual=read(),selected=seconds==86 || seconds==250
+        guard enabled.originalFacadeStatus.hasPrefix(selected ? "Encoded" : "Inactive") else {throw PreviewError("Facade route at \(seconds): \(enabled.originalFacadeStatus)")}
+        if seconds==250 {if let first250 {guard actual==first250 else{throw PreviewError("Facade seek/repeat changed 250s")}}else{first250=actual}}
+        _ = try disabled.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:Int64(seconds*48000));let baseline=read()
+        let changed=stride(from:0,to:actual.count,by:4).filter{actual[$0] != baseline[$0] || actual[$0+1] != baseline[$0+1] || actual[$0+2] != baseline[$0+2]}.count
+        guard selected ? changed>10 : changed==0 else {throw PreviewError("Facade cue changed \(changed) pixels at \(seconds)")}
+        print("Facade graph \(seconds)s: \(changed) changed pixels; \(enabled.originalFacadeStatus)")
+    }
+    let bad=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString);try FileManager.default.createDirectory(at:bad,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:bad)}
+    try FileManager.default.copyItem(at:URL(fileURLWithPath:shader).appendingPathComponent("raster.metallib"),to:bad.appendingPathComponent("raster.metallib"))
+    var map=try JSONSerialization.jsonObject(with:Data(contentsOf:URL(fileURLWithPath:shader).appendingPathComponent("metal-bindings.json"))) as! [String:Any]
+    map.removeValue(forKey:"PSMediaFacade");try JSONSerialization.data(withJSONObject:map).write(to:bad.appendingPathComponent("metal-bindings.json"))
+    setenv("BOO_ORIGINAL_OPAQUE_DIR",bad.path,1);setenv("BOO_ORIGINAL_FACADES","1",1);let missing=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    setenv("BOO_ORIGINAL_FACADES","0",1);let missingControl=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    _ = try missing.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:250*48000);let fallback=read()
+    guard missing.originalFacadeStatus.hasPrefix("Fallback") else {throw PreviewError("Missing facade ABI did not report fallback")}
+    _ = try missingControl.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:250*48000)
+    guard fallback==read() else {throw PreviewError("Missing facade ABI changed fallback frame")}
+    setenv("BOO_ORIGINAL_OPAQUE_DIR",shader,1);unsetenv("BOO_ORIGINAL_FACADES")
+    print("PASS original facade graph cue gates, source city/glass, backward seek and missing-ABI fallback")
+    exit(0)
+}
 if CommandLine.arguments.contains("--verify-original-live") {
     let library=URL(fileURLWithPath:CommandLine.arguments[1]),assets=URL(fileURLWithPath:CommandLine.arguments[2])
     guard let shader=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"],!shader.isEmpty,
@@ -19,7 +53,9 @@ if CommandLine.arguments.contains("--verify-original-live") {
     let dryGraph=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
     unsetenv("BOO_ORIGINAL_WETNESS");setenv("BOO_ORIGINAL_PRACTICAL_LIGHTS","1",1)
     let litGraph=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
-    unsetenv("BOO_ORIGINAL_PRACTICAL_LIGHTS")
+    unsetenv("BOO_ORIGINAL_PRACTICAL_LIGHTS");setenv("BOO_ORIGINAL_FACADES","1",1)
+    let facadeGraph=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    unsetenv("BOO_ORIGINAL_FACADES")
     let director=try FilmLiveScene(cuePath:assets.appendingPathComponent("cues/film_360s.json").path,modelPath:model)
     let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
     desc.storageMode = .shared;desc.usage = .renderTarget
@@ -69,6 +105,9 @@ if CommandLine.arguments.contains("--verify-original-live") {
         print("Shared-camera source graph \(time)s: \(changed) final pixels changed; GPU completed with fallback glass/particles as applicable")
     }
     let frame:UInt64=250*48000
+    let normalFacadeControl=try render(250,live250,Int64(frame),3,particles:false)
+    _ = try facadeGraph.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),filmTimeline:3,liveScene:live250)
+    guard facadeGraph.originalLiveStatus.contains("validated camera"),facadeGraph.originalFacadeStatus.hasPrefix("Encoded"),pixels() != normalFacadeControl else {throw PreviewError("Facades failed with validated live camera")}
     var staleFrame=live250;staleFrame.frame += 1
     let mismatched=try render(250,staleFrame,Int64(frame),3)
     guard graph.originalLiveStatus.hasPrefix("Fallback"),mismatched==baseline250 else {throw PreviewError("Wrong sample did not preserve neutral graph")}
@@ -89,7 +128,9 @@ if CommandLine.arguments.contains("--verify-original-live") {
     guard pixels()==liteEnabled else {throw PreviewError("Lite source wetness differs from disabled control")}
     _ = try litGraph.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(liteFrame),filmTimeline:liteSequence,liveScene:lite)
     guard litGraph.originalOpaqueStatus.contains("practical lights Ready"),pixels()==liteEnabled else {throw PreviewError("Lite source practical lights did not remain off")}
-    print("PASS source wetness and practical lights: Lite quality matches disabled controls")
+    _ = try facadeGraph.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(liteFrame),filmTimeline:liteSequence,liveScene:lite)
+    guard facadeGraph.originalFacadeStatus.hasPrefix("Inactive"),pixels()==liteEnabled else {throw PreviewError("Lite media facades did not remain off")}
+    print("PASS source wetness, practical lights and media facades: Lite quality matches disabled controls")
     setenv("BOO_ORIGINAL_CITY","1",1);let city=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets);unsetenv("BOO_ORIGINAL_CITY")
     _ = try city.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),filmTimeline:3,liveScene:live250)
     guard city.originalLiveStatus.contains("validated camera"),city.originalCityStatus.hasPrefix("Encoded"),city.originalCityPackets>0 else {throw PreviewError("Shared source city did not encode: \(city.originalCityStatus)")}

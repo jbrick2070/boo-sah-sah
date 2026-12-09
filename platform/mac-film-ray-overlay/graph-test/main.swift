@@ -99,4 +99,37 @@ try gate.resolve(&anchor,frame:frame,timeline:seq,width:320,height:180,out:&snap
 try gate.resolve(&live,frame:frame,timeline:seq,width:320,height:180,out:&snapshot)
 guard !litRay.prefetchOriginalRay(sample:Int64(frame),timeline:seq,live:live,camera:snapshot) else {throw PreviewError("Practical light ray prefetch should fail closed")}
 print("PASS practical lights block ray replacement and preserve exact raster HDR output")
+// Original facades are raster-only in the source. Verify their prepass remains
+// visible when the guarded ray pass later shades underlying authored geometry.
+unsetenv("BOO_ORIGINAL_RAY_DIR");unsetenv("BOO_ORIGINAL_FACADES")
+let noFacade=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+setenv("BOO_ORIGINAL_FACADES","1",1)
+let rasterFacade=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+setenv("BOO_ORIGINAL_RAY_DIR",rayDirectory,1)
+let rayFacade=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+unsetenv("BOO_ORIGINAL_FACADES")
+let facadeSeq:UInt64=5;director.beginSeek(facadeSeq)
+var facadeLive=director.updateFrame(frame,timelineSequence:facadeSeq,timingValid:true,dtSeconds:0.016,paused:true,muted:true,reducedFlash:false,midnight:false,hasBands:false,bands:FilmAudioBandSnapshot(),width:320,height:180,motionScale:1,quality:1,effectsDetail:1,scalarTensor:true)
+guard facadeLive.valid.boolValue && facadeLive.seeking.boolValue else {throw PreviewError("Facade ray seek anchor unavailable")}
+for g in [noFacade,rasterFacade,rayFacade] { _ = try g.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),filmTimeline:facadeSeq,liveScene:facadeLive) }
+facadeLive.seeking=false
+_ = try noFacade.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),filmTimeline:facadeSeq,liveScene:facadeLive);let unmarked=pixels()
+_ = try rasterFacade.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),filmTimeline:facadeSeq,liveScene:facadeLive);let marked=pixels()
+guard rasterFacade.originalFacadeStatus.hasPrefix("Encoded") else {throw PreviewError("Source facade control unavailable")}
+let untilFacade=Date().addingTimeInterval(20);var rayMarked=[UInt8]()
+repeat {
+    _ = try rayFacade.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(frame),filmTimeline:facadeSeq,liveScene:facadeLive);rayMarked=pixels()
+    if rayFacade.originalRayEncoded {break};Thread.sleep(forTimeInterval:0.01)
+} while Date()<untilFacade
+guard rayFacade.originalRayEncoded,rayFacade.originalFacadeStatus.hasPrefix("Encoded") else {throw PreviewError("Ray and facade graph did not both encode: \(rayFacade.originalRayStatus); \(rayFacade.originalFacadeStatus)")}
+var mask=0,preserved=0
+for i in stride(from:0,to:marked.count,by:4) {
+    let signal=(0..<3).reduce(0){$0+abs(Int(marked[i+$1])-Int(unmarked[i+$1]))}
+    if signal<15 {continue};mask+=1
+    let toMarked=(0..<3).reduce(0){$0+abs(Int(rayMarked[i+$1])-Int(marked[i+$1]))}
+    let toUnmarked=(0..<3).reduce(0){$0+abs(Int(rayMarked[i+$1])-Int(unmarked[i+$1]))}
+    if toMarked<toUnmarked {preserved+=1}
+}
+guard mask>10 && preserved>10 else {throw PreviewError("Original facade signal did not persist with ray shading (\(preserved)/\(mask))")}
+print("PASS original ray plus source facade: \(preserved)/\(mask) facade-signal pixels remain closer to raster facade control")
 print("PASS guarded graph seek, exact-frame publication, HDR presentation, missing-live fallback and backward seek")

@@ -89,6 +89,9 @@ BOO_DIRECTOR_MODEL="$build/madame_n_director.mlmodelc" BOO_ORCHID_REFERENCE_LIBR
 if [[ -n "${BOO_TEST_ORIGINAL_LIVE_DIR:-}" ]]; then
     BOO_ORIGINAL_OPAQUE_DIR="$BOO_TEST_ORIGINAL_LIVE_DIR" BOO_DIRECTOR_MODEL="$build/madame_n_director.mlmodelc" "$build/verify" "$build/film.metallib" assets "$build/unused.png" --verify-original-live
 fi
+if [[ -n "${BOO_TEST_ORIGINAL_FACADE_DIR:-}" ]]; then
+    BOO_ORIGINAL_OPAQUE_DIR="$BOO_TEST_ORIGINAL_FACADE_DIR" "$build/verify" "$build/film.metallib" assets "$build/unused.png" --verify-original-facades
+fi
 if [[ -n "${BOO_TEST_ORIGINAL_CITY_DIR:-}" ]]; then
     BOO_ORIGINAL_OPAQUE_DIR="$BOO_TEST_ORIGINAL_CITY_DIR" "$build/verify" "$build/film.metallib" assets "$build/unused.png" --verify-original-city
 fi

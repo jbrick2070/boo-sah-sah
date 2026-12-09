@@ -34,6 +34,11 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) BOOL sourcePracticalEnabled;
 @property(nonatomic,readonly) BOOL sourcePracticalActive, sourcePracticalReady;
 @property(nonatomic,readonly) NSString* sourcePracticalStatus;
+// Optional original, raster-only story-synced media facades.
+@property(nonatomic) BOOL sourceFacadeEnabled;
+@property(nonatomic,readonly) NSString* sourceFacadeStatus;
+@property(nonatomic,readonly) NSUInteger sourceFacadePackets;
+- (BOOL)encodeSourceFacades:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height error:(NSError**)error;
 // Exact, source-validated reflecting pool only; no fallback should be omitted
 // unless the corresponding opaque source draw subsequently succeeds.
 - (BOOL)canReplaceTaipeiPoolAtSeconds:(float)seconds;

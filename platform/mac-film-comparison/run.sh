@@ -23,7 +23,7 @@ dependencies=(assets include src/core src/render src/audio/engine.cpp src/audio/
     platform/mac-film-orbital platform/mac-film-dawn platform/mac-film-sanctuary platform/mac-film-shenzhen-sky
     platform/mac-film-shanghai-sky platform/mac-film-particles platform/mac-film-rotor-wash platform/mac-film-codec
     platform/mac-film-director platform/mac-film-live-controls platform/mac-film-live-scene platform/mac-film-scene-constants
-    platform/mac-film-shared-camera platform/mac-film-practical-lights platform/mac-film-tensor platform/mac-film-original-glass platform/mac-film-original-city platform/mac-film-city-cache
+    platform/mac-film-shared-camera platform/mac-film-practical-lights platform/mac-film-media-facade platform/mac-film-tensor platform/mac-film-original-glass platform/mac-film-original-city platform/mac-film-city-cache
     platform/mac-director-probe/madame_n_director.mlmodel platform/mac-film-core)
 if [[ "$mode" == fresh || "$mode" == source ]]; then
     status=$(git status --porcelain --untracked-files=normal -- "${dependencies[@]}")
@@ -35,7 +35,7 @@ if [[ "$mode" == fresh || "$mode" == source ]]; then
         shader="$3"
         [[ -f "$shader/raster.metallib" && -f "$shader/metal-bindings.json" ]] || { printf 'Missing raster.metallib or metal-bindings.json in %s\n' "$shader" >&2; exit 2; }
         state='renderer inputs clean at recorded revision; source opaque, city and glass requested; scripted fresh-seek director and analytical audio; codec off'
-        if ! BOO_ORIGINAL_WETNESS=1 BOO_ORIGINAL_PRACTICAL_LIGHTS=0 bash platform/mac-film-comparison/source-capture/build-and-capture.sh "$prefix" "$tmp/report/capture.json" "$shader" "$revision" "$tmp/source-build" >"$tmp/capture.log" 2>&1; then
+        if ! BOO_ORIGINAL_WETNESS=1 BOO_ORIGINAL_PRACTICAL_LIGHTS=0 BOO_ORIGINAL_FACADES=0 bash platform/mac-film-comparison/source-capture/build-and-capture.sh "$prefix" "$tmp/report/capture.json" "$shader" "$revision" "$tmp/source-build" >"$tmp/capture.log" 2>&1; then
             tail -n 60 "$tmp/capture.log" >&2; exit 1
         fi
     else

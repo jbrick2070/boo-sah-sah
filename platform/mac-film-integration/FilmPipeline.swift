@@ -119,6 +119,8 @@ final class TaipeiPipeline {
     }
 
 #endif
+    private(set) var originalFacadeStatus = "Off"
+    private let originalFacadeRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_FACADES"] == "1"
     private(set) var originalOpaqueStatus = "Off: using the current experimental mesh renderer"
     private(set) var originalLiveStatus = "Inactive: no valid live input"
     private let originalCityRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_CITY"] == "1"
@@ -165,6 +167,7 @@ final class TaipeiPipeline {
                     shaderDirectory:URL(fileURLWithPath:dir,isDirectory:true))
                 renderer.sourceWetnessEnabled = ProcessInfo.processInfo.environment["BOO_ORIGINAL_WETNESS"] != "0"
                 renderer.sourcePracticalEnabled = ProcessInfo.processInfo.environment["BOO_ORIGINAL_PRACTICAL_LIGHTS"] == "1"
+                renderer.sourceFacadeEnabled = originalFacadeRequested
 #if BOO_ORIGINAL_RAY_OVERLAY
                 if let rayDir = ProcessInfo.processInfo.environment["BOO_ORIGINAL_RAY_DIR"], !rayDir.isEmpty,
                    ProcessInfo.processInfo.environment["BOO_ALLOW_PARTIAL_RAY_SCENE"] == "1" {
@@ -492,6 +495,7 @@ final class TaipeiPipeline {
         originalGlassStatus = !originalGlassRequested ? "Off" : originalOpaque == nil
             ? "Fallback: original shader library unavailable" : "Inactive outside enabled orchid and dawn window passes"
         var sourceOpaqueEncoded = false
+        originalFacadeStatus = !originalFacadeRequested ? "Off" : originalOpaque == nil ? "Fallback: source shader unavailable" : "Inactive: source opaque pass unavailable"
         originalCityPackets = 0; originalCityBatches = 0
         originalCityStatus = !originalCityRequested ? "Off" : originalOpaque == nil
             ? "Fallback: original shader library unavailable" : "Inactive outside supported city cues"
@@ -603,6 +607,10 @@ final class TaipeiPipeline {
                             originalCityStatus=originalCityPackets == 0 ? "Inactive: no selected opaque city packets" :
                                 "Encoded: \(originalCityPackets) source city instances in \(originalCityBatches) batches over fallback; \(originalOpaque.citySkippedGlassCount) glass and \(originalOpaque.citySkippedCutoutCount) cutout instances excluded"
                         } catch { originalCityStatus="Fallback: source city unavailable (\(error)); existing city retained" }
+                    }
+                    if originalFacadeRequested && sourceOpaqueEncoded {
+                        do { try originalOpaque.encodeSourceFacades(encoder,seconds:seconds,width:UInt(width),height:UInt(height));originalFacadeStatus=originalOpaque.sourceFacadeStatus }
+                        catch { originalFacadeStatus=originalOpaque.sourceFacadeStatus }
                     }
                     encoder.endEncoding()
                     meshPass.colorAttachments[7].texture=nil
