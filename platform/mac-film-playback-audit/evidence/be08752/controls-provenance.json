@@ -1,0 +1,14 @@
+{
+  "revision": "be087528a080b3eed61c7c2644e586a55369999d",
+  "dirty_build": false,
+  "instrumented_main_sha256": "da1612c7d45fe2a006d554ee1df28ad6992327ec99cef6b45136f3b9c609c4fa",
+  "audit_source_sha256": "6f079d692bdcb3645d7ec60dabe2f7b3651ccde2a19db089089a8d0732ddf10f",
+  "player_executable_sha256": "30a0fba4511944780817c2280ee47a4f28df3f6011cc1e0b4cb7358976e85288",
+  "film_metallib_sha256": "10c70e08e43971cf551f5098758efc5adb29fefea327858d0ec26d083e571926",
+  "source_shaders": {},
+  "ray_shaders": {},
+  "offline_audio_reference": "PASS",
+  "mode": "controls",
+  "muted": true,
+  "feature_flags": {}
+}

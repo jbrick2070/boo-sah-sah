@@ -1,0 +1,80 @@
+{
+  "result": "FAIL",
+  "performance_qualification": "UNVERIFIED",
+  "acoustic_av_sync": "UNVERIFIED",
+  "visual_parity": "UNVERIFIED",
+  "mode": "full",
+  "failures": [
+    "drawable callback reported a zero presentation timestamp"
+  ],
+  "measurements": {
+    "audio_device_ids": [
+      73
+    ],
+    "audio_nominal_rates": [
+      48000
+    ],
+    "reported_output_latency_seconds": {
+      "min": 0.00125,
+      "max": 0.00125
+    },
+    "source_minus_estimated_film_ms": {
+      "min": 0.0,
+      "max": 41.979166666666664
+    },
+    "technology_statuses": {
+      "source_opaque": [
+        "Off: using the current experimental mesh renderer"
+      ],
+      "source_city": [
+        "Off"
+      ],
+      "source_glass": [
+        "Off"
+      ],
+      "source_facades": [
+        "Off"
+      ],
+      "source_city_motion": [
+        "Off"
+      ],
+      "source_tensor": [
+        "Inactive: source overlay not selected"
+      ],
+      "source_ray": [],
+      "source_path": [],
+      "codec": [
+        "Codec off"
+      ],
+      "particles": [
+        "drawn(102400)",
+        "drawn(65536)",
+        "rotorWash",
+        "skipped(\"Shanghai insert\")",
+        "skipped(\"orbital cutaway\")"
+      ]
+    },
+    "submitted": 21602,
+    "presented": 21600,
+    "zero_timestamp_callbacks": 2,
+    "invalid_timestamp_callbacks": 0,
+    "missing_callbacks": 0,
+    "missing_or_failed_gpu": 0,
+    "drawable_sizes": [
+      "1920x1080"
+    ],
+    "gpu_timed_frames": 21602,
+    "gpu_p95_ms": 14.59295826498419,
+    "measured_seconds": 360.0081762917107,
+    "observed_fps": 59.98197102752082,
+    "p95_interval_ms": 16.66712504811585,
+    "p99_interval_ms": 16.667208401486278,
+    "maximum_interval_ms": 50.001125084236264,
+    "intervals_over_33_4ms": 1
+  },
+  "limitations": [
+    "Observed execution only; uncontended conditions are not established and source is checked only at checkpoints.",
+    "Audio timing is a software estimate; audibility, live fade level and acoustic A/V synchronization are not established.",
+    "Presentation callbacks do not prove visual fidelity or that an observer saw the window."
+  ]
+}
