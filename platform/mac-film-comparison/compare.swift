@@ -18,7 +18,7 @@ struct CaptureMetadata: Codable {
     let shaderLibrarySHA256:String; let bindingMapSHA256:String; let filmLibrarySHA256:String; let operatingSystem:String; let shaderDirectory:String; let shaderProvenance:String; let sourceRevision:String; let frames:[CaptureStatus]
 }
 struct CaptureStatus: Codable {
-    let seconds:Int; let frame:UInt64; let timeline:UInt64; let file:String; let director:String; let audio:String; let opaque:String; let city:String; let glass:String; let extendedGlass:String; let caustics:String; let sharedCamera:String; let facades:String?; let cityPackets:Int; let glassPackets:Int; let extendedCopiedPixels:Int
+    let seconds:Int; let frame:UInt64; let timeline:UInt64; let file:String; let director:String; let audio:String; let opaque:String; let city:String; let glass:String; let extendedGlass:String; let caustics:String; let sharedCamera:String; let facades:String?; let cityMotion:String?; let cityPackets:Int; let glassPackets:Int; let extendedCopiedPixels:Int
 }
 struct Report: Codable {
     let mode:String; let repositoryRevision:String; let sourceState:String; let width:Int; let height:Int

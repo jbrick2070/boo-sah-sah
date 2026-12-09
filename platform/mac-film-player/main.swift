@@ -51,6 +51,7 @@ final class PlayerView: MTKView {
 final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     let pipeline: TaipeiPipeline
     let assetRoot: URL
+    let navigation: FilmNavigation
     let codecView: FilmCodecView?
     let codecInitFailure: String?
     let syphon: FilmSyphonOutput
@@ -64,6 +65,9 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     let soundtrack = NSPopUpButton()
     let soundtrackNames = ["Procedural RTX Synth Score", "1. Neon Orchid", "2. Acid Lotus", "3. Velvet Cipher", "4. Glass Dragon"]
     var clockFrame: UInt64 = 0
+    // Repeated controls must advance from the latest requested seek, even if
+    // the audio presentation callback has not acknowledged it yet.
+    var navigationSeek = NavigationSeekState()
 #if BOO_ORIGINAL_RAY_OVERLAY
     var rayPlayerStatus = RayPlayerStatus()
 #endif
@@ -102,6 +106,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         let root = try filmAssetRoot(resources:resources)
         try configureBundledOriginalShaders(resources:resources)
         assetRoot = root
+        navigation = try FilmNavigation(url: root.appendingPathComponent("cues/film_360s.json"))
         pipeline = try TaipeiPipeline(libraryURL: resources.appendingPathComponent("film.metallib"),
                                       useNeuralCaustics: true, assetRoot: root,
                                       useRayShadow: rayShadowEnabled)
@@ -182,6 +187,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
                 lastDirectorResult=FilmDirectorPilotResult();lastLiveScene=FilmLiveSceneResult()
             }
             clockFrame = presented.filmFrame; clockTimeline = presented.timelineSequence; clockAvailable = true; clockSamples += 1
+            navigationSeek.acknowledged(timeline:presented.timelineSequence)
         } else { clockAvailable = false }
         // The transport can hold exactly at 360s; the renderer's domain is
         // half-open, so keep displaying its final valid sample.
@@ -294,13 +300,19 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
     @objc func previousSoundtrack(_ sender: Any?) { _ = audio.cycleBackward(); audio.isMuted = false; refreshControls() }
     @objc func seekSlider(_ sender: NSSlider) { seek(seconds: sender.doubleValue) }
     func seek(seconds: Double) {
+        guard seconds.isFinite else { return }
+        seek(frame: UInt64(max(0, min(360, seconds)) * 48000))
+    }
+    func seek(frame: UInt64) {
         codecEpoch &+= 1; codecView?.invalidate()
         syphon.invalidateForSeek()
 #if BOO_ORIGINAL_RAY_OVERLAY
         rayPlayerStatus.reset()
 #endif
         lastCompletedCodecStatus = codecMode == .off ? .off : .fallback("Waiting for a frame after seek")
-        let sequence=audio.requestFilmSeek(toFrame: UInt64(max(0, min(359.999, seconds)) * 48000))
+        let frame=min(frame,navigation.sheet.duration - 1)
+        let sequence=audio.requestFilmSeek(toFrame: frame)
+        navigationSeek.requested(frame:frame,timeline:sequence)
         directorPilot?.beginSeek(sequence); liveScenePilot?.beginSeek(sequence); lastDirectorResult=FilmDirectorPilotResult(); lastLiveScene=FilmLiveSceneResult()
     }
     func setCodecMode(_ mode:FilmCodecMode) {
@@ -336,8 +348,16 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         case .hardware(_,let age): return "Codec hardware · \(age)-frame-old result"
         }
     }
-    @objc func stepBack(_ sender: Any?) { seek(seconds: Double(clockFrame) / 48000 - 5) }
-    @objc func stepForward(_ sender: Any?) { seek(seconds: Double(clockFrame) / 48000 + 5) }
+    var navigationFrame: UInt64 { navigationSeek.frame(presented:clockFrame) }
+    @objc func stepBack(_ sender: Any?) { seek(frame:navigation.offsetTarget(frame:navigationFrame,samples:-2 * 48000)) }
+    @objc func stepForward(_ sender: Any?) { seek(frame:navigation.offsetTarget(frame:navigationFrame,samples:2 * 48000)) }
+    @objc func seekBackLong(_ sender: Any?) { seek(frame:navigation.offsetTarget(frame:navigationFrame,samples:-10 * 48000)) }
+    @objc func seekForwardLong(_ sender: Any?) { seek(frame:navigation.offsetTarget(frame:navigationFrame,samples:10 * 48000)) }
+    @objc func previousAct(_ sender: Any?) { seek(frame:navigation.actTarget(frame:navigationFrame,direction:-1)) }
+    @objc func nextAct(_ sender: Any?) { seek(frame:navigation.actTarget(frame:navigationFrame,direction:1)) }
+    @objc func previousFrame(_ sender: Any?) { if let frame=navigation.stepTarget(frame:navigationFrame,direction:-1,paused:audio.isPaused) { seek(frame:frame) } }
+    @objc func nextFrame(_ sender: Any?) { if let frame=navigation.stepTarget(frame:navigationFrame,direction:1,paused:audio.isPaused) { seek(frame:frame) } }
+    @objc func restartFilm(_ sender: Any?) { seek(frame:0) }
     func refreshControls() {
         let seconds = Int(clockFrame / 48000)
         time.stringValue = String(format: "%d:%02d / 6:00", seconds / 60, seconds % 60)
@@ -449,6 +469,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             "Original glass shader — \(pipeline.originalGlassStatus). GPU completion for this specific pass is not tracked.",
             "Original opaque shader — \(pipeline.originalOpaqueStatus). GPU completion for this specific pass is not tracked.",
             "Original media façades — \(pipeline.originalFacadeStatus).",
+            "Original city motion — \(pipeline.originalCityMotionStatus).",
             "Original city shader — \(pipeline.originalCityStatus). GPU completion for this specific pass is not tracked.",
             "Original city cache — \(pipeline.originalCityCacheStatus).",
             "Mesh materials — Selected: experimental assets; lighting and geometry remain incomplete.",
@@ -488,7 +509,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         let appItem = NSMenuItem(); main.addItem(appItem); let app = NSMenu(); appItem.submenu = app
         app.addItem(withTitle: "Quit Boo Sah Sah", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let playbackItem = NSMenuItem(); main.addItem(playbackItem); let playback = NSMenu(title: "Playback"); playbackItem.submenu = playback
-        let pauseItem = NSMenuItem(title: "Play / Pause", action: #selector(togglePause(_:)), keyEquivalent: " "); pauseItem.target = self; playback.addItem(pauseItem)
+        let pauseItem = NSMenuItem(title: "Play / Pause", action: #selector(togglePause(_:)), keyEquivalent: " "); pauseItem.keyEquivalentModifierMask = []; pauseItem.target = self; playback.addItem(pauseItem)
         let loopItem = NSMenuItem(title: "Film Loop On / Off", action: #selector(toggleLoop(_:)), keyEquivalent: "l"); loopItem.keyEquivalentModifierMask = []; loopItem.target=self; playback.addItem(loopItem)
         let muteItem = NSMenuItem(title: "Mute / Unmute", action: #selector(toggleMute(_:)), keyEquivalent: "m"); muteItem.keyEquivalentModifierMask = [.command, .shift]; muteItem.target = self; playback.addItem(muteItem)
         let next = NSMenuItem(title: "Next Soundtrack", action: #selector(nextSoundtrack(_:)), keyEquivalent: "z"); next.keyEquivalentModifierMask = []; next.target = self; playback.addItem(next)
@@ -497,8 +518,13 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         let codecMonitor = NSMenuItem(title: "Codec Cue Monitor On / Off", action: #selector(toggleCodecMonitor(_:)), keyEquivalent: "v"); codecMonitor.keyEquivalentModifierMask = [.option]; codecMonitor.target=self; playback.addItem(codecMonitor)
         let syphonItem = NSMenuItem(title: "Syphon Clean Output On / Off", action: #selector(toggleSyphon(_:)), keyEquivalent: "y"); syphonItem.keyEquivalentModifierMask = [.command, .shift]; syphonItem.target=self; playback.addItem(syphonItem)
         let directorItem = NSMenuItem(title: "Director Spotlight Pilot On / Off", action: #selector(toggleDirector(_:)), keyEquivalent: "d"); directorItem.keyEquivalentModifierMask = [.command, .shift]; directorItem.target=self; playback.addItem(directorItem)
-        let back = NSMenuItem(title: "Back 5 seconds", action: #selector(stepBack(_:)), keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!)); back.keyEquivalentModifierMask = []; back.target = self; playback.addItem(back)
-        let forward = NSMenuItem(title: "Forward 5 seconds", action: #selector(stepForward(_:)), keyEquivalent: String(UnicodeScalar(NSRightArrowFunctionKey)!)); forward.keyEquivalentModifierMask = []; forward.target = self; playback.addItem(forward)
+        let back = NSMenuItem(title: "Back 2 seconds", action: #selector(stepBack(_:)), keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!)); back.keyEquivalentModifierMask = []; back.target = self; playback.addItem(back)
+        let forward = NSMenuItem(title: "Forward 2 seconds", action: #selector(stepForward(_:)), keyEquivalent: String(UnicodeScalar(NSRightArrowFunctionKey)!)); forward.keyEquivalentModifierMask = []; forward.target = self; playback.addItem(forward)
+        let backLong = NSMenuItem(title: "Back 10 seconds", action: #selector(seekBackLong(_:)), keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!)); backLong.keyEquivalentModifierMask = [.shift]; backLong.target = self; playback.addItem(backLong)
+        let forwardLong = NSMenuItem(title: "Forward 10 seconds", action: #selector(seekForwardLong(_:)), keyEquivalent: String(UnicodeScalar(NSRightArrowFunctionKey)!)); forwardLong.keyEquivalentModifierMask = [.shift]; forwardLong.target = self; playback.addItem(forwardLong)
+        for (title,action,key) in [("Previous Act",#selector(previousAct(_:)),"p"),("Next Act",#selector(nextAct(_:)),"n"),("Previous Frame (paused)",#selector(previousFrame(_:)),","),("Next Frame (paused)",#selector(nextFrame(_:)),"."),("Restart Film",#selector(restartFilm(_:)),"r")] {
+            let item=NSMenuItem(title:title,action:action,keyEquivalent:key); item.keyEquivalentModifierMask=[]; item.target=self; playback.addItem(item)
+        }
 #if BOO_ORIGINAL_RAY_OVERLAY
         if ProcessInfo.processInfo.environment["BOO_ALLOW_PARTIAL_RAY_SCENE"] == "1" {
             let item=NSMenuItem(title:"Original Diffuse Path",action:nil,keyEquivalent:"")

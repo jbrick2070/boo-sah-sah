@@ -30,11 +30,18 @@ int main(int argc,char**argv){@autoreleasepool{
  check(seekTick&&seekTick->clock.state==boo::TransportState::Seeking&&!seekTick->sourcePauseAudio&&seekTick->holdAudio,"paused seek policy must hold audio");
  check(audio.filmFrame==target && audio.trackFrame==heldTrack,"paused seek moved audio transport");
  for(uint32_t i=0;i<buffer.frameLength;++i)check(buffer.floatChannelData[0][i]==0.f&&buffer.floatChannelData[1][i]==0.f,"paused seek produced nonzero output");
+ // Two UI frame-step requests may arrive before the next audio callback. The
+ // newest timeline must win without resuming the paused soundtrack.
+ [audio requestFilmSeekToFrame:target+800];
+ const uint64_t latestStep=[audio requestFilmSeekToFrame:target+1600];render();
+ check(audio.filmFrame==target+1600 && audio.trackFrame==heldTrack && audio.isPaused,"queued paused steps lost latest position or moved audio");
+ FilmAudioBandSnapshot stepBands{};check([audio copyBandSnapshot:&stepBands]&&stepBands.timelineSequence==latestStep,"queued paused step has stale timeline");
+ for(uint32_t i=0;i<buffer.frameLength;++i)check(buffer.floatChannelData[0][i]==0.f&&buffer.floatChannelData[1][i]==0.f,"queued paused steps produced nonzero output");
  driver+=512;host+=512;check(film.togglePause(driver),"resume policy");audio.paused=NO;
  // The actual coordinator must now stop where the shared policy stops.
  const uint64_t end=boo::TimelineClock::kFullFilmSamples;uint64_t timeline=[audio requestFilmSeekToFrame:end-256];check(film.seek(driver,end-256),"end seek");render();
  check(map.publish(host,driver,512,timeline),"end-block publication");auto before=film.tick(driver+255);auto atEnd=film.tick(driver+256);
  check(before&&atEnd&&atEnd->clock.state==boo::TransportState::Ended&&atEnd->holdAudio&&atEnd->endGain==0,"one-shot policy at end");
  check(audio.filmFrame==end && audio.filmEnded,"coordinator did not stop at the one-shot boundary");check(!audio.underrunFrames&&!audio.decoderFailures,"audio underrun or decoder failure");[audio stop];
- std::puts("PASS offline coordinator: seven source cue seeks preserve FLAC position; paused seek holds silence; synthetic presentation count aligns each source block; coordinator stops at one-shot end");return 0;
+ std::puts("PASS offline coordinator: seven source cue seeks preserve FLAC position; paused seek and queued frame steps hold silence; synthetic presentation count aligns each source block; coordinator stops at one-shot end");return 0;
 }}

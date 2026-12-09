@@ -7,6 +7,42 @@ struct PreviewError: Error, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }
 }
+if CommandLine.arguments.contains("--verify-original-city-motion") {
+    let library=URL(fileURLWithPath:CommandLine.arguments[1]),assets=URL(fileURLWithPath:CommandLine.arguments[2])
+    guard let shader=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"],!shader.isEmpty else {throw PreviewError("Source shader directory required")}
+    setenv("BOO_ORIGINAL_CITY","1",1);setenv("BOO_ORIGINAL_GLASS","1",1);setenv("BOO_ORIGINAL_GLASS_EXTENDED","1",1);setenv("BOO_ORIGINAL_FACADES","1",1)
+    setenv("BOO_ORIGINAL_CITY_MOTION","1",1);let enabled=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    setenv("BOO_ORIGINAL_CITY_MOTION","0",1);let disabled=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false);d.storageMode = .shared;d.usage = .renderTarget
+    guard let target=enabled.device.makeTexture(descriptor:d) else {throw PreviewError("City-motion test target unavailable")}
+    func read()->[UInt8]{var p=[UInt8](repeating:0,count:320*180*4);target.getBytes(&p,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0);return p}
+    var first250:[UInt8]?=nil
+    for seconds:Float in [86,105,250,275,250] {
+        _ = try enabled.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:Int64(seconds*48000));let actual=read(),selected=seconds==250
+        guard enabled.originalCityMotionStatus.hasPrefix(selected ? "Encoded" : "Inactive") else {throw PreviewError("City-motion route at \(seconds): \(enabled.originalCityMotionStatus)")}
+        guard selected ? enabled.originalCityMotionRayOmissions>0 : enabled.originalCityMotionRayOmissions==0 else {throw PreviewError("Incorrect city-motion ray coverage")}
+        if seconds==250 {if let first250 {guard actual==first250 else{throw PreviewError("City-motion seek/repeat differs")}}else{first250=actual}}
+        _ = try disabled.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:Int64(seconds*48000));let baseline=read()
+        let changed=stride(from:0,to:actual.count,by:4).filter{actual[$0] != baseline[$0] || actual[$0+1] != baseline[$0+1] || actual[$0+2] != baseline[$0+2]}.count
+        guard selected ? changed>0 : changed==0 else {throw PreviewError("City motion changed \(changed) pixels at \(seconds)")}
+        if selected {
+            enabled.failCityMotionForTesting=true
+            _ = try enabled.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:Int64(seconds*48000));let recovered=read()
+            enabled.failCityMotionForTesting=false
+            guard enabled.originalCityMotionStatus.hasPrefix("Fallback"),enabled.originalCityMotionRayOmissions==0,recovered==baseline else {throw PreviewError("City-motion preparation failure did not preserve source frame")}
+            _ = try enabled.renderAndWait(to:target,seconds:seconds,showParticles:false,filmSample:Int64(seconds*48000));guard read()==actual else{throw PreviewError("City motion did not recover after failure")}
+        }
+        print("City-motion graph \(seconds)s: \(changed) changed pixels; \(enabled.originalCityMotionStatus)")
+    }
+    setenv("BOO_ORIGINAL_OPAQUE_DIR","/nonexistent-boo-shaders",1);setenv("BOO_ORIGINAL_CITY_MOTION","1",1);let missing=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    setenv("BOO_ORIGINAL_CITY_MOTION","0",1);let missingControl=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    _ = try missing.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:250*48000);let fallback=read()
+    guard missing.originalCityMotionStatus.hasPrefix("Fallback") else {throw PreviewError("Missing source shader did not select city-motion fallback")}
+    _ = try missingControl.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:250*48000);guard read()==fallback else {throw PreviewError("Missing source shader changed fallback frame")}
+    setenv("BOO_ORIGINAL_OPAQUE_DIR",shader,1);unsetenv("BOO_ORIGINAL_CITY_MOTION")
+    print("PASS source city motion: cue, seek, source glass/facades, preparation failure and missing-shader fallback")
+    exit(0)
+}
 if CommandLine.arguments.contains("--verify-original-facades") {
     let library=URL(fileURLWithPath:CommandLine.arguments[1]),assets=URL(fileURLWithPath:CommandLine.arguments[2])
     guard let shader=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"],!shader.isEmpty else {throw PreviewError("Source shader directory required")}

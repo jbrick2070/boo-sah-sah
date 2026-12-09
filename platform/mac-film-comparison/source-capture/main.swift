@@ -5,7 +5,7 @@ import Metal
 struct PreviewError: Error, CustomStringConvertible { let description:String; init(_ s:String){description=s} }
 struct CaptureFrame: Codable {
     let seconds:Int;let frame:UInt64;let timeline:UInt64;let file:String
-    let director:String;let audio:String;let opaque:String;let city:String;let glass:String;let extendedGlass:String;let caustics:String;let sharedCamera:String;let facades:String
+    let director:String;let audio:String;let opaque:String;let city:String;let glass:String;let extendedGlass:String;let caustics:String;let sharedCamera:String;let facades:String;let cityMotion:String
     let cityPackets:Int;let glassPackets:Int;let extendedCopiedPixels:Int
 }
 struct CaptureInfo: Codable {
@@ -54,10 +54,10 @@ for (index,shot) in shots.enumerated() {
     bgra.withUnsafeBytes { dest.update(from:$0.baseAddress!.assumingMemoryBound(to:UInt8.self),count:bgra.count) }
     guard let png=image.representation(using:.png,properties:[:]) else {throw PreviewError("PNG encoding failed")}
     try png.write(to:URL(fileURLWithPath:prefix+shot.1))
-    frames.append(CaptureFrame(seconds:shot.0,frame:sample,timeline:sequence,file:shot.1,director:"scripted fallback",audio:"analytical fallback",opaque:pipeline.originalOpaqueStatus,city:pipeline.originalCityStatus,glass:pipeline.originalGlassStatus,extendedGlass:pipeline.extendedGlassStatus,caustics:pipeline.originalTensorStatus,sharedCamera:pipeline.originalLiveStatus,facades:pipeline.originalFacadeStatus,cityPackets:pipeline.originalCityPackets,glassPackets:pipeline.originalGlassPackets,extendedCopiedPixels:pipeline.extendedGlassCopiedPixels))
+    frames.append(CaptureFrame(seconds:shot.0,frame:sample,timeline:sequence,file:shot.1,director:"scripted fallback",audio:"analytical fallback",opaque:pipeline.originalOpaqueStatus,city:pipeline.originalCityStatus,glass:pipeline.originalGlassStatus,extendedGlass:pipeline.extendedGlassStatus,caustics:pipeline.originalTensorStatus,sharedCamera:pipeline.originalLiveStatus,facades:pipeline.originalFacadeStatus,cityMotion:pipeline.originalCityMotionStatus,cityPackets:pipeline.originalCityPackets,glassPackets:pipeline.originalGlassPackets,extendedCopiedPixels:pipeline.extendedGlassCopiedPixels))
     print("Captured \(shot.0)s with source graph; shared camera and source glass encoded")
 }
-let info=CaptureInfo(device:pipeline.device.name,renderMode:"source opaque/city/glass/extended opt-in; non-Lite wetness \(ProcessInfo.processInfo.environment["BOO_ORIGINAL_WETNESS"] == "0" ? "off" : "on"); practical lights \(ProcessInfo.processInfo.environment["BOO_ORIGINAL_PRACTICAL_LIGHTS"] == "1" ? "on" : "off"); media facades \(ProcessInfo.processInfo.environment["BOO_ORIGINAL_FACADES"] == "1" ? "on" : "off"); city cache off; 640x360 offscreen",width:width,height:height,
+let info=CaptureInfo(device:pipeline.device.name,renderMode:"source opaque/city/glass/extended opt-in; non-Lite wetness \(ProcessInfo.processInfo.environment["BOO_ORIGINAL_WETNESS"] == "0" ? "off" : "on"); practical lights \(ProcessInfo.processInfo.environment["BOO_ORIGINAL_PRACTICAL_LIGHTS"] == "1" ? "on" : "off"); media facades \(ProcessInfo.processInfo.environment["BOO_ORIGINAL_FACADES"] == "1" ? "on" : "off"); city motion \(ProcessInfo.processInfo.environment["BOO_ORIGINAL_CITY_MOTION"] == "1" ? "on" : "off"); city cache off; 640x360 offscreen",width:width,height:height,
     directorMode:"scripted fallback, fresh seek for every frame",model:"intentionally unavailable; no model inference",audio:"analytical fallback; no live snapshot",codec:"off",particleMode:"graph defaults; rain/motes or rotor wash where selected",
     shaderLibrarySHA256:args[6],bindingMapSHA256:args[7],filmLibrarySHA256:args[9],operatingSystem:ProcessInfo.processInfo.operatingSystemVersionString,shaderDirectory:args[5],shaderProvenance:"supplied prebuilt artifact; hashes recorded; source correspondence not independently attested by capture",sourceRevision:args[8],frames:frames)
 let encoder=JSONEncoder();encoder.outputFormatting=[.prettyPrinted,.sortedKeys]

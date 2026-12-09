@@ -130,6 +130,10 @@ final class TaipeiPipeline {
     }
 
 #endif
+    private(set) var originalCityMotionStatus = "Off"
+    private(set) var originalCityMotionRayOmissions = 0
+    private let originalCityMotionRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_CITY_MOTION"] == "1"
+    var failCityMotionForTesting = false
     private(set) var originalFacadeStatus = "Off"
     private let originalFacadeRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_FACADES"] == "1"
     private(set) var originalOpaqueStatus = "Off: using the current experimental mesh renderer"
@@ -185,6 +189,7 @@ final class TaipeiPipeline {
                 renderer.sourceWetnessEnabled = ProcessInfo.processInfo.environment["BOO_ORIGINAL_WETNESS"] != "0"
                 renderer.sourcePracticalEnabled = ProcessInfo.processInfo.environment["BOO_ORIGINAL_PRACTICAL_LIGHTS"] == "1"
                 renderer.sourceFacadeEnabled = originalFacadeRequested
+                renderer.sourceCityMotionEnabled = originalCityMotionRequested
 #if BOO_ORIGINAL_RAY_OVERLAY
                 if let rayDir = ProcessInfo.processInfo.environment["BOO_ORIGINAL_RAY_DIR"], !rayDir.isEmpty,
                    ProcessInfo.processInfo.environment["BOO_ALLOW_PARTIAL_RAY_SCENE"] == "1" {
@@ -513,6 +518,8 @@ final class TaipeiPipeline {
         originalGlassStatus = !originalGlassRequested ? "Off" : originalOpaque == nil
             ? "Fallback: original shader library unavailable" : "Inactive outside enabled orchid and dawn window passes"
         var sourceOpaqueEncoded = false
+        originalCityMotionRayOmissions = 0
+        originalCityMotionStatus = !originalCityMotionRequested ? "Off" : originalOpaque == nil ? "Fallback: source shader unavailable" : "Inactive: source opaque pass unavailable"
         originalFacadeStatus = !originalFacadeRequested ? "Off" : originalOpaque == nil ? "Fallback: source shader unavailable" : "Inactive: source opaque pass unavailable"
         originalCityPackets = 0; originalCityBatches = 0
         originalCityStatus = !originalCityRequested ? "Off" : originalOpaque == nil
@@ -630,6 +637,11 @@ final class TaipeiPipeline {
                         do { try originalOpaque.encodeSourceFacades(encoder,seconds:seconds,width:UInt(width),height:UInt(height));originalFacadeStatus=originalOpaque.sourceFacadeStatus }
                         catch { originalFacadeStatus=originalOpaque.sourceFacadeStatus }
                     }
+                    if originalCityMotionRequested && sourceOpaqueEncoded {
+                        originalOpaque.failCityMotionForTesting=failCityMotionForTesting
+                        do { try originalOpaque.encodeSourceCityMotion(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor);originalCityMotionStatus=originalOpaque.sourceCityMotionStatus;originalCityMotionRayOmissions=Int(originalOpaque.sourceCityMotionRayOmissions) }
+                        catch { originalCityMotionStatus=originalOpaque.sourceCityMotionStatus }
+                    }
                     encoder.endEncoding()
                     meshPass.colorAttachments[7].texture=nil
                 } else {
@@ -640,7 +652,10 @@ final class TaipeiPipeline {
                 originalOpaqueStatus="Inactive for this background; using current renderer"
             }
 #if BOO_ORIGINAL_RAY_OVERLAY
-            if sourceOpaqueEncoded && originalOpaque?.sourcePracticalActive == true && originalRayPass != nil {
+            if sourceOpaqueEncoded && originalCityMotionRayOmissions > 0 && originalRayPass != nil {
+                originalRayEncoded = false
+                originalRayStatus = "Ray fallback: source vessels and buoys are absent from the ray scene"
+            } else if sourceOpaqueEncoded && originalOpaque?.sourcePracticalActive == true && originalRayPass != nil {
                 originalRayEncoded = false
                 originalRayStatus = "Ray fallback: source practical lights unavailable to ray shading"
             } else if sourceOpaqueEncoded, let ray = originalRayPass, var live = eligibleLive,

@@ -34,6 +34,12 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) BOOL sourcePracticalEnabled;
 @property(nonatomic,readonly) BOOL sourcePracticalActive, sourcePracticalReady;
 @property(nonatomic,readonly) NSString* sourcePracticalStatus;
+// Optional source vessel, buoy, wake and traffic packets. Preparation is
+// atomic; omitted ray-geometry count is reported separately.
+@property(nonatomic) BOOL sourceCityMotionEnabled, failCityMotionForTesting;
+@property(nonatomic,readonly) NSString* sourceCityMotionStatus;
+@property(nonatomic,readonly) NSUInteger sourceCityMotionPackets, sourceCityMotionRayOmissions;
+- (BOOL)encodeSourceCityMotion:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field error:(NSError**)error;
 // Optional original, raster-only story-synced media facades.
 @property(nonatomic) BOOL sourceFacadeEnabled;
 @property(nonatomic,readonly) NSString* sourceFacadeStatus;

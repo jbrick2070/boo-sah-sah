@@ -20,6 +20,7 @@
 #include "../mac-film-city-cache/ExactCityController.hpp"
 #include "../mac-film-practical-lights/MetalLights.hpp"
 #include "../mac-film-media-facade/FacadePass.hpp"
+#include "../mac-film-city-motion/MotionGpu.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <map>
@@ -176,6 +177,12 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     macfilm::lights::MetalLights _practicalLights;
     std::unique_ptr<macfilm::facade::Pass> _facades;
     Scene _lastOpaqueScene;
+    boo::FrameContext _lastMotionFrame;
+    boo::M1CameraState _lastMotionCamera;
+    std::unique_ptr<macfilm::citymotion::GpuScene> _cityMotion;
+    NSUInteger _sourceCityMotionPackets,_sourceCityMotionRayOmissions;
+    BOOL _sourceCityMotionEnabled,_failCityMotionForTesting;
+    NSString *_sourceCityMotionStatus;
     float _lastOpaqueSeconds;
     NSUInteger _lastOpaqueWidth,_lastOpaqueHeight,_sourceFacadePackets;
     BOOL _lastOpaqueSceneValid,_sourceFacadeEnabled;
@@ -270,6 +277,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     need(index < ([kind isEqual:@"buffer"] ? 31u : [kind isEqual:@"texture"] ? 128u : 16u), "Original-shader binding out of range");
     return index;
 }
+#include "../mac-film-city-motion/MotionRenderer.inc"
 - (instancetype)initWithDevice:(id<MTLDevice>)device assetRoot:(NSURL *)assetRoot shaderDirectory:(NSURL *)shaderDirectory error:(NSError **)error {
     if (!(self=[super init])) return nil;
     try {
@@ -561,7 +569,7 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:p.indexCount];
         }
         if(glass)_originalGlassPacketCount=draws.size();
-        else if(!diagnostic){_lastOpaqueScene=scene;_lastOpaqueSeconds=seconds;_lastOpaqueWidth=width;_lastOpaqueHeight=height;_lastOpaqueSceneValid=YES;}
+        else if(!diagnostic){_lastOpaqueScene=scene;_lastMotionFrame=frame;_lastMotionCamera=camera;_lastOpaqueSeconds=seconds;_lastOpaqueWidth=width;_lastOpaqueHeight=height;_lastOpaqueSceneValid=YES;}
         return YES;
     } catch(const std::exception& ex) { if(error) *error=[NSError errorWithDomain:@"OriginalOpaqueRenderer" code:2 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}]; return NO; }
 }

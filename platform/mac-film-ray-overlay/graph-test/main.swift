@@ -132,4 +132,32 @@ for i in stride(from:0,to:marked.count,by:4) {
 }
 guard mask>10 && preserved>10 else {throw PreviewError("Original facade signal did not persist with ray shading (\(preserved)/\(mask))")}
 print("PASS original ray plus source facade: \(preserved)/\(mask) facade-signal pixels remain closer to raster facade control")
+// Solid source boats and buoys are not yet present in the ray atlas. Their
+// presence blocks replacement; inactive or failed preparation leaves rays usable.
+setenv("BOO_ORIGINAL_CITY_MOTION","1",1);setenv("BOO_ORIGINAL_FACADES","1",1)
+let motionRay=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+unsetenv("BOO_ORIGINAL_RAY_DIR")
+let motionRaster=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+setenv("BOO_ORIGINAL_RAY_DIR",rayDirectory,1);unsetenv("BOO_ORIGINAL_CITY_MOTION");unsetenv("BOO_ORIGINAL_FACADES")
+for (seconds,sequence) in [(105,UInt64(6)),(250,UInt64(7))] {
+    let sample=UInt64(seconds*48000);director.beginSeek(sequence)
+    var state=director.updateFrame(sample,timelineSequence:sequence,timingValid:true,dtSeconds:0.016,paused:true,muted:true,reducedFlash:false,midnight:false,hasBands:false,bands:FilmAudioBandSnapshot(),width:320,height:180,motionScale:1,quality:1,effectsDetail:1,scalarTensor:true)
+    guard state.valid.boolValue && state.seeking.boolValue else {throw PreviewError("City-motion ray seek unavailable")}
+    for g in [motionRay,motionRaster] { _ = try g.renderAndWait(to:target,seconds:Float(seconds),showParticles:false,filmSample:Int64(sample),filmTimeline:sequence,liveScene:state) }
+    state.seeking=false
+    _ = try motionRaster.renderAndWait(to:target,seconds:Float(seconds),showParticles:false,filmSample:Int64(sample),filmTimeline:sequence,liveScene:state);let expectedMotion=pixels()
+    if seconds==250 {
+        _ = try motionRay.renderAndWait(to:target,seconds:250,showParticles:false,filmSample:Int64(sample),filmTimeline:sequence,liveScene:state)
+        guard motionRay.originalCityMotionRayOmissions>0,motionRay.originalCityMotionStatus.hasPrefix("Encoded"),!motionRay.originalRayEncoded,motionRay.originalPathEvidence==nil,motionRay.originalRayStatus.contains("vessels and buoys"),pixels()==expectedMotion else {throw PreviewError("Ray did not preserve source boats/buoys: \(motionRay.originalRayStatus)")}
+        motionRay.failCityMotionForTesting=true
+    }
+    let end=Date().addingTimeInterval(20)
+    repeat {
+        _ = try motionRay.renderAndWait(to:target,seconds:Float(seconds),showParticles:false,filmSample:Int64(sample),filmTimeline:sequence,liveScene:state)
+        if motionRay.originalRayEncoded {break};Thread.sleep(forTimeInterval:0.01)
+    } while Date()<end
+    guard motionRay.originalRayEncoded,motionRay.originalCityMotionRayOmissions==0 else {throw PreviewError("Ray did not remain available for inactive/failed city motion: \(motionRay.originalRayStatus)")}
+    if seconds==250 {guard motionRay.originalCityMotionStatus.hasPrefix("Fallback") else {throw PreviewError("Injected city-motion failure did not report fallback")};motionRay.failCityMotionForTesting=false}
+}
+print("PASS city-motion ray guard: active boats preserve raster; inactive or failed motion permits original rays")
 print("PASS guarded graph seek, exact-frame publication, HDR presentation, missing-live fallback and backward seek")
