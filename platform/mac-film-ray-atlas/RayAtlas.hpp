@@ -25,6 +25,9 @@ struct Snapshot {
     uint32_t cityRasterPackets = 0;
     uint32_t newlyBuilt = 0, cutouts = 0, glass = 0, rayOnly = 0;
     size_t blasBytes = 0, cachedBlasBytes = 0, tlasBytes = 0, sharedGeometryBytes = 0;
+    // Present only for a freshly encoded same-command TLAS; retained through shading.
+    id<MTLBuffer> buildDescriptors=nil, buildScratch=nil;
+    size_t currentBuildBytes=0;
     void declareResidency(id<MTLComputeCommandEncoder>) const;
     void declareResidency(id<MTLRenderCommandEncoder>) const;
 };
@@ -55,6 +58,12 @@ class Atlas {
                                          std::string &);
     static std::unique_ptr<Atlas> create(id<MTLDevice>, std::shared_ptr<const boo::scene::Catalog>,
                                          std::shared_ptr<const GeneratedGeometry>, std::string &);
+    // Worker-only publication of immutable geometry and completed BLAS handles.
+    // Contains no per-frame TLAS, transforms, draw lists, camera or Scene bytes.
+    std::shared_ptr<const Atlas> completedGeometry() const;
+    // Render owner only. Fresh evaluation and TLAS encoding, never submit/wait or build a BLAS.
+    std::shared_ptr<const Snapshot> encodeCurrent(const boo::FrameContext &,const boo::M1CameraState &,
+                    float aspect,id<MTLCommandBuffer>,size_t byteBudget,std::string &) const;
     // Evaluation-only callers must explicitly supply generated packets if the
     // atlas has a provider. A frame request evaluates the provider itself.
     std::shared_ptr<const Snapshot> prepare(const boo::scene::Evaluation &, std::string &);

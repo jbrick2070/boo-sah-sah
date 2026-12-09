@@ -10,9 +10,10 @@ namespace macfilm::rays {
 using namespace boo;
 namespace {
 struct Key {
-    uint64_t generation, timeline, sceneRevision, presentationFrame, seed, sample;
+    uint64_t generation, timeline, sceneRevision, presentationFrame, seed, sample,editionToken;
     uint32_t rate, quality, edition, detail, motion, iris, shot, insert;
     bool paused, reduced;
+    std::array<uint32_t, 10> lighting;
     std::array<uint32_t, 16> camera;
     std::array<uint32_t, 40> scene;
     bool operator==(const Key &) const = default;
@@ -56,6 +57,9 @@ struct Shared {
     std::mutex mutex;
     std::optional<Job> pending, active;
     std::array<Answer, 2> published;
+    std::atomic<bool> currentPipeline{false};
+    uint64_t warmGeneration=0;
+    std::shared_ptr<const Atlas> warm;
     bool scheduled = false;
     std::atomic<uint64_t> generation{1};
     std::atomic<bool> closed{false};
@@ -92,6 +96,15 @@ bool processOne(const std::shared_ptr<Shared> &s) {
         } catch (const std::exception &e) {
             error = e.what();
         }
+        // Geometry tables and completed BLAS are the only cross-frame inputs.
+        std::shared_ptr<const Atlas> warm;
+        if(snapshot && s->currentPipeline.load()) {
+            auto owner=s->atlas->completedGeometry();
+            auto ptr=owner.get();auto q=s->queue;
+            warm=std::shared_ptr<const Atlas>(ptr,[q,owner=std::move(owner)](const Atlas*) mutable {
+                auto retiring=std::move(owner);dispatch_async(q,^{(void)retiring;});
+            });
+        }
         // Leases may be released by the renderer or by Metal completion. Schedule
         // the actual final snapshot release on the worker as well.
         if (snapshot) {
@@ -125,6 +138,9 @@ bool processOne(const std::shared_ptr<Shared> &s) {
         Answer replaced;
         {
             std::lock_guard lock(s->mutex);
+            if(warm && !s->closed.load() && s->generation.load()==j.key.generation) {
+                std::swap(warm,s->warm);s->warmGeneration=j.key.generation;
+            }
             if (!s->closed.load() && s->generation.load() == j.key.generation && !s->pending) {
                 replaced = std::move(s->published[1]);
                 s->published[1] = std::move(s->published[0]);
@@ -161,7 +177,7 @@ Frozen freeze(const Demand &in, uint64_t generation, uint64_t timeline, uint64_t
         return reject(Availability::Invalid, "No stable full-film sample");
     if (in.coverage !=
             (generated ? Coverage::CatalogWithGeneratedGeometry : Coverage::EvaluatedCatalog) ||
-        f.physxBodies || f.physxGenre || f.interactive.marbleCount || f.workout.birds || f.gpuWorkout)
+        in.needsDeformedTriangles || f.physxBodies || f.physxGenre || f.interactive.marbleCount || f.workout.birds || f.gpuWorkout)
         return reject(Availability::MissingGeometry,
                       "Requested content exceeds evaluated catalog coverage");
     if (isOrbitalCutaway(ShowVisualMode::FullFilm360s, f))
@@ -192,7 +208,14 @@ Frozen freeze(const Demand &in, uint64_t generation, uint64_t timeline, uint64_t
     auto &k = j.key;
     k.generation = generation;
     k.timeline = timeline;
-    k.sceneRevision = revision;
+    k.sceneRevision = revision;k.editionToken=in.editionToken;
+    if(bool(in.editionToken&1)!=(f.edition==Edition::Midnight))return reject(Availability::Invalid,"Edition token differs from frame");
+    size_t lightIndex=0;
+    for(float v:{f.moodIntensity,f.moodPaletteAccent,f.moodBloomStrength,f.moodCutAccent,f.audioEnvelope,
+                 f.audioReactive.low,f.audioReactive.mid,f.audioReactive.high,f.audioReactive.beat,f.audioReactive.level}) {
+        if(!std::isfinite(v)) return reject(Availability::Invalid,"Invalid ray lighting controls");
+        k.lighting[lightIndex++]=bits(v);
+    }
     k.presentationFrame = f.presentationFrame;
     k.seed = f.randomSeed;
     k.sample = f.samplePosition;
@@ -228,12 +251,14 @@ struct Coordinator::Owner {
     std::shared_ptr<Flights> flights;
     uint64_t timeline = 0, revision = 0;
     bool configured = false, timingLost = false;
+    std::optional<Key> currentKey; // owner only, exact prime/encode handshake
     Frozen frozen(const Demand &d) {
         if (!configured)
             return {{}, Availability::WrongTimeline, "Reset the timeline before use"};
         return freeze(d, s->generation.load(), timeline, revision, bool(s->generated));
     }
-    Result lookup(const Demand &d, id<MTLCommandBuffer> cb, bool acquire, bool enqueue) {
+    Result lookup(const Demand &d, id<MTLCommandBuffer> cb, bool acquire, bool enqueue, bool currentPrime=false) {
+        if(currentPrime) currentKey.reset();
         if (configured && d.timeline == timeline && d.sceneRevision == revision) {
             if (!d.timingValid || d.frame.seeking) {
                 if (!timingLost) {
@@ -246,10 +271,12 @@ struct Coordinator::Owner {
         auto j = frozen(d);
         if (!j.job)
             return result(j.state, j.reason);
+        if(currentPrime) currentKey=j.job->key;
         if (acquire && (!cb || cb.device != s->device || cb.status != MTLCommandBufferStatusNotEnqueued))
             return result(Availability::Invalid,
                           "Supply an uncommitted command buffer from the same device");
         Answer a;
+        std::shared_ptr<const Atlas> warm;
         bool schedule = false, waiting = false;
         {
             std::unique_lock lock(s->mutex, std::try_to_lock);
@@ -261,7 +288,8 @@ struct Coordinator::Owner {
                     a = r;
                     break;
                 }
-            if (!a) {
+            if((currentPrime || (acquire && currentKey && *currentKey==key)) && s->warmGeneration==key.generation) warm=s->warm;
+            if (!a && !(currentPrime && warm)) {
                 bool queued = s->pending && s->pending->key == key;
                 bool building = s->active && s->active->key == key;
                 if (enqueue && !queued) {
@@ -284,24 +312,35 @@ struct Coordinator::Owner {
               drain(state);
             });
         }
-        if (!a)
-            return result(Availability::Pending, waiting ? "Exact scene is being prepared"
-                                                         : "Exact scene has not been published");
-        if (!a->snapshot)
-            return {Availability::Failed, {}, a->failure};
-        if (!acquire)
-            return result(Availability::Ready);
-        // The owner alone increments this counter; GPU completion may decrement it.
-        if (flights->count.load() >= flights->max)
-            return result(Availability::InFlightLimit, "Command-buffer retention limit reached");
+        std::shared_ptr<const Snapshot> snapshot;
+        if(!a && !(acquire && warm))
+            return result(Availability::Pending, warm?"Completed triangles available for current command":
+                          waiting ? "Exact scene is being prepared" : "Exact scene has not been published");
+        if(a && !a->snapshot) return {Availability::Failed,{},a->failure};
+        if(!acquire) return result(Availability::Ready);
+        if(flights->count.load()>=flights->max)
+            return result(Availability::InFlightLimit,"Command-buffer retention limit reached");
+        if(a) snapshot=a->snapshot;
+        else {
+            std::string reason;
+            const auto &job=*j.job;
+            snapshot=warm->encodeCurrent(job.frame,job.camera,job.aspect,cb,Coordinator::currentByteBudget,reason);
+            if(!snapshot) {
+                if(reason=="Current ray scene needs unbuilt triangles") {
+                    lookup(d,nil,false,true); // worker fills only missing immutable geometry, no wait
+                    return {Availability::Pending,{},reason};
+                }
+                return {reason=="Current scene evaluator busy" ? Availability::Busy : Availability::Failed,{},reason};
+            }
+        }
         auto hold = std::make_shared<Hold>();
-        hold->snapshot = a->snapshot;
+        hold->snapshot = snapshot;
         hold->flights = flights;
         flights->count.fetch_add(1);
         [cb addCompletedHandler:^(id<MTLCommandBuffer>) {
           hold->finish();
         }];
-        return {Availability::Ready, a->snapshot, {}};
+        return {Availability::Ready, std::move(snapshot), {}};
     }
 };
 Coordinator::Coordinator(std::unique_ptr<Owner> p) : p_(std::move(p)) {}
@@ -330,6 +369,7 @@ std::unique_ptr<Coordinator> Coordinator::create(id<MTLDevice> device,
     return std::unique_ptr<Coordinator>(new Coordinator(std::move(p)));
 }
 void Coordinator::reset(uint64_t timeline, uint64_t revision) {
+    p_->currentKey.reset();
     p_->timeline = timeline;
     p_->revision = revision;
     p_->configured = true;
@@ -351,6 +391,10 @@ Coordinator::~Coordinator() {
           s->pending.reset();
       }
     });
+}
+void Coordinator::enableCurrentPipeline() {p_->s->currentPipeline.store(true);}
+Result Coordinator::primeCurrent(const Demand &d) {
+    return p_->lookup(d,nil,false,true,p_->s->currentPipeline.load());
 }
 Result Coordinator::prefetch(const Demand &d) { return p_->lookup(d, nil, false, true); }
 Result Coordinator::status(const Demand &d) { return p_->lookup(d, nil, false, false); }

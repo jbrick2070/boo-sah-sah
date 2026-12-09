@@ -3,6 +3,7 @@
 #define main previousRayAtlasVerifier
 #include "../mac-film-ray-atlas/verify.mm"
 #undef main
+#include <atomic>
 #include <chrono>
 #include <thread>
 namespace {
@@ -113,6 +114,7 @@ Captured encode(GPU &gpu, id<MTLCommandBuffer> cb, const Snapshot &s, const Cata
     }
     return f;
 }
+#include "../mac-film-ray-current/CurrentFixture.inc"
 } // namespace
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -130,6 +132,7 @@ int main(int argc, char **argv) {
             gpu.d = MTLCreateSystemDefaultDevice();
             gpu.q = [gpu.d newCommandQueue];
             gpu.probe = gpu.pipeline(w / "probe.metallib", @"probe");
+            if(std::getenv("BOO_TEST_CURRENT_TLAS")) { verifyCurrent(gpu,cat,libs);return 0; }
             auto coord = Coordinator::create(gpu.d, cat, 1, why);
             ok(bool(coord), why.c_str());
             auto first = at(105), old = at(175), next = at(250);

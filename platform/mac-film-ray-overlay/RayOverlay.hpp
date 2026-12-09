@@ -21,7 +21,7 @@ struct OverlayResult {
     Availability state = Availability::Invalid;
     std::string reason;
     id<MTLBuffer> pathEvidence = nil;
-    size_t cityDraws = 0, cityInstances = 0;
+    size_t cityDraws = 0, cityInstances = 0, currentBuildBytes=0;
 };
 // This pass requires an already-encoded opaque fallback on the same command,
 // with its same-frame D32 stored. It loads and writes HDR only on equal depth.

@@ -581,7 +581,7 @@ final class TaipeiPipeline {
                         resolveMode=mode
                     } catch { sourceResolveStatus="Fully lit ray fallback. "+String(describing:error) }
                 }
-                _ = ray.prefetchSample(UInt64(frame), timeline:sequence, live:&live, camera:&camera, allowPartial:true)
+                _ = ray.primeCurrentSample(UInt64(frame), timeline:sequence, live:&live, camera:&camera, allowPartial:true)
                 originalRayStatus = ray.status
             } else {
                 sourceResolve?.invalidate();ray.invalidate()

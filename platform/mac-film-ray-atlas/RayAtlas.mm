@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <cstring>
 #include <limits>
+#include <mutex>
 namespace macfilm::rays {
 using namespace boo;
 using namespace macfilm::originalcity;
@@ -45,6 +46,8 @@ void Snapshot::declareResidency(id<MTLRenderCommandEncoder> e) const {
 struct Atlas::Impl {
     std::shared_ptr<const scene::Catalog> catalog;
     std::shared_ptr<const GeneratedGeometry> provider;
+    std::shared_ptr<std::mutex> evaluator=std::make_shared<std::mutex>(); // serialize provider access
+    bool readOnly=false;
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
     id<MTLBuffer> vertices, indices, first;
@@ -161,12 +164,15 @@ struct Atlas::Impl {
         }
     }
     std::shared_ptr<const Snapshot> frame(const scene::Evaluation &e,
-                                          const std::vector<scene::Packet> &extra) {
+                                          const std::vector<scene::Packet> &extra, id<MTLCommandBuffer> current=nil,size_t budget=0) {
+        require(bool(current)==readOnly,"Immutable atlas operation mismatch");
         require(!e.unresolvedTransforms, "Unresolved source transforms");
         require(!e.orbital && (!e.packets.empty() || !e.cityPackets.empty() || !extra.empty()),
                 "Empty or orbital ray scene");
         auto result = std::make_shared<Snapshot>();
         auto n = e.packets.size() + e.cityPackets.size() + extra.size();
+        constexpr auto dataStride=sizeof(InstanceData)+sizeof(MTLAccelerationStructureUserIDInstanceDescriptor);
+        if (current) require(n<=budget/dataStride,"Current ray instance buffer budget exceeded");
         require(n <= 0xffffff, "Too many ray instances");
         std::vector<InstanceData> packed;
         std::vector<MTLAccelerationStructureUserIDInstanceDescriptor> desc;
@@ -269,7 +275,9 @@ struct Atlas::Impl {
             add({false, false, p.mesh, p.submesh, p.actor, 0, true}, sub, generated[p.mesh] + p.submesh,
                 p.firstIndex, p.indexCount, p.material, p.cutout, p.part, 0, *p.world);
         }
-        buildMissing(used, *result);
+        if (current) {
+            for(auto g:used) require(bool(cache[g]),"Current ray scene needs unbuilt triangles");
+        } else buildMissing(used, *result);
         auto list = [NSMutableArray new];
         for (auto g : used) {
             [list addObject:cache[g]];
@@ -288,16 +296,20 @@ struct Atlas::Impl {
         t.instanceCount = n;
         t.instancedAccelerationStructures = list;
         auto sz = [device accelerationStructureSizesWithDescriptor:t];
+        const auto allocations=ib.length+result->sceneInstances.length+sz.accelerationStructureSize+std::max<NSUInteger>(1,sz.buildScratchBufferSize);
+        if (current) require(allocations<=budget,"Current TLAS and scratch budget exceeded");
         auto as = [device newAccelerationStructureWithSize:sz.accelerationStructureSize];
         auto tmp = [device newBufferWithLength:std::max<NSUInteger>(1, sz.buildScratchBufferSize)
                                        options:MTLResourceStorageModePrivate];
         require(as && tmp, "TLAS allocation failed");
-        auto cb = [queue commandBuffer];
+        auto cb = current ?: [queue commandBuffer];
         auto enc = [cb accelerationStructureCommandEncoder];
         require(cb && enc, "TLAS build resources unavailable");
         [enc buildAccelerationStructure:as descriptor:t scratchBuffer:tmp scratchBufferOffset:0];
         [enc endEncoding];
-        complete(cb);
+        if (current) {
+            result->buildDescriptors=ib;result->buildScratch=tmp;result->currentBuildBytes=allocations;
+        } else complete(cb);
         for (auto b : cache)
             if (b)
                 result->cachedBlasBytes += b.size;
@@ -353,16 +365,37 @@ Atlas::prepare(const scene::Evaluation &e, const std::vector<scene::Packet> &ext
 std::shared_ptr<const Snapshot> Atlas::prepare(const FrameContext &f, const M1CameraState &c,
                                                float aspect, std::string &why) {
     try {
-        scene::Evaluation e;
-        if (!scene::evaluate(*p_->catalog, f, c, e, why, {aspect, true}))
-            return {};
-        std::vector<scene::Packet> extra;
-        if (p_->provider && !p_->provider->packets(f, e, c, aspect, extra, why))
-            return {};
-        return prepare(e, extra, why);
+        scene::Evaluation e;std::vector<scene::Packet> extra;
+        {
+            std::lock_guard lock(*p_->evaluator);
+            if (!scene::evaluate(*p_->catalog,f,c,e,why,{aspect,true}) ||
+                (p_->provider && !p_->provider->packets(f,e,c,aspect,extra,why))) return {};
+        }
+        return prepare(e,extra,why);
     } catch (const std::exception &ex) {
         why = ex.what();
         return {};
     }
+}
+std::shared_ptr<const Atlas> Atlas::completedGeometry() const {
+    auto view=std::make_unique<Impl>(*p_);
+    view->readOnly=true;view->queue=nil;
+    return std::shared_ptr<const Atlas>(new Atlas(std::move(view)));
+}
+std::shared_ptr<const Snapshot> Atlas::encodeCurrent(const FrameContext &f,const M1CameraState &c,float aspect,
+                                                     id<MTLCommandBuffer> command,size_t budget,std::string &why) const {
+    why.clear();
+    try {
+        require(p_->readOnly && command && command.device==p_->device && command.retainedReferences &&
+                command.status==MTLCommandBufferStatusNotEnqueued,"Invalid current TLAS command");
+        scene::Evaluation e;std::vector<scene::Packet> extra;
+        {
+            std::unique_lock lock(*p_->evaluator,std::try_to_lock);
+            require(lock.owns_lock(),"Current scene evaluator busy");
+            if(!scene::evaluate(*p_->catalog,f,c,e,why,{aspect,true}) ||
+               (p_->provider && !p_->provider->packets(f,e,c,aspect,extra,why))) return {};
+        }
+        return p_->frame(e,extra,command,budget);
+    } catch (const std::exception &ex) {why=ex.what();return {};}
 }
 } // namespace macfilm::rays

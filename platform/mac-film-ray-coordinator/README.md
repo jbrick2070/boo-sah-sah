@@ -25,6 +25,10 @@ if (result.snapshot) {
 
 Exact matching uses the owner's generation, timeline and content revision, presentation frame, audio sample and rate, seed, geometry-driving controls, all camera fields and all 160 shader constant bytes. No hash or tolerance decides equality. The submitted projection, camera basis, viewport, route and scene time must also agree with the packed source camera prefix. Callers must advance the scene revision if an external input such as a shader/resource version invalidates reuse. Unsupported interactive modes, invalid timing, missing input geometry and empty orbital scenes stay on fallback. Borrowed HUD pointers are cleared before the worker receives the frame; live physics inputs are rejected.
 
+## Current-frame scheduling
+
+The [optional warm current-frame path](../mac-film-ray-current/) reuses completed immutable BLAS and encodes the actual current TLAS before its ray shader. It runs CPU packet evaluation and packing on the render owner, with a try-lock around the evaluator. The limits below about lightweight owner calls describe the default asynchronous configuration. Future generated providers supplied to `enableCurrentPipeline()` must be able to evaluate packets from memory without blocking on I/O, workers or Metal completion.
+
 ## Hardware verification
 
 ```sh

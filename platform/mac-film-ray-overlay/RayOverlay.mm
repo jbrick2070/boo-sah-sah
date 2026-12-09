@@ -261,7 +261,7 @@ OverlayResult RayOverlay::encode(Coordinator &c, const Demand &demand, id<MTLCom
         }
         [en endEncoding];
         return {true, s.authoredOpaque.size(), instances, Availability::Ready, {}, evidence,
-                expectedCityRasterPackets ? s.cityOpaque.size() : 0, cityInstances};
+                expectedCityRasterPackets ? s.cityOpaque.size() : 0, cityInstances,s.currentBuildBytes};
     } catch (const std::exception &e) {
         return {false, 0, 0, Availability::Invalid, e.what()};
     }

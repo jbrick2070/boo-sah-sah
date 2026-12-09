@@ -1,0 +1,12 @@
+Apple M6, offscreen Metal, December 8 2026
+Source raster, ray-query and spatial-history shader batches were the previously verified builds.
+
+Coordinator: five distinct moving camera/iris samples at 105 seconds. Per-frame instance metadata, transforms and ordered origin/mask mapping matched an independent synchronously prepared atlas. Both paths issued 64 GPU traversal queries and 64 original CSAmbient invocations per sample; all captured outputs matched byte-for-byte. The cold preparation worker was deliberately parked. The caller had an unsignaled shared event ahead of its fresh TLAS build; preparation returned before GPU submission. Holding this event demonstrated resource lifetime across a seek, with the flight slot returned upon completion. Peak per-command requested TLAS/scratch/instance/descriptor storage was 2,484,772 bytes.
+
+Negative cases passed: stale camera, lighting, scene revision, timeline, full edition generation, mismatched edition bit, full-scene/deformed-triangle demand, unretained command, budget/flight exhaustion and a provider already executing on the worker. A cold 250-second act lacked needed triangles and took fallback, then recovered through worker preparation.
+
+Integrated 320×180 final BGRA output, high source path mode with source spatial resolve, SIREN tensor, city rays, city motion, façades, extended glass and particles enabled:
+105 s: 5/5 consecutive first presentations encoded the exact current TLAS, byte-identical to their settled asynchronous frame. Ordinary async control initially ready on 1/5.
+250 s: 5/5 consecutive first presentations encoded the exact current TLAS, byte-identical to their settled asynchronous frame. Ordinary async control initially ready on 0/5.
+
+The default asynchronous coordinator suite also passed, including 512 superseded requests, twelve exact-input mismatches, seek during publication, command retention through destruction, missing iris data and Shanghai recovery. No consumer/player window was opened. Timings from these contended diagnostic runs are not reported. Full-film coverage, 1080p source-ray playback and sustained presentation throughput were not tested here.

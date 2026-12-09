@@ -31,6 +31,11 @@ NS_ASSUME_NONNULL_BEGIN
                   live:(const FilmLiveSceneResult *)live
                 camera:(const FilmSharedCameraSnapshot *)camera
           allowPartial:(BOOL)allowPartial;
+- (BOOL)primeCurrentSample:(uint64_t)sample
+              timeline:(uint64_t)timeline
+                  live:(const FilmLiveSceneResult *)live
+                camera:(const FilmSharedCameraSnapshot *)camera
+          allowPartial:(BOOL)allowPartial;
 - (BOOL)enableSourceSplit;
 - (BOOL)encodeAfterSourceOpaque:(id<MTLCommandBuffer>)command
                          sample:(uint64_t)sample

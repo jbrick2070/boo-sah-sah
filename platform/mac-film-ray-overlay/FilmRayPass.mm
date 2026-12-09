@@ -18,7 +18,8 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
                 camera->effectsDetail == live->effectsDetail &&
                 camera->motionScale == live->motionScale && camera->midnight == live->midnight &&
                 camera->reducedFlash == live->reducedFlash && camera->irisAngle == live->irisAngle &&
-                camera->audioLow == live->low,
+                camera->audioLow == live->low && camera->editionToken==live->editionToken &&
+                bool(live->editionToken & 1u)==bool(live->midnight),
             "Inconsistent source camera/controls");
     require(memcmp(&camera->camera, &live->camera, sizeof(live->camera)) == 0 &&
                 !memcmp(camera->originalScene.bytes, live->scene.bytes, sizeof(live->scene.bytes)),
@@ -26,7 +27,7 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
     Demand d;
     d.timingValid = true;
     d.timeline = sequence;
-    d.sceneRevision = 1;
+    d.sceneRevision = 1;d.editionToken=live->editionToken;
     d.coverage = partial ? Coverage::CatalogWithGeneratedGeometry : Coverage::FullFilm;
     auto &f = d.frame;
     f.samplePosition = sample;
@@ -103,6 +104,7 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
         require(bool(vehicles), why.c_str());
         _coordinator = Coordinator::create(device, std::move(catalog), std::move(vehicles), 3, why);
         require(bool(_coordinator), why.c_str());
+        if ([[NSProcessInfo processInfo].environment[@"BOO_ORIGINAL_RAY_PIPELINE"] isEqualToString:@"1"]) _coordinator->enableCurrentPipeline();
         _materials = materials;
         _status = @"Waiting for exact source scene";
         return self;
@@ -148,11 +150,25 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
     _lastPathEvidence = nil;
     _status = @"Fallback — ray timing invalid";
 }
+- (BOOL)primeCurrentSample:(uint64_t)sample
+              timeline:(uint64_t)timeline
+                  live:(const FilmLiveSceneResult *)live
+                camera:(const FilmSharedCameraSnapshot *)camera
+          allowPartial:(BOOL)partial {
+    return [self prefetchSample:sample timeline:timeline live:live camera:camera allowPartial:partial current:YES];
+}
 - (BOOL)prefetchSample:(uint64_t)sample
               timeline:(uint64_t)timeline
                   live:(const FilmLiveSceneResult *)live
                 camera:(const FilmSharedCameraSnapshot *)camera
           allowPartial:(BOOL)partial {
+    return [self prefetchSample:sample timeline:timeline live:live camera:camera allowPartial:partial current:NO];
+}
+- (BOOL)prefetchSample:(uint64_t)sample
+              timeline:(uint64_t)timeline
+                  live:(const FilmLiveSceneResult *)live
+                camera:(const FilmSharedCameraSnapshot *)camera
+          allowPartial:(BOOL)partial current:(BOOL)current {
     try {
         auto d = request(sample, timeline, live, camera, partial, _sourceWetnessEnabled, _sampling);
         if (_sourceSplitEnabled) d.scene.interFlags |= 16u; // identical at prefetch and acquisition
@@ -160,7 +176,7 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
             _coordinator->reset(timeline, 1);
             _timeline = timeline;
         }
-        auto r = _coordinator->prefetch(d);
+        auto r = current ? _coordinator->primeCurrent(d) : _coordinator->prefetch(d);
         _status = r.state == Availability::Ready ? @"Exact ray scene prepared" : @(r.reason.c_str());
         return r.state == Availability::Ready;
     } catch (const std::exception &e) {
@@ -210,6 +226,7 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
                       ? (_includesCityMotion ? @"Encoded original rays on authored opaque surfaces; scene geometry partial; vessel/buoy ray coverage configured, primary surfaces remain raster" : @"Encoded original rays on authored opaque surfaces; scene geometry partial")
                       : @(r.reason.c_str());
         if (r.encoded && _cityInstanceCount) _status = [_status stringByAppendingFormat:@"; %lu source city instances encoded for ray shading", (unsigned long)_cityInstanceCount];
+        if(r.encoded && r.currentBuildBytes) _status=[_status stringByAppendingString:@"; exact current TLAS encoded on this command"];
         return r.encoded;
     } catch (const std::exception &e) {
         [self invalidate];
