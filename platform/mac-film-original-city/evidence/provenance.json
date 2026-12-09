@@ -1,0 +1,24 @@
+{
+  "description": "Identical source-generated city input bytes replayed on Apple M6 Metal and RTX 5080 Laptop GPU D3D12 over direct Ethernet on 2026-12-08.",
+  "shader_sha256": "9e427b34f2282beb381f6c9aa2d70ee411734185b1e368877c8a0e5f554304c6",
+  "packet_sha256": {
+    "taipei": {
+      "orchid-vertices.bin": "53e6fcc51333101a7e31564a8a456bc059c1135beb497b13028c9670e44f3ce9",
+      "orchid-indices.bin": "532e1e89255e75ce8baabcbd64909580f13edaed92fc098784ffd77221d13006",
+      "orchid-offsets.bin": "2fbe20a593288ff0beb8978cb34b8ba313f2db49c2d28e0e546e0b6a45450895",
+      "orchid-counts.bin": "1078174ac8440d4a578e07efbfad496480a0c02a9064b8e26517ca83d3d9f7a4",
+      "orchid-instances.bin": "53851a4aceaddd30b9dfac0b66249a4a6dff04019b54e1ce273374051d46846e",
+      "orchid-scene.bin": "46cc1b1adef522dd1c886e41ec768ed3d27835dfef7f5a134d5c34df46dcc5bf",
+      "city-kit.bin": "508a4155e515ca95f5dbcf87212818ddf23afb9a91741d2ac633e96010e9fad3"
+    },
+    "shenzhen": {
+      "orchid-vertices.bin": "738a057c124edaf3fc27af23ab47ce9c8c30f584df5371f40abc657ed90aa5b9",
+      "orchid-indices.bin": "38e29025b40e63bf7d0f583e281def9969fc7f26332d558ead43c8507f0f285b",
+      "orchid-offsets.bin": "e7f0f01913d3ecd91908a537193da252e266592440223cd43112d81bea39d68a",
+      "orchid-counts.bin": "5b56f20d9ab8e19f0d188f83e0123715091dee64f7e0c6a905b319f7e3bc9051",
+      "orchid-instances.bin": "21b2131f79753b0e79e590367c7cf0c8979e6f17c6b7644e156a63c9f28c78b8",
+      "orchid-scene.bin": "39c707a57f5ec1f3932053da1fa1728a60a549fb5be4ac3ff31d49098fa9dcca",
+      "city-kit.bin": "508a4155e515ca95f5dbcf87212818ddf23afb9a91741d2ac633e96010e9fad3"
+    }
+  }
+}

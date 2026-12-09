@@ -1,0 +1,25 @@
+{
+  "metal_pixels": 17170,
+  "d3d_pixels": 17170,
+  "common_pixels": 17170,
+  "coverage_disagreement": 0,
+  "coverage_iou": 1.0,
+  "same_surface_fraction": 0.9994758299359348,
+  "distance": {
+    "mean": 3.624162357354761e-05,
+    "p99": 0.00018310546875,
+    "max": 0.079193115234375
+  },
+  "linear_hdr_rgb": {
+    "mean": 0.0001720857259209377,
+    "p99": 0.001220703125,
+    "max": 0.45068359375
+  },
+  "same_surface_rgb": {
+    "mean": 0.0001458836618777679,
+    "p99": 0.001220703125,
+    "max": 0.35723876953125
+  },
+  "pixels_rgb_error_above_0_05": 10,
+  "pixels_distance_error_above_0_01": 9
+}
