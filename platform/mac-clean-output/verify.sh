@@ -38,7 +38,7 @@ python3 platform/mac-film-core/translate-cues.py src/core/cues.cpp "$tmp/cues.cp
 python3 platform/mac-film-core/extract-support.py "$tmp/support.cpp"
 for source in "$tmp/cues.cpp" "$tmp/support.cpp" src/core/json.cpp platform/mac-film-city/CityLayout.cpp platform/mac-scene-evaluator/ScenePackets.cpp platform/mac-film-original-city/CityPacking.cpp platform/mac-film-city-cache/CityCache.cpp platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \
     platform/mac-taipei/caustics.cpp platform/mac-taipei/post.cpp src/render/m1_scene.cpp src/render/city_modules.cpp \
-    src/render/bmesh.cpp src/render/btex.cpp src/core/baked_physics.cpp src/audio/audio_reactive.cpp platform/mac-film-scene-constants/FilmSceneConstants.cpp; do
+    src/render/bmesh.cpp src/render/btex.cpp src/core/baked_physics.cpp src/render/baked_cloth.cpp src/audio/audio_reactive.cpp platform/mac-film-scene-constants/FilmSceneConstants.cpp; do
     object="$tmp/$(basename "${source%.cpp}").o"
     xcrun clang++ -std=c++20 -O2 -ffp-contract=off -ffunction-sections -fdata-sections -Iinclude -Isrc/core -Isrc/render -Iplatform/mac-taipei -c "$source" -o "$object"
 done
@@ -54,7 +54,7 @@ xcrun clang++ -std=c++20 -O2 -fobjc-arc -DBOO_CLEAN_VERIFY platform/mac-clean-ou
 xcrun swiftc -O -import-objc-header platform/mac-clean-output/Bridging.h \
     platform/mac-clean-output/main.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-film-tensor/FilmTensorCue.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-taipei/RayProbe.swift \
     "$tmp/cues.o" "$tmp/support.o" "$tmp/json.o" "$tmp/RotorWashRenderer.o" "$tmp/FilmParticleRenderer.o" "$tmp/CityLayout.o" "$tmp/ScenePackets.o" "$tmp/CityPacking.o" "$tmp/CityCache.o" "$tmp/MetalCityBuffers.o" "$tmp/ExactCityController.o" "$tmp/OriginalOpaqueRenderer.o" "$tmp/FilmSharedCamera.o" "$tmp/FilmSceneConstants.o" "$tmp/audio_reactive.o" "$tmp/FilmCamera.o" "$tmp/Progress.o" "$tmp/caustics.o" "$tmp/post.o" "$tmp/m1_scene.o" \
-    "$tmp/city_modules.o" "$tmp/bmesh.o" "$tmp/btex.o" "$tmp/baked_physics.o" "$tmp/FilmMeshRenderer.o" "$tmp/FilmRayShadowRenderer.o" "$tmp/FilmShadowMask.o" "$tmp/FilmCodec.o" "$tmp/CodecMailbox.o" "$tmp/CleanFramePublisher.o" "$tmp/PortAudit.o" \
+    "$tmp/city_modules.o" "$tmp/bmesh.o" "$tmp/btex.o" "$tmp/baked_physics.o" "$tmp/baked_cloth.o" "$tmp/FilmMeshRenderer.o" "$tmp/FilmRayShadowRenderer.o" "$tmp/FilmShadowMask.o" "$tmp/FilmCodec.o" "$tmp/CodecMailbox.o" "$tmp/CleanFramePublisher.o" "$tmp/PortAudit.o" \
     -lc++ -framework CoreMedia -framework CoreVideo -framework VideoToolbox -framework IOSurface -Xlinker -dead_strip -o "$app/Contents/MacOS/verify"
 codesign --force --sign - --timestamp=none "$service"
 codesign --force --sign - --timestamp=none "$app"

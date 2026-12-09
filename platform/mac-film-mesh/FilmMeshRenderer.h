@@ -65,5 +65,10 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, readonly) NSUInteger microbialTriangleCount;
 @property(nonatomic, readonly) NSUInteger dawnTriangleCount;
 @property(nonatomic, readonly) BOOL usesBakedIris, usesBakedParcel;
+// Per-frame cloth buffers retained by the render command. The source raster
+// pass can consume the same canopy binding as the fallback mesh pass.
+@property(nonatomic) BOOL keepsStaticCanopy;
+@property(nonatomic, readonly, nullable) id<MTLBuffer> canopyVertices, canopyIndices, canopyFirstIndices;
+@property(nonatomic, readonly) NSString *bakedClothStatus;
 @end
 NS_ASSUME_NONNULL_END

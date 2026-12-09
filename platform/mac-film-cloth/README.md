@@ -29,11 +29,28 @@ measure player frame time.
 bash platform/mac-film-cloth/verify.sh
 ```
 
-The production Mac player still needs to bind these current vertex buffers in
-its source opaque, glass and ray passes, rebuild or refit the relevant BLAS
-before TLAS publication, and retain each frame's buffers until GPU completion.
-The local bundle also needs the two bake assets once the production path
-uses them. This check covers the deformed fabric and leaves the rigid banner
-mast for the source geometry integration. The
-[wired Windows Release retest](../../docs/mac-port-windows-regression.md)
+## Mac player integration
+
+The Mac raster player draws the authored mast and animated banner during
+Last Light. The existing Metal material path uses the source silk color,
+roughness, sunset direction and backlighting formula. The banner's full
+scene lighting and reflected and transmitted ray contributions remain
+pending. The normal raster graph animates the four cathedral ribbons in
+their authored cue windows. Where the source raster overlay participates, it
+binds the same compact vertex and index buffers. Each command retains its
+own current vertices and the immutable indices. The package manifest includes
+both physics bakes. The enabled original ray overlay keeps the canopy at
+rest until the ray acceleration structures and shading reads can share the
+animated vertices. The Technologies panel reports the cloth route.
+
+The M6 source raster and fallback graph passed a Metal API validation run
+at 8, 105, 154 and 330 seconds. At 105 seconds the source pass encoded all
+four animated ribbon draws using the fallback pass's current cloth buffers.
+A backward seek to 8 seconds restored every final BGRA byte. The latest
+development player also compiled with original ray support and passed
+ad-hoc signature verification. These checks do not establish continuous
+presentation or the High path's performance.
+[Player graph receipt](evidence/mac-player.txt)
+
+The [wired Windows Release retest](../../docs/mac-port-windows-regression.md)
 includes film captures at 20, 125 and 330 seconds.

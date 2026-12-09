@@ -196,6 +196,7 @@ final class TaipeiPipeline {
     private var glassSnapshot: (color: MTLTexture, distance: MTLTexture)?
     private(set) var dawnWindowActive = false
     private(set) var orchidGlassActive = false
+    private(set) var bakedClothStatus = "Inactive"
 
     var usesNeuralCaustics: Bool { sirenWeights != nil }
     var environmentUsesFallback: Bool { mesh.environmentUsesFallback }
@@ -616,6 +617,8 @@ final class TaipeiPipeline {
             else { originalOpaqueStatus = "Inactive: source opaque pass has not encoded this frame" }
         }
         var sourceOpaqueEncoded = false
+        bakedClothStatus = "Inactive"
+        originalOpaque?.setCanopyVertices(nil, indices:nil, firstIndices:nil)
         originalCityMotionSolidPackets = 0
         originalCityMotionStatus = !originalCityMotionRequested ? "Off" : originalOpaque == nil ? "Fallback: source shader unavailable" : "Inactive: source opaque pass unavailable"
         originalFacadeStatus = !originalFacadeRequested ? "Off" : originalOpaque == nil ? "Fallback: source shader unavailable" : "Inactive: source opaque pass unavailable"
@@ -642,9 +645,14 @@ final class TaipeiPipeline {
             meshPass.depthAttachment.clearDepth = 1
             meshPass.depthAttachment.storeAction = (useGlass || useOriginalDiagnostic) ? .store : .dontCare
             guard let base = command.makeRenderCommandEncoder(descriptor:meshPass) else { throw PreviewError("Could not start the film mesh pass.") }
+#if BOO_ORIGINAL_RAY_OVERLAY
+            mesh.keepsStaticCanopy = originalRayPass != nil
+#endif
             mesh.encode(base, seconds: seconds, aspect: Float(width)/Float(height), materialOptions:7,
                         sceneOptions:431 | (useDawnWindow ? 1024 : 0) | (useOrchidGlass ? 4096 : 0) | (useExtended ? 32768 : 0) | (replaceTaipeiPool ? 131072 : 0) | (replaceTaipeiDepth ? 524288 : 0), sceneDistance:targets.distance)
             base.endEncoding()
+            bakedClothStatus = mesh.bakedClothStatus
+            originalOpaque?.setCanopyVertices(mesh.canopyVertices, indices:mesh.canopyIndices, firstIndices:mesh.canopyFirstIndices)
             if useOriginalDiagnostic, let originalOpaque {
                 if originalDistance == nil {
                     let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.r32Float,width:width,height:height,mipmapped:false)
@@ -703,6 +711,9 @@ final class TaipeiPipeline {
                         let replacements = (replaceTaipeiPool ? "; reflecting pool replaced" : "") +
                             (originalTaipeiDepthReplaced ? "; certified Taipei duplicate replaced" : "")
                         originalOpaqueStatus="Encoded: \(originalOpaque.opaquePacketCount) source opaque packets\(replacements); wetness-v2 \(originalOpaque.sourceWetnessActive ? "active" : "off"); practical lights \(originalOpaque.sourcePracticalActive ? "active" : originalOpaque.sourcePracticalStatus); \(originalOpaque.skippedGlassCount) glass and \(originalOpaque.skippedCutoutCount) cutout packets excluded from opaque; \(originalOpaque.unresolvedCount) unresolved"
+                        if originalOpaque.opaqueCanopyPoseDrawCount>0 {
+                            bakedClothStatus="Encoded: baked canopy poses in fallback and source raster (\(originalOpaque.opaqueCanopyPoseDrawCount) source draws)"
+                        }
                     } catch {
                         if replaceTaipeiPool || replaceTaipeiDepth {
                             encoder.endEncoding()

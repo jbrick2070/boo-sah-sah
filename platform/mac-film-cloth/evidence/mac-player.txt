@@ -1,0 +1,9 @@
+Apple M6, 640 x 360, Metal API validation enabled
+Source shader SHA-256 6f9963ef960ae735678797d09d57415cd2b69018bb19f76e557c2aaa099a48e8
+Cloth graph 8s: Encoded: baked opening banner pose; Inactive for this background; using current renderer
+Cloth graph 105s: Encoded: baked canopy poses in fallback and source raster (4 source draws); Encoded: 100 source opaque packets; reflecting pool replaced; wetness-v2 active; practical lights Off; 21 glass and 2 cutout packets excluded from opaque; 0 unresolved
+Cloth graph 154s: Inactive outside cloth cues; Encoded: 134 source opaque packets; reflecting pool replaced; wetness-v2 active; practical lights Off; 21 glass and 10 cutout packets excluded from opaque; 0 unresolved
+Cloth graph 330s: Encoded: baked canopy poses; Inactive for this background; using current renderer
+Cloth graph 8s: Encoded: baked opening banner pose; Inactive for this background; using current renderer
+Backward seek at 8 s passed every final BGRA byte.
+Original-ray-capable development app built and passed codesign --verify --deep --strict.

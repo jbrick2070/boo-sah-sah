@@ -1,8 +1,8 @@
 #include <metal_stdlib>
 using namespace metal;
 struct FilmVertex { float4 positionMaterial, normalPart, uvThicknessRoughness, tangentSign; };
-struct FilmUniforms { float4 model0, model1, model2, eyeFov, rightAspect, up, forward; uint materialOptions; };
-struct FilmVarying { float4 position [[position]]; float3 world; float3 normal; float4 tangent; float2 uv; float thickness; uint material [[flat]]; };
+struct FilmUniforms { float4 model0, model1, model2, eyeFov, rightAspect, up, forward; uint materialOptions; float seconds; };
+struct FilmVarying { float4 position [[position]]; float3 world; float3 normal; float4 tangent; float2 uv; float thickness; uint material [[flat]], part [[flat]]; };
 vertex FilmVarying filmMeshVertex(uint id [[vertex_id]], const device FilmVertex* vertices [[buffer(0)]], constant FilmUniforms& u [[buffer(1)]]) {
     FilmVertex v = vertices[id];
     float4 p = float4(v.positionMaterial.xyz, 1);
@@ -19,6 +19,7 @@ vertex FilmVarying filmMeshVertex(uint id [[vertex_id]], const device FilmVertex
     out.uv = v.uvThicknessRoughness.xy;
     out.thickness = v.uvThicknessRoughness.z;
     out.material = min(uint(v.positionMaterial.w), 41u);
+    out.part = uint(v.normalPart.w);
     return out;
 }
 struct FilmCityInstance { float4 row0,row1,row2; };
@@ -46,6 +47,7 @@ vertex FilmVarying filmCityVertex(uint id [[vertex_id]], uint instanceId [[insta
     float3 tangent=v.tangentSign.xyz;
     out.tangent=float4(normalize(c0*tangent.x+c1*tangent.y+c2*tangent.z),v.tangentSign.w);
     out.world=world; out.uv=v.uvThicknessRoughness.xy; out.thickness=v.uvThicknessRoughness.z; out.material=min(uint(v.positionMaterial.w),41u);
+    out.part=uint(v.normalPart.w);
     return out;
 }
 // MikkTSpace reconstruction and distance fade follow PSMain in m2_mesh.hlsl.
@@ -84,9 +86,25 @@ float3 filmShade(FilmVarying in,constant FilmUniforms& u,bool front,
     float3 base=(u.materialOptions&1u) ? albedo.sample(wrapSampler,in.uv,in.material).rgb : float3(.35);
     float2 normalXY=(u.materialOptions&2u) ? normalMap.sample(wrapSampler,in.uv,in.material).xy : float2(.5);
     float4 orm=(u.materialOptions&4u) ? ormt.sample(wrapSampler,in.uv,in.material) : float4(1,.5,0,0);
+    const bool openingBanner=in.part==191u && in.material==33u;
+    if (openingBanner) {
+        base=float3(.62,.07,.035);
+        orm=float4(1,.45,0,0);
+        normalXY=float2(.5);
+    }
     float3 n=filmNormal(in.normal,in.tangent,normalXY,length(in.world-u.eyeFov.xyz),in.material,front);
     float3 v=normalize(u.eyeFov.xyz-in.world), l=normalize(float3(.35,.8,-.4));
     float rough=clamp(orm.y,.020,.98),metallic=saturate(orm.z);
+    if (openingBanner) {
+        // Dusk sun and silk transmission from m2_mesh.hlsl.
+        const float e=mix(11.f,-5.f,smoothstep(14.f,30.f,u.seconds))*(M_PI_F/180.f);
+        const float3 sun=normalize(float3(-.92f*cos(e),sin(e),-.38f*cos(e)));
+        const float3 radiance=u.seconds<26.f
+            ? mix(float3(3.30f,1.70f,.72f),float3(3.60f,2.45f,1.30f),smoothstep(.02f,.19f,sun.y))*smoothstep(-.03f,.06f,sun.y)
+            : float3(.52f,.78f,1.08f)*smoothstep(26.f,31.f,u.seconds);
+        const float3 transmission=base*.55f*saturate(dot(-n,sun))*smoothstep(-.02f,.06f,sun.y);
+        return base*.12f + (filmGgx(n,v,sun,base,rough,0.f)+transmission)*radiance;
+    }
     return base*orm.x*.12 + filmGgx(n,v,l,base,rough,metallic)*2.0;
 }
 // Materials 29 and 36 use the authored texture alpha in the source depth

@@ -49,7 +49,7 @@ python3 platform/mac-film-core/extract-support.py "$build/support.cpp"
 xcrun coremlcompiler compile platform/mac-director-probe/madame_n_director.mlmodel "$build" >/dev/null
 for source in "$build/cues.cpp" "$build/support.cpp" src/core/json.cpp platform/mac-film-city/CityLayout.cpp platform/mac-scene-evaluator/ScenePackets.cpp platform/mac-film-original-city/CityPacking.cpp platform/mac-film-city-cache/CityCache.cpp platform/mac-film-integration/FilmCamera.cpp platform/mac-film-integration/Progress.cpp \
     platform/mac-taipei/caustics.cpp platform/mac-taipei/post.cpp src/render/m1_scene.cpp src/render/city_modules.cpp \
-    src/render/bmesh.cpp src/render/btex.cpp src/core/baked_physics.cpp src/audio/engine.cpp src/audio/audio_reactive.cpp src/inference/scripted_director.cpp platform/mac-film-director/FilmDirectorAdapter.cpp platform/mac-film-scene-constants/FilmSceneConstants.cpp platform/mac-film-live-controls/LiveControls.cpp platform/mac-film-live-scene/LiveScene.cpp; do
+    src/render/bmesh.cpp src/render/btex.cpp src/core/baked_physics.cpp src/render/baked_cloth.cpp src/audio/engine.cpp src/audio/audio_reactive.cpp src/inference/scripted_director.cpp platform/mac-film-director/FilmDirectorAdapter.cpp platform/mac-film-scene-constants/FilmSceneConstants.cpp platform/mac-film-live-controls/LiveControls.cpp platform/mac-film-live-scene/LiveScene.cpp; do
     object="$build/$(basename "${source%.cpp}").o"
     xcrun clang++ -std=c++20 -O2 -ffp-contract=off -ffunction-sections -fdata-sections -Iinclude -Isrc/core -Isrc/render -Iplatform/mac-taipei -c "$source" -o "$object"
 done
@@ -82,10 +82,14 @@ fi
 xcrun swiftc -O ${ray_swift_flags[@]+"${ray_swift_flags[@]}"} ${ray_objects[@]+"${ray_objects[@]}"} -import-objc-header platform/mac-film-integration/Bridging.h \
     "$integration_entry" platform/mac-film-integration/FilmPipeline.swift platform/mac-film-tensor/FilmTensorCue.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-film-integration/VerifyFilmCodec.swift platform/mac-taipei/RayProbe.swift \
     "$build/cues.o" "$build/support.o" "$build/json.o" "$build/RotorWashRenderer.o" "$build/FilmParticleRenderer.o" "$build/CityLayout.o" "$build/ScenePackets.o" "$build/CityPacking.o" "$build/CityCache.o" "$build/MetalCityBuffers.o" "$build/ExactCityController.o" "$build/OriginalOpaqueRenderer.o" "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
-    "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/baked_physics.o" "$build/FilmMeshRenderer.o" "$build/FilmRayShadowRenderer.o" "$build/FilmShadowMask.o" "$build/FilmCodec.o" "$build/CodecMailbox.o" "$build/engine.o" "$build/audio_reactive.o" "$build/FilmSceneConstants.o" "$build/LiveControls.o" "$build/LiveScene.o" "$build/FilmLiveScene.o" "$build/FilmSharedCamera.o" "$build/scripted_director.o" "$build/FilmDirectorAdapter.o" "$build/Director.o" "$build/FilmDirectorPilot.o" \
+    "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/baked_physics.o" "$build/baked_cloth.o" "$build/FilmMeshRenderer.o" "$build/FilmRayShadowRenderer.o" "$build/FilmShadowMask.o" "$build/FilmCodec.o" "$build/CodecMailbox.o" "$build/engine.o" "$build/audio_reactive.o" "$build/FilmSceneConstants.o" "$build/LiveControls.o" "$build/LiveScene.o" "$build/FilmLiveScene.o" "$build/FilmSharedCamera.o" "$build/scripted_director.o" "$build/FilmDirectorAdapter.o" "$build/Director.o" "$build/FilmDirectorPilot.o" \
     -lc++ -framework CoreML -framework CoreMedia -framework CoreVideo -framework VideoToolbox -Xlinker -dead_strip -o "$build/verify"
 if [[ "${BOO_TEST_ORIGINAL_RAYS:-0}" == 1 ]]; then
     BOO_DIRECTOR_MODEL="$build/madame_n_director.mlmodelc" "$build/verify" "$build/film.metallib" assets
+    exit
+fi
+if [[ "${BOO_TEST_BAKED_CLOTH:-0}" == 1 ]]; then
+    "$build/verify" "$build/film.metallib" assets "$build/unused.png" --verify-baked-cloth
     exit
 fi
 BOO_DIRECTOR_MODEL="$build/madame_n_director.mlmodelc" BOO_ORCHID_REFERENCE_LIBRARY="$build/prototype-scene.metallib" "$build/verify" "$build/film.metallib" assets "$output"

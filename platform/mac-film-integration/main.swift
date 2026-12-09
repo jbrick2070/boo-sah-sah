@@ -7,6 +7,33 @@ struct PreviewError: Error, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }
 }
+if CommandLine.arguments.contains("--verify-baked-cloth") {
+    let library=URL(fileURLWithPath:CommandLine.arguments[1]), assets=URL(fileURLWithPath:CommandLine.arguments[2])
+    let sourceRequested=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"] != nil
+    let graph=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    let descriptor=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:640,height:360,mipmapped:false)
+    descriptor.storageMode = .shared; descriptor.usage = .renderTarget
+    guard let target=graph.device.makeTexture(descriptor:descriptor) else {throw PreviewError("Cloth output unavailable")}
+    var opening:[UInt8]?
+    for (seconds,expected) in [(8,"banner"), (105,"canopy"), (154,"Inactive"), (330,"canopy"), (8,"banner")] {
+        _ = try graph.renderAndWait(to:target,seconds:Float(seconds),showParticles:false,filmSample:Int64(seconds)*48000)
+        guard graph.bakedClothStatus.contains(expected),
+              expected=="Inactive" || graph.bakedClothStatus.hasPrefix("Encoded") else {
+            throw PreviewError("Incorrect cloth route at \(seconds)s: \(graph.bakedClothStatus)")
+        }
+        if seconds==105 && sourceRequested && !graph.bakedClothStatus.contains("4 source draws") {
+            throw PreviewError("Source raster did not draw with the current canopy binding")
+        }
+        if seconds==8 {
+            var pixels=[UInt8](repeating:0,count:640*360*4)
+            target.getBytes(&pixels,bytesPerRow:640*4,from:MTLRegionMake2D(0,0,640,360),mipmapLevel:0)
+            if let opening, opening != pixels { throw PreviewError("Opening cloth changed on a backward seek") }
+            opening=pixels
+        }
+        print("Cloth graph \(seconds)s: \(graph.bakedClothStatus); \(graph.originalOpaqueStatus)")
+    }
+    exit(0)
+}
 if CommandLine.arguments.contains("--verify-original-city-motion") {
     let library=URL(fileURLWithPath:CommandLine.arguments[1]),assets=URL(fileURLWithPath:CommandLine.arguments[2])
     guard let shader=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"],!shader.isEmpty else {throw PreviewError("Source shader directory required")}

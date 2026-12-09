@@ -561,6 +561,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             "Original diffuse path tracing — \(sourcePath)",
             "Original spatial resolve — \(sourceSpatial)",
             "Original city ray shader — \(cityRay)",
+            "Baked cloth — \(pipeline.bakedClothStatus).",
             caustics,
             particles,
             directorTechnologyStatus(),

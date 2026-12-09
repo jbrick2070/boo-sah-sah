@@ -12,6 +12,7 @@
 #include <simd/simd.h>
 #include "boo/bmesh.hpp"
 #include "boo/btex.hpp"
+#include "boo/canopy_cloth.hpp"
 #include "../mac-film-mesh/FilmCamera.hpp"
 #include "../mac-film-mesh/ShanghaiScene.hpp"
 #include "../mac-film-original-glass/GlassSnapshotRect.hpp"
@@ -177,6 +178,8 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     id<MTLDepthStencilState> _depth;
     NSDictionary *_bindings, *_textures, *_samplers;
     NSArray<id<MTLBuffer>> *_vertices, *_indices, *_firstIndices;
+    id<MTLBuffer> _canopyVertices, _canopyIndices, _canopyFirstIndices;
+    NSUInteger _opaqueCanopyPoseDrawCount;
     id<MTLBuffer> _dummy, _counter;
     NSUInteger _opaquePacketCount, _skippedGlassCount, _skippedCutoutCount, _unresolvedCount, _opaqueTaipeiPoolPacketCount, _opaqueTaipeiDepthDrawCount;
     std::optional<std::pair<uint32_t,uint32_t>> _certifiedTaipeiDepthDraw;
@@ -207,6 +210,11 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 @implementation OriginalOpaqueRenderer
 + (BOOL)supportsSeconds:(float)t { return std::isfinite(t) && ((t>=82 && t<275) || (t>=335.5f && t<360)); }
 + (BOOL)supportsCitySeconds:(float)t { return std::isfinite(t) && ((t>=90 && t<275) || (t>=335.5f && t<360)); }
+- (void)setCanopyVertices:(id<MTLBuffer>)vertices indices:(id<MTLBuffer>)indices firstIndices:(id<MTLBuffer>)firstIndices {
+    _canopyVertices=vertices; _canopyIndices=indices; _canopyFirstIndices=firstIndices;
+    _opaqueCanopyPoseDrawCount=0;
+}
+- (NSUInteger)opaqueCanopyPoseDrawCount { return _opaqueCanopyPoseDrawCount; }
 - (NSUInteger)cityPacketCount {return _cityPacketCount;}
 - (NSUInteger)cityBatchCount {return _cityBatchCount;}
 - (NSUInteger)citySkippedGlassCount {return _citySkippedGlassCount;}
@@ -637,13 +645,20 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         for(uint32_t i=0;i<draws.size();++i) {
             const auto& p=*draws[i];
             if(extended)[encoder setCullMode:p.kit==0 && p.part==184 ? MTLCullModeNone : MTLCullModeBack];
-            [encoder setVertexBuffer:_vertices[p.mesh] offset:0 atIndex:[self slot:@"VSMain" name:@"vertices" kind:@"buffer"]];
-            [encoder setVertexBuffer:_indices[p.mesh] offset:0 atIndex:[self slot:@"VSMain" name:@"indices" kind:@"buffer"]];
-            [encoder setVertexBuffer:_firstIndices[p.mesh] offset:0 atIndex:[self slot:@"VSMain" name:@"meshFirstIndices" kind:@"buffer"]];
+            const auto* canopyFirst=static_cast<const uint32_t*>(_canopyFirstIndices.contents);
+            const bool canopy=_canopyVertices && _canopyIndices && canopyFirst &&
+                p.kit==4 && p.material==boo::kCanopyMaterial && p.part>=boo::kCanopyFirstPart &&
+                p.part<boo::kCanopyFirstPart+boo::kCanopyRibbons &&
+                p.submesh<_canopyFirstIndices.length/sizeof(uint32_t) &&
+                uint64_t(canopyFirst[p.submesh])+p.indexCount<=_canopyIndices.length/sizeof(uint32_t);
+            [encoder setVertexBuffer:canopy ? _canopyVertices : _vertices[p.mesh] offset:0 atIndex:[self slot:@"VSMain" name:@"vertices" kind:@"buffer"]];
+            [encoder setVertexBuffer:canopy ? _canopyIndices : _indices[p.mesh] offset:0 atIndex:[self slot:@"VSMain" name:@"indices" kind:@"buffer"]];
+            [encoder setVertexBuffer:canopy ? _canopyFirstIndices : _firstIndices[p.mesh] offset:0 atIndex:[self slot:@"VSMain" name:@"meshFirstIndices" kind:@"buffer"]];
             Draw d{{kit.x,kit.y,kit.z,diagnostic ? .08f : .08f/kit.scale},i};
             [encoder setVertexBytes:&d length:sizeof(d) atIndex:[self slot:@"VSMain" name:@"Draw" kind:@"buffer"]];
             [encoder setFragmentBytes:&d length:sizeof(d) atIndex:[self slot:fs name:@"Draw" kind:@"buffer"]];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:p.indexCount];
+            if (canopy && !glass) ++_opaqueCanopyPoseDrawCount;
             if (!glass && !diagnostic && _certifiedTaipeiDepthDraw && p.kit == 2 && p.part == macfilm::kTaipeiDepthPart) {
                 ++taipeiDepthDraws;
                 if (_certifiedTaipeiDepthDraw != std::pair{p.mesh, p.submesh} || !p.world ||

@@ -15,6 +15,8 @@ NS_ASSUME_NONNULL_BEGIN
 #endif
 + (BOOL)supportsSeconds:(float)seconds;
 + (BOOL)supportsCitySeconds:(float)seconds;
+- (void)setCanopyVertices:(nullable id<MTLBuffer>)vertices indices:(nullable id<MTLBuffer>)indices
+             firstIndices:(nullable id<MTLBuffer>)firstIndices;
 @property(nonatomic,readonly) NSUInteger cityPacketCount, cityBatchCount, citySkippedGlassCount, citySkippedCutoutCount;
 // Draws source city over the existing fallback city using its shared depth.
 - (BOOL)encodeCity:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field error:(NSError **)error;
@@ -25,6 +27,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)invalidateCityCache;
 - (BOOL)encodeCityCached:(id<MTLRenderCommandEncoder>)encoder command:(id<MTLCommandBuffer>)command seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field liveScene:(const FilmLiveSceneResult*)live sharedCamera:(const FilmSharedCameraSnapshot*)camera error:(NSError **)error;
 @property(nonatomic,readonly) NSUInteger opaquePacketCount, skippedGlassCount, skippedCutoutCount, unresolvedCount, opaqueTaipeiPoolPacketCount, opaqueTaipeiDepthDrawCount;
+@property(nonatomic,readonly) NSUInteger opaqueCanopyPoseDrawCount;
 // Compares the loaded vertex streams once. The renderer retains only the matching draw identity.
 - (void)certifyTaipeiDepthWithFallbackVertices:(NSData *)vertices NS_SWIFT_NAME(certifyTaipeiDepth(fallbackVertices:));
 - (BOOL)canReplaceTaipeiDepthAtSeconds:(float)seconds;

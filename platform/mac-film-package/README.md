@@ -9,8 +9,8 @@ not a publishing or Steam workflow.
 
 The development build still uses `asset-root.txt` and the checkout. A packaged
 app instead prefers `Contents/Resources/assets`, and the director and audio use
-the same resolved directory. `assets.txt` lists the 23 original runtime files:
-four FLACs, the full-film cue sheet, eight BMESH meshes, three baked physics
+the same resolved directory. `assets.txt` lists the 25 original runtime files:
+four FLACs, the full-film cue sheet, eight BMESH meshes, five baked physics
 files and seven source texture arrays. The compiled Metal library, Core ML
 model, Syphon framework and its license are also bundled. Each copied asset's
 size and SHA-256 are recorded in `asset-manifest.json`. This excludes unused

@@ -11,9 +11,11 @@ meshes/shanghai_trestle.bmesh
 meshes/shenzhen_evtol.bmesh
 meshes/taipei_101_hero.bmesh
 meshes/taipei_basin_relief.bmesh
+physics/canopy_cloth.bphys
 physics/iris_mechanism.bphys
 physics/parcel_winch.bphys
 physics/taipei_damper.bphys
+physics/wind_banner.bphys
 textures/city_rooms.btex
 textures/local_probes.btex
 textures/ms_ggx_lut.btex

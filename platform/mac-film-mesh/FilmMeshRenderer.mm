@@ -1,5 +1,6 @@
 #include "../mac-film-shared-camera/CameraInterop.hpp"
 #import "FilmMeshRenderer.h"
+#include "../mac-film-cloth/MetalCloth.hpp"
 #include "CathedralScene.hpp"
 #include "TaipeiScene.hpp"
 #include "ShenzhenScene.hpp"
@@ -11,7 +12,9 @@
 #include "../mac-film-city/CityLayout.hpp"
 #include "boo/bmesh.hpp"
 #include "boo/btex.hpp"
+#include "boo/last_light.hpp"
 #include "boo/m1_scene.hpp"
+#include "boo/wind_banner.hpp"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -22,7 +25,7 @@
 #include <vector>
 
 namespace {
-struct Uniforms { float rows[28]; uint32_t materialOptions, padding[3]; };
+struct Uniforms { float rows[28]; uint32_t materialOptions; float seconds; uint32_t padding[2]; };
 NSError* failure(NSString* message) { return [NSError errorWithDomain:@"FilmMeshRenderer" code:1 userInfo:@{NSLocalizedDescriptionKey:message}]; }
 void normalize(float* v) { const float n=std::sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]); for (int i=0;i<3;++i) v[i]/=n; }
 id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::path& path,
@@ -66,6 +69,11 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     NSUInteger _indexCount, _cathedralIndexCount, _taipeiIndexCount, _basinIndexCount, _replacedGroundSubmeshCount, _shenzhenIndexCount, _shanghaiIndexCount, _policeIndexCount, _microbialIndexCount, _dawnIndexCount;
     std::vector<boo::BmeshSubmesh> _cathedralSubmeshes, _taipeiSubmeshes, _shenzhenSubmeshes, _policeSubmeshes, _microbialSubmeshes, _dawnSubmeshes, _orchidSubmeshes;
     boo::BakedPhysics _irisPhysics, _parcelPhysics;
+    macfilm::cloth::Surface _canopy, _banner;
+    id<MTLBuffer> _canopyVertices;
+    NSArray<id<MTLBuffer>> *_bannerVertices, *_bannerIndices;
+    std::array<std::vector<boo::BmeshSubmesh>,2> _bannerSubmeshes;
+    NSString *_bakedClothStatus;
     NSMutableArray<id<MTLBuffer>> *_parcelVertices, *_parcelIndices;
     std::array<std::vector<boo::BmeshSubmesh>,3> _parcelSubmeshes;
     BOOL _sceneOcclusion;
@@ -96,7 +104,20 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     _cathedralVertices=[device newBufferWithBytes:cathedral.vertices.data() length:cathedral.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
     _cathedralIndices=[device newBufferWithBytes:cathedral.indices.data() length:cathedral.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
     _cathedralIndexCount=cathedral.indices.size();
+    _canopy.prepare(device, cathedral, base / "physics/canopy_cloth.bphys", false);
     _cathedralSubmeshes=std::move(cathedral.submeshes);
+    auto bannerVertices=[NSMutableArray new], bannerIndices=[NSMutableArray new];
+    for (const auto part : {boo::kBannerMast, boo::kBannerCloth}) {
+        auto banner=boo::buildWindBanner(part);
+        if (!boo::validateBmesh(banner,&why)) { if (error) *error=failure([NSString stringWithUTF8String:why.c_str()]); return nil; }
+        auto v=[device newBufferWithBytes:banner.vertices.data() length:banner.vertices.size()*sizeof(boo::BmeshVertex) options:MTLResourceStorageModeShared];
+        auto i=[device newBufferWithBytes:banner.indices.data() length:banner.indices.size()*sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        if (!v || !i) { if (error) *error=failure(@"Could not allocate opening banner geometry"); return nil; }
+        [bannerVertices addObject:v]; [bannerIndices addObject:i];
+        if (part==boo::kBannerCloth) _banner.prepare(device, banner, base / "physics/wind_banner.bphys", true);
+        _bannerSubmeshes[part-boo::kBannerMast]=std::move(banner.submeshes);
+    }
+    _bannerVertices=bannerVertices; _bannerIndices=bannerIndices;
     _city=std::make_unique<macfilm::city::Scene>();
     if (!_city->load(base,&why)) { if (error) *error=failure([NSString stringWithUTF8String:why.c_str()]); return nil; }
     boo::Bmesh taipei=std::move(_city->taipei);
@@ -249,6 +270,10 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 - (NSUInteger)microbialTriangleCount { return _microbialIndexCount/3; }
 - (NSUInteger)dawnTriangleCount { return _dawnIndexCount/3; }
 - (BOOL)usesBakedParcel { return _parcelPhysics.find("parcel_case") != nullptr; }
+- (id<MTLBuffer>)canopyVertices { return _canopyVertices; }
+- (id<MTLBuffer>)canopyIndices { return _canopyVertices ? _canopy.indices() : nil; }
+- (id<MTLBuffer>)canopyFirstIndices { return _canopyVertices ? _canopy.firstIndices() : nil; }
+- (NSString*)bakedClothStatus { return _bakedClothStatus ?: @"Inactive outside cloth cues"; }
 - (BOOL)usesBakedIris {
     for (int i=0;i<4;++i) if (!_irisPhysics.find("iris_vane_"+std::to_string(i))) return NO;
     return YES;
@@ -265,7 +290,10 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
 - (void)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds aspect:(float)aspect materialOptions:(uint32_t)options sceneOptions:(uint32_t)sceneOptions sceneDistance:(id<MTLTexture>)sceneDistance {
     NSCAssert(!_sceneOcclusion || sceneDistance, @"Occlusion-enabled film mesh requires scene distance");
     _cityVisible=0; _cityDraws=0; _cityBatches=0;
+    _canopyVertices=nil;
+    _bakedClothStatus=@"Inactive outside cloth cues";
     const auto sample=_sharedCamera ? _sharedFrame : static_cast<int64_t>(seconds*48000);
+    const float motion=boo::cityFlightMotion(_sharedCamera && _sharedReducedFlash, _sharedCamera ? _sharedMotionScale : 1.f);
     // The original cutaway is screen-space: no city or hero meshes are drawn.
     if (macfilm::orbitalActive(sample)) return;
     const bool river=macfilm::shanghaiActive(sample);
@@ -273,6 +301,7 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
     const float x=std::clamp((seconds-335.5f)/6.0f,0.f,1.f), care=x*x*x*(x*(x*6.f-15.f)+10.f);
     const float position[3]{.402f*care,5.85f-2.113f*care,5.5f+.735f*care};
     Uniforms uniform{};
+    uniform.seconds=seconds;
     boo::writeModelTransform(uniform.rows,position,-.10f-.08f*care,0,0,1.05f*(1.f-.962f*care));
     float f[3]{camera.target[0]-camera.eye[0],camera.target[1]-camera.eye[1],camera.target[2]-camera.eye[2]}; normalize(f);
     float r[3]{camera.up[1]*f[2]-camera.up[2]*f[1],camera.up[2]*f[0]-camera.up[0]*f[2],camera.up[0]*f[1]-camera.up[1]*f[0]}; normalize(r);
@@ -299,14 +328,24 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
         }
     }
     if ((sceneOptions&2u) && !river) {
-        [encoder setVertexBuffer:_cathedralVertices offset:0 atIndex:0];
-        for (const auto& part : _cathedralSubmeshes) {
+        const auto& layout=boo::canopyClothLayout();
+        if (macfilm::cathedralPartActive(layout.firstPart,seconds)) {
+            if (!_keepsStaticCanopy) _canopyVertices=_canopy.sample(_device,seconds,motion);
+            _bakedClothStatus=_canopyVertices ? @"Encoded: baked canopy poses" : _keepsStaticCanopy
+                ? @"Fallback: rest canopy shared with the current ray path" : @"Fallback: canopy bake unavailable";
+        }
+        for (size_t j=0;j<_cathedralSubmeshes.size();++j) {
+            const auto& part=_cathedralSubmeshes[j];
             if (!macfilm::cathedralPartActive(part.part,seconds)) continue;
+            const auto first=_canopyVertices ? _canopy.firstIndex(j) : UINT32_MAX;
+            const bool cloth=first!=UINT32_MAX;
             const float partPosition[3]{0,macfilm::cathedralPartY(part.part,seconds),0};
             boo::writeModelTransform(uniform.rows,partPosition,0,0,0,1);
+            [encoder setVertexBuffer:cloth ? _canopyVertices : _cathedralVertices offset:0 atIndex:0];
             [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
             [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32
-                               indexBuffer:_cathedralIndices indexBufferOffset:part.firstIndex*sizeof(uint32_t)];
+                               indexBuffer:cloth ? _canopy.indices() : _cathedralIndices
+                         indexBufferOffset:size_t(cloth ? first : part.firstIndex)*sizeof(uint32_t)];
         }
     }
     if ((sceneOptions&4u) && !river) {
@@ -326,6 +365,23 @@ id<MTLTexture> loadMaterialTexture(id<MTLDevice> device, const std::filesystem::
             [encoder setVertexBuffer:_basinVertices offset:0 atIndex:0];
             [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_basinIndexCount indexType:MTLIndexTypeUInt32
                                indexBuffer:_basinIndices indexBufferOffset:0];
+        }
+        if (seconds>=0 && seconds<boo::kLastLightEnd) {
+            const auto posed=_banner.sample(_device,seconds,motion);
+            _bakedClothStatus=posed ? @"Encoded: baked opening banner pose" : @"Fallback: opening banner bake unavailable";
+            const float origin[3]{};
+            boo::writeModelTransform(uniform.rows,origin,0,0,0,1);
+            [encoder setVertexBytes:&uniform length:sizeof(uniform) atIndex:1]; [encoder setFragmentBytes:&uniform length:sizeof(uniform) atIndex:1];
+            for (size_t i=0;i<_bannerSubmeshes.size();++i) {
+                const bool cloth=i==1 && posed;
+                [encoder setVertexBuffer:cloth ? posed : _bannerVertices[i] offset:0 atIndex:0];
+                for (size_t j=0;j<_bannerSubmeshes[i].size();++j) {
+                    const auto& part=_bannerSubmeshes[i][j];
+                    const auto first=cloth ? _banner.firstIndex(j) : part.firstIndex;
+                    [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:part.indexCount indexType:MTLIndexTypeUInt32
+                                       indexBuffer:cloth ? _banner.indices() : _bannerIndices[i] indexBufferOffset:size_t(first)*sizeof(uint32_t)];
+                }
+            }
         }
     }
     if ((sceneOptions&8u) && macfilm::shenzhenActive(seconds)) {
