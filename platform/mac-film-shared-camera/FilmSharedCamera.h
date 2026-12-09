@@ -5,6 +5,7 @@ NS_ASSUME_NONNULL_BEGIN
 // eye/FOV, right/aspect, up/film-time, forward/reveal, followed by extras.
 typedef struct FilmSharedCameraSnapshot {
     uint64_t frame,timeline;
+    uint64_t editionToken;
     uint32_t width,height;
     BOOL reducedFlash,midnight;
     float motionScale,irisAngle,audioLow;
@@ -16,6 +17,8 @@ typedef struct FilmSharedCameraSnapshot {
 @interface FilmSharedCamera : NSObject
 - (void)beginSeek:(uint64_t)sequence;
 - (void)invalidateTiming;
+// Opt into rejecting stale results, even after switching back to an edition.
+- (void)expectEditionToken:(uint64_t)token;
 // Clears out on failure. Calls belong to a single owner thread.
 - (BOOL)resolve:(const FilmLiveSceneResult*)live frame:(uint64_t)frame timeline:(uint64_t)timeline
           width:(uint32_t)width height:(uint32_t)height out:(FilmSharedCameraSnapshot*)out error:(NSError**)error;

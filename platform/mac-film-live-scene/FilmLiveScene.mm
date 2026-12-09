@@ -4,11 +4,13 @@
 #include <cstring>
 #include <mach/mach_time.h>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 static_assert(sizeof(FilmShaderSceneBytes)==sizeof(boo::mac::FilmSceneConstants));
 @implementation FilmLiveScene {
     std::unique_ptr<boo::mac::LiveScene> _scene;
     double _nsPerTick;
+    std::optional<uint64_t> _expectedEditionToken;
 }
 - (instancetype)initWithCuePath:(NSString*)cuePath modelPath:(NSString*)modelPath error:(NSError**)error {
     if(!(self=[super init]))return nil;
@@ -25,11 +27,13 @@ static_assert(sizeof(FilmShaderSceneBytes)==sizeof(boo::mac::FilmSceneConstants)
 }
 - (void)beginSeek:(uint64_t)sequence { _scene->beginSeek(sequence); }
 - (void)invalidateTiming { _scene->invalidateTiming(); }
+- (void)expectEditionToken:(uint64_t)token { _expectedEditionToken=token; }
 - (FilmLiveSceneResult)updateFrame:(uint64_t)frame timelineSequence:(uint64_t)sequence
     timingValid:(BOOL)timingValid dtSeconds:(double)dt paused:(BOOL)paused muted:(BOOL)muted
     reducedFlash:(BOOL)reducedFlash midnight:(BOOL)midnight hasBands:(BOOL)hasBands bands:(FilmAudioBandSnapshot)bands
     width:(uint32_t)width height:(uint32_t)height motionScale:(float)motionScale quality:(uint32_t)quality
     effectsDetail:(uint32_t)effectsDetail scalarTensor:(BOOL)scalarTensor {
+    if(_expectedEditionToken && bool(*_expectedEditionToken&1u)!=bool(midnight)) {FilmLiveSceneResult invalid{};invalid.status=FilmLiveSceneInvalidInput;return invalid;}
     boo::mac::LiveScene::Input i{};auto& c=i.controls;
     c.frame=frame;c.timeline=sequence;c.timingValid=timingValid;c.nowTicks=mach_absolute_time();c.nanosecondsPerTick=_nsPerTick;c.dt=dt;
     c.paused=paused;c.muted=muted;c.reducedFlash=reducedFlash;c.edition=midnight?boo::Edition::Midnight:boo::Edition::Family;
@@ -39,6 +43,7 @@ static_assert(sizeof(FilmShaderSceneBytes)==sizeof(boo::mac::FilmSceneConstants)
     const auto o=_scene->update(i);FilmLiveSceneResult r{};r.status=static_cast<FilmLiveSceneStatus>(o.status);if(!o.valid)return r;
     r.valid=YES;r.liveBands=o.controls.liveBands;r.modelSample=o.controls.neural;r.seeking=o.controls.seeking;
     r.river=o.scene.river;r.orbital=o.scene.orbital;r.frame=frame;r.timeline=sequence;r.omissions=o.scene.omissions;
+    r.editionToken=_expectedEditionToken.value_or(midnight?1u:0u);
     r.reducedFlash=reducedFlash;r.midnight=midnight;r.motionScale=motionScale;r.quality=quality;r.effectsDetail=effectsDetail;
     r.irisAngle=o.controls.mood.irisAngle;r.lightTension=o.controls.mood.lightTension;r.spectralShift=o.controls.mood.spectralShift;
     r.bloom=o.controls.mood.bloomStrength;r.cutAccent=o.controls.mood.cutAccent;

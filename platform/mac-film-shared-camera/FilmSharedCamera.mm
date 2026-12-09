@@ -7,18 +7,21 @@
 using namespace boo;
 using namespace boo::mac;
 @implementation FilmSharedCamera {
-    std::optional<uint64_t> _waiting,_lastTimeline;
+    std::optional<uint64_t> _waiting,_lastTimeline,_expectedEditionToken;
     bool _invalid;
 }
 - (instancetype)init { if((self=[super init])) _invalid=true; return self; }
 - (void)beginSeek:(uint64_t)sequence { _waiting=sequence;_invalid=true; }
 - (void)invalidateTiming { _invalid=true; }
+- (void)expectEditionToken:(uint64_t)token { _expectedEditionToken=token; }
 - (BOOL)resolve:(const FilmLiveSceneResult*)live frame:(uint64_t)frame timeline:(uint64_t)timeline
           width:(uint32_t)width height:(uint32_t)height out:(FilmSharedCameraSnapshot*)out error:(NSError**)error {
     if(out) *out={};
     auto fail=[&](NSString* why) { if(error)*error=[NSError errorWithDomain:@"FilmSharedCamera" code:1 userInfo:@{NSLocalizedDescriptionKey:why}];return NO; };
     if(!out || !live || !live->valid || live->status!=FilmLiveSceneReady || !width || !height || frame>=360ULL*48000 ||
        live->frame!=frame || live->timeline!=timeline || (_waiting && *_waiting!=timeline)) return fail(@"Camera input is stale or unavailable");
+    if(_expectedEditionToken && (live->editionToken!=*_expectedEditionToken || bool(live->editionToken&1u)!=bool(live->midnight)))
+        return fail(@"Camera edition generation is stale or inconsistent");
     if((_invalid || (_lastTimeline && *_lastTimeline!=timeline)) && !live->seeking)
         return fail(@"Camera input has not crossed the required timeline reset");
     if(live->quality>4 || live->effectsDetail>2 || !std::isfinite(live->motionScale) || live->motionScale<0 || live->motionScale>1)
@@ -43,7 +46,7 @@ using namespace boo::mac;
     if(!buildFilmSceneConstants(f,camera,options,expected,why) || std::memcmp(&actual,&expected.constants,sizeof(actual))!=0 ||
        live->omissions!=expected.omissions || bool(live->river)!=expected.river || bool(live->orbital)!=expected.orbital)
         return fail(@"Source Scene bytes do not match camera, controls or viewport");
-    FilmSharedCameraSnapshot next{};next.frame=frame;next.timeline=timeline;next.width=width;next.height=height;next.reducedFlash=live->reducedFlash;next.midnight=live->midnight;
+    FilmSharedCameraSnapshot next{};next.frame=frame;next.timeline=timeline;next.editionToken=live->editionToken;next.width=width;next.height=height;next.reducedFlash=live->reducedFlash;next.midnight=live->midnight;
     next.motionScale=live->motionScale;next.irisAngle=live->irisAngle;next.audioLow=live->low;next.quality=live->quality;next.effectsDetail=live->effectsDetail;
     next.camera=live->camera;next.originalScene=live->scene;
     for(int k=0;k<3;++k) { next.sceneWords[k]=actual.eye[k];next.sceneWords[4+k]=actual.right[k];next.sceneWords[8+k]=actual.up[k];next.sceneWords[12+k]=actual.forward[k]; }

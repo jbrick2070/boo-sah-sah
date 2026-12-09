@@ -1,5 +1,11 @@
 import Foundation
 
+struct FilmTensorStamp {
+    let sample: Int64
+    let timeline, editionToken: UInt64
+    let midnight: Bool
+}
+
 // The full-film SIREN phase uses the active authored cue's deterministic
 // seed, not the separate 60-second Taipei preview's cue seed.
 struct FilmTensorCueSheet {
@@ -39,5 +45,26 @@ struct FilmTensorCueSheet {
     func seed(sample: Int64) -> UInt32 {
         let position = min(max(sample, 0), duration - 1)
         return cues.first(where: { position >= $0.start && position < $0.end })!.seed
+    }
+
+    // live_accelerators.cpp evaluateTensorCausticField: authored cue seed is
+    // shared by both editions; Midnight adds the source's phase shift.
+    func phase(sample: Int64, midnight: Bool) -> Float {
+        Self.phase(seed:seed(sample:sample),midnight:midnight)
+    }
+    static func phase(seed: UInt32, midnight: Bool) -> Float {
+        let shift: Float = midnight ? 1.5707963 : 0
+        return shift + Float(seed & 0xff) * 0.0125
+    }
+
+    // Fail closed if a camera or scene was prepared for another seek or an
+    // older edition generation, even if it has returned to the same edition.
+    func guardedPhase(sample: Int64, timeline: UInt64, editionToken: UInt64,
+                      live: FilmTensorStamp, camera: FilmTensorStamp) -> Float? {
+        guard sample >= 0, sample < duration else { return nil }
+        let expectedMidnight = (editionToken & 1) != 0
+        guard live.sample == sample, live.timeline == timeline, live.editionToken == editionToken, live.midnight == expectedMidnight,
+              camera.sample == sample, camera.timeline == timeline, camera.editionToken == editionToken, camera.midnight == expectedMidnight else { return nil }
+        return phase(sample:sample,midnight:expectedMidnight)
     }
 }

@@ -242,6 +242,28 @@ if CommandLine.arguments.contains("--verify-original-live") {
     }
     guard sawCropped else {throw PreviewError("No extended glass case exercised a cropped snapshot")}
     print("PASS: shared camera across source city and glass, sky, fallback mesh/glass, particles and rotor; seek, corrupt input and post-draw failures preserved fallback")
+    // Strict edition preflight is opt-in; this does not enable a player mode.
+    let editionGraph=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    let editionDirector=try FilmLiveScene(cuePath:assets.appendingPathComponent("cues/film_360s.json").path,modelPath:model)
+    let cue=try FilmTensorCueSheet(url:assets.appendingPathComponent("cues/film_360s.json"))
+    let editionFrame:UInt64=105*48000
+    func editionLive(_ token:UInt64,_ sequence:UInt64,_ midnight:Bool) -> FilmLiveSceneResult {
+        editionDirector.expectEditionToken(token);editionDirector.beginSeek(sequence)
+        return editionDirector.updateFrame(editionFrame,timelineSequence:sequence,timingValid:true,dtSeconds:0.016,paused:false,muted:false,
+            reducedFlash:false,midnight:midnight,hasBands:false,bands:FilmAudioBandSnapshot(),width:320,height:180,motionScale:1,quality:1,effectsDetail:1,scalarTensor:true)
+    }
+    func editionRender(_ live:FilmLiveSceneResult,_ sequence:UInt64) throws {
+        _ = try editionGraph.renderAndWait(to:target,seconds:105,showParticles:false,filmSample:Int64(editionFrame),filmTimeline:sequence,liveScene:live)
+    }
+    editionGraph.expectSourceEditionToken(0);let oldFamily=editionLive(0,41,false);try editionRender(oldFamily,41)
+    guard editionGraph.originalTensorPhase == cue.phase(sample:Int64(editionFrame),midnight:false) else {throw PreviewError("Family source tensor phase missing")}
+    editionGraph.expectSourceEditionToken(3);let midnight=editionLive(3,42,true);try editionRender(midnight,42)
+    guard editionGraph.originalTensorPhase == cue.phase(sample:Int64(editionFrame),midnight:true),editionGraph.originalLiveStatus.contains("validated camera") else {throw PreviewError("Midnight source tensor or camera missing")}
+    editionGraph.expectSourceEditionToken(4);try editionRender(oldFamily,41)
+    guard editionGraph.originalTensorPhase == nil,editionGraph.originalTensorStatus.contains("zero field") else {throw PreviewError("Stale Family edition generation reached tensor field")}
+    let newFamily=editionLive(4,43,false);try editionRender(newFamily,43)
+    guard editionGraph.originalTensorPhase == cue.phase(sample:Int64(editionFrame),midnight:false),editionGraph.originalLiveStatus.contains("validated camera") else {throw PreviewError("New Family edition generation failed to recover")}
+    print("PASS source tensor graph: Family/Midnight phase, stale generation zero-field fallback and Family recovery")
     setenv("BOO_ORIGINAL_OPAQUE_DIR",shader,1);exit(0)
 }
 if CommandLine.arguments.contains("--verify-original-city") {

@@ -62,7 +62,7 @@ static void validateLive(const FilmLiveSceneResult* live,const FilmSharedCameraS
             return live->camera.fovYRadians==c.fovYRadians && live->camera.reveal==c.revealOpen01 && live->camera.pulse==c.emissivePulse && live->camera.shotIndex==c.shotIndex;
         };
         if(shared) {
-            need(macfilm::shared::matches(shared,seconds,width,height) && shared->frame==live->frame && shared->timeline==live->timeline &&
+            need(macfilm::shared::matches(shared,seconds,width,height) && shared->frame==live->frame && shared->timeline==live->timeline && shared->editionToken==live->editionToken &&
                  shared->reducedFlash==live->reducedFlash && shared->midnight==live->midnight && shared->motionScale==live->motionScale &&
                  shared->irisAngle==live->irisAngle && shared->audioLow==live->low && shared->quality==live->quality && shared->effectsDetail==live->effectsDetail &&
                  std::memcmp(&shared->camera,&live->camera,sizeof(live->camera))==0 &&

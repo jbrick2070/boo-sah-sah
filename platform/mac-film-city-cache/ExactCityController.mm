@@ -8,7 +8,7 @@ bool sameFloat(float a,float b){return std::bit_cast<uint32_t>(a)==std::bit_cast
 bool sameArray(const float* a,const float* b,size_t n){for(size_t i=0;i<n;++i)if(!sameFloat(a[i],b[i]))return false;return true;}
 bool same(const ExactCityRequest& a,const ExactCityRequest& b){
     const auto& x=a.frame;const auto& y=b.frame;const auto& p=a.camera;const auto& q=b.camera;
-    return a.width==b.width&&a.height==b.height&&a.timeline==b.timeline&&a.timingValid==b.timingValid&&a.traceCity==b.traceCity&&
+    return a.width==b.width&&a.height==b.height&&a.timeline==b.timeline&&a.editionToken==b.editionToken&&a.timingValid==b.timingValid&&a.traceCity==b.traceCity&&
         x.samplePosition==y.samplePosition&&x.sampleRate==y.sampleRate&&x.playbackMode==y.playbackMode&&x.seeking==y.seeking&&x.randomSeed==y.randomSeed&&
         x.interactive.exploreActive==y.interactive.exploreActive&&sameFloat(x.interactive.blendWeight,y.interactive.blendWeight)&&x.interactive.aovMode==y.interactive.aovMode&&
         sameFloat(x.motionScale,y.motionScale)&&sameFloat(x.moodIrisAngle,y.moodIrisAngle)&&x.reducedFlash==y.reducedFlash&&x.edition==y.edition&&x.qualityPreset==y.qualityPreset&&
@@ -27,7 +27,8 @@ std::unique_ptr<ExactCityController> ExactCityController::create(id<MTLDevice> d
 }
 void ExactCityController::reset()noexcept{request_.reset();token_=0;lease_.reset();failure_.clear();}
 ExactCityResult ExactCityController::step(const ExactCityRequest& request){
-    if(!request.timingValid||!request.width||!request.height||request.frame.seeking||request.frame.transientNoticeText||request.frame.physxBodies){reset();return {ExactCityState::Fallback,0,{},"City cache requires valid timing, viewport and owned non-seeking inputs"};}
+    if(!request.timingValid||!request.width||!request.height||request.frame.seeking||request.frame.transientNoticeText||request.frame.physxBodies ||
+       bool(request.editionToken&1u)!=(request.frame.edition==boo::Edition::Midnight)){reset();return {ExactCityState::Fallback,0,{},"City cache requires matching edition, valid timing, viewport and owned non-seeking inputs"};}
     try {
         if(!request_||!same(*request_,request)){
             request_=request;lease_.reset();failure_.clear();boo::scene::EvaluationOptions options;options.aspect=float(request.width)/request.height;options.traceCity=request.traceCity;

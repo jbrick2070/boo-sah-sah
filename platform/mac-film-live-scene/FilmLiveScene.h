@@ -14,6 +14,8 @@ typedef struct FilmLiveSceneResult {
     FilmLiveSceneStatus status;
     BOOL valid,liveBands,modelSample,seeking,river,orbital;
     uint64_t frame,timeline;
+    // Edition bit and generation. Legacy callers have generation zero.
+    uint64_t editionToken;
     BOOL reducedFlash,midnight;
     float motionScale;
     uint32_t quality,effectsDetail;
@@ -28,6 +30,8 @@ typedef struct FilmLiveSceneResult {
 - (nullable instancetype)initWithCuePath:(NSString*)cuePath modelPath:(NSString*)modelPath error:(NSError**)error;
 - (void)beginSeek:(uint64_t)sequence;
 - (void)invalidateTiming;
+// Opt into an edition-generation guard. The low bit must match `midnight`.
+- (void)expectEditionToken:(uint64_t)token;
 - (FilmLiveSceneResult)updateFrame:(uint64_t)frame timelineSequence:(uint64_t)sequence
     timingValid:(BOOL)timingValid dtSeconds:(double)dt paused:(BOOL)paused muted:(BOOL)muted
     reducedFlash:(BOOL)reducedFlash midnight:(BOOL)midnight hasBands:(BOOL)hasBands bands:(FilmAudioBandSnapshot)bands

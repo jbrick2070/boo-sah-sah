@@ -50,3 +50,9 @@ existing source Scene and evaluator tests include both editions across cues.
 These are isolated/offline checks, not evidence that Midnight is running in the
 player, that the callback target is audible, or that the full rendered film has
 edition fidelity. No GPU timing or visual quality claim follows from them.
+
+The source tensor phase and its scene/camera input have now gained optional
+edition-generation guards. See `../mac-film-tensor/README.md` and
+`../mac-film-shared-camera/README.md`. This remains a partial route: the current
+player never selects Midnight, fallback mesh pose and other legacy shaders have
+not been fully converted, and complete edition rendering has not been checked.

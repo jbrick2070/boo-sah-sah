@@ -71,5 +71,21 @@ int main(int argc,char** argv) { @autoreleasepool {
     [director beginSeek:++sequence];[shared beginSeek:sequence];check(![shared resolve:&resumed frame:350*48000 timeline:sequence width:640 height:360 out:&camera error:&error],"old timeline survived seek");
     auto resized=[director updateFrame:105*48000 timelineSequence:sequence timingValid:YES dtSeconds:.016 paused:NO muted:NO reducedFlash:NO midnight:NO hasBands:NO bands:noBands width:1280 height:720 motionScale:1 quality:1 effectsDetail:1 scalarTensor:NO];
     check([shared resolve:&resized frame:105*48000 timeline:sequence width:1280 height:720 out:&camera error:&error],"new viewport snapshot failed");
+    // A return to Family can have identical frame, timeline and camera bytes,
+    // so the edition generation must participate in validation independently.
+    [director expectEditionToken:0];[shared expectEditionToken:0];
+    auto family=[director updateFrame:105*48000 timelineSequence:sequence timingValid:YES dtSeconds:.016 paused:NO muted:NO reducedFlash:NO midnight:NO hasBands:NO bands:noBands width:1280 height:720 motionScale:1 quality:1 effectsDetail:1 scalarTensor:NO];
+    check(family.valid && family.editionToken==0 && [shared resolve:&family frame:family.frame timeline:sequence width:1280 height:720 out:&camera error:&error] && camera.editionToken==0,"Family token propagation");
+    [director expectEditionToken:3];[shared expectEditionToken:3];
+    check(![shared resolve:&family frame:family.frame timeline:sequence width:1280 height:720 out:&camera error:&error] && !camera.width,"old Family token accepted after Midnight switch");
+    auto wrong=[director updateFrame:105*48000 timelineSequence:sequence timingValid:YES dtSeconds:.016 paused:NO muted:NO reducedFlash:NO midnight:NO hasBands:NO bands:noBands width:1280 height:720 motionScale:1 quality:1 effectsDetail:1 scalarTensor:NO];
+    check(!wrong.valid && wrong.status==FilmLiveSceneInvalidInput,"edition bit mismatch accepted by producer");
+    auto midnight=[director updateFrame:105*48000 timelineSequence:sequence timingValid:YES dtSeconds:.016 paused:NO muted:NO reducedFlash:NO midnight:YES hasBands:NO bands:noBands width:1280 height:720 motionScale:1 quality:1 effectsDetail:1 scalarTensor:NO];
+    check(midnight.valid && midnight.editionToken==3 && [shared resolve:&midnight frame:midnight.frame timeline:sequence width:1280 height:720 out:&camera error:&error] && camera.editionToken==3,"Midnight token propagation");
+    auto malformed=midnight;malformed.midnight=NO;check(![shared resolve:&malformed frame:malformed.frame timeline:sequence width:1280 height:720 out:&camera error:&error],"edition bit/token mismatch accepted by consumer");
+    [director expectEditionToken:4];[shared expectEditionToken:4];
+    check(![shared resolve:&family frame:family.frame timeline:sequence width:1280 height:720 out:&camera error:&error],"old Family generation accepted after return");
+    auto familyAgain=[director updateFrame:105*48000 timelineSequence:sequence timingValid:YES dtSeconds:.016 paused:NO muted:NO reducedFlash:NO midnight:NO hasBands:NO bands:noBands width:1280 height:720 motionScale:1 quality:1 effectsDetail:1 scalarTensor:NO];
+    check(familyAgain.valid && familyAgain.editionToken==4 && [shared resolve:&familyAgain frame:familyAgain.frame timeline:sequence width:1280 height:720 out:&camera error:&error] && camera.editionToken==4,"new Family generation rejected");
     std::cout<<"PASS: six shared live cameras and Metal projection agreement; director shifts, river time, frame/viewport/corruption/seek/resize guards\n";
 }}

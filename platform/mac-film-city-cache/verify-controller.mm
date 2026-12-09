@@ -16,6 +16,10 @@ int main(int argc,char** argv){@autoreleasepool {try{
     ExactCityRequest r;r.frame.samplePosition=105*48000;r.camera=macfilm::filmCamera(r.frame.samplePosition);r.width=320;r.height=180;r.timeline=7;r.timingValid=true;
     auto first=ready(*controller,r);check(first.state==ExactCityState::Ready&&first.lease&&first.lease->instanceCount()>0,first.reason.c_str());
     auto paused=controller->step(r);check(paused.state==ExactCityState::Ready&&paused.token==first.token&&paused.lease==first.lease&&paused.lease->instances()==first.lease->instances(),"Identical paused frame did not reuse immutable lease");
+    auto staleGeneration=r;staleGeneration.editionToken=2;auto changedGeneration=controller->step(staleGeneration);
+    check(changedGeneration.token!=first.token&&(!changedGeneration.lease||changedGeneration.lease!=first.lease),"Family return reused a stale edition generation");
+    auto mismatch=r;mismatch.editionToken=3;auto badEdition=controller->step(mismatch);check(badEdition.state==ExactCityState::Fallback&&!badEdition.lease,"Mismatched edition token did not fall back");
+    auto reloaded=ready(*controller,r);check(reloaded.state==ExactCityState::Ready&&reloaded.lease,"Family restore after edition test");first=reloaded;
     auto changed=r;changed.frame.samplePosition+=800;changed.camera=macfilm::filmCamera(changed.frame.samplePosition);auto moving=controller->step(changed);
     check(moving.token!=first.token&&(!moving.lease||moving.lease!=first.lease),"New sample reused stale city lease");auto second=ready(*controller,changed);check(second.state==ExactCityState::Ready&&second.lease&&second.token!=first.token,second.reason.c_str());
     auto cameraChange=changed;cameraChange.camera.eye[0]+=.001f;auto newCamera=controller->step(cameraChange);check(newCamera.token!=second.token&&(!newCamera.lease||newCamera.lease!=second.lease),"Changed camera reused stale city lease");

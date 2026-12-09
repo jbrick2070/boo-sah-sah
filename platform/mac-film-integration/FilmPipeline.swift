@@ -87,6 +87,19 @@ final class TaipeiPipeline {
     private let composite: MTLRenderPipelineState
     private let mesh: FilmMeshRenderer
     private let sharedCameraGate = FilmSharedCamera()
+    private var expectedSourceEditionToken: UInt64?
+    // Internal preflight for a future coherent edition control. The player
+    // remains Family; calling this alone does not complete edition support.
+    func expectSourceEditionToken(_ token: UInt64) {
+        if expectedSourceEditionToken != token {
+            expectedSourceEditionToken=token
+            sharedCameraGate.expectEditionToken(token)
+#if BOO_ORIGINAL_RAY_OVERLAY
+            originalRayPass?.invalidate()
+            sourceResolve?.invalidate()
+#endif
+        }
+    }
     private let partialRayShadow: FilmRayShadowRenderer?
     private var particleRenderer: FilmParticleRenderer?
     private var particleFailure: String?
@@ -97,6 +110,7 @@ final class TaipeiPipeline {
     private let tensorField: MTLTexture
     private let filmTensorCues: FilmTensorCueSheet?
     private(set) var originalTensorStatus = "Inactive: source overlay not selected"
+    private(set) var originalTensorPhase: Float?
     private let linearClamp: MTLSamplerState
     private let environmentSampler: MTLSamplerState
     private var targets: TaipeiTargets?
@@ -473,14 +487,30 @@ final class TaipeiPipeline {
         let useOriginalDiagnostic = allowSourceOpaque && originalOpaque != nil && OriginalOpaqueRenderer.supportsSeconds(seconds)
         var originalTensor: MTLTexture?
         originalTensorStatus = "Inactive: source overlay not selected"
+        originalTensorPhase = nil
         if showMesh && useOriginalDiagnostic {
             if let cues=filmTensorCues, seconds.isFinite, seconds >= 0, seconds < 360 {
                 let sample = filmSample ?? Int64(Double(seconds) * 48000.0)
                 if sample >= 0 && sample < 360 * 48000 && abs(Double(sample) / 48000 - Double(seconds)) < 0.05 {
-                    let phase = Float(cues.seed(sample: sample) & 0xff) * 0.0125
-                    try encodeTensorField(command, seconds:seconds, reveal:reveal, phase:phase)
-                    originalTensor = tensorField
-                    originalTensorStatus = sirenWeights != nil ? "Encoded: source overlay SIREN field" : "Fallback: source overlay scalar field"
+                    let phase: Float?
+                    if let live=liveScene, let camera=shared, let timeline=filmTimeline,
+                       let liveSample=Int64(exactly:live.frame),let cameraSample=Int64(exactly:camera.frame) {
+                        let liveStamp=FilmTensorStamp(sample:liveSample,timeline:live.timeline,editionToken:live.editionToken,midnight:live.midnight.boolValue)
+                        let cameraStamp=FilmTensorStamp(sample:cameraSample,timeline:camera.timeline,editionToken:camera.editionToken,midnight:camera.midnight.boolValue)
+                        phase=cues.guardedPhase(sample:sample,timeline:timeline,editionToken:expectedSourceEditionToken ?? live.editionToken,live:liveStamp,camera:cameraStamp)
+                    } else if expectedSourceEditionToken != nil || (liveScene?.midnight.boolValue ?? false) || (liveScene?.editionToken ?? 0) != 0 {
+                        phase=nil
+                    } else {
+                        phase=cues.phase(sample:sample,midnight:false)
+                    }
+                    if let phase {
+                        try encodeTensorField(command, seconds:seconds, reveal:reveal, phase:phase)
+                        originalTensor = tensorField
+                        originalTensorPhase = phase
+                        originalTensorStatus = sirenWeights != nil ? "Encoded: source overlay SIREN field" : "Fallback: source overlay scalar field"
+                    } else {
+                        originalTensorStatus = "Fallback: source overlay zero field (stale edition, camera or timeline)"
+                    }
                 } else {
                     originalTensorStatus = "Fallback: source overlay zero field (inconsistent film sample)"
                 }

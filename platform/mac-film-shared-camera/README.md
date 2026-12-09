@@ -11,3 +11,12 @@ The experimental opt-in graph passes the validated snapshot to sky, fallback mes
 Run `bash platform/mac-film-shared-camera/verify.sh`. The test obtains six source-director results with scripted model fallback across Shanghai, sanctuary, Shenzhen and dawn, including shifted iris cameras, reduced flash, midnight, scalar field, Lite quality and reduced motion. It checks the returned layouts using a small independent offscreen Metal projection kernel, including corresponding source-scene projection. It checks frame, sequence, viewport, metadata and corrupted-buffer rejection, seek and timing loss, and both ordinary resize and resize after seek. This is a camera-layout and functional GPU check; it does not render the full film, exercise actual shader passes together, prove onscreen alignment, test the Neural Engine, or measure frame time. Temporary build files are removed.
 
 The integration verifier additionally exercises the opt-in graph with fallback glass and particles at 105 and 154 seconds, and rotor wash at 250 seconds. It checks deterministic replay, stale frame/sequence and corrupted-Scene rejection, source city/glass alignment, cropped-versus-full snapshot comparisons, and post-draw injected failures that restores the neutral frame. Run with a validated source shader directory using `BOO_TEST_ORIGINAL_LIVE_DIR=<shader-directory> bash platform/mac-film-integration/verify.sh`. This is offscreen functional evidence, not proof of onscreen or full-film alignment.
+
+Live-scene and shared-camera snapshots now carry an edition token. Callers may
+opt into an expected token so the bridge rejects mismatched edition bits and
+stale generations, including Family → Midnight → Family at the same frame and
+timeline. Existing callers retain generation-zero compatibility. Original
+opaque and extended-glass preflights compare the scene and camera tokens, and
+the exact city cache treats the full token as part of its request. This does
+not itself wire a user-facing edition switch, establish audible timing, or
+prove that all fallback shaders and scene assets support Midnight.

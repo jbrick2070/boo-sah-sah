@@ -8,7 +8,7 @@
         if(_cityCache){
             boo::FrameContext frame{};frame.samplePosition=int64_t(live->frame);frame.motionScale=1;auto camera=macfilm::shared::camera(*shared);
             applyLive(*live,frame,camera);camera=macfilm::shared::camera(*shared);frame.seeking=live->seeking;
-            macfilm::citycache::ExactCityRequest request;request.frame=frame;request.camera=camera;request.width=(uint32_t)width;request.height=(uint32_t)height;request.timeline=shared->timeline;request.timingValid=true;
+            macfilm::citycache::ExactCityRequest request;request.frame=frame;request.camera=camera;request.width=(uint32_t)width;request.height=(uint32_t)height;request.timeline=shared->timeline;request.editionToken=shared->editionToken;request.timingValid=true;
             const auto ready=_cityCache->step(request);
             if(ready.state==macfilm::citycache::ExactCityState::Ready&&ready.lease){
                 if(field)need(field.device==_device && field.textureType==MTLTextureType2D && field.sampleCount==1 && (field.usage&MTLTextureUsageShaderRead),"Invalid cached city tensor texture");

@@ -18,9 +18,10 @@ let weightBytes=Int(TaipeiSirenHalfWords)*MemoryLayout<UInt16>.stride
 guard let weights=device.makeBuffer(length:weightBytes,options:.storageModeShared) else { throw CheckFailure(message:"Weights unavailable") }
 taipeiSirenWeights(weights.contents().assumingMemoryBound(to:UInt16.self))
 let points=[(0,0),(17,8),(159,87),(299,147),(319,179)]
-var seekFirst=[UInt16](), maxError:Float=0
+var seekFirst=[[UInt16](),[UInt16]()], maxError:Float=0
 for seconds:Float in [105,148,154,105] {
-    let seed=cues.seed(sample:Int64(seconds*48000)), phase=Float(seed & 255)*0.0125
+  for midnight in [false,true] {
+    let phase=cues.phase(sample:Int64(seconds*48000),midnight:midnight)
     for useNeural in [false,true] {
         if useNeural && neural == nil { continue }
         guard let command=queue.makeCommandBuffer(),let encoder=command.makeComputeCommandEncoder() else { throw CheckFailure(message:"Command unavailable") }
@@ -54,10 +55,15 @@ for seconds:Float in [105,148,154,105] {
             }
         }
         if useNeural && seconds==105 {
-            if seekFirst.isEmpty { seekFirst=pixels }
-            else { try require(seekFirst == pixels,"SIREN seek return differs") }
+            let edition=midnight ? 1 : 0
+            if seekFirst[edition].isEmpty { seekFirst[edition]=pixels }
+            else { try require(seekFirst[edition] == pixels,"SIREN seek return differs") }
         }
     }
+  }
 }
-if neural != nil { try require(maxError<0.008,"SIREN differs from CPU reference") }
-print("Scalar fallback matches source formula at all selected times; \(neural != nil ? "SIREN sampled CPU reference max error \(maxError), including seek return" : "SIREN unavailable on this GPU")")
+if neural != nil {
+    try require(maxError<0.008,"SIREN differs from CPU reference")
+    try require(!seekFirst[0].isEmpty && !seekFirst[1].isEmpty && seekFirst[0] != seekFirst[1],"edition shift did not change the neural field")
+}
+print("Scalar fallback matches source formula in both editions; \(neural != nil ? "SIREN sampled CPU reference max error \(maxError), including both edition seek returns" : "SIREN unavailable on this GPU")")

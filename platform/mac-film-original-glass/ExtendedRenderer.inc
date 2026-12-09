@@ -83,7 +83,7 @@
     sharedCamera:(const FilmSharedCameraSnapshot*)camera error:(NSError **)error {
     try {
         need(hdr && camera,"Validated shared glass camera required");validateLive(live,camera,seconds,hdr.width,hdr.height);
-        need(_extendedLiveValid && _extendedLiveScene.frame==live->frame && _extendedLiveScene.timeline==live->timeline &&
+        need(_extendedLiveValid && _extendedLiveScene.frame==live->frame && _extendedLiveScene.timeline==live->timeline && _extendedLiveScene.editionToken==live->editionToken &&
              _extendedLiveScene.irisAngle==live->irisAngle && _extendedLiveScene.motionScale==live->motionScale &&
              _extendedLiveScene.reducedFlash==live->reducedFlash && _extendedLiveScene.midnight==live->midnight &&
              _extendedLiveScene.quality==live->quality && _extendedLiveScene.effectsDetail==live->effectsDetail &&
