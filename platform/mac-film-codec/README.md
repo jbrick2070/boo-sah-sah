@@ -57,3 +57,13 @@ The offscreen graph verifier rendered the incomplete Shenzhen scene at 250 secon
 `benchmark_loaded.sh 64` and `benchmark_loaded.sh 128` compare the existing release-then-submit flow with same-buffer replacement on a paced synthetic 2560×1440 GPU workload and the same maximum-two-frame age gate. On this M6, with other agents' GPU work paused, the 64-iteration workload had GPU p95 about 6.5 ms. Over 138 post-warm frames, release-then-submit selected hardware 132 times and shader fallback 6 times; replacement selected hardware 138 times and fallback zero times. The replacement accepted 131 submissions, reported 7 busy, and never returned content older than two ticks. Its p95 snapshot-to-command-completion was 6.89 ms, worker queue delay 0.01 ms, codec worker 3.93 ms, and submission-to-ready 10.83 ms. CPU submission p95 was 8.3 µs. The separate percentile values are not additive.
 
 At a heavier 128-iteration workload, GPU p95 was about 11.7 ms: the original flow selected hardware 116/138 frames and fallback 22; replacement selected hardware 130/138 and fallback 8. Thus replacement reduces but does not eliminate fallback when processing runs late. Both trials are short sequential synthetic comparisons, not an interleaved controlled film benchmark. The GPU workload, image content and scheduling differ from the real graph, and the figures do not establish presentation, visual stability, or sustained 60 fps. `CodecFrame` exposes separate snapshot, worker-queue, codec-worker, and total times for diagnosis; those timing values describe completed work, not audible or onscreen presentation.
+
+The 2026-12-08 headless recheck used the 350-second still from the current
+integration graph at `fa1ceca` (PNG SHA-256
+`abbc95fdff5d700e45fbea4a733a9f99726134bbb1f2a4848337d7777b5c5818`).
+Both VideoToolbox hardware sessions completed 24 frames. Relative to the
+scaled clean input, RGB PSNR was 39.34 dB. Round-trip wall time was 3.21 ms
+at p50, 5.37 ms at p95 and 51.34 ms at maximum, including initialization.
+The shader substitute, one-frame concurrency bound, and invalid-input
+fallback also passed. This repeats a single film still and does not measure
+moving-frame codec quality or presented playback.
