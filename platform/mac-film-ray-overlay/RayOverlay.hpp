@@ -10,6 +10,11 @@ struct Materials {
     NSDictionary<NSString *, id<MTLSamplerState>> *samplers = nil;
     id<MTLBuffer> verified = nil, cityLights = nil, cityLightCells = nil;
 };
+// Private renderable shader-read slots 2...5. Caller supplies the matching private
+// HDR base in slot 0. The split bit must be present in the exact prepared demand.
+struct SplitGuides {
+    id<MTLTexture> normalRoughness=nil,diffuse=nil,specular=nil,modulationDepth=nil;
+};
 struct OverlayResult {
     bool encoded = false;
     size_t draws = 0, instances = 0;
@@ -29,8 +34,10 @@ class RayOverlay {
     ~RayOverlay();
     static std::unique_ptr<RayOverlay> create(id<MTLDevice>, const std::filesystem::path &raster,
                                               const std::filesystem::path &ray, std::string &);
+    bool enableSplit(std::string &reason);
     OverlayResult encode(Coordinator &, const Demand &, id<MTLCommandBuffer>, id<MTLTexture> hdr,
                          id<MTLTexture> storedDepth, const Materials &,
-                         id<MTLTexture> tensorOverride = nil, const macfilm::path::Sampling &sampling = {});
+                         id<MTLTexture> tensorOverride = nil, const macfilm::path::Sampling &sampling = {},
+                         const SplitGuides *split = nullptr);
 };
 } // namespace macfilm::rays

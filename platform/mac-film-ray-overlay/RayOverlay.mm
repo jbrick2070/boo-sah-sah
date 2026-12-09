@@ -1,6 +1,7 @@
 #include "RayOverlay.hpp"
 #include "../mac-film-mesh/TaipeiScene.hpp"
 #include <array>
+#include <bit>
 #include <stdexcept>
 namespace macfilm::rays {
 namespace {
@@ -47,7 +48,8 @@ static_assert(sizeof(Draw) == 20);
 } // namespace
 struct RayOverlay::Impl {
     id<MTLDevice> device;
-    id<MTLRenderPipelineState> pso;
+    id<MTLRenderPipelineState> pso,splitPSO;
+    MTLRenderPipelineDescriptor *descriptor;
     id<MTLDepthStencilState> depth;
 };
 RayOverlay::RayOverlay(std::unique_ptr<Impl> p) : p_(std::move(p)) {}
@@ -89,6 +91,7 @@ std::unique_ptr<RayOverlay> RayOverlay::create(id<MTLDevice> d, const Path &rast
         pd.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
         auto p = std::make_unique<Impl>();
         p->device = d;
+        p->descriptor = pd;
         p->pso = [d newRenderPipelineStateWithDescriptor:pd error:&e];
         ok(p->pso, e.localizedDescription.UTF8String);
         auto depth = [MTLDepthStencilDescriptor new];
@@ -102,13 +105,28 @@ std::unique_ptr<RayOverlay> RayOverlay::create(id<MTLDevice> d, const Path &rast
         return {};
     }
 }
+bool RayOverlay::enableSplit(std::string &why) {
+    if (p_->splitPSO) {why.clear();return true;}
+    MTLRenderPipelineDescriptor *pd=[p_->descriptor copy];
+    for (int i:{2,3,4,5}) pd.colorAttachments[i].pixelFormat=i==5?MTLPixelFormatRGBA32Uint:MTLPixelFormatRGBA16Float;
+    NSError *error=nil;
+    p_->splitPSO=[p_->device newRenderPipelineStateWithDescriptor:pd error:&error];
+    why=p_->splitPSO?"":(error.localizedDescription.UTF8String ?: "No split ray pipeline");
+    return bool(p_->splitPSO);
+}
 OverlayResult RayOverlay::encode(Coordinator &c, const Demand &demand, id<MTLCommandBuffer> cb,
                                  id<MTLTexture> hdr, id<MTLTexture> depth, const Materials &material,
-                                 id<MTLTexture> field, const macfilm::path::Sampling &sampling) {
+                                 id<MTLTexture> field, const macfilm::path::Sampling &sampling, const SplitGuides *split) {
     try {
-        const auto &scene = demand.scene;
-        // Only unsplit HDR and deterministic camera are currently displayed by this graph.
-        ok(sampling.matches(scene), "Unsupported or mismatched source path settings, lighting or temporal guides");
+        auto scene = demand.scene;
+        // On a resolve failure, keep the current exact ray geometry and shading
+        // while selecting the source shader's original fully lit output layout.
+        if (!split) scene.interFlags &= ~16u;
+        // Output layout is part of the exact demand. It is independent of path sampling.
+        auto samplingScene=scene;
+        ok(bool(scene.interFlags & 16u)==bool(split),"Prepared shader output layout differs");
+        samplingScene.interFlags &= ~16u;
+        ok(sampling.matches(samplingScene), "Unsupported or mismatched source path settings, lighting or temporal guides");
         auto target = [&](id<MTLTexture> t, MTLPixelFormat fmt) {
             return t && t.device == p_->device && t.pixelFormat == fmt &&
                    t.textureType == MTLTextureType2D && t.sampleCount == 1 && t.width == scene.width &&
@@ -117,6 +135,14 @@ OverlayResult RayOverlay::encode(Coordinator &c, const Demand &demand, id<MTLCom
         };
         ok(target(hdr, MTLPixelFormatRGBA16Float) && target(depth, MTLPixelFormatDepth32Float),
            "Invalid or unstorable graph HDR/D32 attachments");
+        if (split) {
+            ok(p_->splitPSO,"No split ray pipeline");
+            ok(target(split->normalRoughness,MTLPixelFormatRGBA16Float) && target(split->diffuse,MTLPixelFormatRGBA16Float) &&
+               target(split->specular,MTLPixelFormatRGBA16Float) && target(split->modulationDepth,MTLPixelFormatRGBA32Uint) &&
+               [NSSet setWithArray:@[hdr,depth,split->normalRoughness,split->diffuse,split->specular,split->modulationDepth]].count==6 && (hdr.usage & MTLTextureUsageShaderRead) &&
+               (split->normalRoughness.usage & split->diffuse.usage & split->specular.usage & split->modulationDepth.usage & MTLTextureUsageShaderRead),
+               "Missing, aliased or incompatible split ray attachments");
+        }
         id<MTLTexture> textures[8];
         id<MTLSamplerState> samplers[4];
         for (unsigned i = 0; i < 8; i++) {
@@ -168,7 +194,16 @@ OverlayResult RayOverlay::encode(Coordinator &c, const Demand &demand, id<MTLCom
         }
         auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = hdr;
-        pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+        pass.colorAttachments[0].loadAction = split ? MTLLoadActionClear : MTLLoadActionLoad;
+        if (split) {
+            pass.colorAttachments[0].clearColor=MTLClearColorMake(0,0,0,0);
+            id<MTLTexture> guides[]={split->normalRoughness,split->diffuse,split->specular,split->modulationDepth};
+            for (int i=0;i<4;++i) {
+                auto a=pass.colorAttachments[2+i];a.texture=guides[i];a.loadAction=MTLLoadActionClear;a.storeAction=MTLStoreActionStore;
+                // Match the source shader's far sentinel on untouched pixels. The RTV format is uint.
+                a.clearColor=MTLClearColorMake(0,0,0,i==3?std::bit_cast<uint32_t>(600000.f):0);
+            }
+        }
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         pass.depthAttachment.texture = depth;
         pass.depthAttachment.loadAction = MTLLoadActionLoad;
@@ -176,7 +211,7 @@ OverlayResult RayOverlay::encode(Coordinator &c, const Demand &demand, id<MTLCom
         auto en = [cb renderCommandEncoderWithDescriptor:pass];
         ok(en, "No ray render encoder");
         en.label = @"Original authored opaque rays, equal depth";
-        [en setRenderPipelineState:p_->pso];
+        [en setRenderPipelineState:split ? p_->splitPSO : p_->pso];
         [en setDepthStencilState:p_->depth];
         [en setCullMode:MTLCullModeNone];
         [en setFrontFacingWinding:MTLWindingClockwise];

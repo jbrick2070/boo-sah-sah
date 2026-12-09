@@ -28,6 +28,7 @@ NS_ASSUME_NONNULL_BEGIN
                   live:(const FilmLiveSceneResult *)live
                 camera:(const FilmSharedCameraSnapshot *)camera
           allowPartial:(BOOL)allowPartial;
+- (BOOL)enableSourceSplit;
 - (BOOL)encodeAfterSourceOpaque:(id<MTLCommandBuffer>)command
                          sample:(uint64_t)sample
                        timeline:(uint64_t)timeline
@@ -37,5 +38,15 @@ NS_ASSUME_NONNULL_BEGIN
                             hdr:(id<MTLTexture>)hdr
                     storedDepth:(id<MTLTexture>)depth
                          tensor:(nullable id<MTLTexture>)tensor;
+- (BOOL)encodeAfterSourceOpaque:(id<MTLCommandBuffer>)command
+                         sample:(uint64_t)sample
+                       timeline:(uint64_t)timeline
+                           live:(const FilmLiveSceneResult *)live
+                         camera:(const FilmSharedCameraSnapshot *)camera
+                   allowPartial:(BOOL)allowPartial
+                            hdr:(id<MTLTexture>)hdr
+                    storedDepth:(id<MTLTexture>)depth
+                         tensor:(nullable id<MTLTexture>)tensor
+                    splitGuides:(nullable NSArray<id<MTLTexture>> *)guides;
 @end
 NS_ASSUME_NONNULL_END

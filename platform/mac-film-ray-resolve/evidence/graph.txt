@@ -1,0 +1,5 @@
+PASS completed graph source split/resolve. Spatial changed 18309 final pixels vs fully lit ray. Held 1→2 and 2→3 changed 19366, 17249 final pixels. Revision, seek and mode exit replayed exactly. Missing-library and in-flight fully lit fallbacks were exact, and abandoned resources recovered.
+PASS practical lights block ray replacement and preserve exact raster HDR output
+PASS original ray plus source facade: 723/723 facade-signal pixels remain closer to raster facade control
+PASS city motion plus original rays: 338/341 motion-signal pixels preserved; 23 solid source packets
+PASS guarded graph seek, exact-frame publication, HDR presentation, missing-live fallback and backward seek

@@ -103,6 +103,16 @@ final class TaipeiPipeline {
     private let originalOpaque: OriginalOpaqueRenderer?
 #if BOO_ORIGINAL_RAY_OVERLAY
     private var originalRayPass: FilmRayPass?
+    private var sourceResolve: SourceRayGraphResolve?
+    // A caller that elects to abandon a successfully encoded but uncommitted frame
+    // must relinquish its private resolve textures.
+    func discardOriginalRayCommand(_ command:MTLCommandBuffer) {sourceResolve?.pass.discardUncommitted(command)}
+    private var resolveLoadFailure: String?
+    private(set) var sourceResolveStatus = "Off"
+    // A held offline capture owner must freeze all sample-independent render inputs and advance
+    // revision if they change. Ordinary playback never declares a held sample.
+    func setHeldRayFrame(_ request:SourceRayHold?) { sourceResolve?.hold=request }
+
     private(set) var originalRayStatus = "Off"
     private(set) var originalRayEncoded = false
     private(set) var originalPathLevel = 0
@@ -111,6 +121,7 @@ final class TaipeiPipeline {
     @discardableResult func setOriginalPathLevel(_ level: Int) -> Bool {
         guard (0...3).contains(level) else { return false }
         if let pass=originalRayPass, !pass.configurePathLevel(UInt(level),varySeed:false,seed:0) { return false }
+        sourceResolve?.invalidate()
         originalPathLevel=level; originalPathConfigurationError=nil
         originalPathEvidence=nil; originalRayEncoded=false
         if originalRayPass != nil { originalRayStatus="Waiting for an exact source ray scene" }
@@ -125,6 +136,7 @@ final class TaipeiPipeline {
         if originalOpaque?.sourcePracticalEnabled == true && originalOpaque?.sourcePracticalReady == true {
             ray.invalidate(); originalRayStatus = "Ray fallback: source practical lights unavailable to ray shading"; return false
         }
+        guard sourceResolve?.hold == nil else { return false }
         var value = live, snapshot = camera
         return ray.prefetchSample(UInt64(sample), timeline:timeline, live:&value, camera:&snapshot, allowPartial:true)
     }
@@ -199,6 +211,13 @@ final class TaipeiPipeline {
                         pass.sourceWetnessEnabled = renderer.sourceWetnessEnabled
                         guard pass.configurePathLevel(UInt(originalPathLevel),varySeed:false,seed:0) else { throw PreviewError("Original path level unavailable") }
                         originalRayPass = pass
+                        if let directory=ProcessInfo.processInfo.environment["BOO_ORIGINAL_RAY_RESOLVE_DIR"], !directory.isEmpty {
+                            do {
+                                let r=try SourceRayGraphResolve(queue:queue,directory:URL(fileURLWithPath:directory,isDirectory:true))
+                                guard pass.enableSourceSplit() else {throw PreviewError(pass.status)}
+                                sourceResolve=r;sourceResolveStatus="Waiting for original split ray inputs"
+                            } catch { resolveLoadFailure=String(describing:error);sourceResolveStatus="Source resolve unavailable. "+String(describing:error) }
+                        }
                         originalRayStatus = "Waiting for an exact source ray scene"
                     } catch { originalRayStatus = "Ray fallback: \(error.localizedDescription)" }
                 }
@@ -323,11 +342,23 @@ final class TaipeiPipeline {
     }
 
     func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, filmTimeline: UInt64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil) throws {
-        try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,showDawnClouds:showDawnClouds,
-            showParticles:showParticles,filmSample:filmSample,filmTimeline:filmTimeline,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
-            showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:liveScene,allowExtended:true,allowSourceGlass:true,allowSourceOpaque:true)
+        do {
+            try encodeFrame(command,to:output,seconds:seconds,showMesh:showMesh,showDawnGlass:showDawnGlass,showDawnClouds:showDawnClouds,
+                showParticles:showParticles,filmSample:filmSample,filmTimeline:filmTimeline,showSanctuarySky:showSanctuarySky,showOrchidGlass:showOrchidGlass,
+                showShenzhenSky:showShenzhenSky,showShanghaiSky:showShanghaiSky,directorMood:directorMood,liveScene:liveScene,allowExtended:true,allowSourceGlass:true,allowSourceOpaque:true)
+        } catch {
+#if BOO_ORIGINAL_RAY_OVERLAY
+            discardOriginalRayCommand(command)
+#endif
+            throw error
+        }
     }
     private func encodeFrame(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float, showMesh: Bool = true, showDawnGlass: Bool = true, showDawnClouds: Bool = true, showParticles: Bool = true, filmSample: Int64? = nil, filmTimeline: UInt64? = nil, showSanctuarySky: Bool = true, showOrchidGlass: Bool = true, showShenzhenSky: Bool = true, showShanghaiSky: Bool = true, directorMood: FilmDirectorMood? = nil, liveScene: FilmLiveSceneResult? = nil, allowExtended: Bool, allowSourceGlass: Bool, allowSourceOpaque: Bool) throws {
+#if BOO_ORIGINAL_RAY_OVERLAY
+        // A fallback can redraw this same command after a glass or opaque failure.
+        // Discard any private history written for the superseded version of the frame.
+        discardOriginalRayCommand(command)
+#endif
         guard let destination = output.colorAttachments[0].texture else {
             throw PreviewError("The Taipei render needs an output texture.")
         }
@@ -499,15 +530,26 @@ final class TaipeiPipeline {
         }
 #if BOO_ORIGINAL_RAY_OVERLAY
         originalRayEncoded = false; originalPathEvidence=nil
+        var resolveMode:SourceRayFilter?
+        if sourceResolve != nil {sourceResolveStatus="Waiting for exact split ray inputs"}
         if let ray = originalRayPass {
             if originalOpaque?.sourcePracticalEnabled == true && originalOpaque?.sourcePracticalReady == true {
-                ray.invalidate()
+                sourceResolve?.invalidate();ray.invalidate()
                 originalRayStatus = "Ray fallback: source practical lights unavailable to ray shading"
             } else if var live = eligibleLive, var camera = shared, let frame = filmSample, frame >= 0, let sequence = filmTimeline {
+                if let r=sourceResolve {
+                    do {
+                        let flags=[showMesh,showDawnGlass,showDawnClouds,showParticles,showSanctuarySky,showOrchidGlass,showShenzhenSky,showShanghaiSky].enumerated().reduce(UInt32(0)){ $0 | ($1.element ? 1 << UInt32($1.offset) : 0) }
+                        let mode=try r.plan(live:live,camera:camera,seconds:seconds,level:originalPathLevel,routeFlags:flags)
+                        if case let .held(_,seed)=mode { _=ray.configurePathLevel(UInt(originalPathLevel),varySeed:true,seed:seed) }
+                        else { _=ray.configurePathLevel(UInt(originalPathLevel),varySeed:false,seed:0) }
+                        resolveMode=mode
+                    } catch { sourceResolveStatus="Fully lit ray fallback. "+String(describing:error) }
+                }
                 _ = ray.prefetchSample(UInt64(frame), timeline:sequence, live:&live, camera:&camera, allowPartial:true)
                 originalRayStatus = ray.status
             } else {
-                ray.invalidate()
+                sourceResolve?.invalidate();ray.invalidate()
                 originalRayStatus = "Ray fallback: no validated source scene and camera"
             }
         }
@@ -659,16 +701,35 @@ final class TaipeiPipeline {
             } else if sourceOpaqueEncoded, let ray = originalRayPass, originalCityMotionRequested && ray.includesCityMotion && originalCityMotionStatus.hasPrefix("Fallback") {
                 ray.invalidate()
                 originalRayEncoded = false
+                sourceResolve?.invalidate()
                 originalRayStatus = "Ray fallback: source city-motion raster preparation failed"
             } else if sourceOpaqueEncoded && originalOpaque?.sourcePracticalActive == true && originalRayPass != nil {
                 originalRayEncoded = false
                 originalRayStatus = "Ray fallback: source practical lights unavailable to ray shading"
             } else if sourceOpaqueEncoded, let ray = originalRayPass, var live = eligibleLive,
                var camera = shared, let frame = filmSample, frame >= 0, let sequence = filmTimeline {
-                originalRayEncoded = ray.encode(afterSourceOpaque:command,sample:UInt64(frame),timeline:sequence,
+                var usedSplit=false
+                if let r=sourceResolve,let mode=resolveMode {
+                    do {
+                        usedSplit=try r.pass.encode(command,into:targets.hdr,mode:mode) { t in
+                            ray.encode(afterSourceOpaque:command,sample:UInt64(frame),timeline:sequence,live:&live,camera:&camera,
+                                allowPartial:true,hdr:t.base,storedDepth:targets.depth,tensor:originalTensor,
+                                splitGuides:[t.guides.normalRoughness,t.guides.diffuse,t.guides.specular,t.guides.modulationDepth])
+                        }
+                        if usedSplit {
+                            if case let .held(_,seed)=mode {sourceResolveStatus="Encoded original held-image resolve, sample "+String(UInt64(seed)+1)}
+                            else {sourceResolveStatus="Encoded original spatial resolve"}
+                        } else {sourceResolveStatus="Split ray inputs unavailable. "+ray.status}
+                    } catch {sourceResolveStatus="Fully lit ray fallback. "+String(describing:error)}
+                }
+                originalRayEncoded = usedSplit || ray.encode(afterSourceOpaque:command,sample:UInt64(frame),timeline:sequence,
                     live:&live,camera:&camera,allowPartial:true,hdr:targets.hdr,storedDepth:targets.depth,tensor:originalTensor)
                 originalPathEvidence = originalRayEncoded ? ray.lastPathEvidence : nil
                 originalRayStatus = ray.status
+                if let failure=resolveLoadFailure {
+                    sourceResolveStatus=(originalRayEncoded ? "Fully lit ray fallback. " : "Source resolve and ray inputs unavailable. ")+failure
+                }
+                if sourceResolve != nil || resolveLoadFailure != nil {originalRayStatus += ". "+sourceResolveStatus}
             }
 #endif
             finalDistance = targets.meshDistance

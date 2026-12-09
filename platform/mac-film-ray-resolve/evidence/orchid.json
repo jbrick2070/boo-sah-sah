@@ -1,0 +1,55 @@
+{
+  "scene": "105s original orchid High path, 320x180, Apple M6",
+  "seeds": [
+    {
+      "seed": 0,
+      "covered": 3729,
+      "untouched": 53871,
+      "eligible": 222,
+      "spatial_changed": 176,
+      "raw_vs_fullylit_mean_abs": 1.6123682886988552e-05,
+      "raw_vs_fullylit_max_abs": 0.000244140625,
+      "cpu_recombination_max_abs": 0.000244140625,
+      "double_add_wrong_mean_absolute": 0.035853354470432364,
+      "held_vs_single_changed_over_0_003": 0
+    },
+    {
+      "seed": 1,
+      "covered": 3729,
+      "untouched": 53871,
+      "eligible": 222,
+      "spatial_changed": 177,
+      "raw_vs_fullylit_mean_abs": 1.702294335350976e-05,
+      "raw_vs_fullylit_max_abs": 0.00048828125,
+      "cpu_recombination_max_abs": 0.000244140625,
+      "double_add_wrong_mean_absolute": 0.03625919849425397,
+      "held_vs_single_changed_over_0_003": 156
+    },
+    {
+      "seed": 2,
+      "covered": 3729,
+      "untouched": 53871,
+      "eligible": 222,
+      "spatial_changed": 177,
+      "raw_vs_fullylit_mean_abs": 1.6507443723019895e-05,
+      "raw_vs_fullylit_max_abs": 0.00048828125,
+      "cpu_recombination_max_abs": 0.00048828125,
+      "double_add_wrong_mean_absolute": 0.03388026682638134,
+      "held_vs_single_changed_over_0_003": 165
+    }
+  ],
+  "shader_and_packet_sha256": {
+    "PSRay.dxil": "0df774efdf0854dffa2ff356ba8992d23ee9adbd01e077bed56a548c2cc8e44e",
+    "PSRay.metallib": "9b490597338a913bf5571779f55e8a6bdb46925186f53ad44ec9d8828521968f",
+    "slots.json": "9a57b804cd048ef131d979d35703adac0c66595aeb2546dbd17bb5a860ba3c59",
+    "raster.metallib": "6f9963ef960ae735678797d09d57415cd2b69018bb19f76e557c2aaa099a48e8",
+    "metal-bindings.json": "ed8f2f4a30e9883dbc58c610864d569459fba3771abde96c1cd9732803a81ef4",
+    "orchid-counts.bin": "5b37a50d1f6f4b2f068fc0b0ec7500a19b73f728c45c3a9af5551dc1cda9d18d",
+    "orchid-indices.bin": "cc7b56ec4b3eac0e99490e828e690a0eeb09c703119061966a8f7cb144028031",
+    "orchid-instances.bin": "a2daaefd55076985e8d1e05fc9c8647da70ff4582f9987ed50177a5f08350a3a",
+    "orchid-offsets.bin": "97f4703be22f6a2e711635966f6d7e4fc24f37b8cc24bc310f4d56e75a5a3aa1",
+    "orchid-scene.bin": "75d382f651771172eb3ff3d4261552c0f48f2a90d1f30a8cedaa981da4de74ce",
+    "orchid-vertices.bin": "5bd9512a85ab555ae2866613bbf1b1f9ffe6d3f52001f152ff1f3c1f8505af7a",
+    "m2_mesh.hlsl": "9e427b34f2282beb381f6c9aa2d70ee411734185b1e368877c8a0e5f554304c6"
+  }
+}

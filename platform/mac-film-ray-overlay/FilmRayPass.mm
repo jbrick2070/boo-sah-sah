@@ -79,6 +79,7 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
     std::unique_ptr<RayOverlay> _overlay;
     Materials _materials;
     std::optional<uint64_t> _timeline;
+    BOOL _sourceSplitEnabled;
     NSString *_status;
     NSUInteger _drawCount, _instanceCount;
     BOOL _includesCityMotion;
@@ -115,6 +116,12 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
 }
 - (BOOL)includesCityMotion { return _includesCityMotion; }
 - (FilmPathEvidence *)lastPathEvidence { return _lastPathEvidence; }
+- (BOOL)enableSourceSplit {
+    std::string reason;
+    if (!_overlay->enableSplit(reason)) { _status=@(reason.c_str());return NO; }
+    if (!_sourceSplitEnabled) { [self invalidate];_sourceSplitEnabled=YES; }
+    return YES;
+}
 - (BOOL)configurePathLevel:(NSUInteger)level varySeed:(BOOL)vary seed:(uint32_t)seed {
     if (level > 3 || (vary && !level) || (!vary && seed)) return NO;
     if (_sampling.level != level || _sampling.varySeed != bool(vary) || _sampling.seed != seed) {
@@ -146,6 +153,7 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
           allowPartial:(BOOL)partial {
     try {
         auto d = request(sample, timeline, live, camera, partial, _sourceWetnessEnabled, _sampling);
+        if (_sourceSplitEnabled) d.scene.interFlags |= 16u; // identical at prefetch and acquisition
         if (!_timeline || *_timeline != timeline) {
             _coordinator->reset(timeline, 1);
             _timeline = timeline;
@@ -168,12 +176,30 @@ Demand request(uint64_t sample, uint64_t sequence, const FilmLiveSceneResult *li
                             hdr:(id<MTLTexture>)hdr
                     storedDepth:(id<MTLTexture>)depth
                          tensor:(id<MTLTexture>)tensor {
+    return [self encodeAfterSourceOpaque:command sample:sample timeline:timeline live:live camera:camera allowPartial:partial hdr:hdr storedDepth:depth tensor:tensor splitGuides:nil];
+}
+- (BOOL)encodeAfterSourceOpaque:(id<MTLCommandBuffer>)command
+                         sample:(uint64_t)sample
+                       timeline:(uint64_t)timeline
+                           live:(const FilmLiveSceneResult *)live
+                         camera:(const FilmSharedCameraSnapshot *)camera
+                   allowPartial:(BOOL)partial
+                            hdr:(id<MTLTexture>)hdr
+                    storedDepth:(id<MTLTexture>)depth
+                         tensor:(id<MTLTexture>)tensor
+                    splitGuides:(NSArray<id<MTLTexture>> *)guides {
     _drawCount = _instanceCount = 0;
     _lastPathEvidence = nil;
     try {
         auto d = request(sample, timeline, live, camera, partial, _sourceWetnessEnabled, _sampling);
+        if (_sourceSplitEnabled) d.scene.interFlags |= 16u; // identical at prefetch and acquisition
         require(_timeline && *_timeline == timeline, "No current ray preparation");
-        auto r = _overlay->encode(*_coordinator, d, command, hdr, depth, _materials, tensor, _sampling);
+        SplitGuides split{};
+        if (guides) {
+            require(_sourceSplitEnabled && guides.count == 4,"Incomplete split ray guide set");
+            split={guides[0],guides[1],guides[2],guides[3]};
+        }
+        auto r = _overlay->encode(*_coordinator, d, command, hdr, depth, _materials, tensor, _sampling, guides ? &split : nullptr);
         if (r.pathEvidence) _lastPathEvidence = [[FilmPathEvidence alloc] initWithBuffer:r.pathEvidence command:command];
         _drawCount = r.draws;
         _instanceCount = r.instances;

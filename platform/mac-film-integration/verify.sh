@@ -75,6 +75,7 @@ integration_entry=platform/mac-film-integration/main.swift
 if [[ "${BOO_TEST_ORIGINAL_RAYS:-0}" == 1 ]]; then
     [[ "${BOO_BUILD_ORIGINAL_RAYS:-0}" == 1 ]] || { echo 'Ray graph verification requires BOO_BUILD_ORIGINAL_RAYS=1' >&2; exit 2; }
     integration_entry=platform/mac-film-ray-overlay/graph-test/main.swift
+    if [[ "${BOO_TEST_ORIGINAL_RAY_RESOLVE:-0}" == 1 ]]; then integration_entry=platform/mac-film-ray-resolve/graph-test/main.swift; fi
 fi
 xcrun swiftc -O ${ray_swift_flags[@]+"${ray_swift_flags[@]}"} ${ray_objects[@]+"${ray_objects[@]}"} -import-objc-header platform/mac-film-integration/Bridging.h \
     "$integration_entry" platform/mac-film-integration/FilmPipeline.swift platform/mac-film-tensor/FilmTensorCue.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-film-integration/VerifyFilmCodec.swift platform/mac-taipei/RayProbe.swift \
