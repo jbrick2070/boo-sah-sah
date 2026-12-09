@@ -45,3 +45,8 @@ no window.
 ```sh
 bash platform/mac-film-ray-profile/stage-repeat/run.sh "$RAY" "$RASTER" "$HISTORY" "$REPORT"
 ```
+
+The [per-ray follow-up](../diffuse-probe/README.md) captured six paths in
+which two coplanar triangles at the same hit distance selected different
+materials. The key and continuation visibility flags were identical in
+those pairs.

@@ -111,3 +111,18 @@ resources preserved the ray control image. Practical lights at 250 seconds
 kept the exact raster control when the ray overlay fell back. These checks
 cover relocatable resources and selected GPU paths at the tested samples.
 The temporary bundle was removed after the test.
+
+The 2026-12-09 retest built `e48b8ad` on the M6 with the raster, ray and
+resolve payloads. The relocated 367 MiB test app and an independent second
+relocation passed the ad-hoc signature and all 23 asset and seven shader
+resource digests. Its bundled assets rendered seven offscreen samples from
+30 to 350 seconds and produced offline audio. The High path at 105 seconds
+wrote its four-path GPU marker and the original spatial resolve completed.
+Missing High shader inputs, missing or damaged resolve resources, and the
+practical-light conflict at 250 seconds restored their matching raster or
+ray controls. The asset manifest SHA-256 was
+`f18407a470fb23c74c269976e82cc6837ce507017c858d3d4cfb00ade5019a75`.
+These checks ran without a window or audio output. Presented playback and
+release signing still require verification.
+All seven preflight unit tests passed, and the scratch bundle was removed
+after recording the checks.
