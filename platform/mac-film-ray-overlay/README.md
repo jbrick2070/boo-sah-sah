@@ -12,6 +12,15 @@ The pass borrows the original opaque renderer's material textures, samplers and 
 
 ## Build and test
 
+The translated Metal `Draw` argument needs 32 bytes because its first
+member is a 16-byte-aligned `float4`. The raster, rays, city and façade
+passes now share a host layout that keeps the instance index at byte 16
+and supplies the trailing padding. On the M6, Metal API validation
+rejected the former 20-byte binding in both `VSMain` and `PSMain`.
+The [headless scheduling test](../mac-film-ray-scheduling/) then passed
+with `MTL_DEBUG_LAYER=1` at 360p and 1440p, including the original control
+and the specialized receiver and lighting passes.
+
 The graph build flag is `BOO_BUILD_ORIGINAL_RAYS=1`. The running graph additionally requires `BOO_ORIGINAL_OPAQUE_DIR`, `BOO_ORIGINAL_RAY_DIR` and explicit `BOO_ALLOW_PARTIAL_RAY_SCENE=1`. The shader directories must contain the previously verified [raster and material shader batch](../mac-film-shader-batch/) and [ray libraries and reflection](../mac-film-ray-query/). Missing either the build flag or runtime opt-in leaves the original pass unavailable. This increment includes the experimental graph build, not a packaged player or an ordinary-playback default.
 
 Run the offscreen source framebuffer check:

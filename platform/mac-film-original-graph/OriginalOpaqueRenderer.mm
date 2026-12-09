@@ -3,6 +3,7 @@
 #endif
 // Resource loading and shader ABI follow mac-film-shader-batch/mesh-fixture.mm.
 #import "OriginalOpaqueRenderer.h"
+#include "../mac-film-scene-constants/MetalDraw.hpp"
 #include <initializer_list>
 #include <cstddef>
 #include <cstring>
@@ -84,11 +85,8 @@ static void applyLive(const FilmLiveSceneResult& live,boo::FrameContext& frame,b
     frame.audioReactive={live.low,live.mid,live.high,live.beat,live.level};
     FilmSharedCameraSnapshot snapshot{};snapshot.camera=live.camera;camera=macfilm::shared::camera(snapshot);
 }
-struct Draw {
-    float kit[4];
-    uint32_t base;
-};
-static_assert(sizeof(Scene) == 160 && offsetof(Scene, flags) == 132 && sizeof(Draw) == 20);
+using Draw = boo::mac::MetalDraw;
+static_assert(sizeof(Scene) == 160 && offsetof(Scene, flags) == 132);
 void set3(float *v, Float3 a) {
     for (int i = 0; i < 3; i++)
         v[i] = a[i];

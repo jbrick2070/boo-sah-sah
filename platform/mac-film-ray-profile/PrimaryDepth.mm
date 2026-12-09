@@ -1,6 +1,7 @@
 // Replay only the captured source opaque primary draws. Never used by the player.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include "../mac-film-scene-constants/MetalDraw.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -44,7 +45,7 @@ int main(int argc, char **argv) {
             auto bytes=file(name);auto buf=[device newBufferWithBytes:bytes.bytes length:bytes.length options:MTLResourceStorageModeShared];
             require(buf,"Buffer allocation failed");[en setVertexBuffer:buf offset:0 atIndex:slot++];
         }
-        struct Draw{float kit[4];uint32_t base;};static_assert(sizeof(Draw)==20);
+        using Draw = boo::mac::MetalDraw;
         auto kit=file(@"kit.bin");require(kit.length==16,"Kit layout drift");Draw draw;memcpy(draw.kit,kit.bytes,16);
         auto records=file(@"draws.bin");require(records.length==[meta[@"draws"] unsignedIntegerValue]*12,"Invalid draw records");
         const auto* p=static_cast<const uint32_t*>(records.bytes);

@@ -1,3 +1,4 @@
+#include "../mac-film-scene-constants/MetalDraw.hpp"
 #include "RayOverlay.hpp"
 #include "../mac-film-mesh/TaipeiScene.hpp"
 #include <array>
@@ -40,11 +41,7 @@ const TSpec tex[] = {{@"tensorField", MTLTextureType2D, MTLPixelFormatRGBA8Unorm
                      {@"gMsGgxLut", MTLTextureType2D, MTLPixelFormatRG16Unorm},
                      {@"gLocalProbes", MTLTextureTypeCubeArray, MTLPixelFormatRG11B10Float}};
 NSString *const samp[] = {@"linearClamp", @"anisoWrap", @"equirectSampler", @"linearWrap"};
-struct Draw {
-    float kit[4];
-    uint32_t base;
-};
-static_assert(sizeof(Draw) == 20);
+using Draw = boo::mac::MetalDraw;
 } // namespace
 struct RayOverlay::Impl {
     id<MTLDevice> device;

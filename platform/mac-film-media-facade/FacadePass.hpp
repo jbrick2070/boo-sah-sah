@@ -1,6 +1,7 @@
 #pragma once
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include "../mac-film-scene-constants/MetalDraw.hpp"
 #include "../mac-scene-evaluator/ScenePackets.hpp"
 #include "../mac-film-scene-constants/FilmSceneConstants.hpp"
 #include "../mac-film-original-city/CityPacking.hpp"
@@ -13,8 +14,7 @@ struct Mount {
     boo::MediaFacadeMount source;
     id<MTLBuffer> vertices=nil,indices=nil,first=nil;
 };
-struct Draw { float kit[4]; uint32_t base; };
-static_assert(sizeof(Draw)==20);
+using Draw = boo::mac::MetalDraw;
 class Pass {
     id<MTLDevice> device_=nil;
     id<MTLRenderPipelineState> depthPipeline_=nil,colorPipeline_=nil;

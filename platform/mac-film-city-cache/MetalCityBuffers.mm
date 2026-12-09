@@ -1,4 +1,5 @@
 #import "MetalCityBuffers.hpp"
+#include "../mac-film-scene-constants/MetalDraw.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -10,8 +11,7 @@ id<MTLBuffer> buffer(id<MTLDevice> device,const void* bytes,size_t length){
     auto out=[device newBufferWithBytes:bytes length:length options:MTLResourceStorageModeShared];
     if(!out)throw std::runtime_error("Metal city buffer allocation failed");return out;
 }
-struct Draw {float kit[4];uint32_t base;};
-static_assert(sizeof(Draw)==20);
+using Draw = boo::mac::MetalDraw;
 }
 std::shared_ptr<const MetalCityBuffers> MetalCityBuffers::create(id<MTLDevice> device,std::shared_ptr<const Geometry> geometry,std::string& error){
     error.clear();try {

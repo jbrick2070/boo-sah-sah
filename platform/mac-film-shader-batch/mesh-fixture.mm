@@ -1,6 +1,7 @@
 // Offscreen mesh fixture for the unmodified Windows SM6.0 VSMain and PSMain.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include "../mac-film-scene-constants/MetalDraw.hpp"
 #include <simd/simd.h>
 #include "boo/bmesh.hpp"
 #include "boo/city_modules.hpp"
@@ -41,11 +42,8 @@ struct Scene {
     uint32_t accum, flags;
     float jitter[2], lamp[4];
 };
-struct Draw {
-    float kit[4];
-    uint32_t base;
-};
-static_assert(sizeof(Scene) == 160 && offsetof(Scene, flags) == 132 && sizeof(Draw) == 20);
+using Draw = boo::mac::MetalDraw;
+static_assert(sizeof(Scene) == 160 && offsetof(Scene, flags) == 132);
 void set3(float *v, Float3 a) {
     for (int i = 0; i < 3; i++)
         v[i] = a[i];
@@ -551,9 +549,9 @@ int main(int argc, char **argv) {
                         if (glass && isGlass != [frag isEqual:@"PSGlass"])
                             continue;
                         Draw d{{18.5, 0, 60, .08}, i};
-                        [e setVertexBytes:&d length:20 atIndex:slot(@"VSMain", @"Draw", @"buffer")];
+                        [e setVertexBytes:&d length:sizeof(d) atIndex:slot(@"VSMain", @"Draw", @"buffer")];
                         if (bindings[frag][@"Draw"])
-                            [e setFragmentBytes:&d length:20 atIndex:slot(frag, @"Draw", @"buffer")];
+                            [e setFragmentBytes:&d length:sizeof(d) atIndex:slot(frag, @"Draw", @"buffer")];
                         [e drawPrimitives:MTLPrimitiveTypeTriangle
                               vertexStart:0
                               vertexCount:mesh.submeshes[i].indexCount];

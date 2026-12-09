@@ -1,6 +1,7 @@
 // Isolated generated-city shader fixture. Texture formats follow shader-batch/mesh-fixture.mm.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include "../mac-film-scene-constants/MetalDraw.hpp"
 #include <simd/simd.h>
 #include "CityPacking.hpp"
 #include "boo/btex.hpp"
@@ -59,8 +60,8 @@ struct Scene {
     float moodAccent,moodBloom,moodLight,moodCut; uint32_t audio;
     float sun[3],sunScale; uint32_t accum,flags; float jitter[2],lamp[4];
 };
-struct Draw {float kit[4]; uint32_t base;};
-static_assert(sizeof(Scene)==160 && sizeof(Draw)==20 && sizeof(boo::BmeshVertex)==64);
+using Draw = boo::mac::MetalDraw;
+static_assert(sizeof(Scene)==160 && sizeof(boo::BmeshVertex)==64);
 static Float3 xyz(const float* p) {return {p[0],p[1],p[2]};}
 static void put(float* p,Float3 v) {for(int i=0;i<3;++i)p[i]=v[i];}
 template<class T> static void save(const fs::path& path,const T* p,size_t n) {std::ofstream out(path,std::ios::binary);out.write((const char*)p,n*sizeof(T));need(bool(out),"Could not save fixture");}
