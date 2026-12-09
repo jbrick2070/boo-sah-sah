@@ -1,0 +1,6 @@
+[
+  {"entry":"VSSky","profile":"vs_6_0","source":"m2_mesh.hlsl"},
+  {"entry":"PSSky","profile":"ps_6_0","source":"m2_mesh.hlsl"},
+  {"entry":"VSMain","profile":"vs_6_0","source":"m2_mesh.hlsl"},
+  {"entry":"PSMain","profile":"ps_6_0","source":"m2_mesh.hlsl"}
+]
