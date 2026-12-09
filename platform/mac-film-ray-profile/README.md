@@ -66,3 +66,7 @@ python3 "$D/inspect_packet.py" "$SCRATCH/capture/packet" "$SCRATCH/evidence"
 ```
 
 The offscreen harness materializes only the instrumented sources in a private mirror and fails on unexpected source anchors. Other files in the mirror are symlinks into the checkout and should remain read-only. The checked capture used graph revision `378111c` on checkout `c068ee6`; the shared-TLAS repeat used checkout `3018d73` with the same committed production renderer. Per-run manifests include shader and instrumented-source hashes. Clean up scratch after any cross-GPU transfer or follow-up depth comparison finishes. No UI or player process is used.
+
+The [isolated diffuse-loop comparison](evidence/path-loop/README.md) found
+byte-identical output for fixed four-way unrolling and a non-inlined sample
+helper. Both candidates took longer at 1440p, so they remain outside the player.
