@@ -13,6 +13,13 @@ saved clean texture so the marker cannot contaminate the repetition. On this M6 
 3,686,400 bytes; the fixture also verified that its final display output differed
 from the clean canvas and contained the synthetic marker.
 
+Set `BOO_SYPHON_GRAPH_RESOLUTION=1440` to render and read back the same
+four samples at native 2560 × 1440. On 9 December the M6 client matched
+all 14,745,600 BGRA bytes in each frame, including the codec-view test at
+175 seconds and the backward seek to 86 seconds. The sandbox matrix still
+found a sender initialization failure under App Sandbox.
+[Sandbox evidence](../mac-syphon-sandbox/evidence.txt)
+
 Run `./platform/mac-syphon-graph/verify.sh` from the repository root. It requires
 Xcode, the Metal toolchain and network access to fetch official Syphon commit
 `f4761677a45b8034a3c2069ec0f3d2553da81fba`. The SDK build, temporary raw

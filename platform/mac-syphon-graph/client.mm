@@ -1,10 +1,14 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <Syphon/Syphon.h>
+#include <cstring>
 
 static void spin(double seconds) { [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:seconds]]; }
 int main(int argc, char **argv) { @autoreleasepool {
-    if (argc != 3) return 2;
+    if (argc != 3 && argc != 4) return 2;
+    const char *resolution = argc == 4 ? argv[3] : "360";
+    const bool native = std::strcmp(resolution, "1440") == 0;
+    if (!native && std::strcmp(resolution, "360") != 0) return 2;
     NSString *name = @(argv[1]), *dir = @(argv[2]);
     id<MTLDevice> device = MTLCreateSystemDefaultDevice();
     id<MTLCommandQueue> queue = [device newCommandQueue];
@@ -18,8 +22,10 @@ int main(int argc, char **argv) { @autoreleasepool {
     if (!description) { fprintf(stderr,"Syphon server discovery timed out\n"); return 4; }
     SyphonMetalClient *client = [[SyphonMetalClient alloc] initWithServerDescription:description device:device options:nil newFrameHandler:nil];
     if (!client) return 5;
-    constexpr size_t width=640, height=360, bytes=width*height*4;
+    const size_t width = native ? 2560 : 640, height = native ? 1440 : 360;
+    const size_t bytes = width * height * 4;
     id<MTLBuffer> buffer = [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    if (!buffer) { fprintf(stderr, "Client readback allocation failed\n"); return 3; }
     for (int index=0; index<4; ++index) {
         NSString *expectedPath = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"reference-%d.bgra",index]];
         NSData *expected = nil;

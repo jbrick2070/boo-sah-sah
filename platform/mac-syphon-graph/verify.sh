@@ -2,6 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 root="$PWD"
+resolution="${BOO_SYPHON_GRAPH_RESOLUTION:-360}"
+case "$resolution" in
+    360|1440) ;;
+    *) echo 'BOO_SYPHON_GRAPH_RESOLUTION must be 360 or 1440' >&2; exit 2 ;;
+esac
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/boo-syphon-graph.XXXXXX")
 server_pid=''
 cleanup() {
@@ -71,10 +76,10 @@ xcrun swiftc -O -import-objc-header platform/mac-syphon-graph/Bridging.h \
     "$tmp/city_modules.o" "$tmp/bmesh.o" "$tmp/btex.o" "$tmp/baked_physics.o" "$tmp/FilmMeshRenderer.o" "$tmp/FilmRayShadowRenderer.o" "$tmp/FilmShadowMask.o" "$tmp/FilmCodec.o" "$tmp/CodecMailbox.o" "$tmp/Publisher.o" \
     -lc++ -F"$frameworks" -framework Syphon -framework CoreMedia -framework CoreVideo -framework VideoToolbox -Xlinker -rpath -Xlinker "$frameworks" -Xlinker -dead_strip -o "$tmp/server"
 server_name="Boo Sah Sah film probe $(basename "$tmp")"
-"$tmp/server" "$tmp/film.metallib" "$root/assets" "$tmp/exchange" "$server_name" >"$tmp/server.log" 2>&1 &
+"$tmp/server" "$tmp/film.metallib" "$root/assets" "$tmp/exchange" "$server_name" "$resolution" >"$tmp/server.log" 2>&1 &
 server_pid=$!
 set +e
-"$tmp/client" "$server_name" "$tmp/exchange"
+"$tmp/client" "$server_name" "$tmp/exchange" "$resolution"
 client_rc=$?
 if (( client_rc != 0 )); then kill "$server_pid" 2>/dev/null || true; fi
 wait "$server_pid"

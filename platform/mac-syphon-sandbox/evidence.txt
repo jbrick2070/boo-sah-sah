@@ -45,3 +45,12 @@ sandboxed receiver discovered the unsandboxed sender and again received
 no matching frame. Sentinel access was denied in every sandboxed process.
 These are the existing ad-hoc framework probes, not an App Store-signed
 app or OBS interoperability test. No player window was opened.
+
+2026-12-09 04:25 PST rerun on the M6 mini at 3c9c07d, macOS build 26B131.
+The unsandboxed sender and receiver delivered 9,216 exact BGRA bytes.
+The sandboxed sender again failed initialization with either receiver.
+The sandboxed receiver discovered the plain sender but received no matching
+frame. The sentinel confirmed all plain and sandboxed access states.
+The runner removed its temporary processes and files. macOS retained a
+32 KiB test container at
+~/Library/Containers/org.boosahsah.syphonsandbox.sandbox.boosyphonsandboxAMNg6a.

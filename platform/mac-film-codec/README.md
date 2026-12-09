@@ -67,3 +67,10 @@ at p50, 5.37 ms at p95 and 51.34 ms at maximum, including initialization.
 The shader substitute, one-frame concurrency bound, and invalid-input
 fallback also passed. This repeats a single film still and does not measure
 moving-frame codec quality or presented playback.
+
+The 2026-12-09 M6 recheck completed 24 synthetic moving frames with hardware
+encoding and decoding at 1280 × 720. The request used 60 fps and 950 kbps.
+RGB PSNR was 42.04 dB, with synchronous round-trip wall time of 3.31 ms at
+p50, 3.64 ms at p95 and 61.19 ms at maximum. The shader substitute, one-slot
+contention check and invalid-input fallback passed. This run measures the
+standalone codec worker with a synthetic input.

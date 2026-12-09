@@ -99,9 +99,12 @@ features.
    now confirms local incompatibility: the sandboxed sender failed to initialize,
    and a sandboxed receiver discovered an unsandboxed sender but received no
    matching test frame. Both processes were independently checked for sandbox
-   confinement. This is not an App Store-signed build, OBS test or App Review
-   decision, and the exact initial failure cause remains unproven. Investigate a
-   documented, review-compatible solution and test the final signed sender with
+   confinement. The [instrumented pinned-source diagnostic](../platform/mac-syphon-sandbox-diagnose/)
+   identified the first failing call as `CFMessagePortCreateLocal`. It returned
+   null during sandboxed sender startup without an OS denial reason. The
+   headless matrix reproduced the same interoperability results on 9 December.
+   OBS, a distribution-signed build, and App Review remain unverified. Test a
+   documented, review-compatible solution and the final signed sender with
    real external receivers, including discovery, frame receipt, seek, resize and
    exit. Preserve the existing feature while resolving the distribution choice.
 

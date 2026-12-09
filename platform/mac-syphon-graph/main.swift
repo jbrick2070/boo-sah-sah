@@ -6,18 +6,24 @@ func require(_ condition:@autoclosure () -> Bool,_ message:String) throws { if !
 func spin(_ seconds:Double) { RunLoop.current.run(until:Date().addingTimeInterval(seconds)) }
 
 do {
-    guard CommandLine.arguments.count == 5 else { throw PreviewError("usage: graph-server <metallib> <assets> <shared-dir> <server-name>") }
-    let root=URL(fileURLWithPath:CommandLine.arguments[2],isDirectory:true)
-    let dir=URL(fileURLWithPath:CommandLine.arguments[3],isDirectory:true)
-    let graph=try TaipeiPipeline(libraryURL:URL(fileURLWithPath:CommandLine.arguments[1]),useNeuralCaustics:true,assetRoot:root)
-    let library=try graph.device.makeLibrary(URL:URL(fileURLWithPath:CommandLine.arguments[1]))
+    let args = CommandLine.arguments
+    guard args.count == 5 || args.count == 6 else {
+        throw PreviewError("usage: graph-server <metallib> <assets> <shared-dir> <server-name> [360|1440]")
+    }
+    let resolution = args.count == 6 ? args[5] : "360"
+    guard resolution == "360" || resolution == "1440" else { throw PreviewError("Expected 360 or 1440") }
+    let root=URL(fileURLWithPath:args[2],isDirectory:true)
+    let dir=URL(fileURLWithPath:args[3],isDirectory:true)
+    let graph=try TaipeiPipeline(libraryURL:URL(fileURLWithPath:args[1]),useNeuralCaustics:true,assetRoot:root)
+    let library=try graph.device.makeLibrary(URL:URL(fileURLWithPath:args[1]))
     let codec=try FilmCodecView(device:graph.device,library:library,forceFallback:true)
-    let publisher=FilmSyphonOutput(device:graph.device,name:CommandLine.arguments[4])
+    let publisher=FilmSyphonOutput(device:graph.device,name:args[4])
     publisher.setEnabled(true)
     try require(publisher.failure == nil,"Syphon server unavailable")
     guard let overlay=library.makeFunction(name:"cleanTestOverlay") else { throw PreviewError("overlay fixture missing") }
     let overlayPipeline=try graph.device.makeComputePipelineState(function:overlay)
-    let width=640,height=360,rowBytes=width*4,frameBytes=rowBytes*height
+    let (width, height) = resolution == "1440" ? (2560, 1440) : (640, 360)
+    let rowBytes = width * 4, frameBytes = rowBytes * height
     let td=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:width,height:height,mipmapped:false)
     td.storageMode = .shared; td.usage = [.renderTarget,.shaderRead,.shaderWrite]
     guard let display=graph.device.makeTexture(descriptor:td),
