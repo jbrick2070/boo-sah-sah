@@ -44,11 +44,12 @@ void Snapshot::declareResidency(id<MTLRenderCommandEncoder> e) const {
 }
 struct Atlas::Impl {
     std::shared_ptr<const scene::Catalog> catalog;
+    std::shared_ptr<const GeneratedGeometry> provider;
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
     id<MTLBuffer> vertices, indices, first;
     std::vector<Range> ranges;
-    std::vector<uint32_t> authored, city;
+    std::vector<uint32_t> authored, city, generated;
     std::vector<id<MTLAccelerationStructure>> cache;
     void initialize() {
         require(device.supportsRaytracing && catalog, "Missing ray-tracing device or catalog");
@@ -64,6 +65,9 @@ struct Atlas::Impl {
             count(m.data);
         for (auto &m : catalog->cityModules().modules)
             count(m);
+        if (provider)
+            for (auto &m : provider->meshes())
+                count(m.data);
         require(nv && ni && ng && nv <= UINT32_MAX && ni <= UINT32_MAX && ng <= UINT32_MAX,
                 "Geometry exceeds shader index range");
         vertices = [device newBufferWithLength:nv * sizeof(BmeshVertex)
@@ -96,6 +100,9 @@ struct Atlas::Impl {
             copy(m.data, authored);
         for (auto &m : catalog->cityModules().modules)
             copy(m, city);
+        if (provider)
+            for (auto &m : provider->meshes())
+                copy(m.data, generated);
         cache.resize(ng);
     }
     void buildMissing(const std::vector<uint32_t> &used, Snapshot &snap) {
@@ -153,12 +160,13 @@ struct Atlas::Impl {
             }
         }
     }
-    std::shared_ptr<const Snapshot> frame(const scene::Evaluation &e) {
+    std::shared_ptr<const Snapshot> frame(const scene::Evaluation &e,
+                                          const std::vector<scene::Packet> &extra) {
         require(!e.unresolvedTransforms, "Unresolved source transforms");
-        require(!e.orbital && (!e.packets.empty() || !e.cityPackets.empty()),
+        require(!e.orbital && (!e.packets.empty() || !e.cityPackets.empty() || !extra.empty()),
                 "Empty or orbital ray scene");
         auto result = std::make_shared<Snapshot>();
-        auto n = e.packets.size() + e.cityPackets.size();
+        auto n = e.packets.size() + e.cityPackets.size() + extra.size();
         require(n <= 0xffffff, "Too many ray instances");
         std::vector<InstanceData> packed;
         std::vector<MTLAccelerationStructureUserIDInstanceDescriptor> desc;
@@ -226,6 +234,15 @@ struct Atlas::Impl {
             add({true, p.rayOnly, p.module, p.submesh, p.placement, 0}, sub, city[p.module] + p.submesh,
                 p.firstIndex, p.indexCount, p.material, p.cutout, p.shaderPart, p.seed, p.world);
         }
+        for (const auto &p : extra) {
+            require(provider && p.world && p.transformIssue == scene::TransformIssue::None,
+                    "Missing generated mesh source or transform");
+            auto &m = provider->meshes().at(p.mesh);
+            auto &sub = m.data.submeshes.at(p.submesh);
+            require(m.kit == p.kit && sub.part == p.part, "Generated packet identity mismatch");
+            add({false, false, p.mesh, p.submesh, p.actor, 0, true}, sub, generated[p.mesh] + p.submesh,
+                p.firstIndex, p.indexCount, p.material, p.cutout, p.part, 0, *p.world);
+        }
         buildMissing(used, *result);
         auto list = [NSMutableArray new];
         for (auto g : used) {
@@ -272,9 +289,15 @@ Atlas::Atlas(std::unique_ptr<Impl> p) : p_(std::move(p)) {}
 Atlas::~Atlas() = default;
 std::unique_ptr<Atlas> Atlas::create(id<MTLDevice> d, std::shared_ptr<const scene::Catalog> c,
                                      std::string &why) {
+    return create(d, std::move(c), {}, why);
+}
+std::unique_ptr<Atlas> Atlas::create(id<MTLDevice> d, std::shared_ptr<const scene::Catalog> c,
+                                     std::shared_ptr<const GeneratedGeometry> provider,
+                                     std::string &why) {
     why.clear();
     try {
         auto p = std::make_unique<Impl>();
+        p->provider = std::move(provider);
         p->device = d;
         p->catalog = std::move(c);
         p->initialize();
@@ -285,9 +308,17 @@ std::unique_ptr<Atlas> Atlas::create(id<MTLDevice> d, std::shared_ptr<const scen
     }
 }
 std::shared_ptr<const Snapshot> Atlas::prepare(const scene::Evaluation &e, std::string &why) {
+    if (p_->provider) {
+        why = "Supply original frame inputs or explicit generated packets";
+        return {};
+    }
+    return prepare(e, {}, why);
+}
+std::shared_ptr<const Snapshot>
+Atlas::prepare(const scene::Evaluation &e, const std::vector<scene::Packet> &extra, std::string &why) {
     why.clear();
     try {
-        return p_->frame(e);
+        return p_->frame(e, extra);
     } catch (const std::exception &ex) {
         why = ex.what();
         return {};
@@ -295,9 +326,17 @@ std::shared_ptr<const Snapshot> Atlas::prepare(const scene::Evaluation &e, std::
 }
 std::shared_ptr<const Snapshot> Atlas::prepare(const FrameContext &f, const M1CameraState &c,
                                                float aspect, std::string &why) {
-    scene::Evaluation e;
-    if (!scene::evaluate(*p_->catalog, f, c, e, why, {aspect, true}))
+    try {
+        scene::Evaluation e;
+        if (!scene::evaluate(*p_->catalog, f, c, e, why, {aspect, true}))
+            return {};
+        std::vector<scene::Packet> extra;
+        if (p_->provider && !p_->provider->packets(f, e, extra, why))
+            return {};
+        return prepare(e, extra, why);
+    } catch (const std::exception &ex) {
+        why = ex.what();
         return {};
-    return prepare(e, why);
+    }
 }
 } // namespace macfilm::rays

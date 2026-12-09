@@ -1,0 +1,12 @@
+t=30 base=5999 generated=24 instancedTriangles=1960 generatedParts=76,77,180,181, combined=6023 atlasBytes=154163896
+t=48 base=6063 generated=29 instancedTriangles=7110 generatedParts=76,77,172,180,181, combined=6092 atlasBytes=154163896
+t=86 base=40 generated=19 instancedTriangles=4100 generatedParts=76,184,185,186, combined=59 atlasBytes=154163896
+Original ambient shader on combined 86s TLAS: 18 hits/46 misses, max distance-weight error 5.9604645e-08
+t=105 base=5930 generated=29 instancedTriangles=7110 generatedParts=76,77,172,180,181, combined=5959 atlasBytes=154163896
+t=175 base=4698 generated=29 instancedTriangles=7110 generatedParts=76,77,172,180,181, combined=4727 atlasBytes=154163896
+t=210 base=5983 generated=29 instancedTriangles=7110 generatedParts=76,77,172,180,181, combined=6012 atlasBytes=154163896
+t=250 base=1682 generated=25 instancedTriangles=2124 generatedParts=76,86,87,88,182,183, combined=1707 atlasBytes=154163896
+t=280 base=6080 generated=29 instancedTriangles=7110 generatedParts=76,77,172,180,181, combined=6109 atlasBytes=154163896
+t=310 base=5162 generated=34 instancedTriangles=7594 generatedParts=76,77,172,180,181, combined=5196 atlasBytes=154163896
+t=350 base=5924 generated=0 instancedTriangles=0 generatedParts= combined=5924 atlasBytes=154163896
+PASS 247 sampled generated packets, 63 isolated part/material/actor combinations, English and Chinese blimps, source matrices and ray masks, backward seek and coordinator coverage

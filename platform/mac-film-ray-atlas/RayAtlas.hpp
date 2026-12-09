@@ -6,6 +6,7 @@ namespace macfilm::rays {
 struct Origin {
     bool city, rayOnly;
     uint32_t mesh, submesh, actorOrPlacement, mask;
+    bool generated = false; // mesh indexes the immutable generated geometry provider
 };
 struct Snapshot {
     // Immutable after publication; retain the snapshot through GPU completion.
@@ -18,6 +19,15 @@ struct Snapshot {
     void declareResidency(id<MTLComputeCommandEncoder>) const;
     void declareResidency(id<MTLRenderCommandEncoder>) const;
 };
+// Optional independent source of rigid geometry. Its mesh table must be immutable
+// for the atlas lifetime. Packet mesh/submesh indices are local to this table.
+class GeneratedGeometry {
+  public:
+    virtual ~GeneratedGeometry() = default;
+    virtual const std::vector<boo::scene::Mesh> &meshes() const noexcept = 0;
+    virtual bool packets(const boo::FrameContext &, const boo::scene::Evaluation &,
+                         std::vector<boo::scene::Packet> &, std::string &) const = 0;
+};
 // Use from one preparation worker. Preparing a snapshot waits for GPU builds.
 // Unsuccessful/empty evaluations return null, even after a successful frame.
 class Atlas {
@@ -29,7 +39,14 @@ class Atlas {
     ~Atlas();
     static std::unique_ptr<Atlas> create(id<MTLDevice>, std::shared_ptr<const boo::scene::Catalog>,
                                          std::string &);
+    static std::unique_ptr<Atlas> create(id<MTLDevice>, std::shared_ptr<const boo::scene::Catalog>,
+                                         std::shared_ptr<const GeneratedGeometry>, std::string &);
+    // Evaluation-only callers must explicitly supply generated packets if the
+    // atlas has a provider. A frame request evaluates the provider itself.
     std::shared_ptr<const Snapshot> prepare(const boo::scene::Evaluation &, std::string &);
+    std::shared_ptr<const Snapshot> prepare(const boo::scene::Evaluation &,
+                                            const std::vector<boo::scene::Packet> &generated,
+                                            std::string &);
     // Ensures the city's offscreen ray-only selection uses the caller's camera.
     std::shared_ptr<const Snapshot> prepare(const boo::FrameContext &, const boo::M1CameraState &,
                                             float aspect, std::string &);

@@ -49,6 +49,7 @@ struct Hold {
 };
 struct Shared {
     std::shared_ptr<const scene::Catalog> catalog;
+    std::shared_ptr<const GeneratedGeometry> generated;
     id<MTLDevice> device;
     dispatch_queue_t queue;
     std::unique_ptr<Atlas> atlas; // worker only
@@ -83,7 +84,7 @@ bool processOne(const std::shared_ptr<Shared> &s) {
         std::shared_ptr<const Snapshot> snapshot;
         try {
             if (!s->atlas)
-                s->atlas = Atlas::create(s->device, s->catalog, error);
+                s->atlas = Atlas::create(s->device, s->catalog, s->generated, error);
             if (s->atlas && !s->closed.load() && s->generation.load() == j.key.generation)
                 snapshot = s->atlas->prepare(j.frame, j.camera, j.aspect, error);
             if (!snapshot && error.empty())
@@ -147,7 +148,8 @@ struct Frozen {
     Availability state;
     const char *reason;
 };
-Frozen freeze(const Demand &in, uint64_t generation, uint64_t timeline, uint64_t revision) {
+Frozen freeze(const Demand &in, uint64_t generation, uint64_t timeline, uint64_t revision,
+              bool generated) {
     auto reject = [](Availability s, const char *msg) { return Frozen{std::nullopt, s, msg}; };
     auto &f = in.frame;
     auto &c = in.camera;
@@ -157,8 +159,9 @@ Frozen freeze(const Demand &in, uint64_t generation, uint64_t timeline, uint64_t
     if (!in.timingValid || f.seeking || f.sampleRate != 48000 || f.samplePosition < 0 ||
         f.samplePosition >= 360LL * 48000 || f.playbackMode != PlaybackMode::FullFilm)
         return reject(Availability::Invalid, "No stable full-film sample");
-    if (in.coverage != Coverage::EvaluatedCatalog || f.physxBodies || f.physxGenre ||
-        f.interactive.marbleCount || f.workout.birds || f.gpuWorkout)
+    if (in.coverage !=
+            (generated ? Coverage::CatalogWithGeneratedGeometry : Coverage::EvaluatedCatalog) ||
+        f.physxBodies || f.physxGenre || f.interactive.marbleCount || f.workout.birds || f.gpuWorkout)
         return reject(Availability::MissingGeometry,
                       "Requested content exceeds evaluated catalog coverage");
     if (isOrbitalCutaway(ShowVisualMode::FullFilm360s, f))
@@ -228,7 +231,7 @@ struct Coordinator::Owner {
     Frozen frozen(const Demand &d) {
         if (!configured)
             return {{}, Availability::WrongTimeline, "Reset the timeline before use"};
-        return freeze(d, s->generation.load(), timeline, revision);
+        return freeze(d, s->generation.load(), timeline, revision, bool(s->generated));
     }
     Result lookup(const Demand &d, id<MTLCommandBuffer> cb, bool acquire, bool enqueue) {
         if (configured && d.timeline == timeline && d.sceneRevision == revision) {
@@ -305,6 +308,12 @@ Coordinator::Coordinator(std::unique_ptr<Owner> p) : p_(std::move(p)) {}
 std::unique_ptr<Coordinator> Coordinator::create(id<MTLDevice> device,
                                                  std::shared_ptr<const scene::Catalog> catalog,
                                                  unsigned max, std::string &error) {
+    return create(device, std::move(catalog), {}, max, error);
+}
+std::unique_ptr<Coordinator> Coordinator::create(id<MTLDevice> device,
+                                                 std::shared_ptr<const scene::Catalog> catalog,
+                                                 std::shared_ptr<const GeneratedGeometry> generated,
+                                                 unsigned max, std::string &error) {
     error.clear();
     if (!device.supportsRaytracing || !catalog || max == 0) {
         error = "Missing Metal ray capability, catalog, or command capacity";
@@ -314,6 +323,7 @@ std::unique_ptr<Coordinator> Coordinator::create(id<MTLDevice> device,
     p->s = std::make_shared<Shared>();
     p->s->device = device;
     p->s->catalog = std::move(catalog);
+    p->s->generated = std::move(generated);
     p->s->queue = dispatch_queue_create("boo.film.packet-rays", DISPATCH_QUEUE_SERIAL);
     p->flights = std::make_shared<Flights>();
     p->flights->max = max;

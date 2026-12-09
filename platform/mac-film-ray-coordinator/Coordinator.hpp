@@ -4,7 +4,7 @@
 
 namespace macfilm::rays {
 // FullFilm is the safe default: the partial packet catalog cannot certify it.
-enum class Coverage { FullFilm, EvaluatedCatalog };
+enum class Coverage { FullFilm, EvaluatedCatalog, CatalogWithGeneratedGeometry };
 struct Demand {
     Coverage coverage = Coverage::FullFilm;
     uint64_t timeline = 0, sceneRevision = 0;
@@ -38,6 +38,9 @@ class Coordinator {
     // One caller/owner thread. Catalog is immutable and shared. All atlas/AS
     // construction and explicit atlas teardown are scheduled on a serial worker.
     static std::unique_ptr<Coordinator> create(id<MTLDevice>, std::shared_ptr<const boo::scene::Catalog>,
+                                               unsigned maxInFlight, std::string &error);
+    static std::unique_ptr<Coordinator> create(id<MTLDevice>, std::shared_ptr<const boo::scene::Catalog>,
+                                               std::shared_ptr<const GeneratedGeometry>,
                                                unsigned maxInFlight, std::string &error);
     ~Coordinator();
     // Call at every seek, invalidation, asset/scene revision or timeline change.
