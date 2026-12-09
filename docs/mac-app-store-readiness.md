@@ -90,12 +90,15 @@ features.
    Syphon’s [still-open sandbox issue](https://github.com/Syphon/Syphon-Framework/issues/10)
    reports discovery and messaging limitations; the report began in 2014 and is
    not proof of how this pinned revision behaves on this Mac today. Audit the
-   pinned implementation and test a signed sandboxed sender with real external
-   receivers, including discovery, actual frame receipt, seek, resize and exit.
-   Investigate a documented, review-compatible interoperability solution if it
-   fails; preserve the existing feature while resolving the distribution choice.
-   Do not claim either successful App Store compatibility or impossibility until
-   the current build has been tested.
+   pinned implementation. An [isolated ad-hoc sandbox matrix](../platform/mac-syphon-sandbox/)
+   now confirms local incompatibility: the sandboxed sender failed to initialize,
+   and a sandboxed receiver discovered an unsandboxed sender but received no
+   matching test frame. Both processes were independently checked for sandbox
+   confinement. This is not an App Store-signed build, OBS test or App Review
+   decision, and the exact initial failure cause remains unproven. Investigate a
+   documented, review-compatible solution and test the final signed sender with
+   real external receivers, including discovery, frame receipt, seek, resize and
+   exit. Preserve the existing feature while resolving the distribution choice.
 
 5. **Signing and package verification.** Determine the owner’s actual developer
    team and available credentials without requesting or handling passwords.

@@ -1,0 +1,39 @@
+M6 Mac mini, 8 December 2026. macOS 27.2.1 build 26B131; Xcode 27.2 build
+27B52. Test worktree HEAD 878c49f713de6bc79c7f88a853239f6a32e97416 plus
+uncommitted isolated test files. The cache revision marker identifies Syphon
+revision f4761677a45b8034a3c2069ec0f3d2553da81fba; the marker does not prove
+the binary source provenance. Cached framework binary SHA-256:
+74e0a648da3aace085e574b32d87afe8adc3e5c5be2af5023e55c2c604063ddd.
+
+Ad-hoc signed app bundles, executed directly, with sandbox entitlement on the
+specified process. Every plain process read a private-file sentinel and every
+sandboxed process was denied it (errno 1). The sandbox app's signed entitlement
+was also checked. The successful client copied and compared 9,216 BGRA bytes on
+a GPU-completed command. Processes were stopped after each client result; exit
+143 for a running server indicates the test intentionally terminated it.
+
+Sender       Receiver    Outcome
+plain        plain       server initialized, receiver discovered and matched all bytes
+sandboxed    plain       sender initialization returned nil; receiver discovery timed out
+plain        sandboxed   server published, receiver discovered it, but no matching frame
+sandboxed    sandboxed   sender initialization returned nil; receiver discovery timed out
+
+macOS logged a denied `info.v002.Syphon.ServerRetire` distributed notification
+during cleanup of the failed sandboxed sender. This is a separate observed
+restriction and does not prove the initial initialization failure's cause. The
+receiver failure does not establish whether it saw no frame, an incompatible
+frame, or a different pixel payload. Server GPU completion alone is not client
+receipt. This is not an App Store-signed or App Review test, real OBS test,
+production-player test, or performance measurement.
+
+The temporary apps, framework copies and sentinel directories were removed.
+macOS retained three sandbox-managed containers from exploratory, matrix and
+final cleanup-verification runs; each used about 32 KiB. A direct attempt to remove their protected
+`.com.apple.containermanagerd.metadata.plist` returned EPERM. No bypass or
+password was used. Paths:
+  ~/Library/Containers/org.boosahsah.syphonsandbox.sandbox.boosyphonsandboxQdJ86e
+  ~/Library/Containers/org.boosahsah.syphonsandbox.sandbox.boosyphonsandbox4gwNmY
+  ~/Library/Containers/org.boosahsah.syphonsandbox.sandbox.boosyphonsandboxM5s2X7
+The final matrix reproduced the same four results after the cleanup/reporting
+change. The script reports its container rather than claiming to have removed
+protected system-managed metadata.
