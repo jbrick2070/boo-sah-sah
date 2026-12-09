@@ -18,9 +18,9 @@ other effects-detail/budget values, but the renderer currently uses the Family,
 standard-detail defaults.
 
 The source suppresses ordinary particle draws during the Shanghai river insert
-and orbital cutaway. The component also suppresses them in Shenzhen, because
-the source switches to rotor wash there and the rotor-wash vertex path is not
-yet ported. It does not currently perform tiled rendering, AOVs, Midnight
+and orbital cutaway. The experimental graph switches to the separately ported
+Shenzhen rotor-wash pass from 245 to 275 seconds; this ordinary particle
+component remains skipped during that interval. It does not currently perform tiled rendering, AOVs, Midnight
 edition playback, interactive quality changes, or source live-audio modulation.
 No Windows runtime CUDA output or Windows reference images have been compared.
 The wider film's missing geometry and lighting can change particle occlusion and

@@ -1,8 +1,8 @@
 # Experimental Shenzhen rotor wash
 
 `bash platform/mac-film-rotor-wash/verify.sh` builds and tests this isolated
-Metal component. It does not modify the existing player or verified Taipei
-preview. Temporary build products are removed on exit. Set
+Metal component. It is connected to the experimental film graph and does not
+modify the verified Taipei preview. Temporary build products are removed on exit. Set
 `BOO_ROTOR_PROFILE=1` to measure the isolated 1440p pass.
 
 The source switches ordinary particles to rotor wash during the Shenzhen act,
@@ -40,14 +40,20 @@ target clears, simulation and draw; CPU encode p95 was 0.022 / 0.024 ms. This
 excludes the film graph, compositor, audio, presentation, and sustained thermal
 behavior. It does not establish a playback frame rate.
 
-For a future graph integration, compile `RotorWash.metal` as a separate Metal
-translation unit alongside the already integrated `FilmParticles.metal`; it
-uses that unit's simulation and fragment entry points without duplicating them.
-Link `RotorWashRenderer.mm` with the existing shared cue/camera dependencies,
-and call it after scene HDR and combined distance are available and before
-bloom/composite. The output texture must be a renderable RGBA16F texture and
-distance must be a shader-readable R32Float texture of equal dimensions. Use a
-single serial Metal command queue because the component reuses a private
-particle buffer. Its result distinguishes drawn, skipped and failed frames;
-keep a particle-free fallback if setup fails. The current experimental film
-graph continues to skip this act until that integration is made and verified.
+The experimental graph integrates this pass after scene HDR and combined
+distance and before bloom/composite. It switches from ordinary particles to
+rotor wash at the exact audio sample for 245s and returns at 275s. It compiles
+`RotorWash.metal` as a separate Metal translation unit alongside the already
+integrated `FilmParticles.metal`, sharing that unit's simulation and fragment
+entry points. The component reuses a private particle buffer and requires a
+single serial Metal command queue. Missing rotor shaders select an unchanged
+rotor-free graph and report a fallback without disabling ordinary particles.
+The Technologies panel reports rotor status after GPU completion; actual
+onscreen presentation has not been verified in the locked session.
+
+At 250s, the full graph changed 2,463 pixels at 640x360 with rotor wash enabled.
+The codec graph's hardware and shader-fallback checks also passed with the pass
+present. In an interleaved 1440p test on the M6, 30 serial offscreen graph
+frames each measured GPU p95 3.29 ms without rotor wash and 3.35 ms with it;
+serial wall p95 was 3.64 and 3.67 ms. This is one scene, not sustained or
+presented playback. `BOO_PROFILE_ROTOR_INTERLEAVED=1` repeats the comparison.

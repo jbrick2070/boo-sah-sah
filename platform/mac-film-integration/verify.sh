@@ -17,10 +17,12 @@ xcrun metal -std=metal4.0 -c platform/mac-shadow-mask/FilmShadowMask.metal -o "$
 xcrun metal -c platform/mac-film-orbital/orbital.metal -o "$build/orbital.air"
 xcrun metal -c platform/mac-film-dawn/DawnSky.metal -o "$build/dawn.air"
 xcrun metal -c platform/mac-film-particles/FilmParticles.metal -o "$build/particles.air"
+xcrun metal -c platform/mac-film-rotor-wash/RotorWash.metal -o "$build/rotor.air"
 xcrun metal -c platform/mac-film-codec/CodecKernels.metal -o "$build/codec.air"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/particles.air" "$build/codec.air" -o "$build/film.metallib"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/orbital.air" "$build/dawn.air" "$build/particles.air" "$build/codec.air" -o "$build/no-shadow.metallib"
-xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/codec.air" -o "$build/no-particles.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/particles.air" "$build/codec.air" -o "$build/no-rotor.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/film.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/orbital.air" "$build/dawn.air" "$build/particles.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-shadow.metallib"
+xcrun metallib "${objects[@]}" "$build/siren.air" "$build/ray.air" "$build/mesh.air" "$build/shadow.air" "$build/orbital.air" "$build/dawn.air" "$build/rotor.air" "$build/codec.air" -o "$build/no-particles.metallib"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc platform/mac-film-dawn/verify.mm -framework Foundation -framework Metal -o "$build/verify-dawn"
 "$build/verify-dawn" "$build/film.metallib"
 python3 platform/mac-film-core/translate-cues.py src/core/cues.cpp "$build/cues.cpp"
@@ -31,6 +33,7 @@ for source in "$build/cues.cpp" "$build/support.cpp" src/core/json.cpp platform/
     object="$build/$(basename "${source%.cpp}").o"
     xcrun clang++ -std=c++20 -O2 -ffp-contract=off -ffunction-sections -fdata-sections -Iinclude -Isrc/core -Isrc/render -Iplatform/mac-taipei -c "$source" -o "$object"
 done
+xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -Isrc/core -c platform/mac-film-rotor-wash/RotorWashRenderer.mm -o "$build/RotorWashRenderer.o"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -Isrc/core -c platform/mac-film-particles/FilmParticleRenderer.mm -o "$build/FilmParticleRenderer.o"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-mesh/FilmMeshRenderer.mm -o "$build/FilmMeshRenderer.o"
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -Iinclude -c platform/mac-film-ray-shadow/FilmRayShadowRenderer.mm -o "$build/FilmRayShadowRenderer.o"
@@ -39,12 +42,13 @@ xcrun clang++ -std=c++20 -O2 -fobjc-arc -c platform/mac-film-codec/FilmCodec.mm 
 xcrun clang++ -std=c++20 -O2 -fobjc-arc -c platform/mac-film-codec/CodecMailbox.mm -o "$build/CodecMailbox.o"
 xcrun swiftc -O -import-objc-header platform/mac-film-integration/Bridging.h \
     platform/mac-film-integration/main.swift platform/mac-film-integration/FilmPipeline.swift platform/mac-film-integration/FilmCodecView.swift platform/mac-film-integration/VerifyFilmCodec.swift platform/mac-taipei/RayProbe.swift \
-    "$build/cues.o" "$build/support.o" "$build/json.o" "$build/FilmParticleRenderer.o" "$build/CityLayout.o" "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
+    "$build/cues.o" "$build/support.o" "$build/json.o" "$build/RotorWashRenderer.o" "$build/FilmParticleRenderer.o" "$build/CityLayout.o" "$build/FilmCamera.o" "$build/Progress.o" "$build/caustics.o" "$build/post.o" "$build/m1_scene.o" \
     "$build/city_modules.o" "$build/bmesh.o" "$build/btex.o" "$build/baked_physics.o" "$build/FilmMeshRenderer.o" "$build/FilmRayShadowRenderer.o" "$build/FilmShadowMask.o" "$build/FilmCodec.o" "$build/CodecMailbox.o" \
     -lc++ -framework CoreMedia -framework CoreVideo -framework VideoToolbox -Xlinker -dead_strip -o "$build/verify"
 "$build/verify" "$build/film.metallib" assets "$output"
 "$build/verify" "$build/no-shadow.metallib" assets "$build/fallback.png" --verify-shadow-fallback
 "$build/verify" "$build/no-particles.metallib" assets "$build/no-particles.png" --verify-particle-fallback
+"$build/verify" "$build/no-rotor.metallib" assets "$build/no-rotor.png" --verify-rotor-fallback
 
 mkdir -p "$build/fallback-assets/textures"
 ln -s "$PWD/assets/meshes" "$build/fallback-assets/meshes"

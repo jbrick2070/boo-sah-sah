@@ -5,3 +5,5 @@
 #import "../mac-film-particles/FilmParticleRenderer.h"
 
 #import "../mac-film-codec/CodecMailbox.h"
+
+#import "../mac-film-rotor-wash/RotorWashRenderer.h"

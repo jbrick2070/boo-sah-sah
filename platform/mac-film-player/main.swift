@@ -259,6 +259,8 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
         switch lastCompletedParticleStatus {
         case .drawn(let count):
             particles = "Particles — GPU-completed at \(String(format:"%.2f",Double(lastCompletedFrame)/48000))s: \(count) Metal-simulated rain/motes; Windows CUDA parity remains unverified."
+        case .rotorWash:
+            particles = "Rotor wash — GPU-completed at \(String(format:"%.2f",Double(lastCompletedFrame)/48000))s: Metal-simulated Shenzhen wake; Windows CUDA and onscreen parity remain unverified."
         case .skipped(let reason): particles = "Particles — Inactive at \(String(format:"%.2f",Double(lastCompletedFrame)/48000))s: \(reason)."
         case .unavailable(let reason): particles = "Particles — Fallback: \(reason)."
         case .disabled: particles = "Particles — Inactive: particle pass is disabled."

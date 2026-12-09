@@ -9,6 +9,7 @@ enum FilmBackgroundRoute: Equatable {
 enum FilmParticleStatus: Equatable {
     case pending
     case drawn(Int)
+    case rotorWash
     case skipped(String)
     case unavailable(String)
     case disabled
@@ -16,7 +17,6 @@ enum FilmParticleStatus: Equatable {
 private func particleSkipReason(_ sample: Int64) -> String {
     if sample < 0 || sample >= 360 * 48000 { return "outside the film" }
     if sample >= 82 * 48000 && sample < 90 * 48000 { return "Shanghai insert" }
-    if sample >= 245 * 48000 && sample < 275 * 48000 { return "Shenzhen rotor wash awaits port" }
     if sample >= 295 * 48000 && sample < 301 * 48000 { return "orbital cutaway" }
     return "source cue excludes particles"
 }
@@ -78,6 +78,8 @@ final class TaipeiPipeline {
     private let partialRayShadow: FilmRayShadowRenderer?
     private var particleRenderer: FilmParticleRenderer?
     private var particleFailure: String?
+    private var rotorRenderer: RotorWashRenderer?
+    private var rotorFailure: String?
     private(set) var particleStatus: FilmParticleStatus = .pending
     let rayShadowUnavailableReason: String?
     private let tensorField: MTLTexture
@@ -108,6 +110,14 @@ final class TaipeiPipeline {
         } catch {
             particleRenderer = nil
             particleFailure = String(describing:error)
+        }
+        do {
+            rotorRenderer = try RotorWashRenderer(device:device,library:library,
+                cueSheet:assetRoot.appendingPathComponent("cues/film_360s.json"))
+            rotorFailure = nil
+        } catch {
+            rotorRenderer = nil
+            rotorFailure = String(describing:error)
         }
         if useRayShadow {
             do {
@@ -315,32 +325,47 @@ final class TaipeiPipeline {
         }
         if !showMesh || !showParticles {
             particleStatus = .disabled
-        } else if let particleRenderer {
-            let sample = filmSample ?? Int64((Double(seconds) * 48000).rounded(.down))
-            // The partial shadow output is shader-only. Copy it back into the
-            // existing render-target HDR before the additive particle pass.
-            var hdrReady = true
-            if !sceneHDR.usage.contains(.renderTarget) {
-                if let copy=command.makeBlitCommandEncoder() {
-                    copy.copy(from:sceneHDR,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(),
-                              sourceSize:MTLSize(width:width,height:height,depth:1),to:targets.hdr,
-                              destinationSlice:0,destinationLevel:0,destinationOrigin:MTLOrigin())
-                    copy.endEncoding(); sceneHDR=targets.hdr
-                } else { hdrReady=false }
-            }
-            let result: FilmParticleEncodeResult = hdrReady
-                ? particleRenderer.encode(command,hdr:sceneHDR,distance:finalDistance,sample:sample) : .failed
-            switch result {
-            case .drawn:
-                particleStatus = .drawn(Int(particleRenderer.lastParticleCount))
-            case .skipped:
-                particleStatus = .skipped(particleSkipReason(sample))
-            default:
-                let reason="Metal particle pass could not be encoded"
-                particleStatus = .unavailable(reason); particleFailure=reason; self.particleRenderer=nil
-            }
         } else {
-            particleStatus = .unavailable(particleFailure ?? "Particle renderer is unavailable")
+            let sample = filmSample ?? Int64((Double(seconds) * 48000).rounded(.down))
+            let useRotorWash = sample >= 245 * 48000 && sample < 275 * 48000
+            // The partial-shadow result can be shader-only. Copy it back into
+            // the renderable HDR target before either additive particle pass.
+            func prepareParticleHDR() -> Bool {
+                if sceneHDR.usage.contains(.renderTarget) { return true }
+                guard let copy=command.makeBlitCommandEncoder() else { return false }
+                copy.copy(from:sceneHDR,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(),
+                          sourceSize:MTLSize(width:width,height:height,depth:1),to:targets.hdr,
+                          destinationSlice:0,destinationLevel:0,destinationOrigin:MTLOrigin())
+                copy.endEncoding(); sceneHDR=targets.hdr
+                return true
+            }
+            if useRotorWash {
+                if let rotorRenderer {
+                    let result: RotorWashEncodeResult = prepareParticleHDR()
+                        ? rotorRenderer.encode(command,hdr:sceneHDR,distance:finalDistance,sample:sample) : .failed
+                    switch result {
+                    case .drawn: particleStatus = .rotorWash
+                    case .skipped: particleStatus = .skipped(particleSkipReason(sample))
+                    default:
+                        let reason="Metal rotor-wash pass could not be encoded"
+                        particleStatus = .unavailable(reason); rotorFailure=reason; self.rotorRenderer=nil
+                    }
+                } else {
+                    particleStatus = .unavailable(rotorFailure ?? "Rotor wash is unavailable")
+                }
+            } else if let particleRenderer {
+                let result: FilmParticleEncodeResult = prepareParticleHDR()
+                    ? particleRenderer.encode(command,hdr:sceneHDR,distance:finalDistance,sample:sample) : .failed
+                switch result {
+                case .drawn: particleStatus = .drawn(Int(particleRenderer.lastParticleCount))
+                case .skipped: particleStatus = .skipped(particleSkipReason(sample))
+                default:
+                    let reason="Metal particle pass could not be encoded"
+                    particleStatus = .unavailable(reason); particleFailure=reason; self.particleRenderer=nil
+                }
+            } else {
+                particleStatus = .unavailable(particleFailure ?? "Particle renderer is unavailable")
+            }
         }
         var postWords = [UInt32](repeating: 0, count: Int(TaipeiPostWordCount))
         var source = sceneHDR

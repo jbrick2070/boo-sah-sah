@@ -74,18 +74,24 @@ simulation and additive rain/mote draw after mesh/glass and optional partial
 shadows, using the combined linear scene distance before bloom and composite.
 The player passes the audio clock's exact sample for cue selection and reports
 GPU-completed, skipped and fallback statuses separately. Shanghai and orbital
-intervals skip this source pass; Shenzhen is skipped until the source rotor
-wash is ported. Missing particle shaders or cue data select an unchanged
+intervals skip this source pass; Shenzhen switches to the separately verified
+source-derived rotor-wash pass. Missing particle shaders or cue data select an unchanged
 particle-free graph. The verified Taipei preview is untouched.
 
 Full-graph tests cover 21 exact cue and insert boundary samples, source particle
 counts, missing-shader and missing-cue fallback, and active/shadow image
-comparisons. At 640x360 particles changed 10,517 final pixels at 48s, 14,558 at
+comparisons. The 245s and 275s exact-sample checks also verify the rotor-wash
+switch and a missing-rotor shader fallback that leaves ordinary particles
+available. At 640x360 particles changed 10,517 final pixels at 48s, 14,558 at
 220s, and 10,513 at 48s with partial shadows. On the M6, after warmup, 30 serial
 1440p offscreen frames at 48s measured 12.57 ms GPU p95 without particles and
 12.74 ms with them; at 220s, 9.77 and 10.09 ms. With particles at 350s p95 was
 2.80 ms. These are single-time offscreen graph results, not actual playback or
 sustained performance. `BOO_PROFILE_PARTICLES=1` repeats this measurement.
+At 250s, rotor wash changed 2,463 final pixels at 640x360. A separate
+interleaved 1440p 30-frame offscreen comparison measured 3.29 ms GPU p95 with
+rotor wash off and 3.35 ms on; this is a single scene and not playback timing.
+The codec graph test passed with the rotor pass present.
 Windows CUDA output and images have not been compared. See
 `platform/mac-film-particles/README.md` for simulation and rendering limits.
 
