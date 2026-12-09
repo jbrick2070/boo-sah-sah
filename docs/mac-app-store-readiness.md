@@ -56,8 +56,10 @@ features.
    requested 60 fps and 1440p ceiling. Verify each hardware feature in the real
    scene and its fallback. ANE execution, complete scene rays/path tracing,
    MetalFX integration, codec output, and Syphon receiver presentation require
-   their own evidence; an isolated probe is not equivalent. Repeat Windows
-   regression checks before the shared project release.
+   their own evidence; an isolated probe is not equivalent. The
+   [Windows base Release regression](mac-port-windows-regression.md) passed
+   for the current shared source inputs. Repeat it after further shared
+   changes before release.
 
 2. **Create a store-specific build configuration.** Use Xcode-supported archive
    and distribution tooling, a stable product bundle ID, release versions,
