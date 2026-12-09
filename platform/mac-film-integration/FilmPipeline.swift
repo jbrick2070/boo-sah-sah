@@ -101,6 +101,10 @@ final class TaipeiPipeline {
     private var targets: TaipeiTargets?
     private let originalOpaque: OriginalOpaqueRenderer?
     private(set) var originalOpaqueStatus = "Off: using the current experimental mesh renderer"
+    private let originalCityRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_CITY"] == "1"
+    private(set) var originalCityStatus = "Off"
+    private(set) var originalCityPackets = 0
+    private(set) var originalCityBatches = 0
     private let originalGlassRequested = ProcessInfo.processInfo.environment["BOO_ORIGINAL_GLASS"] == "1"
     private(set) var originalGlassStatus = "Off"
     private(set) var originalGlassPackets = 0
@@ -364,6 +368,9 @@ final class TaipeiPipeline {
         originalGlassStatus = !originalGlassRequested ? "Off" : originalOpaque == nil
             ? "Fallback: original shader library unavailable" : "Inactive outside enabled orchid and dawn window passes"
         var sourceOpaqueEncoded = false
+        originalCityPackets = 0; originalCityBatches = 0
+        originalCityStatus = !originalCityRequested ? "Off" : originalOpaque == nil
+            ? "Fallback: original shader library unavailable" : "Inactive outside supported city cues"
         var finalDistance = targets.distance
         if showMesh && route != .orbital {
             guard let copy = command.makeBlitCommandEncoder() else { throw PreviewError("Could not copy scene distance.") }
@@ -401,9 +408,21 @@ final class TaipeiPipeline {
                         sourceOpaqueEncoded = true
                         originalOpaqueStatus="Encoded: \(originalOpaque.opaquePacketCount) source opaque packets; \(originalOpaque.skippedGlassCount) glass and \(originalOpaque.skippedCutoutCount) cutout packets excluded from opaque; \(originalOpaque.unresolvedCount) unresolved"
                     } catch { originalOpaqueStatus="Fallback: original opaque overlay failed (\(error)); using current renderer" }
+                    if originalCityRequested && OriginalOpaqueRenderer.supportsCitySeconds(seconds) {
+                        do {
+                            try originalOpaque.encodeCity(encoder,seconds:seconds,width:UInt(width),height:UInt(height),tensorField:originalTensor)
+                            originalCityPackets=Int(originalOpaque.cityPacketCount)
+                            originalCityBatches=Int(originalOpaque.cityBatchCount)
+                            originalCityStatus=originalCityPackets == 0 ? "Inactive: no selected opaque city packets" :
+                                "Encoded: \(originalCityPackets) source city instances in \(originalCityBatches) batches over fallback; \(originalOpaque.citySkippedGlassCount) glass and \(originalOpaque.citySkippedCutoutCount) cutout instances excluded"
+                        } catch { originalCityStatus="Fallback: source city unavailable (\(error)); existing city retained" }
+                    }
                     encoder.endEncoding()
                     meshPass.colorAttachments[7].texture=nil
-                } else { originalOpaqueStatus="Fallback: original overlay target allocation failed; using current renderer" }
+                } else {
+                    originalOpaqueStatus="Fallback: original overlay target allocation failed; using current renderer"
+                    if originalCityRequested { originalCityStatus="Fallback: source overlay target unavailable; existing city retained" }
+                }
             } else if originalOpaque != nil {
                 originalOpaqueStatus="Inactive for this background; using current renderer"
             }

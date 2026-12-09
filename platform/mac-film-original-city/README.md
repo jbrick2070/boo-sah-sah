@@ -1,13 +1,22 @@
 # Generated city packets through the original shader
 
-This isolated proof prepares **source-selected generated building modules** for
-the original Metal `VSMain`/`PSMain`. It is not connected to the player or film
-graph. It leaves generated glass and cutout materials and ray-only instances to
-a future pass and uses the evaluator's existing camera, chunk/frustum selection,
-LOD and detail-fade transforms. Its shader inputs use original texture assets,
-neutral optional lights and a zero tensor field; geometry is drawn two-sided.
-No neural caustics, city-light integration, scene sky, glass, particles or
-production material routing is claimed.
+The experimental film graph can optionally overlay **source-selected generated
+building modules** with the original Metal `VSMain`/`PSMain`. It is disabled
+by default and requires both `BOO_ORIGINAL_OPAQUE_DIR=<shader-batch-build>` and
+`BOO_ORIGINAL_CITY=1` when launching a separate experimental player. The overlay
+is available at 90–275s and 335.5–360s. It is deliberately inactive over the
+prototype Taipei background and Shanghai insert, where the original background
+and its geometry do not yet share suitable depth.
+
+The existing renderer draws its city and terrain first. Source city packets
+then draw over it against the same hardware depth, followed by the existing or
+opt-in original glass pass. This retains a complete fallback if packet packing
+or shader setup fails, but repeats city work and can show depth or shading
+conflicts where the two renderers differ. Glass and cutout city materials and
+ray-only instances stay on the fallback. The overlay uses the original texture
+set and the same selected tensor field as the source authored overlay, with its
+existing scalar or zero fallback; its practical lights remain neutral. It does
+not establish full neural, city-light, glass or scene parity.
 
 `CityPacking` converts the evaluator's ordered city packets into flat temporary
 vertex/index buffers, original shader instance records, and adjacent batches of
@@ -26,6 +35,8 @@ Windows comparison; otherwise all outputs are temporary:
 
 ```sh
 bash platform/mac-film-original-city/verify.sh <shader-batch-build> [capture-directory]
+bash platform/mac-film-original-city/verify-graph.sh <shader-batch-build>
+BOO_TEST_ORIGINAL_CITY_DIR=<shader-batch-build> bash platform/mac-film-integration/verify.sh
 bash platform/mac-film-original-city/run-wired.sh <capture-directory> <shader-batch-parent>
 ```
 
@@ -40,6 +51,26 @@ compares raw pre-bloom HDR and scene-distance outputs and retains maxima as well
 as percentile error; its thresholds apply only to these specific fixtures. The
 source shader build and metadata provenance procedure is described in
 [the shader batch pilot](../mac-film-shader-batch/README.md).
+
+The graph bridge's 250s city-only output matched the previously
+Windows-compared Metal fixture byte for byte. An independent hardware-depth
+occlusion control covered the left half of the target with a near plane:
+at 105s it suppressed 8,487 city pixels while 8,511 right-half pixels stayed
+unchanged; at 250s it suppressed 7,063 while 10,107 remained unchanged.
+This verifies shared depth testing against an artificial occluder; terrain and
+full-scene occlusion parity are still unverified.
+
+The complete graph completed at 105, 175, 250, 335.5 and 350 seconds with the
+city switch on and source glass active where applicable. Against the same
+source opaque/glass graph with city off, the final 320×180 canvas changed
+1,970, 1,367, 8,073, 1,367 and 6,771 pixels respectively; 86 and 275 seconds
+remained inactive and bit-identical. A repeated 105s seek matched and a missing
+shader fell back to the ordinary graph. This demonstrates routing and visible
+changes, not image-quality parity or a sustained frame rate.
+
+The prior standalone fixture uses neutral optional lights and a zero tensor
+field, and draws geometry two-sided. Its cross-device checks below do not
+include the graph's live tensor or glass passes.
 
 On 2026-12-08 the CPU verification passed 18 cue/ray-selection cases and
 28,926 visible packed instances, with 19,566 ray-only instances excluded. It

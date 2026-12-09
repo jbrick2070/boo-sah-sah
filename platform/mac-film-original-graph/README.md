@@ -58,7 +58,8 @@ BOO_TEST_ORIGINAL_OPAQUE_DIR=<batch-build-dir> bash platform/mac-film-integratio
 To opt in for a separate experimental player build, run its executable with
 `BOO_ORIGINAL_OPAQUE_DIR=<batch-build-dir>`. Do not point the setting at the
 ordinary verified Taipei prototype. Remove the setting to return to the
-existing graph. The switch is developer-facing and has no player UI.
+existing graph. The switch is developer-facing and has no player UI. An additional `BOO_ORIGINAL_CITY=1` switch enables
+the [experimental source city overlay](../mac-film-original-city/README.md).
 
 On this M6, five offscreen source evaluations at 320×180 selected 40, 100,
 134, 96 and 74 opaque packets at 86, 105, 175, 250 and 350 seconds. Every

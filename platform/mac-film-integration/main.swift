@@ -7,6 +7,45 @@ struct PreviewError: Error, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }
 }
+if CommandLine.arguments.contains("--verify-original-city") {
+    let library=URL(fileURLWithPath:CommandLine.arguments[1]),assets=URL(fileURLWithPath:CommandLine.arguments[2])
+    guard let shader=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"], !shader.isEmpty else {throw PreviewError("Original shader directory required")}
+    setenv("BOO_ORIGINAL_GLASS","1",1);setenv("BOO_ORIGINAL_CITY","1",1)
+    let city=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    setenv("BOO_ORIGINAL_CITY","0",1)
+    let normal=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    setenv("BOO_ORIGINAL_CITY","1",1);setenv("BOO_ORIGINAL_OPAQUE_DIR","/nonexistent-boo-shaders",1)
+    let missing=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    guard missing.originalOpaqueStatus.hasPrefix("Fallback") else {throw PreviewError("Missing source shader did not select fallback")}
+    unsetenv("BOO_ORIGINAL_OPAQUE_DIR");setenv("BOO_ORIGINAL_CITY","0",1)
+    let plain=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
+    let desc=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
+    desc.storageMode = .shared;desc.usage = .renderTarget
+    guard let target=city.device.makeTexture(descriptor:desc) else {throw PreviewError("City graph target allocation failed")}
+    var summary=[String](),first105:[UInt8]?=nil
+    for seconds:Float in [86,105,175,250,275,335.5,350,105] {
+        _ = try city.renderAndWait(to:target,seconds:seconds,showParticles:false)
+        let selected=OriginalOpaqueRenderer.supportsCitySeconds(seconds)
+        guard selected ? city.originalCityPackets>0 && city.originalCityBatches>0 && city.originalCityStatus.hasPrefix("Encoded") : city.originalCityPackets==0 && city.originalCityStatus.hasPrefix("Inactive") else {throw PreviewError("City route at \(seconds): \(city.originalCityStatus)")}
+        if seconds==105 || seconds==175 || seconds==350 {guard city.originalGlassPackets>0 else {throw PreviewError("City overlay interrupted original glass at \(seconds): \(city.originalGlassStatus)")}}
+        var actual=[UInt8](repeating:0,count:320*180*4);target.getBytes(&actual,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+        if seconds==105 {if let first105 {guard first105==actual else {throw PreviewError("City overlay seek/repeat differs")}} else {first105=actual}}
+        _ = try normal.renderAndWait(to:target,seconds:seconds,showParticles:false)
+        var base=[UInt8](repeating:0,count:actual.count);target.getBytes(&base,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+        let changed=stride(from:0,to:base.count,by:4).filter{base[$0] != actual[$0] || base[$0+1] != actual[$0+1] || base[$0+2] != actual[$0+2]}.count
+        if selected {guard changed>0 else {throw PreviewError("City source overlay changed no pixels at \(seconds)")}} else {guard changed==0 else {throw PreviewError("Inactive city changed output at \(seconds)")}}
+        summary.append("\(seconds):\(changed) (\(city.originalCityPackets)/\(city.originalCityBatches))")
+    }
+    _ = try missing.renderAndWait(to:target,seconds:105,showParticles:false)
+    guard missing.originalCityStatus.hasPrefix("Fallback") && missing.originalCityPackets==0 else {throw PreviewError("City fallback was not reported")}
+    var fallback=[UInt8](repeating:0,count:320*180*4);target.getBytes(&fallback,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+    _ = try plain.renderAndWait(to:target,seconds:105,showParticles:false)
+    var expected=[UInt8](repeating:0,count:fallback.count);target.getBytes(&expected,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+    guard fallback==expected else {throw PreviewError("Missing-shader city fallback changed baseline")}
+    setenv("BOO_ORIGINAL_OPAQUE_DIR",shader,1)
+    print("PASS original city graph pixels changed vs existing city: \(summary.joined(separator:", ")); source glass, seek, cue and missing-shader fallback passed")
+    exit(0)
+}
 if CommandLine.arguments.contains("--verify-original-glass") {
     let film=URL(fileURLWithPath:CommandLine.arguments[1]), assets=URL(fileURLWithPath:CommandLine.arguments[2])
     guard let path=ProcessInfo.processInfo.environment["BOO_ORIGINAL_OPAQUE_DIR"] else {throw PreviewError("Source shader directory required")}

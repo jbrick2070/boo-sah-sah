@@ -5,6 +5,10 @@ NS_ASSUME_NONNULL_BEGIN
 @interface OriginalOpaqueRenderer : NSObject
 - (nullable instancetype)initWithDevice:(id<MTLDevice>)device assetRoot:(NSURL *)assetRoot shaderDirectory:(NSURL *)shaderDirectory error:(NSError **)error;
 + (BOOL)supportsSeconds:(float)seconds;
++ (BOOL)supportsCitySeconds:(float)seconds;
+@property(nonatomic,readonly) NSUInteger cityPacketCount, cityBatchCount, citySkippedGlassCount, citySkippedCutoutCount;
+// Draws source city over the existing fallback city using its shared depth.
+- (BOOL)encodeCity:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(nullable id<MTLTexture>)field error:(NSError **)error;
 @property(nonatomic,readonly) NSUInteger opaquePacketCount, skippedGlassCount, skippedCutoutCount, unresolvedCount;
 // Retains the original 105-second cross-device fixture only.
 - (BOOL)encodeOrchidDiagnostic:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height error:(NSError **)error;

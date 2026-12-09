@@ -8,6 +8,7 @@
 #include "../mac-film-mesh/FilmCamera.hpp"
 #include "../mac-film-mesh/TaipeiScene.hpp"
 #include "../mac-scene-evaluator/ScenePackets.hpp"
+#include "../mac-film-original-city/CityPacking.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <stdexcept>
@@ -115,11 +116,17 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     NSArray<id<MTLBuffer>> *_vertices, *_indices, *_firstIndices;
     id<MTLBuffer> _dummy, _counter;
     NSUInteger _opaquePacketCount, _skippedGlassCount, _skippedCutoutCount, _unresolvedCount;
+    NSUInteger _cityPacketCount, _cityBatchCount, _citySkippedGlassCount, _citySkippedCutoutCount;
     std::optional<boo::scene::Catalog> _catalog;
 }
 @end
 @implementation OriginalOpaqueRenderer
 + (BOOL)supportsSeconds:(float)t { return std::isfinite(t) && ((t>=82 && t<275) || (t>=335.5f && t<360)); }
++ (BOOL)supportsCitySeconds:(float)t { return std::isfinite(t) && ((t>=90 && t<275) || (t>=335.5f && t<360)); }
+- (NSUInteger)cityPacketCount {return _cityPacketCount;}
+- (NSUInteger)cityBatchCount {return _cityBatchCount;}
+- (NSUInteger)citySkippedGlassCount {return _citySkippedGlassCount;}
+- (NSUInteger)citySkippedCutoutCount {return _citySkippedCutoutCount;}
 - (NSUInteger)opaquePacketCount { return _opaquePacketCount; }
 - (NSUInteger)skippedGlassCount { return _skippedGlassCount; }
 - (NSUInteger)skippedCutoutCount { return _skippedCutoutCount; }
@@ -210,6 +217,51 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
 }
 - (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(id<MTLTexture>)field error:(NSError **)error {
     return [self encodeImpl:encoder seconds:seconds width:width height:height diagnostic:NO glass:NO dawn:NO colorCopy:nil distanceCopy:nil tensorField:field error:error];
+}
+- (BOOL)encodeCity:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height tensorField:(id<MTLTexture>)field error:(NSError **)error {
+    _cityPacketCount=_cityBatchCount=_citySkippedGlassCount=_citySkippedCutoutCount=0;
+    try {
+        need(width && height && [OriginalOpaqueRenderer supportsCitySeconds:seconds],"City overlay outside supported cue");
+        if(field)need(field.device==_device && field.textureType==MTLTextureType2D && field.sampleCount==1 && (field.usage&MTLTextureUsageShaderRead),"Invalid city tensor texture");
+        boo::FrameContext frame{};frame.samplePosition=int64_t(double(seconds)*48000);frame.motionScale=1;
+        auto camera=macfilm::filmCamera(frame.samplePosition);boo::scene::Evaluation eval;std::string why;
+        boo::scene::EvaluationOptions opts;opts.aspect=float(width)/height;
+        const bool evaluated=boo::scene::evaluate(*_catalog,frame,camera,eval,why,opts);need(evaluated,why.c_str());
+        macfilm::originalcity::Packed packed;const bool built=macfilm::originalcity::pack(*_catalog,eval,packed,why);need(built,why.c_str());
+        _citySkippedGlassCount=packed.skippedGlass;_citySkippedCutoutCount=packed.skippedCutout;
+        if(packed.instances.empty())return YES;
+        auto mk=[&](const void* bytes,NSUInteger size){auto b=[_device newBufferWithBytes:bytes length:size options:MTLResourceStorageModeShared];need(b,"City GPU buffer allocation failed");return b;};
+        auto vb=mk(packed.vertices.data(),packed.vertices.size()*sizeof(boo::BmeshVertex));
+        auto ib=mk(packed.indices.data(),packed.indices.size()*sizeof(uint32_t));
+        auto first=mk(packed.firstIndices.data(),packed.firstIndices.size()*sizeof(uint32_t));
+        auto instances=mk(packed.instances.data(),packed.instances.size()*sizeof(macfilm::originalcity::InstanceData));
+        Scene scene{};scene.fov=camera.fovYRadians;scene.aspect=float(width)/height;scene.time=seconds;scene.width=(uint32_t)width;scene.height=(uint32_t)height;scene.act=eval.activeKit;scene.reveal=camera.revealOpen01;scene.pulse=camera.emissivePulse;
+        scene.show=1u | (std::min(camera.shotIndex,7u)<<2u);
+        const bool hijack=seconds>=245 && seconds<275;
+        if(hijack || boo::isCrownOrbitWindow(boo::ShowVisualMode::FullFilm360s,seconds))scene.show|=64u;
+        if(seconds>=150 && seconds<195)scene.show|=32u;
+        scene.moodAccent=hijack ? .5f : frame.moodPaletteAccent;scene.moodBloom=hijack ? .35f : frame.moodBloomStrength;scene.moodLight=hijack ? .35f : frame.moodIntensity;
+        float q=std::clamp((seconds-335.5f)/12.5f,0.f,1.f);scene.day=.84f*q*q*q*(q*(q*6.f-15.f)+10.f);
+        auto f=simd_normalize(xyz(camera.target)-xyz(camera.eye));auto r=simd_normalize(simd_cross(xyz(camera.up),f));auto u=simd_cross(f,r);
+        set3(scene.eye,xyz(camera.eye));set3(scene.forward,f);set3(scene.right,r);set3(scene.up,u);
+        [encoder setRenderPipelineState:_pipeline];[encoder setDepthStencilState:_depth];[encoder setCullMode:MTLCullModeNone];[encoder setFrontFacingWinding:MTLWindingClockwise];
+        [encoder setVertexBytes:&scene length:sizeof(scene) atIndex:[self slot:@"VSMain" name:@"Scene" kind:@"buffer"]];
+        [encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:[self slot:@"PSMain" name:@"Scene" kind:@"buffer"]];
+        NSDictionary* vertexBuffers=@{@"vertices":vb,@"indices":ib,@"sceneInstances":instances,@"meshFirstIndices":first};
+        NSDictionary* fragmentBuffers=@{@"verified":_counter,@"gCityLights":_dummy,@"gCityLightCells":_dummy};
+        for(NSString* n in vertexBuffers)[encoder setVertexBuffer:vertexBuffers[n] offset:0 atIndex:[self slot:@"VSMain" name:n kind:@"buffer"]];
+        for(NSString* n in fragmentBuffers)if(_bindings[@"PSMain"][n])[encoder setFragmentBuffer:fragmentBuffers[n] offset:0 atIndex:[self slot:@"PSMain" name:n kind:@"buffer"]];
+        for(NSString* n in _textures)if(_bindings[@"PSMain"][n])[encoder setFragmentTexture:(field && [n isEqual:@"tensorField"])?field:_textures[n] atIndex:[self slot:@"PSMain" name:n kind:@"texture"]];
+        for(NSString* n in _samplers)if(_bindings[@"PSMain"][n])[encoder setFragmentSamplerState:_samplers[n] atIndex:[self slot:@"PSMain" name:n kind:@"sampler"]];
+        const auto kit=macfilm::taipeiPlacement(seconds);
+        for(const auto& batch:packed.batches) {
+            Draw d{{kit.x,kit.y,kit.z,.08f/kit.scale},batch.first};
+            [encoder setVertexBytes:&d length:sizeof(d) atIndex:[self slot:@"VSMain" name:@"Draw" kind:@"buffer"]];
+            [encoder setFragmentBytes:&d length:sizeof(d) atIndex:[self slot:@"PSMain" name:@"Draw" kind:@"buffer"]];
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:batch.vertexCount instanceCount:batch.count];
+        }
+        _cityPacketCount=packed.instances.size();_cityBatchCount=packed.batches.size();return YES;
+    } catch(const std::exception& ex) {if(error)*error=[NSError errorWithDomain:@"OriginalCityRenderer" code:1 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}];return NO;}
 }
 - (NSUInteger)originalGlassPacketCount {return _originalGlassPacketCount;}
 - (BOOL)prepareOriginalGlassWithError:(NSError **)error {

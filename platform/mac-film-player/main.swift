@@ -356,6 +356,7 @@ final class FilmPlayer: NSObject, MTKViewDelegate, NSApplicationDelegate {
             "MetalFX upscaling — Awaiting integration: not active in this graph.",
             "Original glass shader — \(pipeline.originalGlassStatus). GPU completion for this specific pass is not tracked.",
             "Original opaque shader — \(pipeline.originalOpaqueStatus). GPU completion for this specific pass is not tracked.",
+            "Original city shader — \(pipeline.originalCityStatus). GPU completion for this specific pass is not tracked.",
             "Mesh materials — Selected: experimental assets; lighting and geometry remain incomplete.",
             "HDR bloom — Selected: experimental graph.",
             audio.presentationTimingInvalid ? "Soundtrack — Timing unavailable: output configuration changed or could not be monitored." :

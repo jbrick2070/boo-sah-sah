@@ -9,7 +9,7 @@ for name in raster.metallib metal-bindings.json d3d.rgba16f d3d-distance.r32f d3
 done
 xcrun clang++ -std=c++20 -O2 -ffp-contract=off -fobjc-arc -ffunction-sections -fdata-sections -Iinclude \
     platform/mac-film-original-graph/verify.mm platform/mac-film-original-graph/OriginalOpaqueRenderer.mm \
-    platform/mac-scene-evaluator/ScenePackets.cpp platform/mac-film-integration/Progress.cpp \
+    platform/mac-scene-evaluator/ScenePackets.cpp platform/mac-film-original-city/CityPacking.cpp platform/mac-film-integration/Progress.cpp \
     src/render/bmesh.cpp src/render/btex.cpp src/render/m1_scene.cpp src/render/city_modules.cpp src/core/baked_physics.cpp \
     -Wl,-dead_strip -framework Metal -framework Foundation -o "$work/verify"
 "$work/verify" assets "$shader" "$work"
