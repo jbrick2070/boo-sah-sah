@@ -15,30 +15,33 @@ if CommandLine.arguments.contains("--verify-original-graph") {
     let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.bgra8Unorm,width:320,height:180,mipmapped:false)
     d.storageMode = .shared; d.usage = .renderTarget
     guard let target=active.device.makeTexture(descriptor:d) else { throw PreviewError("Original graph output allocation failed") }
-    _ = try active.renderAndWait(to:target,seconds:103,showParticles:false)
-    guard active.originalOpaqueStatus.hasPrefix("Inactive") else { throw PreviewError("Original diagnostic leaked before cue") }
-    _ = try active.renderAndWait(to:target,seconds:104,showParticles:false)
-    guard active.originalOpaqueStatus.hasPrefix("Encoded") && !active.orchidGlassActive else { throw PreviewError("Original diagnostic did not begin at 104 seconds") }
-    _ = try active.renderAndWait(to:target,seconds:105,showParticles:false)
-    guard active.originalOpaqueStatus.hasPrefix("Encoded") else { throw PreviewError(active.originalOpaqueStatus) }
-    var original=[UInt8](repeating:0,count:320*180*4); target.getBytes(&original,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
-    _ = try active.renderAndWait(to:target,seconds:106,showParticles:false)
-    guard active.originalOpaqueStatus.hasPrefix("Inactive") else { throw PreviewError("Original diagnostic leaked after cue") }
     setenv("BOO_ORIGINAL_OPAQUE_DIR","/nonexistent-boo-shaders",1)
     let fallback=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
     guard fallback.originalOpaqueStatus.hasPrefix("Fallback") else { throw PreviewError("Missing shader did not select fallback") }
-    _ = try fallback.renderAndWait(to:target,seconds:105,showParticles:false)
-    guard fallback.orchidGlassActive else { throw PreviewError("Fallback omitted normal orchid glass") }
-    var base=[UInt8](repeating:0,count:original.count); target.getBytes(&base,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
     unsetenv("BOO_ORIGINAL_OPAQUE_DIR")
     let normal=try TaipeiPipeline(libraryURL:library,useNeuralCaustics:false,assetRoot:assets)
-    _ = try normal.renderAndWait(to:target,seconds:105,showParticles:false)
-    var normalPixels=[UInt8](repeating:0,count:base.count); target.getBytes(&normalPixels,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
-    guard base==normalPixels && normal.orchidGlassActive else { throw PreviewError("Shader fallback did not preserve the normal graph") }
-    let changed=stride(from:0,to:base.count,by:4).filter { base[$0] != original[$0] || base[$0+1] != original[$0+1] || base[$0+2] != original[$0+2] }.count
-    guard changed>100 else { throw PreviewError("Original diagnostic did not affect graph output") }
+    var differences=[String]()
+    for seconds:Float in [81,86,105,175,250,275,335.5,350] {
+        _ = try active.renderAndWait(to:target,seconds:seconds,showParticles:false)
+        let selected=OriginalOpaqueRenderer.supportsSeconds(seconds)
+        guard active.originalOpaqueStatus.hasPrefix(selected ? "Encoded" : "Inactive") else { throw PreviewError("Overlay route at \(seconds): \(active.originalOpaqueStatus)") }
+        if seconds==105 || seconds==175 { guard active.orchidGlassActive else { throw PreviewError("Overlay omitted orchid glass") } }
+        if seconds==350 { guard active.dawnWindowActive else { throw PreviewError("Overlay omitted dawn window") } }
+        var original=[UInt8](repeating:0,count:320*180*4); target.getBytes(&original,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+        _ = try normal.renderAndWait(to:target,seconds:seconds,showParticles:false)
+        var base=[UInt8](repeating:0,count:original.count); target.getBytes(&base,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+        let changed=stride(from:0,to:base.count,by:4).filter { base[$0] != original[$0] || base[$0+1] != original[$0+1] || base[$0+2] != original[$0+2] }.count
+        if selected { guard changed>10 else { throw PreviewError("Overlay changed only \(changed) pixels at \(seconds)") } }
+        else { guard changed==0 else { throw PreviewError("Inactive overlay changed output at \(seconds)") } }
+        differences.append("\(seconds):\(changed)")
+        if seconds==105 {
+            _ = try fallback.renderAndWait(to:target,seconds:seconds,showParticles:false)
+            var fallbackPixels=[UInt8](repeating:0,count:base.count); target.getBytes(&fallbackPixels,bytesPerRow:320*4,from:MTLRegionMake2D(0,0,320,180),mipmapLevel:0)
+            guard base==fallbackPixels && normal.orchidGlassActive && fallback.orchidGlassActive else { throw PreviewError("Missing-shader fallback did not preserve normal graph and glass") }
+        }
+    }
     setenv("BOO_ORIGINAL_OPAQUE_DIR",shader,1)
-    print("Original opaque graph: GPU completed cue 105, \(changed) canvas pixels differ from fallback; cue guard and missing-shader fallback passed")
+    print("Original opaque graph: GPU-completed source overlay versus fallback changed pixels at \(differences.joined(separator:", ")); cue and glass fallbacks passed")
     exit(0)
 }
 if CommandLine.arguments.count == 5 && CommandLine.arguments[4] == "--verify-shadow-fallback" {

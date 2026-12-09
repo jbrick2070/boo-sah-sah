@@ -120,7 +120,7 @@ final class TaipeiPipeline {
             do {
                 originalOpaque = try OriginalOpaqueRenderer(device:device, assetRoot:assetRoot,
                     shaderDirectory:URL(fileURLWithPath:dir,isDirectory:true))
-                originalOpaqueStatus = "Configured: opaque-only orchid diagnostic at 104–106s; other scenes use the current renderer"
+                originalOpaqueStatus = "Configured: source opaque overlay in selected scenes; glass, cutouts and other geometry use fallback"
             } catch {
                 originalOpaque = nil
                 originalOpaqueStatus = "Fallback: original opaque diagnostic unavailable (\(error)); using current renderer"
@@ -319,7 +319,7 @@ final class TaipeiPipeline {
         orchidGlassActive = false
         // The same authored orchid is visible throughout the night-sky interval.
         // Keep the opaque path when the glass shader or snapshot is unavailable.
-        let useOriginalDiagnostic = originalOpaque != nil && seconds >= 104 && seconds < 106
+        let useOriginalDiagnostic = originalOpaque != nil && OriginalOpaqueRenderer.supportsSeconds(seconds)
         let wantOrchidGlass = seconds >= 90 && seconds < 245 && showMesh && showOrchidGlass && mesh.orchidGlassAvailable
         if showMesh && ((route == .dawnClearSky && showDawnGlass) || wantOrchidGlass) && glassSnapshot == nil {
             func snapshot(_ format: MTLPixelFormat) -> MTLTexture? {
@@ -350,8 +350,11 @@ final class TaipeiPipeline {
             meshPass.depthAttachment.texture = targets.depth
             meshPass.depthAttachment.loadAction = .clear
             meshPass.depthAttachment.clearDepth = 1
-            meshPass.depthAttachment.storeAction = useGlass ? .store : .dontCare
-            var diagnosticDrawn = false
+            meshPass.depthAttachment.storeAction = (useGlass || useOriginalDiagnostic) ? .store : .dontCare
+            guard let base = command.makeRenderCommandEncoder(descriptor:meshPass) else { throw PreviewError("Could not start the film mesh pass.") }
+            mesh.encode(base, seconds: seconds, aspect: Float(width)/Float(height), materialOptions:7,
+                        sceneOptions:431 | (useDawnWindow ? 1024 : 0) | (useOrchidGlass ? 4096 : 0), sceneDistance:targets.distance)
+            base.endEncoding()
             if useOriginalDiagnostic, let originalOpaque {
                 if originalDistance == nil {
                     let d=MTLTextureDescriptor.texture2DDescriptor(pixelFormat:.r32Float,width:width,height:height,mipmapped:false)
@@ -362,29 +365,21 @@ final class TaipeiPipeline {
                     meshPass.colorAttachments[7].texture=originalDistance
                     meshPass.colorAttachments[7].loadAction = .dontCare
                     meshPass.colorAttachments[7].storeAction = .dontCare
-                    guard let encoder = command.makeRenderCommandEncoder(descriptor:meshPass) else { throw PreviewError("Could not start original opaque diagnostic.") }
+                    meshPass.depthAttachment.loadAction = .load
+                    meshPass.depthAttachment.storeAction = useGlass ? .store : .dontCare
+                    guard let encoder = command.makeRenderCommandEncoder(descriptor:meshPass) else { throw PreviewError("Could not start original opaque overlay.") }
                     do {
                         try originalOpaque.encode(encoder,seconds:seconds,width:UInt(width),height:UInt(height))
-                        diagnosticDrawn=true
-                        orchidGlassActive=false
-                        originalOpaqueStatus="Encoded: original opaque orchid diagnostic; glass and other scene geometry omitted"
-                    } catch { originalOpaqueStatus="Fallback: original opaque diagnostic failed (\(error)); using current renderer" }
+                        originalOpaqueStatus="Encoded: \(originalOpaque.opaquePacketCount) source opaque packets; \(originalOpaque.skippedGlassCount) glass and \(originalOpaque.skippedCutoutCount) cutout packets left to fallback; \(originalOpaque.unresolvedCount) unresolved"
+                    } catch { originalOpaqueStatus="Fallback: original opaque overlay failed (\(error)); using current renderer" }
                     encoder.endEncoding()
                     meshPass.colorAttachments[7].texture=nil
-                } else { originalOpaqueStatus="Fallback: original diagnostic target allocation failed; using current renderer" }
+                } else { originalOpaqueStatus="Fallback: original overlay target allocation failed; using current renderer" }
             } else if originalOpaque != nil {
-                originalOpaqueStatus="Inactive outside 104–106s; using current renderer"
-            }
-            if !diagnosticDrawn {
-                guard let encoder = command.makeRenderCommandEncoder(descriptor: meshPass) else {
-                    throw PreviewError("Could not start the film mesh pass.")
-                }
-                mesh.encode(encoder, seconds: seconds, aspect: Float(width)/Float(height), materialOptions:7,
-                            sceneOptions:431 | (useDawnWindow ? 1024 : 0) | (useOrchidGlass ? 4096 : 0), sceneDistance:targets.distance)
-                encoder.endEncoding()
+                originalOpaqueStatus="Inactive for this background; using current renderer"
             }
             finalDistance = targets.meshDistance
-            if useGlass && !diagnosticDrawn, let snapshot=glassSnapshot {
+            if useGlass, let snapshot=glassSnapshot {
                 guard let copy=command.makeBlitCommandEncoder() else { throw PreviewError("Could not snapshot dawn glass background.") }
                 let size=MTLSize(width:width,height:height,depth:1)
                 copy.copy(from:targets.hdr,sourceSlice:0,sourceLevel:0,sourceOrigin:MTLOrigin(),sourceSize:size,

@@ -4,6 +4,7 @@
 #include "boo/bmesh.hpp"
 #include "boo/btex.hpp"
 #include "../mac-film-mesh/FilmCamera.hpp"
+#include "../mac-film-mesh/TaipeiScene.hpp"
 #include "../mac-scene-evaluator/ScenePackets.hpp"
 #include <algorithm>
 #include <filesystem>
@@ -106,11 +107,18 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
     id<MTLRenderPipelineState> _pipeline;
     id<MTLDepthStencilState> _depth;
     NSDictionary *_bindings, *_textures, *_samplers;
-    id<MTLBuffer> _vertex, _index, _first, _dummy, _counter;
+    NSArray<id<MTLBuffer>> *_vertices, *_indices, *_firstIndices;
+    id<MTLBuffer> _dummy, _counter;
+    NSUInteger _opaquePacketCount, _skippedGlassCount, _skippedCutoutCount, _unresolvedCount;
     std::optional<boo::scene::Catalog> _catalog;
 }
 @end
 @implementation OriginalOpaqueRenderer
++ (BOOL)supportsSeconds:(float)t { return std::isfinite(t) && ((t>=82 && t<275) || (t>=335.5f && t<360)); }
+- (NSUInteger)opaquePacketCount { return _opaquePacketCount; }
+- (NSUInteger)skippedGlassCount { return _skippedGlassCount; }
+- (NSUInteger)skippedCutoutCount { return _skippedCutoutCount; }
+- (NSUInteger)unresolvedCount { return _unresolvedCount; }
 - (NSUInteger)slot:(NSString *)stage name:(NSString *)name kind:(NSString *)kind {
     id r = _bindings[stage][name];
     need([r isKindOfClass:[NSArray class]] && [r count] == 2 && [r[0] isKindOfClass:[NSString class]] && [r[0] isEqual:kind] && [r[1] isKindOfClass:[NSNumber class]], "Missing or invalid original-shader binding");
@@ -151,13 +159,16 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         _depth=[device newDepthStencilStateWithDescriptor:dd]; need(_depth,"Missing depth state");
         fs::path assets(assetRoot.fileSystemRepresentation); std::string e;
         _catalog=boo::scene::Catalog::load(assets,e); need(_catalog.has_value(),e.c_str());
-        auto it=std::find_if(_catalog->meshes().begin(),_catalog->meshes().end(),[](const auto& m){return m.name=="glass_orchid_hero";});
-        need(it!=_catalog->meshes().end() && it->data.submeshes.size()==11,"Missing original orchid mesh");
         auto mk=[&](const void *p,NSUInteger n) { auto b=[device newBufferWithBytes:p length:n options:MTLResourceStorageModeShared]; need(b,"Buffer allocation failed"); return b; };
-        const auto& mesh=it->data;
-        _vertex=mk(mesh.vertices.data(),mesh.vertices.size()*64); _index=mk(mesh.indices.data(),mesh.indices.size()*4);
-        std::vector<uint32_t> first; for(const auto& sub:mesh.submeshes) first.push_back(sub.firstIndex);
-        _first=mk(first.data(),first.size()*4); uint32_t zero[64]{};
+        auto vertices=[NSMutableArray new], indices=[NSMutableArray new], firstIndices=[NSMutableArray new];
+        for(const auto& item:_catalog->meshes()) {
+            const auto& mesh=item.data; need(!mesh.vertices.empty() && !mesh.indices.empty() && !mesh.submeshes.empty(),"Empty authored mesh");
+            [vertices addObject:mk(mesh.vertices.data(),mesh.vertices.size()*sizeof(boo::BmeshVertex))];
+            [indices addObject:mk(mesh.indices.data(),mesh.indices.size()*sizeof(uint32_t))];
+            std::vector<uint32_t> first; for(const auto& sub:mesh.submeshes) first.push_back(sub.firstIndex);
+            [firstIndices addObject:mk(first.data(),first.size()*sizeof(uint32_t))];
+        }
+        _vertices=vertices; _indices=indices; _firstIndices=firstIndices; uint32_t zero[64]{};
         _dummy=mk(zero,sizeof(zero)); _counter=mk(zero,sizeof(zero));
         Mapspec specs[] = {
             {"pbr_albedo_alpha.btex", @"gAlbedoAlphaTex", 99, MTLPixelFormatBC7_RGBAUnorm_sRGB, MTLTextureType2DArray},
@@ -186,41 +197,73 @@ id<MTLTexture> mapTexture(id<MTLDevice> dev, const fs::path &assets, const Mapsp
         return self;
     } catch(const std::exception& ex) { if(error) *error=[NSError errorWithDomain:@"OriginalOpaqueRenderer" code:1 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}]; return nil; }
 }
+- (BOOL)encodeOrchidDiagnostic:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height error:(NSError **)error {
+    return [self encodeImpl:encoder seconds:seconds width:width height:height diagnostic:YES error:error];
+}
 - (BOOL)encode:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height error:(NSError **)error {
+    return [self encodeImpl:encoder seconds:seconds width:width height:height diagnostic:NO error:error];
+}
+- (BOOL)encodeImpl:(id<MTLRenderCommandEncoder>)encoder seconds:(float)seconds width:(NSUInteger)width height:(NSUInteger)height diagnostic:(BOOL)diagnostic error:(NSError **)error {
     try {
-        need(seconds>=104 && seconds<106 && width && height,"Original opaque diagnostic outside verified cue");
+        _opaquePacketCount=_skippedGlassCount=_skippedCutoutCount=_unresolvedCount=0;
+        need(width && height && (diagnostic ? seconds>=104 && seconds<106 : [OriginalOpaqueRenderer supportsSeconds:seconds]),"Original opaque overlay outside supported cue");
         boo::FrameContext frame{}; frame.samplePosition=int64_t(double(seconds)*48000); frame.motionScale=1;
         auto camera=macfilm::filmCamera(frame.samplePosition); boo::scene::Evaluation eval; std::string why;
         boo::scene::EvaluationOptions options; options.aspect=float(width)/height;
         const bool evaluated=boo::scene::evaluate(*_catalog,frame,camera,eval,why,options);
         need(evaluated,why.c_str());
-        std::vector<Instance> instances; std::vector<uint32_t> counts;
-        for(const auto& p:eval.packets) if(p.kit==3 && p.actor==0) {
-            need(p.submesh==instances.size(),"Original orchid packet order changed");
-            instances.push_back(instance(p)); counts.push_back(p.indexCount);
+        std::vector<Instance> instances; std::vector<const boo::scene::Packet*> draws;
+        for(const auto& p:eval.packets) {
+            if(diagnostic) {
+                if(p.kit!=3 || p.actor!=0) continue;
+                need(p.submesh==instances.size(),"Original orchid packet order changed");
+            } else {
+                if(p.glassCandidate) { ++_skippedGlassCount; continue; }
+                if(p.cutout) { ++_skippedCutoutCount; continue; }
+                if(!p.world) { ++_unresolvedCount; continue; }
+                const auto& w=*p.world;
+                const float det=w[0]*(w[5]*w[10]-w[6]*w[9])-w[1]*(w[4]*w[10]-w[6]*w[8])+w[2]*(w[4]*w[9]-w[5]*w[8]);
+                if(!std::isfinite(det) || std::abs(det)<1e-12f) { ++_unresolvedCount; continue; }
+            }
+            need(p.mesh<_vertices.count && p.submesh<_catalog->meshes()[p.mesh].data.submeshes.size(),"Original packet range invalid");
+            instances.push_back(instance(p)); draws.push_back(&p);
         }
-        need(instances.size()==11,"Incomplete original orchid packets");
+        if(diagnostic) need(instances.size()==11,"Incomplete original orchid packets");
+        _opaquePacketCount=instances.size();
+        if(instances.empty()) return YES;
         auto buffer=[_device newBufferWithBytes:instances.data() length:instances.size()*sizeof(Instance) options:MTLResourceStorageModeShared]; need(buffer,"Instance buffer allocation failed");
         Scene scene{}; scene.fov=camera.fovYRadians; scene.aspect=float(width)/height; scene.time=seconds;
         scene.width=(uint32_t)width; scene.height=(uint32_t)height; scene.act=eval.activeKit; scene.reveal=camera.revealOpen01;
-        scene.show=1u | (std::min(camera.shotIndex,7u)<<2u); scene.pulse=camera.emissivePulse;
-        scene.moodAccent=frame.moodPaletteAccent; scene.moodBloom=frame.moodBloomStrength; scene.moodLight=frame.moodIntensity;
+        scene.pulse=camera.emissivePulse;
+        if(!eval.river || diagnostic) {
+            scene.show=1u | (std::min(camera.shotIndex,7u)<<2u);
+            const bool hijack=seconds>=245 && seconds<275;
+            if(hijack || boo::isCrownOrbitWindow(boo::ShowVisualMode::FullFilm360s,seconds)) scene.show|=64u;
+            if(seconds>=150 && seconds<195) scene.show|=32u;
+            scene.moodAccent=hijack ? .5f : frame.moodPaletteAccent; scene.moodBloom=hijack ? .35f : frame.moodBloomStrength; scene.moodLight=hijack ? .35f : frame.moodIntensity;
+            float v=std::clamp((seconds-335.5f)/12.5f,0.f,1.f); scene.day=.84f*v*v*v*(v*(v*6.f-15.f)+10.f);
+        } else scene.time=eval.sceneTime;
         auto f=simd_normalize(xyz(camera.target)-xyz(camera.eye)); auto r=simd_normalize(simd_cross(xyz(camera.up),f)); auto u=simd_cross(f,r);
         set3(scene.eye,xyz(camera.eye)); set3(scene.forward,f); set3(scene.right,r); set3(scene.up,u);
         [encoder setRenderPipelineState:_pipeline]; [encoder setDepthStencilState:_depth]; [encoder setCullMode:MTLCullModeNone]; [encoder setFrontFacingWinding:MTLWindingClockwise];
         [encoder setVertexBytes:&scene length:sizeof(scene) atIndex:[self slot:@"VSMain" name:@"Scene" kind:@"buffer"]];
         [encoder setFragmentBytes:&scene length:sizeof(scene) atIndex:[self slot:@"PSMain" name:@"Scene" kind:@"buffer"]];
-        NSDictionary *vb=@{@"vertices":_vertex,@"indices":_index,@"sceneInstances":buffer,@"meshFirstIndices":_first};
+        NSDictionary *vb=@{@"sceneInstances":buffer};
         NSDictionary *fb=@{@"verified":_counter,@"gCityLights":_dummy,@"gCityLightCells":_dummy};
         for(NSString *n in vb) [encoder setVertexBuffer:vb[n] offset:0 atIndex:[self slot:@"VSMain" name:n kind:@"buffer"]];
         for(NSString *n in fb) if(_bindings[@"PSMain"][n]) [encoder setFragmentBuffer:fb[n] offset:0 atIndex:[self slot:@"PSMain" name:n kind:@"buffer"]];
         for(NSString *n in _textures) if(_bindings[@"PSMain"][n]) [encoder setFragmentTexture:_textures[n] atIndex:[self slot:@"PSMain" name:n kind:@"texture"]];
         for(NSString *n in _samplers) if(_bindings[@"PSMain"][n]) [encoder setFragmentSamplerState:_samplers[n] atIndex:[self slot:@"PSMain" name:n kind:@"sampler"]];
-        for(uint32_t i=0;i<counts.size();++i) {
-            Draw d{{18.5,0,60,.08},i};
+        const auto kit=macfilm::taipeiPlacement(seconds);
+        for(uint32_t i=0;i<draws.size();++i) {
+            const auto& p=*draws[i];
+            [encoder setVertexBuffer:_vertices[p.mesh] offset:0 atIndex:[self slot:@"VSMain" name:@"vertices" kind:@"buffer"]];
+            [encoder setVertexBuffer:_indices[p.mesh] offset:0 atIndex:[self slot:@"VSMain" name:@"indices" kind:@"buffer"]];
+            [encoder setVertexBuffer:_firstIndices[p.mesh] offset:0 atIndex:[self slot:@"VSMain" name:@"meshFirstIndices" kind:@"buffer"]];
+            Draw d{{kit.x,kit.y,kit.z,diagnostic ? .08f : .08f/kit.scale},i};
             [encoder setVertexBytes:&d length:sizeof(d) atIndex:[self slot:@"VSMain" name:@"Draw" kind:@"buffer"]];
             [encoder setFragmentBytes:&d length:sizeof(d) atIndex:[self slot:@"PSMain" name:@"Draw" kind:@"buffer"]];
-            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:counts[i]];
+            [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:p.indexCount];
         }
         return YES;
     } catch(const std::exception& ex) { if(error) *error=[NSError errorWithDomain:@"OriginalOpaqueRenderer" code:2 userInfo:@{NSLocalizedDescriptionKey:@(ex.what())}]; return NO; }

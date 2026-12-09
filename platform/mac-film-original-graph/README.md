@@ -1,21 +1,29 @@
 # Original opaque shader graph diagnostic
 
-This is an **opt-in, incomplete diagnostic**, not the Mac film renderer. At
-104–106 seconds only, it replaces the existing mesh pass with the eleven main
-orchid packets from the shared source scene evaluator and runs the converted,
-original Windows `VSMain`/`PSMain` shader in the film graph. It uses the
-original BMESH and seven BTEX assets, source camera and transforms, and the
-existing HDR, distance, depth, bloom and composite path. It deliberately omits
-all other scene meshes and renders glass-class parts with the ordinary opaque
-shader. It uses a zero neural field, neutral optional light inputs and no
-production glass, cutout, motion history or ray passes. This is unsuitable as a
-finished visual and is disabled by default.
+This is an **opt-in, incomplete source opaque overlay**, not the Mac film
+renderer. In the Shanghai insert (82–90s), sanctuary (90–245s), Shenzhen
+(245–275s) and dawn (335.5–360s) routes, the existing mesh pass runs first.
+The overlay then draws resolved, source-selected authored BMESH packets with
+original `VSMain`/`PSMain` into the same HDR, distance and depth targets. The
+existing scene snapshots and glass pass run afterward. Other intervals keep the
+existing renderer: the procedural Taipei background includes geometry that
+this overlay cannot yet depth-test against correctly. The switch is off by
+default.
+
+Materials 3, 4, 18, 35 and 40, cutouts 29 and 36, missing/singular transforms,
+generated city modules and geometry absent from the source evaluator are left
+to the existing graph. Their current renderer is itself incomplete. Original
+packets and the old pass can overlap; shared depth reduces visible conflicts but
+does not establish matching occlusion or pass-order parity. The overlay uses
+zero tensor and practical-light inputs, default director inputs and the current
+shader sampler and texture set. Source shader output is not evidence of GPU
+neural caustics, path tracing, original glass or complete scene parity.
 
 The renderer loads a separate external `raster.metallib` and
 `metal-bindings.json`. It requires the exact validated VSMain/PSMain resource
 map from the shader batch and rejects missing, malformed or incompatible
-metadata. A missing library or failed diagnostic uses the existing graph; an
-encoding failure retains the normal orchid glass pass. The player’s
+metadata. A missing library or failed overlay uses the existing graph; the normal
+orchid and dawn glass passes remain selected when available. The player’s
 Technologies panel reports configured, encoded, inactive or fallback status;
 encoded is not a claim that this particular pass completed on the GPU.
 
@@ -51,14 +59,27 @@ To opt in for a separate experimental player build, run its executable with
 ordinary verified Taipei prototype. Remove the setting to return to the
 existing graph. The switch is developer-facing and has no player UI.
 
-On this M6, the bridge's 105-second 320×180 offscreen output covered 3,729
-pixels. It matched the retained wired Windows D3D12 fixture's coverage exactly;
-linear HDR RGB absolute error mean/p99/max was 0.000286/0.00281/0.02295, and
-scene distance error was 0.00000235/0.0000353/0.00201. Both Metal distance
-targets matched. The graph test completed a 105-second GPU command and changed
-51,592 final canvas pixels relative to the fallback, with cue boundaries and
-missing-library fallback checked. Missing and malformed shader metadata also
-fail the bridge setup safely. The D3D comparison is of the isolated pre-bloom
-orchid draw, not the entire composed film graph. It does not establish visual
-parity for the film, production lighting/glass, onscreen presentation or frame
-time.
+On this M6, five offscreen source evaluations at 320×180 selected 40, 100,
+134, 96 and 74 opaque packets at 86, 105, 175, 250 and 350 seconds. Every
+count matched the evaluator after filtering glass, cutouts and unresolved or
+singular transforms. The five frames retained 0, 21, 21, 1 and 12 glass
+packets and 0, 2, 10, 0 and 2 cutouts for the existing path; no source
+transforms were unresolved. Each Metal draw completed with finite distances
+and matching scene and DoF distance outputs.
+
+The real graph completed at all five cues with the overlay enabled. At
+81 and 275 seconds it remained inactive and its output matched the ordinary
+graph. At 86, 105, 175, 250, 335.5 and 350 seconds its output differed from
+the fallback by 33,729, 41,334, 44,591, 49,519, 43,988 and 53,634 canvas
+pixels respectively. The 105/175 orchid and 350 dawn glass passes remained
+active. Missing-shader fallback matched the ordinary graph at 105 seconds.
+These are routing and rendering checks, not image-quality comparisons.
+
+The prior 105-second single-orchid fixture is retained separately as an ABI
+regression. It intentionally renders all eleven orchid submeshes through opaque
+PSMain, including glass; it is **not** the new overlay's material selection.
+Its 3,729 covered pixels matched the wired Windows D3D12 fixture's coverage;
+linear HDR RGB absolute error mean/p99/max was 0.000286/0.00281/0.02295 and
+scene-distance error was 0.00000235/0.0000353/0.00201. These D3D results do
+not compare the other authored meshes or the composed graph. No whole-film
+visual parity, onscreen presentation or performance claim follows.
