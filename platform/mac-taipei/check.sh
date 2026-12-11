@@ -1,0 +1,181 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+
+build=".build"
+bin="$build/Taipei Preview.app/Contents/MacOS/TaipeiPreview"
+ref_dir="../../tests/mac-ref"
+thresholds="$ref_dir/thresholds.json"
+
+tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/taipei-check.XXXXXX")"
+trap 'rm -rf "$tmp_dir"' EXIT
+
+need_spv=0
+if [[ ! -d "$build" ]]; then
+    need_spv=1
+else
+    for stage in fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment; do
+        if [[ ! -f "$build/$stage.spv" ]]; then
+            need_spv=1
+            break
+        fi
+    done
+fi
+
+build_log="$tmp_dir/build.log"
+if (( need_spv )); then
+    if ! bash fetch-spv.sh >"$build_log" 2>&1; then
+        tail -n 20 "$build_log" >&2
+        echo "CHECK FAIL (1)"
+        exit 1
+    fi
+fi
+if ! bash build.sh >>"$build_log" 2>&1; then
+    tail -n 20 "$build_log" >&2
+    echo "CHECK FAIL (1)"
+    exit 1
+fi
+
+python3 - "$bin" "$ref_dir" "$thresholds" "$tmp_dir" <<'PY'
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+
+bin_path, ref_dir, thresholds_path, tmp_dir = sys.argv[1:5]
+rows = []
+failures = 0
+
+# 1. --technologies
+tech = subprocess.run([bin_path, "--technologies"], capture_output=True, text=True)
+tech_lines = [line.strip() for line in tech.stdout.splitlines() if line.strip()]
+if not tech_lines:
+    err = (tech.stderr.strip() or f"exit {tech.returncode}").splitlines()[-1]
+    rows.append(("Technologies", "FAIL", err))
+    failures += 1
+else:
+    probe_failed = False
+    for line in tech_lines:
+        parts = [p.strip() for p in line.split("|", 2)]
+        name = parts[0]
+        status = parts[1] if len(parts) > 1 else "Unknown"
+        detail = parts[2] if len(parts) > 2 else ""
+        rows.append((name, status, detail))
+        if "fail" in status.lower():
+            probe_failed = True
+            failures += 1
+    if tech.returncode != 0 and not probe_failed:
+        rows.append(("Technologies", "FAIL", f"exit {tech.returncode}"))
+        failures += 1
+
+# 2. --profile 1440
+prof = subprocess.run([bin_path, "--profile", "1440"], capture_output=True, text=True)
+med_m = re.search(r"median\s+([0-9.]+)\s*ms", prof.stdout)
+p95_m = re.search(r"p95\s+([0-9.]+)\s*ms", prof.stdout)
+if prof.returncode != 0 or not med_m or not p95_m:
+    err = (prof.stderr.strip() or f"exit {prof.returncode}").splitlines()[-1]
+    rows.append(("Profile 1440p", "FAIL", err))
+    failures += 1
+else:
+    rows.append(("Profile 1440p", "OK", f"median {med_m.group(1)} ms, p95 {p95_m.group(1)} ms"))
+
+# 3. Reference frame checks
+thresholds = {}
+thresholds_err = None
+try:
+    with open(thresholds_path, "r", encoding="utf-8") as f:
+        thresholds = json.load(f)
+except Exception as exc:
+    thresholds_err = str(exc)
+
+ref_files = sorted(glob.glob(os.path.join(ref_dir, "*.png")))
+if not ref_files:
+    rows.append(("References", "FAIL", f"no *.png found in {ref_dir}"))
+    failures += 1
+elif thresholds_err is not None:
+    rows.append(("Thresholds", "FAIL", thresholds_err))
+    failures += 1
+else:
+    for ref_path in ref_files:
+        stem = os.path.splitext(os.path.basename(ref_path))[0]
+        label = f"Ref {stem}"
+        m_time = re.match(r"^.+-([0-9]+(?:\.[0-9]+)?)$", stem)
+        if not m_time:
+            rows.append((label, "FAIL", "cannot parse seconds from filename"))
+            failures += 1
+            continue
+
+        t_val = float(m_time.group(1))
+        t_arg = str(int(t_val)) if t_val.is_integer() else str(t_val)
+        out_png = os.path.join(tmp_dir, f"{stem}.png")
+
+        render = subprocess.run([bin_path, t_arg, out_png, "540"], capture_output=True, text=True)
+        if render.returncode != 0 or not os.path.isfile(out_png):
+            err = (render.stderr.strip() or f"exit {render.returncode}").splitlines()[-1]
+            rows.append((label, "FAIL", f"render failed: {err}"))
+            failures += 1
+            continue
+
+        ff = subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-i",
+                out_png,
+                "-i",
+                ref_path,
+                "-lavfi",
+                "psnr;[0][1]ssim",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        ff_out = ff.stdout + "\n" + ff.stderr
+        psnr_m = re.search(r"PSNR\b.*?\baverage:([0-9.]+|inf)", ff_out)
+        ssim_m = re.search(r"SSIM\b.*?\bAll:([0-9.]+)", ff_out)
+        if ff.returncode != 0 or not psnr_m or not ssim_m:
+            rows.append((label, "FAIL", f"ffmpeg metrics failed (exit {ff.returncode})"))
+            failures += 1
+            continue
+
+        psnr_val = float(psnr_m.group(1))
+        ssim_val = float(ssim_m.group(1))
+        psnr_str = "inf" if psnr_val == float("inf") else f"{psnr_val:.2f}"
+
+        entry = thresholds.get(stem)
+        if not isinstance(entry, dict) or "psnr" not in entry or "ssim" not in entry:
+            rows.append((label, "FAIL", f"PSNR {psnr_str} SSIM {ssim_val:.3f} (no threshold)"))
+            failures += 1
+            continue
+
+        min_psnr = float(entry["psnr"])
+        min_ssim = float(entry["ssim"])
+        passed = (psnr_val >= min_psnr) and (ssim_val >= min_ssim)
+        status = "PASS" if passed else "FAIL"
+        if not passed:
+            failures += 1
+        detail = (
+            f"t={t_arg}s  PSNR {psnr_str} (>={min_psnr:g})  "
+            f"SSIM {ssim_val:.3f} (>={min_ssim:g})"
+        )
+        rows.append((label, status, detail))
+
+col1 = max([len("CHECK")] + [len(r[0]) for r in rows])
+col2 = max([len("STATUS")] + [len(r[1]) for r in rows])
+print(f"{'CHECK':<{col1}}  {'STATUS':<{col2}}  DETAIL")
+print(f"{'-' * col1}  {'-' * col2}  {'-' * 44}")
+for name, status, detail in rows:
+    print(f"{name:<{col1}}  {status:<{col2}}  {detail}")
+
+if failures == 0:
+    print("CHECK PASS")
+    sys.exit(0)
+else:
+    print(f"CHECK FAIL ({failures})")
+    sys.exit(1)
+PY
