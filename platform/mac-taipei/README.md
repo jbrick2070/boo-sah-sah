@@ -4,16 +4,10 @@ This native macOS prototype loops the 60-second M1 Taipei sequence from Boo Sah 
 
 On Apple GPU family 10 and later, the caustic field runs the PC version's 64-layer SIREN model using Metal 4 tensor operations. The original scalar caustic shader is available through `--scalar` and serves as the fallback on earlier devices.
 
-From Windows, compile the preview shaders with a DXC release that supports SPIR-V.
-
-```powershell
-.\compile-shaders.ps1 -Dxc C:\path\to\dxc.exe
-```
-
-In the Mac copy of the same checkout, put the generated `.spv` files in this directory's `.build` folder. With Xcode, the Metal toolchain, and SPIRV-Cross available, run:
+With Xcode, the Metal toolchain, SPIRV-Cross, and SSH access to the Windows build host available (with matching HLSL on both checkouts), compile and fetch the `.spv` shaders and build:
 
 ```sh
-bash build.sh
+bash fetch-spv.sh && bash build.sh
 open ".build/Taipei Preview.app"
 ```
 
