@@ -126,6 +126,19 @@ struct D3D12Context::Impl {
     std::array<ComPtr<ID3D12Resource>, kFrameCount> renderTargets;
     std::array<ComPtr<ID3D12CommandAllocator>, kFrameCount> commandAllocators;
     ComPtr<ID3D12GraphicsCommandList> commandList;
+    std::array<ComPtr<ID3D12CommandAllocator>, kFrameCount> warpCommandAllocators;
+    ComPtr<ID3D12GraphicsCommandList> warpCommandList;
+    ComPtr<ID3D12Fence> sceneFence;
+    HANDLE sceneFenceEvent = nullptr;
+    uint64_t nextSceneFenceValue = 1;
+    bool usingWarpCommandList = false;
+    bool lateWarpSubmittedThisFrame = false;
+    double lastWarpSubmitToPresentMs = 0.0;
+    uint32_t currentSwapChainMaxLatency = 2;
+
+    ID3D12GraphicsCommandList* activeCommandList() const noexcept {
+        return usingWarpCommandList ? warpCommandList.Get() : commandList.Get();
+    }
 
     ComPtr<ID3D12Fence> fence;
     HANDLE fenceEvent = nullptr;
@@ -773,6 +786,28 @@ bool D3D12Context::initialize(
     }
     impl_->commandList->Close();
 
+    // Secondary lightweight command list + mid-frame scene fence for Reflex 2 Late-Latch Frame Warp.
+    if (SUCCEEDED(impl_->device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&impl_->sceneFence)))) {
+        impl_->sceneFenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        bool warpAllocsOk = (impl_->sceneFenceEvent != nullptr);
+        for (uint32_t i = 0; warpAllocsOk && i < kFrameCount; ++i) {
+            warpAllocsOk = SUCCEEDED(impl_->device->CreateCommandAllocator(
+                D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&impl_->warpCommandAllocators[i])));
+        }
+        if (warpAllocsOk && SUCCEEDED(impl_->device->CreateCommandList(
+                0, D3D12_COMMAND_LIST_TYPE_DIRECT, impl_->warpCommandAllocators[0].Get(), nullptr,
+                IID_PPV_ARGS(&impl_->warpCommandList)))) {
+            impl_->warpCommandList->Close();
+        } else {
+            impl_->warpCommandList.Reset();
+            impl_->sceneFence.Reset();
+            if (impl_->sceneFenceEvent) {
+                CloseHandle(impl_->sceneFenceEvent);
+                impl_->sceneFenceEvent = nullptr;
+            }
+        }
+    }
+
     // Timestamp query heap + readback buffer (5 * kFrameCount uint64_t timestamps)
     D3D12_QUERY_HEAP_DESC qhDesc{};
     qhDesc.Type  = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
@@ -956,6 +991,10 @@ void D3D12Context::shutdown() noexcept {
     if (impl_->fenceEvent) {
         CloseHandle(impl_->fenceEvent);
         impl_->fenceEvent = nullptr;
+    }
+    if (impl_->sceneFenceEvent) {
+        CloseHandle(impl_->sceneFenceEvent);
+        impl_->sceneFenceEvent = nullptr;
     }
     // After a start that compiled shaders, the driver finishes its own background shader work
     // when the device is released: measured at 43 s after a cold start, under 0.1 s when warm.
@@ -1303,6 +1342,8 @@ bool D3D12Context::beginFrame(const std::function<bool()>& keepWaiting) {
     impl_->commandList->RSSetViewports(1, &vp);
     impl_->commandList->RSSetScissorRects(1, &scissor);
 
+    impl_->usingWarpCommandList = false;
+    impl_->lateWarpSubmittedThisFrame = false;
     impl_->frameOpen = true;
     impl_->frameGeneration.beginRender();
     return true;
@@ -1310,13 +1351,94 @@ bool D3D12Context::beginFrame(const std::function<bool()>& keepWaiting) {
 
 void D3D12Context::bindSwapchainRenderTarget() noexcept {
     if (!impl_ || !impl_->frameOpen || !impl_->rtvHeap) return;
+    auto* cmd = impl_->activeCommandList();
+    if (!cmd) return;
     D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = impl_->rtvHeap->GetCPUDescriptorHandleForHeapStart();
     rtvHandle.ptr += static_cast<SIZE_T>(impl_->frameIndex) * impl_->rtvDescriptorSize;
-    impl_->commandList->OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr);
+    cmd->OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr);
 }
 
-void D3D12Context::beginSimulation(FrameGenerationMode mode,ReflexMode reflex) {if(impl_ && impl_->swapChain) impl_->frameGeneration.beginSimulation(mode,reflex);}
+void D3D12Context::beginSimulation(
+    FrameGenerationMode mode, ReflexMode reflex,
+    bool exploreActive, bool reflexAbActive, bool pausedAccumulating) {
+    if (!impl_ || !impl_->swapChain) return;
+    const uint32_t desiredLatency = (reflex == ReflexMode::Off) ? 2u : 1u;
+    if ((impl_->swapChainFlags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) != 0 &&
+        impl_->currentSwapChainMaxLatency != desiredLatency) {
+        if (SUCCEEDED(impl_->swapChain->SetMaximumFrameLatency(desiredLatency))) {
+            impl_->currentSwapChainMaxLatency = desiredLatency;
+        }
+    }
+    impl_->frameGeneration.beginSimulation(mode, reflex, exploreActive, reflexAbActive, pausedAccumulating);
+}
+void D3D12Context::recordInputSample() { if (impl_) impl_->frameGeneration.recordInputSample(); }
+void D3D12Context::recordCameraConstructed(const M1CameraState& camera, uint32_t width, uint32_t height) {
+    if (impl_) impl_->frameGeneration.recordCameraConstructed(camera, width, height);
+}
 void D3D12Context::endSimulation() {if(impl_) impl_->frameGeneration.endSimulation();}
+bool D3D12Context::allowTearing() const noexcept { return impl_ && impl_->allowTearing; }
+bool D3D12Context::lateWarpSubmittedThisFrame() const noexcept { return impl_ && impl_->lateWarpSubmittedThisFrame; }
+double D3D12Context::lastWarpSubmitToPresentMs() const noexcept { return impl_ ? impl_->lastWarpSubmitToPresentMs : 0.0; }
+
+bool D3D12Context::flushSceneAndWaitForLateWarp(const std::function<void()>& pollInputFn, double& outSceneWaitMs) {
+    outSceneWaitMs = 0.0;
+    if (!impl_ || !impl_->frameOpen || impl_->headless || impl_->usingWarpCommandList ||
+        !impl_->warpCommandList || !impl_->sceneFence || !impl_->sceneFenceEvent) {
+        return false;
+    }
+    auto& s = *impl_;
+    if (FAILED(s.commandList->Close())) {
+        s.synchronizationFailed = true;
+        return false;
+    }
+    ID3D12CommandList* sceneLists[] = {s.commandList.Get()};
+    s.commandQueue->ExecuteCommandLists(1, sceneLists);
+
+    const uint64_t waitVal = ++s.nextSceneFenceValue;
+    if (FAILED(s.commandQueue->Signal(s.sceneFence.Get(), waitVal))) {
+        s.synchronizationFailed = true;
+        return false;
+    }
+
+    LARGE_INTEGER qpf{}, t0{}, t1{};
+    QueryPerformanceFrequency(&qpf);
+    QueryPerformanceCounter(&t0);
+
+    if (s.sceneFence->GetCompletedValue() < waitVal) {
+        if (SUCCEEDED(s.sceneFence->SetEventOnCompletion(waitVal, s.sceneFenceEvent))) {
+            const ULONGLONG deadline = GetTickCount64() + 250ULL;
+            while (s.sceneFence->GetCompletedValue() < waitVal) {
+                if (pollInputFn) pollInputFn();
+                const DWORD res = WaitForSingleObject(s.sceneFenceEvent, 1);
+                if (res == WAIT_OBJECT_0 || GetTickCount64() >= deadline) break;
+            }
+        }
+    }
+    if (pollInputFn) pollInputFn();
+
+    QueryPerformanceCounter(&t1);
+    outSceneWaitMs = (qpf.QuadPart > 0)
+        ? (static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0 / static_cast<double>(qpf.QuadPart))
+        : 0.0;
+
+    auto& warpAlloc = s.warpCommandAllocators[s.frameIndex];
+    if (FAILED(warpAlloc->Reset()) || FAILED(s.warpCommandList->Reset(warpAlloc.Get(), nullptr))) {
+        s.synchronizationFailed = true;
+        return false;
+    }
+    s.usingWarpCommandList = true;
+    s.lateWarpSubmittedThisFrame = true;
+    s.frameGeneration.beginLateWarpRender();
+
+    D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = s.rtvHeap->GetCPUDescriptorHandleForHeapStart();
+    rtvHandle.ptr += static_cast<SIZE_T>(s.frameIndex) * s.rtvDescriptorSize;
+    s.warpCommandList->OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr);
+    D3D12_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
+    D3D12_RECT scissor{0, 0, static_cast<LONG>(width_), static_cast<LONG>(height_)};
+    s.warpCommandList->RSSetViewports(1, &vp);
+    s.warpCommandList->RSSetScissorRects(1, &scissor);
+    return true;
+}
 FrameGenerationStats D3D12Context::frameGenerationStats() const noexcept {return impl_ ? impl_->frameGeneration.stats() : FrameGenerationStats{};}
 bool D3D12Context::frameGenerationInputsNeeded() const noexcept {return impl_ && impl_->frameOpen && impl_->swapChain && impl_->frameGeneration.needsInputs();}
 void D3D12Context::setFrameGenerationScene(const M1CameraState& camera,void* depth,void* motion,uint32_t w,uint32_t h,const float* jitter,bool reset) {
@@ -1379,10 +1501,11 @@ bool D3D12Context::bindFrameGenerationTargets() {
         barriers[i].Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         barriers[i].Transition={i ? s.fgUiAlpha.Get() : s.fgHudless.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET};
     }
-    s.commandList->ResourceBarrier(2,barriers.data());
+    auto* cmd = s.activeCommandList();
+    cmd->ResourceBarrier(2,barriers.data());
     std::array<D3D12_CPU_DESCRIPTOR_HANDLE,3> handles{};handles[0]=s.rtvHeap->GetCPUDescriptorHandleForHeapStart();
     handles[0].ptr+=SIZE_T(s.frameIndex)*s.rtvDescriptorSize;handles[1]=s.fgRtv->GetCPUDescriptorHandleForHeapStart();handles[2]=handles[1];handles[2].ptr+=s.rtvDescriptorSize;
-    s.commandList->OMSetRenderTargets(3,handles.data(),FALSE,nullptr);s.fgTargetsBound=true;return true;
+    cmd->OMSetRenderTargets(3,handles.data(),FALSE,nullptr);s.fgTargetsBound=true;return true;
 }
 void D3D12Context::finishFrameGenerationInputs() {
     if(!impl_ || !impl_->fgTargetsBound) return;
@@ -1392,15 +1515,18 @@ void D3D12Context::finishFrameGenerationInputs() {
         barriers[i].Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         barriers[i].Transition={i ? s.fgUiAlpha.Get() : s.fgHudless.Get(),D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE};
     }
-    s.commandList->ResourceBarrier(2,barriers.data());
-    s.frameGeneration.tag(s.commandList.Get(),s.fgHudless.Get(),s.fgUiAlpha.Get());
+    auto* cmd = s.activeCommandList();
+    cmd->ResourceBarrier(2,barriers.data());
+    s.frameGeneration.tag(cmd,s.fgHudless.Get(),s.fgUiAlpha.Get());
 }
 
 void D3D12Context::writePassTimestamp(uint32_t passSlot) noexcept {
     if (!impl_ || !impl_->frameOpen || !impl_->timestampHeap) return;
     if (!((passSlot >= 1 && passSlot <= 3) || (passSlot >= 5 && passSlot <= 6))) return;
+    auto* cmd = impl_->activeCommandList();
+    if (!cmd) return;
     const UINT idx = impl_->frameIndex * kTimestampsPerFrame + passSlot;
-    impl_->commandList->EndQuery(impl_->timestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, idx);
+    cmd->EndQuery(impl_->timestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, idx);
     impl_->currentRecordedMask = static_cast<uint8_t>(impl_->currentRecordedMask | (1u << passSlot));
 }
 
@@ -1408,6 +1534,9 @@ bool D3D12Context::endFrameAndPresent(bool vsync, double& outLastCompletedGpuMs)
     outLastCompletedGpuMs = 0.0;
     if (!impl_ || !impl_->frameOpen) return false;
     impl_->frameOpen = false;
+    const bool lateWarpFrame = impl_->usingWarpCommandList;
+    auto* cmd = impl_->activeCommandList();
+    impl_->usingWarpCommandList = false;
 
     D3D12_RESOURCE_BARRIER toPresent{};
     toPresent.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -1415,7 +1544,7 @@ bool D3D12Context::endFrameAndPresent(bool vsync, double& outLastCompletedGpuMs)
     toPresent.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
     toPresent.Transition.StateAfter  = D3D12_RESOURCE_STATE_PRESENT;
     toPresent.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    impl_->commandList->ResourceBarrier(1, &toPresent);
+    cmd->ResourceBarrier(1, &toPresent);
 
     impl_->frameRecordedMask[impl_->frameIndex] = impl_->currentRecordedMask;
     if (impl_->timestampHeap && impl_->timestampReadback) {
@@ -1424,11 +1553,11 @@ bool D3D12Context::endFrameAndPresent(bool vsync, double& outLastCompletedGpuMs)
         // never triggers RESOLVE_QUERY_INVALID_QUERY_STATE under D3D12 debug validation.
         for (const UINT s : {1u, 2u, 3u, 5u, 6u}) {
             if ((impl_->currentRecordedMask & (1u << s)) == 0) {
-                impl_->commandList->EndQuery(impl_->timestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, baseIdx + s);
+                cmd->EndQuery(impl_->timestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, baseIdx + s);
             }
         }
-        impl_->commandList->EndQuery(impl_->timestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, baseIdx + 4);
-        impl_->commandList->ResolveQueryData(
+        cmd->EndQuery(impl_->timestampHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, baseIdx + 4);
+        cmd->ResolveQueryData(
             impl_->timestampHeap.Get(),
             D3D12_QUERY_TYPE_TIMESTAMP,
             baseIdx,
@@ -1437,31 +1566,37 @@ bool D3D12Context::endFrameAndPresent(bool vsync, double& outLastCompletedGpuMs)
             sizeof(uint64_t) * baseIdx);
     }
 
-    if (FAILED(impl_->commandList->Close())) {
+    if (FAILED(cmd->Close())) {
         impl_->synchronizationFailed = true;
         return false;
     }
 
-    ID3D12CommandList* lists[] = {impl_->commandList.Get()};
-    impl_->commandQueue->ExecuteCommandLists(1, lists);
-
-    LARGE_INTEGER t0{}, t1{}, qpf{};
+    LARGE_INTEGER tSubmit0{}, t0{}, t1{}, qpf{};
     QueryPerformanceFrequency(&qpf);
+    QueryPerformanceCounter(&tSubmit0);
+
+    ID3D12CommandList* lists[] = {cmd};
+    impl_->commandQueue->ExecuteCommandLists(1, lists);
+    if (lateWarpFrame) impl_->frameGeneration.endLateWarpRender();
+
     QueryPerformanceCounter(&t0);
 
     const UINT syncInterval = vsync ? 1u : 0u;
     const UINT presentFlags = (!vsync && impl_->allowTearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
-    impl_->frameGeneration.beforePresent();
+    impl_->frameGeneration.beforePresent(lateWarpFrame);
     HRESULT hr = S_OK;
     {
         ActivityTagScope activity(impl_->activityTag, "Present");
         hr = impl_->swapChain->Present(syncInterval, presentFlags);
     }
-    impl_->frameGeneration.afterPresent(hr==S_OK);
+    impl_->frameGeneration.afterPresent(hr==S_OK, lateWarpFrame);
 
     QueryPerformanceCounter(&t1);
     const double presentWallMs =
         (qpf.QuadPart > 0) ? (static_cast<double>(t1.QuadPart - t0.QuadPart) * 1000.0 / static_cast<double>(qpf.QuadPart)) : 0.0;
+    impl_->lastWarpSubmitToPresentMs = lateWarpFrame && qpf.QuadPart > 0
+        ? (static_cast<double>(t1.QuadPart - tSubmit0.QuadPart) * 1000.0 / static_cast<double>(qpf.QuadPart))
+        : 0.0;
     if (presentWallMs > 34.0) {
         ++presentStallCount_;
     }
@@ -1561,7 +1696,7 @@ void* D3D12Context::commandQueueRaw() const noexcept {
 }
 
 void* D3D12Context::commandListRaw() const noexcept {
-    return impl_ ? impl_->commandList.Get() : nullptr;
+    return impl_ ? impl_->activeCommandList() : nullptr;
 }
 
 uint32_t D3D12Context::backBufferDxgiFormat() const noexcept {

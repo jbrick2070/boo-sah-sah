@@ -8,6 +8,7 @@
 #include "boo/director.hpp"
 #include "boo/health.hpp"
 #include "boo/frame_generation.hpp"
+#include "boo/reflex_warp.hpp"
 #include "boo/gpu_sensors.hpp"
 #include "boo/live_accelerators.hpp"
 #include "boo/neural_rendering.hpp"
@@ -131,6 +132,12 @@ struct HudTelemetrySnapshot {
     bool qualityStabilized = false; // true when QualityLadder stepped below viewer-chosen preset or safety resolution
     bool qualityLocked = false;     // true when discrete-GPU --lock-quality is active
     float qualityStabilizePulse = 0.0f; // 4 s gentle accent pulse [1..0] after an automatic quality stabilization step
+    // Reflex 2 & Frame Warp live latency telemetry + HUD section controls
+    ReflexLatencyMetrics reflexMetrics{};
+    bool reflexAbCompare = false;
+    bool reflexPanDemo = false;
+    bool reflexFreeLook = false;
+    bool reflexPanelExpanded = true;
 };
 
 // Holds the Q preset/resolution banner at full opacity for 3.5 s, then fades smoothly over 0.5 s.
@@ -242,8 +249,18 @@ public:
     bool resize(uint32_t width, uint32_t height);
     // Viewer callbacks dispatch window messages and may cancel before opening a frame.
     bool beginFrame(const std::function<bool()>& keepWaiting = {});
-    void beginSimulation(FrameGenerationMode mode,ReflexMode reflex);
+    void beginSimulation(FrameGenerationMode mode, ReflexMode reflex,
+                         bool exploreActive = false, bool reflexAbActive = false,
+                         bool pausedAccumulating = false);
+    void recordInputSample();
+    void recordCameraConstructed(const M1CameraState& camera, uint32_t width, uint32_t height);
     void endSimulation();
+    // Submits primary scene work, waits on scene completion while polling fresh raw input,
+    // and opens the lightweight secondary warp/present command list right before scanout.
+    bool flushSceneAndWaitForLateWarp(const std::function<void()>& pollInputFn, double& outSceneWaitMs);
+    bool allowTearing() const noexcept;
+    bool lateWarpSubmittedThisFrame() const noexcept;
+    double lastWarpSubmitToPresentMs() const noexcept;
     FrameGenerationStats frameGenerationStats() const noexcept;
     bool frameGenerationInputsNeeded() const noexcept;
     void setFrameGenerationScene(const M1CameraState& camera,void* depth,void* motion,uint32_t width,uint32_t height,const float* jitter,bool reset);
@@ -359,6 +376,9 @@ private:
     bool simulateInitFailure_ = false;
     bool usingEmbeddedBytecode_ = false;
     HudTelemetrySnapshot hud_{};
+    LateInputPollCallback lateInputPollFn_;
+    LateCameraSampleCallback lateCameraSampleFn_;
+    LateWarpFrameOutput lastLateWarpOutput_{};
     std::unique_ptr<Impl> impl_;
 };
 
@@ -455,6 +475,21 @@ public:
     // One tiled progressive sample, retired before returning its GPU duration.
     BenchmarkReason drawRenderTestFrame(const FrameContext&, double& milliseconds);
 
+    // Late-latch Frame Warp callbacks (used only when ReflexMode::FrameWarp is active onscreen).
+    struct LateWarpFrameOutput {
+        bool executed = false;
+        bool officialLatewarp = false;
+        float shiftPx = 0.0f;
+        float edgeFillPct = 0.0f;
+        double sceneWaitMs = 0.0;
+        int64_t lateSampleQpc = 0;
+    };
+    using LateInputPollCallback = std::function<void()>;
+    using LateCameraSampleCallback = std::function<FrameWarpCameraPose(
+        const FrameWarpCameraPose& renderedPose, int64_t& outSampleQpc)>;
+    void setLateWarpCallbacks(LateInputPollCallback pollFn, LateCameraSampleCallback sampleFn) noexcept;
+    LateWarpFrameOutput lastLateWarpOutput() const noexcept { return lastLateWarpOutput_; }
+
     // Deterministic offscreen Passes 1-3 execution + CanvasClean RGBA8/RGB10 readback for headless regression testing.
     bool renderHeadlessCanvasForTest(
         const FrameContext& ctx,
@@ -523,6 +558,9 @@ private:
     bool lastRenderHadSecondPass_ = false;
     bool simulateInitFailure_ = false;
     HudTelemetrySnapshot hud_{};
+    LateInputPollCallback lateInputPollFn_;
+    LateCameraSampleCallback lateCameraSampleFn_;
+    LateWarpFrameOutput lastLateWarpOutput_{};
     std::unique_ptr<Impl> impl_;
 };
 

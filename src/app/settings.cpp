@@ -83,12 +83,20 @@ bool parseGraphicsMode(std::string_view key, std::string_view raw, AppSettings& 
     constexpr std::array<std::string_view, 4> tracing{"off", "low", "medium", "high"};
     constexpr std::array<std::string_view, 4> dlss{"off", "quality", "balanced", "performance"};
     constexpr std::array<std::string_view, 7> generation{"off", "auto", "2x", "3x", "4x", "5x", "6x"};
-    constexpr std::array<std::string_view, 3> reflex{"off", "on", "boost"};
+    constexpr std::array<std::string_view, 4> reflex{"off", "on", "boost", "warp"};
     bool valid = false;
     if (key == "path_tracing" || key == "--path-tracing") valid = readMode(raw, tracing, settings.pathTracing);
     if (key == "dlss" || key == "--dlss") valid = readMode(raw, dlss, settings.dlssMode);
     if (key == "frame_generation" || key == "--frame-generation") valid = readMode(raw, generation, settings.frameGeneration);
-    if (key == "reflex" || key == "--reflex") valid = readMode(raw, reflex, settings.reflex);
+    if (key == "reflex" || key == "--reflex") {
+        const std::string lower = toLower(trim(raw));
+        if (lower == "frame_warp" || lower == "framewarp" || lower == "reflex2") {
+            settings.reflex = ReflexMode::FrameWarp;
+            valid = true;
+        } else {
+            valid = readMode(raw, reflex, settings.reflex);
+        }
+    }
     if (key == "ray_reconstruction" || key == "--ray-reconstruction") valid = parseBoolVal(raw, settings.rayReconstruction);
     constexpr std::array<std::string_view, 4> neuralSolo{"none", "shading", "textures", "cache"};
     if (key == "neural_rendering" || key == "--neural") valid = parseBoolVal(raw, settings.neural.enabled);
@@ -665,7 +673,7 @@ std::string buildCliHelpText() {
         "  --dlss <mode>               Off, Quality, Balanced or Performance DLSS SR (9 cycles)\n"
         "  --ray-reconstruction <on|off>   DLSS Ray Reconstruction (0 toggles)\n"
         "  --frame-generation <mode>   Off, Auto, or 2x through 6x (Shift+9 cycles supported ratios)\n"
-        "  --reflex <mode>             Off, On or Boost (Shift+8 cycles)\n"
+        "  --reflex <mode>             Off, On, Boost or Warp (Reflex 2 Frame Warp; Shift+8 cycles)\n"
         "  --dashboard <full|mini|hidden>  Upper-left dashboard size (backtick ` cycles; [-] [+] [x] buttons)\n"
         "  --neural <on|off>           Neural rendering suite master switch (Shift+N toggles)\n"
         "  --neural-shading <on|off>   Neural shading: MLP film grade on every pixel\n"

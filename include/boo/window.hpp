@@ -28,6 +28,7 @@ enum class TransportCommand : uint8_t {
     CycleEffectsDetail,
     CyclePathTracing, CycleDlss,
     ToggleRayReconstruction, CycleFrameGeneration, CycleReflex,
+    ToggleReflexAbCompare, ToggleReflexPanDemo, ToggleExploreFreeLook, ToggleReflexPanel,
     ToggleEdition,
     ToggleCaptions,
     ToggleOverlay,
@@ -96,6 +97,10 @@ struct WindowInputSnapshot {
     float dragRmbDy = 0.0f;
     float dragLmbDx = 0.0f;
     float dragLmbDy = 0.0f;
+    float freeLookDx = 0.0f;
+    float freeLookDy = 0.0f;
+    int64_t lastLookInputQpc = 0;
+    bool freeLookLocked = false;
     float wheelNotches = 0.0f;
     bool lmbDown = false;
     bool lmbJustPressed = false;
@@ -188,9 +193,16 @@ public:
 
     void setExploreKeyCapture(bool enabled) noexcept { exploreKeyCapture_ = enabled; }
     bool exploreKeyCapture() const noexcept { return exploreKeyCapture_; }
+    void setFreeLookLocked(bool locked) noexcept;
+    bool isFreeLookLocked() const noexcept { return freeLookLocked_; }
+    // Drains only WM_INPUT messages during the late-latch GPU wait without mutating UI/transport state.
+    void pumpRawInputMessages();
+    // Non-consuming peek of raw mouse look deltas accumulated since the last consumeInputSnapshot().
+    void peekPendingLookDelta(bool viewportLmbLook, float& outDx, float& outDy, int64_t& outQpc) const noexcept;
     WindowInputSnapshot consumeInputSnapshot() noexcept;
     void onMouseButtonFromWndProc(int button, bool down, int x, int y);
     void onMouseMoveFromWndProc(int x, int y);
+    void onRawInputFromWndProc(void* hRawInput);
     void onMouseWheelFromWndProc(int delta);
     void onFocusLostFromWndProc() noexcept;
     void onCaptureChangedFromWndProc() noexcept;
@@ -221,6 +233,18 @@ private:
     float accumRmbDy_ = 0.0f;
     float accumLmbDx_ = 0.0f;
     float accumLmbDy_ = 0.0f;
+    float accumRawRmbDx_ = 0.0f;
+    float accumRawRmbDy_ = 0.0f;
+    float accumRawLmbDx_ = 0.0f;
+    float accumRawLmbDy_ = 0.0f;
+    float accumFreeLookDx_ = 0.0f;
+    float accumFreeLookDy_ = 0.0f;
+    int64_t lastLookInputQpc_ = 0;
+    bool hasRawRmbDelta_ = false;
+    bool hasRawLmbDelta_ = false;
+    bool freeLookLocked_ = false;
+    bool cursorHidden_ = false;
+    bool rawInputRegistered_ = false;
     float accumWheel_ = 0.0f;
     int windowedRect_[4] = {100, 100, 1380, 820};
     std::deque<TransportCommand> commandQueue_;

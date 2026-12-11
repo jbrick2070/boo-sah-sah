@@ -61,7 +61,7 @@ enum class DlssMode : uint8_t { Off, Quality, Balanced, Performance };
 enum class FrameGenerationMode : uint8_t { Off, Auto, X2, X3, X4, X5, X6 };
 FrameGenerationMode availableFrameGenerationMode(FrameGenerationMode request, uint32_t maxGenerated) noexcept;
 FrameGenerationMode nextFrameGenerationMode(FrameGenerationMode current, uint32_t maxGenerated) noexcept;
-enum class ReflexMode : uint8_t { Off, On, Boost };
+enum class ReflexMode : uint8_t { Off, On, Boost, FrameWarp };
 
 // Phase 0..4 / v2.4.1 graphics feature switches (parsed in both main app and integration harness).
 struct GraphicsFeatureSwitches {
@@ -313,6 +313,9 @@ struct FrameContext {
     bool rayReconstruction = true;
     FrameGenerationMode frameGeneration = FrameGenerationMode::Auto;
     ReflexMode reflex = ReflexMode::On;
+    bool reflexAbCompare = false;   // Live Reflex 2 Frame Warp A/B split (left=warped, right=unwarped)
+    bool reflexPanDemo = false;     // Continuous Explore yaw sweep to demonstrate Frame Warp hands-free
+    bool reflexFreeLook = false;    // Raw-input cursor-locked free-look inside Explore mode
     NeuralRenderingControls neural{};
     uint32_t physxGenre = 0;     // PhysX suite genre (boo/physx_genres.hpp). Live only; the film itself has none
     const PhysxBodyFrame* physxBodies = nullptr; // the rigid genre's bodies, owned by the app for this frame

@@ -588,6 +588,7 @@ add_library(boo_core STATIC
     src/physics/physx_route_test.cpp
     src/physics/physx_fluid.cpp
     src/render/frame_generation.cpp
+    src/render/reflex_warp.cpp
     src/render/ui_text.cpp
     src/media/media_foundation_input.cpp
     src/integrations/spout_sender.cpp
@@ -624,6 +625,13 @@ if(EXISTS "${BOO_STREAMLINE_SDK}/include/sl.h" AND EXISTS "${BOO_STREAMLINE_SDK}
     foreach(sl_file sl.interposer.dll sl.common.dll sl.dlss_g.dll sl.reflex.dll sl.pcl.dll nvngx_dlssg.dll nvngx_dlss.license.txt reflex.license.txt)
         list(APPEND sl_files "${BOO_STREAMLINE_SDK}/bin/x64/${sl_file}")
     endforeach()
+    if(EXISTS "${BOO_STREAMLINE_SDK}/include/sl_latewarp.h" AND EXISTS "${BOO_STREAMLINE_SDK}/bin/x64/sl.latewarp.dll")
+        target_compile_definitions(boo_core PRIVATE BOO_HAS_STREAMLINE_LATEWARP=1)
+        list(APPEND sl_files "${BOO_STREAMLINE_SDK}/bin/x64/sl.latewarp.dll")
+        if(EXISTS "${BOO_STREAMLINE_SDK}/bin/x64/nvngx_latewarp.dll")
+            list(APPEND sl_files "${BOO_STREAMLINE_SDK}/bin/x64/nvngx_latewarp.dll")
+        endif()
+    endif()
     add_custom_target(boo_stage_streamline
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/streamline"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${sl_files} "${BOO_STREAMLINE_SDK}/license.txt" "${BOO_STREAMLINE_SDK}/3rd-party-licenses.md" "${CMAKE_BINARY_DIR}/streamline" VERBATIM)

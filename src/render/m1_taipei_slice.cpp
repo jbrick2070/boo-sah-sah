@@ -7,6 +7,7 @@
 #include "boo/logging.hpp"
 #include "boo/mapped_write.hpp"
 #include "boo/m1_scene.hpp"
+#include "m1_post.hpp"
 #include "boo/neural_rendering.hpp"
 #include "boo/flow_smoke.hpp"
 #include "froxel_fog.hpp"
@@ -49,7 +50,6 @@ namespace {
 
 constexpr uint32_t kNumTlasInstances = 112;
 constexpr uint32_t kNumBlasMeshes    = 5;
-constexpr uint32_t kNumBloomMips     = 6;
 
 constexpr uint32_t bloomLevelsFor(QualityPresetId preset) noexcept {
     switch (preset) {
@@ -66,17 +66,6 @@ constexpr uint32_t bloomRtvIndex(uint32_t mip) noexcept {
     return (mip < 3u) ? (2u + mip) : (5u + mip);
 }
 
-constexpr std::array<float, kNumBloomMips> kBloomUpsampleWeights{
-    0.28f, 0.24f, 0.19f, 0.14f, 0.09f, 0.06f
-};
-
-constexpr float bloomPrefilterGainM(uint32_t levels) noexcept {
-    const uint32_t n = (levels < 1u) ? 1u : (levels > kNumBloomMips ? kNumBloomMips : levels);
-    if (n == 1u) return 1.000000f;
-    float sumW = 0.0f;
-    for (uint32_t i = 0; i < n; ++i) sumW += kBloomUpsampleWeights[i];
-    return 2.5725f * kBloomUpsampleWeights[0] / sumW;
-}
 static_assert(bloomPrefilterGainM(1u) == 1.000000f);
 static_assert(bloomPrefilterGainM(3u) > 1.014506f && bloomPrefilterGainM(3u) < 1.014508f);
 static_assert(bloomPrefilterGainM(4u) > 0.847411f && bloomPrefilterGainM(4u) < 0.847413f);
@@ -174,30 +163,12 @@ GpuRotorWashConstants rotorWashConstants(ShowVisualMode mode, const FrameContext
     return wash;
 }
 
-struct alignas(16) GpuM1PostConstants {
-    float invSize[2]{};
-    float bloomThreshold = 1.35f;
-    float scaleOrVignette = 1.0f;
-    uint32_t isFirstDownsample = 0;
-    uint32_t ditherSeed = 0;
-    float preExposure = 0.92f;
-    float bloomIntensity = 0.22f;
-    float focusDistance = 0.0f;
-    float focusWeight = 0.0f;
-    float anamorphicWeight = 0.0f;
-    float padding = 0.0f;
-    // Four packed float4s; see M1PostCB in the composite shader.
-    float grade[16]{};
-};
-static_assert(sizeof(GpuM1PostConstants) == 112, "GpuM1PostConstants must match the composite shader");
 static_assert(sizeof(GpuM1PostConstants) <= sizeof(GpuM1SceneConstants), "Post constants exceed the root signature");
 
 // Packed as slope.xyz/saturation, offset.xyz/power.x, power.yz/shadow.xy,
 // shadow.z/highlight.xyz. The only grade table lives on the CPU.
-using ActGrade = std::array<float, 16>;
 constexpr ActGrade kGradeNeutral{1.f,1.f,1.f,1.f, 0.f,0.f,0.f,1.f, 1.f,1.f,1.f,1.f, 1.f,1.f,1.f,1.f};
 constexpr ActGrade kGradeDusk{1.10f,0.99f,0.85f,1.14f, 0.f,0.0002f,0.0012f,0.97f, 0.99f,1.03f,0.89f,0.95f, 1.09f,1.09f,1.01f,0.85f};
-constexpr ActGrade kGradeSanctuary{0.90f,0.93f,0.99f,1.10f, 0.0010f,0.0013f,0.0018f,0.98f, 0.98f,0.97f,0.93f,0.99f, 1.06f,0.98f,1.01f,1.04f};
 constexpr ActGrade kGradeShanghai{0.86f,0.90f,0.94f,1.06f, 0.f,0.f,0.0002f,1.03f, 1.02f,1.01f,0.90f,1.03f, 1.06f,1.12f,0.99f,0.80f};
 constexpr ActGrade kGradeEcology{0.90f,0.93f,0.98f,1.09f, 0.0010f,0.0012f,0.0016f,1.f, 1.f,0.98f,0.92f,0.99f, 1.06f,0.99f,1.01f,1.03f};
 constexpr ActGrade kGradeFlock{0.88f,0.92f,0.97f,1.08f, 0.f,0.0002f,0.0006f,1.02f, 1.02f,1.01f,0.93f,0.99f, 1.08f,1.02f,1.01f,0.98f};
@@ -3973,15 +3944,7 @@ void M1TaipeiSliceEffect::Impl::recordBloomAndCompositeToTarget(
         cmd->RSSetScissorRects(1, &scis);
         cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
 
-        GpuM1PostConstants pc{};
-        pc.invSize[0] = 1.0f / static_cast<float>(srcW);
-        pc.invSize[1] = 1.0f / static_cast<float>(srcH);
-        // Low enough that a lit window (about 0.3 to 0.8) glows a little, as light does in a real lens;
-        // the soft knee keeps unlit facades out. M(N) scales mip 0 once after Karis weighting.
-        pc.bloomThreshold = 0.80f;
-        pc.scaleOrVignette = 1.0f;
-        pc.isFirstDownsample = (m == 0) ? 1u : 0u;
-        pc.bloomIntensity = (m == 0) ? prefilterGain : 1.0f;
+        const auto pc = makeM1BloomDownConstants(srcW, srcH, m, prefilterGain);
         cmd->SetGraphicsRoot32BitConstants(0, sizeof(GpuM1PostConstants) / 4, &pc, 0);
         cmd->SetGraphicsRootDescriptorTable(1, srvGpuAt(25u + m)); // [25]=sceneHdr, [26..30]=bloom[0..4]
         cmd->DrawInstanced(3, 1, 0, 0);
@@ -4002,11 +3965,7 @@ void M1TaipeiSliceEffect::Impl::recordBloomAndCompositeToTarget(
         cmd->RSSetScissorRects(1, &scis);
         cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
 
-        GpuM1PostConstants pc{};
-        pc.invSize[0] = 1.0f / static_cast<float>(bloomW[srcIdx]);
-        pc.invSize[1] = 1.0f / static_cast<float>(bloomH[srcIdx]);
-        pc.scaleOrVignette = 1.0f;
-        pc.bloomIntensity = kBloomUpsampleWeights[srcIdx] / kBloomUpsampleWeights[dstIdx];
+        const auto pc = makeM1BloomUpConstants(bloomW[srcIdx], bloomH[srcIdx], srcIdx);
         cmd->SetGraphicsRoot32BitConstants(0, sizeof(GpuM1PostConstants) / 4, &pc, 0);
         cmd->SetGraphicsRootDescriptorTable(1, srvGpuAt(26u + srcIdx)); // [27..31]=bloom[1..5]
         cmd->DrawInstanced(3, 1, 0, 0);
@@ -4030,29 +3989,22 @@ void M1TaipeiSliceEffect::Impl::recordBloomAndCompositeToTarget(
 
         const uint64_t sampleBucket = static_cast<uint64_t>(std::max<int64_t>(0, ctx.samplePosition) / 800LL);
         const uint32_t curAov = std::min<uint32_t>(ctx.interactive.aovMode, 7u);
-        GpuM1PostConstants pc{};
-        pc.invSize[0] = 1.0f / static_cast<float>(canvasW);
-        pc.invSize[1] = 1.0f / static_cast<float>(canvasH);
-        pc.scaleOrVignette = (curAov != 0u) ? 0.0f : 0.24f;
+        const auto ditherSeed = static_cast<uint32_t>((sampleBucket ^ ctx.randomSeed) & 0xFFFFFFFFULL);
+        auto pc = makeM1CompositeConstants(canvasW, canvasH, curAov, bloomCount, ditherSeed, cam.revealOpen01, grade);
         // Bits 0..7 = AOV mode; bit8 = autofocus bokeh DoF (M2 linear scene distance), bit9 = lens ghosts + halo.
-        pc.isFirstDownsample = curAov | (ctx.qualityPreset == QualityPresetId::Lite ? 0x400u :
+        pc.isFirstDownsample |= (ctx.qualityPreset == QualityPresetId::Lite ? 0x400u :
             (((trilogy && curAov == 0u && ctx.qualityPreset != QualityPresetId::Safe) ? 0x100u : 0u) |
              ((ctx.reducedFlash || curAov != 0u) ? 0u : 0x200u)));
         // Cross-pixel optical effects would change completed tiles as adjacent
         // tiles are rendered. Keep the pointwise film grade for this test.
-        if (ctx.interactive.renderTileEnabled) pc.isFirstDownsample = 0xC00u;
+        if (ctx.interactive.renderTileEnabled) pc.isFirstDownsample = ((bloomCount & 0xFu) << 12u) | 0xC00u;
         // Bit 17: fade sharp-sampled lateral CA on defocused pixels (strictly Act 0/1 exterior allowlist).
         if (allowCaDefocusFade && !ctx.interactive.renderTileEnabled && (pc.isFirstDownsample & 0x100u) != 0u) {
             pc.isFirstDownsample |= 0x20000u;
         }
-        pc.isFirstDownsample |= (bloomCount & 0xFu) << 12u;
-        pc.ditherSeed = static_cast<uint32_t>((sampleBucket ^ ctx.randomSeed) & 0xFFFFFFFFULL);
-        pc.preExposure = 0.94f;
-        pc.bloomIntensity = (curAov != 0u) ? 0.0f : (0.18f + 0.06f * cam.revealOpen01);
         pc.focusDistance = cam.focusDistance;
         pc.focusWeight = cam.focusWeight;
         pc.anamorphicWeight = cam.anamorphicWeight;
-        std::copy(grade.begin(), grade.end(), pc.grade);
         if (curAov == 0u &&
             (visualMode == ShowVisualMode::SoloNPU ||
              (visualMode == ShowVisualMode::FullFilm360s && ctx.filmTimeSeconds >= 150.0 && ctx.filmTimeSeconds < 195.0))) {

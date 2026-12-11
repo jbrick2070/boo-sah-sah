@@ -129,9 +129,16 @@ LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 self->pushCommandFromWndProc(TransportCommand::ToggleFullscreen);
                 return 0;
             }
+            if (wParam == '8' && (lParam & (1 << 29)) && !(lParam & 0x40000000)) {
+                self->pushCommandFromWndProc(TransportCommand::ToggleReflexAbCompare);
+                return 0;
+            }
             if (wParam == VK_MENU) return 0; // Keep Alt available as sun-orbit / slow-camera modifier without menu freeze
             break;
         }
+        case WM_INPUT:
+            self->onRawInputFromWndProc(reinterpret_cast<void*>(lParam));
+            return 0;
         case WM_SYSKEYUP: {
             if (wParam == VK_MENU) return 0;
             break;
@@ -228,10 +235,14 @@ LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         [[fallthrough]];
                     case VK_OEM_PLUS: self->pushCommandFromWndProc(TransportCommand::VolumeUp); return 0;
                     case VK_F12: self->pushCommandFromWndProc(TransportCommand::CaptureClean); return 0;
-                    // Esc gets you out of full screen first. Only from a window does it close the app.
+                    // Esc unlocks free-look first, then leaves full screen, and only from a window closes the app.
                     case VK_ESCAPE:
-                        self->pushCommandFromWndProc(self->isFullscreen() ? TransportCommand::LeaveFullscreen
-                                                                          : TransportCommand::Quit);
+                        if (self->isFreeLookLocked()) {
+                            self->pushCommandFromWndProc(TransportCommand::ToggleExploreFreeLook);
+                        } else {
+                            self->pushCommandFromWndProc(self->isFullscreen() ? TransportCommand::LeaveFullscreen
+                                                                              : TransportCommand::Quit);
+                        }
                         return 0;
                     case VK_SPACE:  self->pushCommandFromWndProc(TransportCommand::TogglePlayPause); return 0;
                     case 'R':
@@ -398,6 +409,14 @@ bool AppWindow::create(
     if (!hwnd_) {
         return false;
     }
+    {
+        RAWINPUTDEVICE rid{};
+        rid.usUsagePage = 0x01; // HID_USAGE_PAGE_GENERIC
+        rid.usUsage = 0x02;     // HID_USAGE_GENERIC_MOUSE
+        rid.dwFlags = 0;        // Foreground only (never intercepts other apps)
+        rid.hwndTarget = hwnd_;
+        rawInputRegistered_ = (RegisterRawInputDevices(&rid, 1, sizeof(rid)) != FALSE);
+    }
     if (HMENU systemMenu = GetSystemMenu(hwnd_, FALSE)) {
         AppendMenuW(systemMenu, MF_SEPARATOR, 0, nullptr);
         const std::wstring benchmarkLabel = std::wstring(resultText(ResultText::Run)) + L"…\tCtrl+B";
@@ -436,6 +455,7 @@ bool AppWindow::create(
 }
 
 void AppWindow::destroy() noexcept {
+    setFreeLookLocked(false);
     if (hwnd_) {
         DestroyWindow(hwnd_);
         hwnd_ = nullptr;
@@ -822,10 +842,121 @@ void AppWindow::onMouseMoveFromWndProc(int x, int y) {
             accumLmbDx_ += dx;
             accumLmbDy_ += dy;
         }
+        if (rmbDown_ || lmbDown_) {
+            LARGE_INTEGER qpc{};
+            QueryPerformanceCounter(&qpc);
+            lastLookInputQpc_ = qpc.QuadPart;
+        }
     }
     lastMouseX_ = x;
     lastMouseY_ = y;
     hasMousePos_ = true;
+}
+
+void AppWindow::onRawInputFromWndProc(void* hRawInput) {
+    if (!hRawInput || !hwnd_ || !isForegroundNow() || isInModalLoop()) return;
+    UINT size = 0;
+    if (GetRawInputData(reinterpret_cast<HRAWINPUT>(hRawInput), RID_INPUT, nullptr, &size, sizeof(RAWINPUTHEADER)) != 0 ||
+        size == 0 || size > 256u) {
+        return;
+    }
+    alignas(8) unsigned char buffer[256]{};
+    if (GetRawInputData(reinterpret_cast<HRAWINPUT>(hRawInput), RID_INPUT, buffer, &size, sizeof(RAWINPUTHEADER)) != size) {
+        return;
+    }
+    const auto* raw = reinterpret_cast<const RAWINPUT*>(buffer);
+    if (raw->header.dwType != RIM_TYPEMOUSE) return;
+    if ((raw->data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) != 0) return;
+    const float dx = static_cast<float>(raw->data.mouse.lLastX);
+    const float dy = static_cast<float>(raw->data.mouse.lLastY);
+    if (dx == 0.0f && dy == 0.0f) return;
+    LARGE_INTEGER qpc{};
+    QueryPerformanceCounter(&qpc);
+    if (freeLookLocked_) {
+        accumFreeLookDx_ += dx;
+        accumFreeLookDy_ += dy;
+        lastLookInputQpc_ = qpc.QuadPart;
+        // Keep cursor parked inside client rect while free-look is locked.
+        RECT rc{};
+        if (GetClientRect(hwnd_, &rc)) {
+            POINT pt{(rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2};
+            ClientToScreen(hwnd_, &pt);
+            SetCursorPos(pt.x, pt.y);
+        }
+    }
+    if (rmbDown_) {
+        accumRawRmbDx_ += dx;
+        accumRawRmbDy_ += dy;
+        hasRawRmbDelta_ = true;
+        lastLookInputQpc_ = qpc.QuadPart;
+    }
+    if (lmbDown_) {
+        accumRawLmbDx_ += dx;
+        accumRawLmbDy_ += dy;
+        hasRawLmbDelta_ = true;
+        lastLookInputQpc_ = qpc.QuadPart;
+    }
+}
+
+void AppWindow::setFreeLookLocked(bool locked) noexcept {
+    if (!hwnd_ || !isForegroundNow()) locked = false;
+    if (freeLookLocked_ == locked) return;
+    freeLookLocked_ = locked;
+    if (locked) {
+        RECT rc{};
+        if (GetClientRect(hwnd_, &rc)) {
+            POINT tl{rc.left, rc.top};
+            POINT br{rc.right, rc.bottom};
+            ClientToScreen(hwnd_, &tl);
+            ClientToScreen(hwnd_, &br);
+            RECT clip{tl.x, tl.y, br.x, br.y};
+            ClipCursor(&clip);
+            SetCursorPos((tl.x + br.x) / 2, (tl.y + br.y) / 2);
+        }
+        if (!cursorHidden_) {
+            ShowCursor(FALSE);
+            cursorHidden_ = true;
+        }
+    } else {
+        ClipCursor(nullptr);
+        if (cursorHidden_) {
+            ShowCursor(TRUE);
+            cursorHidden_ = false;
+        }
+        accumFreeLookDx_ = accumFreeLookDy_ = 0.0f;
+    }
+}
+
+void AppWindow::pumpRawInputMessages() {
+    if (!hwnd_) return;
+    MSG msg{};
+    // Pump only WM_INPUT (and mouse moves if dragging) so late-latch never runs unrelated window commands.
+    for (int i = 0; i < 64 && PeekMessageW(&msg, hwnd_, WM_INPUT, WM_INPUT, PM_REMOVE); ++i) {
+        DispatchMessageW(&msg);
+    }
+    if (!rawInputRegistered_ && (rmbDown_ || lmbDown_)) {
+        for (int i = 0; i < 32 && PeekMessageW(&msg, hwnd_, WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE); ++i) {
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+void AppWindow::peekPendingLookDelta(bool viewportLmbLook, float& outDx, float& outDy, int64_t& outQpc) const noexcept {
+    outDx = 0.0f;
+    outDy = 0.0f;
+    outQpc = lastLookInputQpc_;
+    if (freeLookLocked_) {
+        outDx += accumFreeLookDx_;
+        outDy += accumFreeLookDy_;
+    }
+    if (rmbDown_) {
+        outDx += hasRawRmbDelta_ ? accumRawRmbDx_ : accumRmbDx_;
+        outDy += hasRawRmbDelta_ ? accumRawRmbDy_ : accumRmbDy_;
+    }
+    if (viewportLmbLook && lmbDown_) {
+        outDx += hasRawLmbDelta_ ? accumRawLmbDx_ : accumLmbDx_;
+        outDy += hasRawLmbDelta_ ? accumRawLmbDy_ : accumLmbDy_;
+    }
 }
 
 void AppWindow::onMouseWheelFromWndProc(int delta) {
@@ -833,6 +964,7 @@ void AppWindow::onMouseWheelFromWndProc(int delta) {
 }
 
 void AppWindow::onFocusLostFromWndProc() noexcept {
+    setFreeLookLocked(false);
     lmbDown_ = false;
     rmbDown_ = false;
     lmbJustPressed_ = false;
@@ -841,6 +973,10 @@ void AppWindow::onFocusLostFromWndProc() noexcept {
     hasMousePos_ = false;
     accumRmbDx_ = accumRmbDy_ = 0.0f;
     accumLmbDx_ = accumLmbDy_ = 0.0f;
+    accumRawRmbDx_ = accumRawRmbDy_ = 0.0f;
+    accumRawLmbDx_ = accumRawLmbDy_ = 0.0f;
+    accumFreeLookDx_ = accumFreeLookDy_ = 0.0f;
+    hasRawRmbDelta_ = hasRawLmbDelta_ = false;
     accumWheel_ = 0.0f;
     ++inputGeneration_;
 }
@@ -860,10 +996,14 @@ WindowInputSnapshot AppWindow::consumeInputSnapshot() noexcept {
     WindowInputSnapshot snap{};
     snap.mouseX = static_cast<float>(lastMouseX_);
     snap.mouseY = static_cast<float>(lastMouseY_);
-    snap.dragRmbDx = accumRmbDx_;
-    snap.dragRmbDy = accumRmbDy_;
-    snap.dragLmbDx = accumLmbDx_;
-    snap.dragLmbDy = accumLmbDy_;
+    snap.dragRmbDx = hasRawRmbDelta_ ? accumRawRmbDx_ : accumRmbDx_;
+    snap.dragRmbDy = hasRawRmbDelta_ ? accumRawRmbDy_ : accumRmbDy_;
+    snap.dragLmbDx = hasRawLmbDelta_ ? accumRawLmbDx_ : accumLmbDx_;
+    snap.dragLmbDy = hasRawLmbDelta_ ? accumRawLmbDy_ : accumLmbDy_;
+    snap.freeLookDx = accumFreeLookDx_;
+    snap.freeLookDy = accumFreeLookDy_;
+    snap.lastLookInputQpc = lastLookInputQpc_;
+    snap.freeLookLocked = freeLookLocked_;
     snap.wheelNotches = accumWheel_;
     snap.lmbDown = lmbDown_;
     snap.lmbJustPressed = lmbJustPressed_;
@@ -875,6 +1015,10 @@ WindowInputSnapshot AppWindow::consumeInputSnapshot() noexcept {
 
     accumRmbDx_ = accumRmbDy_ = 0.0f;
     accumLmbDx_ = accumLmbDy_ = 0.0f;
+    accumRawRmbDx_ = accumRawRmbDy_ = 0.0f;
+    accumRawLmbDx_ = accumRawLmbDy_ = 0.0f;
+    accumFreeLookDx_ = accumFreeLookDy_ = 0.0f;
+    hasRawRmbDelta_ = hasRawLmbDelta_ = false;
     accumWheel_ = 0.0f;
     lmbJustPressed_ = false;
     rmbJustPressed_ = false;
