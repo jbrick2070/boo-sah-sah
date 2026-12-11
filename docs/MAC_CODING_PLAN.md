@@ -144,6 +144,18 @@ All 7 scenes run through **one** raster pipeline (`m1_taipei_slice.cpp` 6.4k LOC
 - UI strings come from `assets/strings/*.json` in all 25 languages (they already exist for the Windows rows; add only new keys).
 - **Check:** `--technologies` shows no "Awaiting port" rows. Every row is Active, Apple equivalent, or Windows only.
 
+### H1: One clean folder per machine (Claude; user asked 2026-12-11) · M · **do right after C1b, before any other card**
+Goal: exactly one `boo-sah-sah` folder per machine, outside `C:\fadester` (a different project). Nothing is permanently deleted: leftovers are moved to a dated archive the user can empty.
+- **5080:** the repo root becomes `D:\boo-sah-sah` itself.
+  1. Create `D:\boo-archive-20261211`. Move into it: `D:\boo-sah-sah-backups`, `C:\fadester\boo-sah-sah` (old 1.x copy, fully pushed), and everything in `D:\boo-sah-sah` except `mac-port-source`: `mac-port-regression-20261208` (still needed for W6, so first copy its `Release\boo_integration_tests.exe` and `boo_sah_sah.exe` runtime files to `D:\boo-scratch\regression-release`), the loose PNG and md files, `mac-ref-out`, and the agy scratch files.
+  2. Move the contents of `D:\boo-sah-sah\mac-port-source` (including `.git` and `build`) up one level into `D:\boo-sah-sah`; remove the then-empty `mac-port-source`. Delete `build\CMakeCache.txt` and `build\CMakeFiles` only, so CMake reconfigures at the new path. Do not touch `C:\fadester\release-drafts` or `C:\fadester\hand-test-kit`.
+  3. Scratch for shader builds moves out of the repo: `D:\boo-scratch\spv-build`.
+  4. Update every path that names `mac-port-source` or `D:\boo-sah-sah\spv-build`: `platform/mac-taipei/fetch-spv.sh` defaults, `docs/SOURCE_OF_TRUTH.md`, `docs/MAC_CODING_PLAN.md`, and the agy prompt templates.
+- **Mac:** the repo root becomes `~/boo-sah-sah` itself: move `~/boo-sah-sah/mac-port` up one level (`.git` included), keep `~/.Trash/boo-cleanup-20261211` as is. Update the same docs and the plan's paths (`.../mac-port` becomes `~/boo-sah-sah`).
+- **4060:** nothing to clean (no copy).
+- **Check:** `git status` is clean on both machines at the new roots; the Mac `check.sh` ends with CHECK PASS; on the 5080 `git log -1` equals the Mac's HEAD; `D:\boo-sah-sah` holds only repo files; `dir C:\fadester` shows no `boo-sah-sah`.
+- The Claude project memory folder name for the 5080 (`D--boo-sah-sah`) already matches the new root.
+
 ### G0: Code review gate before the store (Claude) · S
 - **The user requires this (2026-12-11):** run `/code-review` on branch `mac-port` against release `b01f460` before any App Store Connect upload. Fix every confirmed finding, rerun `check.sh` and W-BUILD, and only then do G1's upload step.
 
