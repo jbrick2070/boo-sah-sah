@@ -141,10 +141,13 @@ For each scene:
 - UI strings come from `assets/strings/*.json` in all 25 languages (they already exist for the Windows rows; add only new keys).
 - **Check:** `--technologies` shows no "Awaiting port" rows. Every row is Active, Apple equivalent, or Windows only.
 
-### G1: Package (Mac; the user signs) · S
-- **New file** `platform/mac-taipei/package.sh`: release build, arm64 (universal optional), drop the `.mp3` duplicates, `codesign --options runtime`, then `xcrun notarytool submit --wait` and `stapler staple`.
-- **User step:** Apple Developer ID certificate and notarytool keychain profile.
-- **Check:** `spctl -a -vv` reports "accepted, source=Notarized Developer ID".
+### G1: Mac App Store build and submission (Mac; user steps marked) · M
+- **Target: Mac App Store** (the user decided this 2026-12-11).
+- **New file** `platform/mac-taipei/BooSahSah.entitlements`: `com.apple.security.app-sandbox` true. No network, camera or file entitlements unless a feature needs one. Audio output needs no entitlement.
+- **Edit** `Info.plist`: a real bundle id under the user's team, `CFBundleShortVersionString` 2.4.2, `CFBundleVersion` the build number, `LSApplicationCategoryType` `public.app-category.entertainment`, `LSMinimumSystemVersion` (26.0 if Metal 4 is required at launch; otherwise lower with the scalar fallback), `ITSAppUsesNonExemptEncryption` false. Add an AppIcon `.icns` from `assets/icons`.
+- **New file** `platform/mac-taipei/package-appstore.sh`: release build, arm64, drop the `.mp3` duplicates, `codesign` with the "Apple Distribution" identity plus entitlements, `productbuild --component ... /Applications --sign "3rd Party Mac Developer Installer"` into a `.pkg`, then `xcrun altool --validate-app` (or `notarytool`-style API key validation).
+- **User steps (Claude never enters these):** Apple Developer Program membership, the App Store Connect app record (name, bundle id, SKU, privacy answers, age rating, screenshots, description), the distribution and installer certificates in the keychain, an App Store Connect API key or app-specific password for upload, and the final "Submit for Review" click or an explicit yes for Claude to upload.
+- **Check:** `pkgutil --check-signature` shows Apple distribution signing, `codesign -d --entitlements -` shows the sandbox, the sandboxed app plays the film and `check.sh` passes, and `altool --validate-app` reports no errors.
 
 ---
 
