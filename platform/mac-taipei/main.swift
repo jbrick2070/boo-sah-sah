@@ -77,6 +77,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var transportClock: FilmTransportClock?
     var familyEditionMenuItem: NSMenuItem?
     var midnightEditionMenuItem: NSMenuItem?
+    var useFilmRaster = false
+    var flipFilmRaster = false
 
     var edition: FilmEdition {
         get { filmRenderer.edition }
@@ -86,9 +88,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         }
     }
 
-    init(libraryURL: URL, useNeuralCaustics: Bool, edition: FilmEdition = .family) throws {
+    init(libraryURL: URL, resourcesURL: URL, useNeuralCaustics: Bool, edition: FilmEdition = .family) throws {
         let pipeline = try TaipeiPipeline(libraryURL: libraryURL, useNeuralCaustics: useNeuralCaustics)
-        filmRenderer = try FilmRenderer(pipeline: pipeline, edition: edition)
+        filmRenderer = try FilmRenderer(pipeline: pipeline, resourcesURL: resourcesURL, edition: edition)
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -138,7 +140,12 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
               let command = pipeline.queue.makeCommandBuffer() else { return }
         let filmSeconds = Float(clock.currentSeconds)
         do {
-            try filmRenderer.encode(command, to: pass, filmSeconds: filmSeconds, showOverlay: true)
+            if useFilmRaster {
+                try filmRenderer.encodeFilmRaster(command, to: pass, filmSeconds: filmSeconds,
+                                                  flipVertical: flipFilmRaster, showOverlay: true)
+            } else {
+                try filmRenderer.encode(command, to: pass, filmSeconds: filmSeconds, showOverlay: true)
+            }
             command.present(drawable)
             command.commit()
         } catch {
@@ -156,7 +163,20 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         guard let output = pipeline.device.makeTexture(descriptor: descriptor) else {
             throw PreviewError("Could not create the capture target.")
         }
-        let (gpuMilliseconds, scene) = try filmRenderer.renderAndWait(to: output, filmSeconds: seconds)
+        let gpuMilliseconds: Double
+        let scene: FilmSceneState
+        var hdrNonFinite = 0
+        if useFilmRaster {
+            let res = try filmRenderer.renderFilmRasterCaptureAndWait(
+                to: output, filmSeconds: seconds, flipVertical: flipFilmRaster)
+            gpuMilliseconds = res.gpuMilliseconds
+            scene = res.scene
+            hdrNonFinite = res.hdrNonFiniteComponents
+        } else {
+            let res = try filmRenderer.renderAndWait(to: output, filmSeconds: seconds)
+            gpuMilliseconds = res.gpuMilliseconds
+            scene = res.scene
+        }
 
         var rgba = [UInt8](repeating: 0, count: width * height * 4)
         rgba.withUnsafeMutableBytes {
@@ -164,6 +184,31 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
                             from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
         }
         for pixel in stride(from: 0, to: rgba.count, by: 4) { rgba.swapAt(pixel, pixel + 2) }
+
+        var lumaNote = ""
+        if useFilmRaster {
+            let pixelCount = max(1, width * height)
+            var minLuma = 1.0
+            var maxLuma = 0.0
+            var sumLuma = 0.0
+            for pixel in stride(from: 0, to: rgba.count, by: 4) {
+                let r = Double(rgba[pixel]) / 255.0
+                let g = Double(rgba[pixel + 1]) / 255.0
+                let b = Double(rgba[pixel + 2]) / 255.0
+                let y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                if y < minLuma { minLuma = y }
+                if y > maxLuma { maxLuma = y }
+                sumLuma += y
+            }
+            let meanLuma = sumLuma / Double(pixelCount)
+            if maxLuma - minLuma <= 1e-3 {
+                throw PreviewError(String(format: "Film raster output is uniform (luma min=%.4f max=%.4f).", minLuma, maxLuma))
+            }
+            let modeTag = flipFilmRaster ? "film-raster-flip" : "film-raster"
+            lumaNote = String(format: " | %@ | hdr_nonfinite=%d | luma min=%.4f max=%.4f mean=%.4f",
+                              modeTag, hdrNonFinite, minLuma, maxLuma, meanLuma)
+        }
+
         guard let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
                                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                             colorSpaceName: .deviceRGB, bytesPerRow: width * 4, bitsPerPixel: 32),
@@ -175,7 +220,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             throw PreviewError("Could not encode the PNG image.")
         }
         try png.write(to: url)
-        print("\(pipeline.device.name) | \(width)x\(height) | t=\(seconds)s | scene=\(scene.id) | GPU \(gpuMilliseconds) ms | \(url.path)")
+        print("\(pipeline.device.name) | \(width)x\(height) | t=\(seconds)s | scene=\(scene.id)\(lumaNote) | GPU \(gpuMilliseconds) ms | \(url.path)")
     }
 
     func profile(heights: [Int]) throws {
@@ -363,6 +408,7 @@ func runPreview() throws {
         return
     }
     let renderer = try TaipeiRenderer(libraryURL: resources.appendingPathComponent("Taipei.metallib"),
+                                      resourcesURL: resources,
                                       useNeuralCaustics: useNeuralCaustics,
                                       edition: edition)
     if arguments.count >= 2, arguments[0] == "--profile" {
@@ -380,7 +426,12 @@ func runPreview() throws {
 
     var muted = false
     var showTechnologies = false
+    var useFilmRaster = false
+    var flipFilmRaster = false
     var startSceneID: String?
+    var explicitSeconds: Float?
+    var explicitOutPath: String?
+    var explicitHeight: Int?
     var positional: [String] = []
     var index = 0
     while index < arguments.count {
@@ -392,21 +443,90 @@ func runPreview() throws {
         case "--show-technologies":
             showTechnologies = true
             index += 1
+        case "--film-raster":
+            useFilmRaster = true
+            index += 1
+        case "--film-raster-flip":
+            useFilmRaster = true
+            flipFilmRaster = true
+            index += 1
         case "--scene":
             guard index + 1 < arguments.count else {
                 throw PreviewError("Missing scene id after --scene.")
             }
             startSceneID = arguments[index + 1]
             index += 2
+        case "--seconds":
+            guard index + 1 < arguments.count,
+                  let t = Float(arguments[index + 1]), t.isFinite else {
+                throw PreviewError("Missing or invalid float value after --seconds.")
+            }
+            explicitSeconds = t
+            index += 2
+        case "--out":
+            guard index + 1 < arguments.count else {
+                throw PreviewError("Missing output PNG path after --out.")
+            }
+            explicitOutPath = arguments[index + 1]
+            index += 2
+        case "--height":
+            guard index + 1 < arguments.count else {
+                throw PreviewError("Missing height value after --height.")
+            }
+            explicitHeight = try renderHeight(arguments[index + 1])
+            index += 2
         default:
-            positional.append(arg)
-            index += 1
+            if arg.hasPrefix("--scene=") {
+                startSceneID = String(arg.dropFirst("--scene=".count))
+                index += 1
+            } else if arg.hasPrefix("--seconds=") {
+                let raw = String(arg.dropFirst("--seconds=".count))
+                guard let t = Float(raw), t.isFinite else {
+                    throw PreviewError("Invalid float value in \(arg).")
+                }
+                explicitSeconds = t
+                index += 1
+            } else if arg.hasPrefix("--out=") {
+                explicitOutPath = String(arg.dropFirst("--out=".count))
+                index += 1
+            } else if arg.hasPrefix("--height=") {
+                explicitHeight = try renderHeight(String(arg.dropFirst("--height=".count)))
+                index += 1
+            } else {
+                positional.append(arg)
+                index += 1
+            }
         }
     }
+    renderer.useFilmRaster = useFilmRaster
+    renderer.flipFilmRaster = flipFilmRaster
 
-    let usage = "Usage: TaipeiPreview [--scalar] [--edition family|midnight] [[--muted] [--show-technologies] [--scene id] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile heights... | seconds output.png [height]]"
+    let usage = "Usage: TaipeiPreview [--scalar] [--edition family|midnight] [--film-raster] [--film-raster-flip] [[--muted] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile heights... | seconds output.png [height]]"
     let filmDuration = Float(renderer.filmRenderer.durationSeconds)
-    if !positional.isEmpty {
+    if let outPath = explicitOutPath {
+        guard positional.isEmpty, !muted, !showTechnologies else {
+            throw PreviewError(usage)
+        }
+        if let startSceneID {
+            _ = try sceneStartSeconds(for: startSceneID)
+        }
+        let captureSeconds: Float
+        if let explicitSeconds {
+            guard (0...filmDuration).contains(explicitSeconds) else {
+                throw PreviewError("Film seconds \(explicitSeconds) out of range 0...\(filmDuration).")
+            }
+            captureSeconds = explicitSeconds
+        } else if let startSceneID {
+            captureSeconds = Float(try sceneStartSeconds(for: startSceneID))
+        } else {
+            throw PreviewError("Missing --seconds (or --scene) with --out.")
+        }
+        let height = explicitHeight ?? 540
+        try renderer.capture(seconds: captureSeconds, height: height, to: URL(fileURLWithPath: outPath))
+    } else if !positional.isEmpty {
+        guard explicitSeconds == nil, explicitHeight == nil else {
+            throw PreviewError(usage)
+        }
         if let startSceneID {
             guard (1...2).contains(positional.count), !muted, !showTechnologies else {
                 throw PreviewError(usage)

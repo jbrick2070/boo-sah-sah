@@ -3,6 +3,7 @@
 #include "camera.h"
 #include "caustics.h"
 #include "film/film_core.h"
+#include "film/film_scene.h"
 #include "post.h"
 #include "score.h"
 #include "timeline.h"

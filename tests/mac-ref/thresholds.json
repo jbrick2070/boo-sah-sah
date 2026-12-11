@@ -2,5 +2,9 @@
   "m1/m1_slice-30": {
     "psnr": 60,
     "ssim": 0.999
+  },
+  "film/taipei_intro-16": {
+    "mode": "structural",
+    "ssim": 0.908
   }
 }

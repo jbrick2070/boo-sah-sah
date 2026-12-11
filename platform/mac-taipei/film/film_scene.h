@@ -1,0 +1,119 @@
+#pragma once
+
+#include "../AssetsBridge.h"
+#include "film_core.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct BooFilmSceneHandle BooFilmSceneHandle;
+
+typedef struct BooFilmDrawRootConstants {
+    float taipei_kit[4];
+    uint32_t instance_base;
+} BooFilmDrawRootConstants;
+
+_Static_assert(sizeof(BooFilmDrawRootConstants) == 20, "BooFilmDrawRootConstants must be 20 bytes (5 dwords)");
+
+typedef struct BooFilmDrawBatch {
+    uint32_t first;
+    uint32_t count;
+    uint32_t index_count;
+    uint32_t mesh_id;
+    bool cutout;
+    bool two_sided;
+    bool media_facade;
+} BooFilmDrawBatch;
+
+typedef struct BooFilmStaticBuffers {
+    const void* vertices;          // Boo::BmeshVertex (64 B stride)
+    uint32_t vertex_count;
+    uint32_t vertex_stride;        // 64
+    const uint32_t* indices;       // 4 B stride
+    uint32_t index_count;
+    const uint32_t* first_indices; // meshFirstIndices (4 B stride)
+    uint32_t first_index_count;
+    const void* city_lights;       // Boo::CityPracticalLight (48 B stride)
+    uint32_t city_light_count;
+    uint32_t city_light_stride;    // 48
+    const uint32_t* city_light_cells; // kCityLightCellBufferUints (3084 x 4 B)
+    uint32_t city_light_cell_count;
+} BooFilmStaticBuffers;
+
+typedef struct BooFilmBakedFrameInputs {
+    float parcel_case_rows[12];
+    float parcel_line_rows[12];
+    float iris_vane_world_rows[48];
+    float taipei_damper_world_rows[12];
+    const float* wind_banner_xyz;
+    uint32_t wind_banner_float_count;
+    bool wind_banner_active;
+    const float* canopy_cloth_xyz;
+    uint32_t canopy_cloth_float_count;
+    bool canopy_cloth_active;
+} BooFilmBakedFrameInputs;
+
+typedef struct BooFilmDeformPatch {
+    uint32_t first_vertex;
+    uint32_t vertex_count;
+    const void* vertices; // Boo::BmeshVertex[vertex_count] (64 B stride)
+} BooFilmDeformPatch;
+
+typedef struct BooFilmFrameView {
+    BooFilmSceneConstants scene_constants;
+    BooFilmDrawRootConstants draw_constants;
+    uint32_t deterministic_seed;
+    bool is_orbital;
+    const void* instances; // boo::film::InstanceData[instance_count] (112 B stride)
+    uint32_t instance_count;
+    uint32_t instance_stride; // 112
+    const BooFilmDrawBatch* batches;
+    uint32_t batch_count;
+    BooFilmDeformPatch deform_patches[4];
+    uint32_t deform_patch_count;
+} BooFilmFrameView;
+
+// Expected mesh order (8 committed .bmesh assets verified by AssetCatalog in Assets.swift):
+//   0: shanghai_trestle
+//   1: shenzhen_evtol
+//   2: taipei_101_hero
+//   3: taipei_basin_relief
+//   4: glass_orchid_hero
+//   5: enamel_cathedral
+//   6: microbial_sanctuary
+//   7: dawn_alcove
+BooFilmSceneHandle* boo_film_scene_create(
+    const BooBmeshView* meshes,
+    uint32_t mesh_count,
+    bool include_facade_geometry,
+    BooFilmStaticBuffers* out_buffers,
+    char* error_buf,
+    size_t error_buf_size);
+
+void boo_film_scene_destroy(BooFilmSceneHandle* handle);
+
+float boo_film_evaluate_mood_iris(
+    float film_seconds,
+    uint32_t edition,
+    uint64_t seed);
+
+bool boo_film_scene_prepare_frame(
+    BooFilmSceneHandle* handle,
+    float film_seconds,
+    uint32_t width,
+    uint32_t height,
+    uint32_t edition,
+    uint64_t seed,
+    bool include_glass,
+    bool include_facade,
+    const BooFilmBakedFrameInputs* baked_inputs,
+    BooFilmFrameView* out_frame);
+
+#ifdef __cplusplus
+} // extern "C"
+#endif

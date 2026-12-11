@@ -114,8 +114,10 @@ fragment float4 filmOverlayFragment(FilmOverlayOut in [[stage_in]],
 
 final class FilmRenderer {
     let pipeline: TaipeiPipeline
+    let resourcesURL: URL
     let sampleRate: Int32
     let durationSamples: Int64
+    let seed: UInt64
 
     var edition: FilmEdition
 
@@ -136,15 +138,18 @@ final class FilmRenderer {
     private let overlaySampler: MTLSamplerState
     private let labelTexture: MTLTexture
     private var cachedOverlayKey: OverlayCacheKey?
+    private var filmMeshRenderer: FilmMeshRenderer?
 
-    init(pipeline: TaipeiPipeline, edition: FilmEdition = .family) throws {
+    init(pipeline: TaipeiPipeline, resourcesURL: URL, edition: FilmEdition = .family) throws {
         self.pipeline = pipeline
+        self.resourcesURL = resourcesURL
         self.edition = edition
         let info = boo_timeline_info()
         self.sampleRate = info.sample_rate > 0 ? info.sample_rate : Int32(TaipeiSampleRate)
         self.durationSamples = info.duration_samples > 0
             ? info.duration_samples
             : Int64(360) * Int64(self.sampleRate)
+        self.seed = info.seed > 0 ? info.seed : 266203
 
         let device = pipeline.device
         let overlayLibrary = try device.makeLibrary(source: filmOverlayShaderSource, options: nil)
@@ -278,6 +283,59 @@ final class FilmRenderer {
             throw PreviewError("Metal failed to render: \(String(describing: command.error))")
         }
         return ((command.gpuEndTime - command.gpuStartTime) * 1000, scene)
+    }
+
+    private func ensureFilmMeshRenderer() throws -> FilmMeshRenderer {
+        if let existing = filmMeshRenderer {
+            return existing
+        }
+        let created = try FilmMeshRenderer(
+            device: pipeline.device,
+            queue: pipeline.queue,
+            resourcesURL: resourcesURL,
+            seed: seed)
+        filmMeshRenderer = created
+        return created
+    }
+
+    @discardableResult
+    func encodeFilmRaster(
+        _ cmd: MTLCommandBuffer,
+        to target: MTLRenderPassDescriptor,
+        filmSeconds: Float,
+        flipVertical: Bool = false,
+        showOverlay: Bool = false
+    ) throws -> FilmSceneState {
+        let state = sceneState(at: filmSeconds)
+        let meshRenderer = try ensureFilmMeshRenderer()
+        _ = try meshRenderer.encode(
+            cmd,
+            to: target,
+            filmSeconds: Float(state.filmSeconds),
+            edition: edition,
+            flipVertical: flipVertical)
+        if showOverlay {
+            guard let destination = target.colorAttachments[0].texture else {
+                throw PreviewError("The film overlay needs an output texture.")
+            }
+            try encodeOverlay(cmd, to: destination, state: state)
+        }
+        return state
+    }
+
+    func renderFilmRasterCaptureAndWait(
+        to texture: MTLTexture,
+        filmSeconds: Float,
+        flipVertical: Bool = false
+    ) throws -> (gpuMilliseconds: Double, scene: FilmSceneState, hdrNonFiniteComponents: Int) {
+        let state = sceneState(at: filmSeconds)
+        let meshRenderer = try ensureFilmMeshRenderer()
+        let (gpuMs, nonFinite) = try meshRenderer.renderCaptureAndVerify(
+            to: texture,
+            filmSeconds: Float(state.filmSeconds),
+            edition: edition,
+            flipVertical: flipVertical)
+        return (gpuMs, state, nonFinite)
     }
 
     private func encodeOverlay(_ cmd: MTLCommandBuffer, to destination: MTLTexture, state: FilmSceneState) throws {

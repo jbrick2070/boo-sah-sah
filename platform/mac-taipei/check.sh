@@ -14,7 +14,9 @@ need_spv=0
 if [[ ! -d "$build" ]]; then
     need_spv=1
 else
-    for stage in fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment; do
+    for stage in fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment \
+                 m2-mesh-vs m2-depth-cutout-ps m2-mesh-ps m2-mesh-glass-ps m2-mesh-cutout-ps \
+                 m2-sky-vs m2-sky-ps m2-facade-ps particles-compute particles-vertex particles-fragment present-fragment; do
         if [[ ! -f "$build/$stage.spv" ]]; then
             need_spv=1
             break
@@ -117,21 +119,112 @@ else:
 
         label = f"Ref {key}"
         entry = thresholds[key]
-        if not isinstance(entry, dict) or "psnr" not in entry or "ssim" not in entry:
+        if not isinstance(entry, dict):
+            rows.append((label, "FAIL", "invalid threshold entry"))
+            failures += 1
+            continue
+        mode = entry.get("mode", "full")
+        if mode == "structural":
+            if "ssim" not in entry:
+                rows.append((label, "FAIL", "structural threshold entry missing ssim"))
+                failures += 1
+                continue
+        elif "psnr" not in entry or "ssim" not in entry:
             rows.append((label, "FAIL", "invalid threshold entry"))
             failures += 1
             continue
 
-        m_time = re.match(r"^.+-([0-9]+(?:\.[0-9]+)?)$", stem)
+        m_time = re.match(r"^(.+)-([0-9]+(?:\.[0-9]+)?)$", stem)
         if not m_time:
             rows.append((label, "FAIL", "cannot parse seconds from filename"))
             failures += 1
             continue
 
-        t_val = float(m_time.group(1))
+        scene_id = m_time.group(1)
+        t_val = float(m_time.group(2))
         t_arg = str(int(t_val)) if t_val.is_integer() else str(t_val)
         safe_name = key.replace("/", "_")
         out_png = os.path.join(tmp_dir, f"{safe_name}.png")
+
+        if mode == "structural":
+            flip_png = os.path.join(tmp_dir, f"{safe_name}_flip.png")
+            render = subprocess.run(
+                [bin_path, "--film-raster", "--scene", scene_id, "--seconds", t_arg, "--out", out_png],
+                capture_output=True,
+                text=True,
+            )
+            if render.returncode != 0 or not os.path.isfile(out_png):
+                err = (render.stderr.strip() or f"exit {render.returncode}").splitlines()[-1]
+                rows.append((label, "FAIL", f"render failed: {err}"))
+                failures += 1
+                continue
+
+            render_flip = subprocess.run(
+                [bin_path, "--film-raster", "--film-raster-flip", "--scene", scene_id, "--seconds", t_arg, "--out", flip_png],
+                capture_output=True,
+                text=True,
+            )
+            if render_flip.returncode != 0 or not os.path.isfile(flip_png):
+                err = (render_flip.stderr.strip() or f"exit {render_flip.returncode}").splitlines()[-1]
+                rows.append((label, "FAIL", f"flip render failed: {err}"))
+                failures += 1
+                continue
+
+            def score_structural(cand_png):
+                ff_s = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-hide_banner",
+                        "-i",
+                        cand_png,
+                        "-i",
+                        ref_path,
+                        "-lavfi",
+                        "[0:v]scale=240:135:flags=area,format=gray,split[a1][a2];"
+                        "[1:v]scale=240:135:flags=area,format=gray,split[b1][b2];"
+                        "[a1][b1]psnr;[a2][b2]ssim",
+                        "-f",
+                        "null",
+                        "-",
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                txt = ff_s.stdout + "\n" + ff_s.stderr
+                pm = re.search(r"PSNR\b.*?\baverage:([0-9.]+|inf)", txt)
+                sm = re.search(r"SSIM\b.*?\bAll:([0-9.]+)", txt)
+                if ff_s.returncode != 0 or not pm or not sm:
+                    return None
+                return (float(pm.group(1)), float(sm.group(1)))
+
+            norm_metrics = score_structural(out_png)
+            flip_metrics = score_structural(flip_png)
+            if norm_metrics is None or flip_metrics is None:
+                rows.append((label, "FAIL", "ffmpeg structural metrics failed"))
+                failures += 1
+                continue
+
+            psnr_val, ssim_val = norm_metrics
+            flip_psnr_val, flip_ssim_val = flip_metrics
+            psnr_str = "inf" if psnr_val == float("inf") else f"{psnr_val:.2f}"
+            flip_psnr_str = "inf" if flip_psnr_val == float("inf") else f"{flip_psnr_val:.2f}"
+
+            min_ssim = float(entry["ssim"])
+            min_psnr = float(entry["psnr"]) if "psnr" in entry else None
+            flip_suspect = flip_ssim_val > (ssim_val + 0.05)
+            passed = (ssim_val >= min_ssim) and (not flip_suspect)
+            if min_psnr is not None and psnr_val < min_psnr:
+                passed = False
+            status = "PASS" if passed else "FAIL"
+            if not passed:
+                failures += 1
+            suspect_note = "  FLIP SUSPECT" if flip_suspect else ""
+            detail = (
+                f"t={t_arg}s  structural 240x135  SSIM {ssim_val:.3f} (>={min_ssim:g})  "
+                f"PSNR {psnr_str}  flip SSIM {flip_ssim_val:.3f} (PSNR {flip_psnr_str}){suspect_note}"
+            )
+            rows.append((label, status, detail))
+            continue
 
         if group == "film":
             raw_png = os.path.join(tmp_dir, f"{safe_name}_1440.png")

@@ -19,6 +19,9 @@ xcrun metal -std=metal4.0 -c SirenCaustics.metal -o "$build/siren.air"
 xcrun metal -std=metal4.0 -c RayProbe.metal -o "$build/ray.air"
 metal_objects+=("$build/siren.air" "$build/ray.air")
 xcrun metallib "${metal_objects[@]}" -o "$resources/Taipei.metallib"
+bash build-film-metallib.sh --quiet
+cp "$build/film.metallib" "$resources/film.metallib"
+cp "$build/film-bindings.json" "$resources/film-bindings.json"
 
 xcrun clang++ -std=c++20 -O2 -I../../include -c camera.cpp -o "$build/camera.o"
 xcrun clang++ -std=c++20 -O2 -I../../src/render -c caustics.cpp -o "$build/caustics.o"
@@ -35,15 +38,16 @@ xcrun clang++ -std=c++20 -O2 -I../../include -c ../../src/core/baked_physics.cpp
 xcrun clang++ -std=c++20 -O2 -I../../include -c ../../src/render/city_modules.cpp -o "$build/city_modules.o"
 xcrun clang++ -std=c++20 -O2 -I../../include -c ../../src/inference/scripted_director.cpp -o "$build/scripted_director.o"
 xcrun clang++ -std=c++20 -O2 -I../../include -I../../src/render -I. -c film/film_core.cpp -o "$build/film_core.o"
+xcrun clang++ -std=c++20 -O2 -I../../include -I../../src/render -I. -c film/film_scene.cpp -o "$build/film_scene.o"
 xcrun clang++ -std=c++20 -O2 -I../../include -c BakedBridge.cpp -o "$build/BakedBridge.o"
 xcrun clang++ -std=c++20 -O2 -I../../include bphys_ref.cpp \
     "$build/baked_physics.o" "$build/city_modules.o" "$build/m1_scene.o" \
     "$build/bmesh.o" "$build/btex.o" "$build/AssetsBridge.o" "$build/BakedBridge.o" \
     -Wl,-dead_strip -o "$build/bphys_ref"
-xcrun swiftc -O -import-objc-header PreviewBridging.h main.swift Assets.swift BakedPhysics.swift FilmRenderer.swift Transport.swift TaipeiPipeline.swift RayProbe.swift Technologies.swift \
+xcrun swiftc -O -import-objc-header PreviewBridging.h main.swift Assets.swift BakedPhysics.swift FilmMeshPass.swift FilmRenderer.swift Transport.swift TaipeiPipeline.swift RayProbe.swift Technologies.swift \
     "$build/camera.o" "$build/caustics.o" "$build/m1_scene.o" "$build/post.o" "$build/audio_engine.o" "$build/score.o" \
     "$build/json.o" "$build/timeline.o" "$build/bmesh.o" "$build/btex.o" "$build/AssetsBridge.o" \
-    "$build/baked_physics.o" "$build/city_modules.o" "$build/scripted_director.o" "$build/film_core.o" "$build/BakedBridge.o" \
+    "$build/baked_physics.o" "$build/city_modules.o" "$build/scripted_director.o" "$build/film_core.o" "$build/film_scene.o" "$build/BakedBridge.o" \
     -lc++ -Xlinker -dead_strip -o "$binary/TaipeiPreview"
 "$binary/TaipeiPreview" --render-score "$resources/TaipeiScore.wav"
 cp ../../assets/cues/film_360s.json "$resources/film_360s.json"
