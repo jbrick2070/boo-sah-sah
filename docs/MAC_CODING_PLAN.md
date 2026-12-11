@@ -88,10 +88,8 @@ W1 → W2 → W3 → W4 → W5 (4060 test)
 - **Edit** `build.sh`: compile `timeline.cpp` and `../../src/core/json.cpp`, and copy `assets/cues/film_360s.json` into the app's Resources.
 - **Check:** a new `--timeline` CLI flag in `main.swift` prints the 7 scene ids with start and end seconds. The ids must match the JSON and the times must add up to 360 s.
 
-### B2: Scene registry and full-length playback (Mac) · M
-- **New file** `platform/mac-taipei/FilmScene.swift` with `protocol FilmScene { init(device:library:) throws; func encode(_ cmd: MTLCommandBuffer, target: MTLTexture, seconds: Float, sceneSeconds: Float) }`.
-  - Wrap the existing Taipei path as `TaipeiScene`.
-  - Add `PlaceholderScene`, which draws the scene id and a progress bar with the existing post and composite path.
+### B2: Full-length playback (Mac) · M
+- **One film-renderer entry point** `FilmRenderer.encode(cmd, target, filmSeconds)` (new `FilmRenderer.swift`), not a per-scene protocol. Until the renderer layers above land it draws the existing M1 content plus a scene-id and progress overlay taken from the timeline.
 - **Edit** `main.swift` / `TaipeiPipeline.swift`: the render loop asks the timeline for the scene at the audio-clock sample and calls that scene. Loop at 360 s, not 60 s. The `capture <seconds>` CLI uses film time.
 - **Check:** `TaipeiPreview 30 a.png` still meets the A2 threshold. `TaipeiPreview 200 b.png` renders the placeholder for the scene at 200 s. `check.sh` passes.
 
@@ -108,15 +106,17 @@ W1 → W2 → W3 → W4 → W5 (4060 test)
 - Copy each scene's assets into Resources with build.sh, and verify SHA-256 against `assets/manifest.json` at load.
 - **Check:** `--assets` prints every mesh and texture from manifest.json with its vertex or mip count, and `OK` for each hash.
 
-### C1–C6: One card per scene (Mac) · M–L each
-Map each scene id in `film_360s.json` to its meshes (`shanghai_trestle`, `shenzhen_evtol`, `enamel_cathedral`, `microbial_sanctuary`, `glass_orchid_hero`, `dawn_alcove`, `taipei_basin_relief`, `taipei_101_hero`) by reading `src/render/city_modules.cpp` and `trilogy_renderer.cpp`. Do not port those files: read them to understand each scene.
+### Film renderer cards (rewritten 2026-12-11 after the scout: see `FILM_RENDERER_MAP.md`)
+All 7 scenes run through **one** raster pipeline (`m1_taipei_slice.cpp` 6.4k LOC, `trilogy_renderer.cpp` 4.6k, `m1_scene.cpp` 1k; HLSL `m2_mesh` 5.1k, `m1_taipei_slice` 5.9k, `m2_facade_ps` 0.3k). The scenes differ only in which meshes are active at which film time (`isPartActiveInShow`) plus three small deltas (live particles, codec substitute, orbital cutaway). Port it by layer, not by scene. No DXR or wave intrinsics outside `M2_RT`.
 
-For each scene:
-1. Cross-compile only the HLSL entry points it needs. Add them to `compile-shaders.ps1` and the build.sh stage list. If a stage uses `RayQuery`/DXR, use the scene's `fallback_visual` raster path instead.
-2. Implement `<Scene>Scene: FilmScene`, with camera paths and cue reveals from the neutral C++ (`city_modules.cpp`, `m1_scene.cpp`).
-3. Add the scene's references to `thresholds.json`. Start at the first accepted build's score minus 0.5 dB, with a minimum floor of 22 dB / 0.80.
-- **Check:** `check.sh` passes all 4 timecodes for that scene, and the scene shows no placeholder.
-- Parallel runs are fine. Each card adds its own new Swift file and its own lines in the build lists. **Merge conflicts in build.sh and compile-shaders.ps1 are expected.** The planner merges them in order.
+- **C1: cross-compile spike (Carbon, Mac + 5080) · M. Go/no-go for the renderer.** With `M2_RT` undefined, push `m2_mesh.hlsl` (`VSMain`, `PSDepthCutout`, `PSMain`, `VSSky`, `PSSky`), `m2_facade_ps.hlsl` (`PSMediaFacade`) and every `m1_taipei_slice.hlsl` entry point that `recordCanonicalScenePass` uses (and the preview doesn't already compile) through `fetch-spv.sh` into a linked metallib. First grep those files for blockers: `ResourceDescriptorHeap`, `SamplerDescriptorHeap`, unbounded `Texture2D x[]`, `NonUniformResourceIndex`, `globallycoherent`, 16-bit types. Check `compile-shaders.ps1` for `-fvk-use-dx-layout`; without it DXC packs cbuffers with Vulkan rules and D3D12-packed C++ structs feed wrong constants silently. Check: the metallib links, and `docs/shader-reflection/*.txt` holds a committed `spirv-cross --reflect` dump (cbuffer member offsets and bindings) for every stage. Report each blocker with its HLSL line and proposed fix.
+- **C0: assets (Carbon) · M.** As written above. DXGI 83/98/99 map to BC5/BC7.
+- **C2: neutral extraction, Windows side (Carbon, 5080) · L. Needs the user's yes first** (it edits the Windows app source). Move per-frame constant computation, `isPartActiveInShow` and the part/draw tables, and camera evaluation into neutral headers (`include/boo/film_core.hpp`) used by both builds. Gate: on the 5080, `--film-captures` before and after each extraction must give byte-identical `_raster.png` files; first confirm two unmodified runs match each other. Windows CI must stay green.
+- **C3: mesh, sky and facade passes (Carbon) · L.** Draw the meshes with the C1 shaders using the neutral constants. Turns on the `taipei_intro` thresholds.
+- **C4: time gating across 360 s (Neon) · M.** Parts appear and disappear by film time; mirror_intelligence, madame_n (scripted director) and silicon_rebellion thresholds turn on.
+- **C5: deltas (Carbon) · M.** HLSL live particles (replacing the CUDA path), the codec substitute in the present pass, the orbital cutaway at 295–301 s, and neural_velvet (`CSLiveTensorSub` is already in the preview).
+- **W6: capture with fallbacks (Neon, 5080) · S.** Pass the disable flags (`--disable-cuda`, `--disable-nvenc`, `--disable-npu`) through `boo_integration_tests --film-captures` (it hardcodes them off) and recapture the particle_mutiny and signal_hijack scenes. Check that a CanvasClean capture actually runs the present pass that holds the codec substitute. Blocks only those scenes' thresholds.
+- Per-scene thresholds start at the first accepted build's score minus 0.5 dB, floor 22 dB / 0.80, and are added to `thresholds.json` as `film/<name>` entries by the card that makes that scene render correctly.
 
 ## D. Physics and birds
 
