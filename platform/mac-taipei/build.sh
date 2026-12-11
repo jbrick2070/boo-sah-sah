@@ -28,12 +28,22 @@ xcrun clang++ -std=c++20 -O2 -I../../include -c ../../src/audio/engine.cpp -o "$
 xcrun clang++ -std=c++20 -O2 -I../../include -c score.cpp -o "$build/score.o"
 xcrun clang++ -std=c++20 -O2 -I../../include -c ../../src/core/json.cpp -o "$build/json.o"
 xcrun clang++ -std=c++20 -O2 -I../../include -c timeline.cpp -o "$build/timeline.o"
-xcrun swiftc -O -import-objc-header PreviewBridging.h main.swift FilmRenderer.swift TaipeiPipeline.swift RayProbe.swift Technologies.swift \
+xcrun clang++ -std=c++20 -O2 -I../../include -c ../../src/render/bmesh.cpp -o "$build/bmesh.o"
+xcrun clang++ -std=c++20 -O2 -I../../include -c ../../src/render/btex.cpp -o "$build/btex.o"
+xcrun clang++ -std=c++20 -O2 -I../../include -c AssetsBridge.cpp -o "$build/AssetsBridge.o"
+xcrun swiftc -O -import-objc-header PreviewBridging.h main.swift Assets.swift FilmRenderer.swift TaipeiPipeline.swift RayProbe.swift Technologies.swift \
     "$build/camera.o" "$build/caustics.o" "$build/m1_scene.o" "$build/post.o" "$build/audio_engine.o" "$build/score.o" \
-    "$build/json.o" "$build/timeline.o" \
+    "$build/json.o" "$build/timeline.o" "$build/bmesh.o" "$build/btex.o" "$build/AssetsBridge.o" \
     -lc++ -Xlinker -dead_strip -o "$binary/TaipeiPreview"
 "$binary/TaipeiPreview" --render-score "$resources/TaipeiScore.wav"
 cp ../../assets/cues/film_360s.json "$resources/film_360s.json"
+rm -rf "$resources/assets"
+mkdir -p "$resources/assets/meshes" "$resources/assets/textures" "$resources/assets/physics" "$resources/assets/cues"
+cp ../../assets/meshes/*.bmesh "$resources/assets/meshes/"
+cp ../../assets/textures/*.btex "$resources/assets/textures/"
+cp ../../assets/physics/*.bphys "$resources/assets/physics/"
+cp ../../assets/cues/film_360s.json "$resources/assets/cues/film_360s.json"
+cp ../../assets/manifest.json "$resources/assets/manifest.json"
 cp Info.plist "$app/Contents/Info.plist"
 codesign --force --sign - "$app"
 printf '%s\n' "$PWD/$app"

@@ -221,6 +221,10 @@ func runPreview() throws {
                      count, totalSeconds, filmSeconds, info.sample_rate, edition, info.seed))
         return
     }
+    if arguments.count == 2, arguments[1] == "--assets" {
+        try runAssetsReport(resourcesURL: resources)
+        return
+    }
     let renderer = try TaipeiRenderer(libraryURL: resources.appendingPathComponent("Taipei.metallib"),
                                       useNeuralCaustics: useNeuralCaustics)
     if arguments.count >= 3, arguments[1] == "--profile" {
@@ -266,7 +270,7 @@ func runPreview() throws {
     if !positional.isEmpty {
         if let startSceneID {
             guard (1...2).contains(positional.count), !muted, !showTechnologies else {
-                throw PreviewError("Usage: TaipeiPreview [--scalar] [[--muted] [--show-technologies] [--scene id] | --technologies | --timeline | --profile heights... | seconds output.png [height]]")
+                throw PreviewError("Usage: TaipeiPreview [--scalar] [[--muted] [--show-technologies] [--scene id] | --technologies | --timeline | --assets | --profile heights... | seconds output.png [height]]")
             }
             let startSeconds = Float(try sceneStartSeconds(for: startSceneID))
             let height = positional.count == 2 ? try renderHeight(positional[1]) : 540
@@ -275,7 +279,7 @@ func runPreview() throws {
             guard (2...3).contains(positional.count), !muted, !showTechnologies,
                   let seconds = Float(positional[0]), seconds.isFinite,
                   (0..<filmDuration).contains(seconds) else {
-                throw PreviewError("Usage: TaipeiPreview [--scalar] [[--muted] [--show-technologies] [--scene id] | --technologies | --timeline | --profile heights... | seconds output.png [height]]")
+                throw PreviewError("Usage: TaipeiPreview [--scalar] [[--muted] [--show-technologies] [--scene id] | --technologies | --timeline | --assets | --profile heights... | seconds output.png [height]]")
             }
             let height = positional.count == 3 ? try renderHeight(positional[2]) : 540
             try renderer.capture(seconds: seconds, height: height, to: URL(fileURLWithPath: positional[1]))
