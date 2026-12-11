@@ -155,6 +155,34 @@ func runPreview() throws {
     let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
     let contents = executable.deletingLastPathComponent().deletingLastPathComponent()
     let resources = contents.appendingPathComponent("Resources")
+    if arguments.count == 2, arguments[1] == "--timeline" {
+        let timelineURL = resources.appendingPathComponent("film_360s.json")
+        guard boo_timeline_load(timelineURL.path) else {
+            throw PreviewError("Could not load cue timeline at \(timelineURL.path).")
+        }
+        let info = boo_timeline_info()
+        let sampleRate = Double(info.sample_rate)
+        let count = boo_timeline_scene_count()
+        let edition = info.edition.map { String(cString: $0) } ?? ""
+        var totalSeconds = 0.0
+        for i in 0..<count {
+            let scene = boo_timeline_scene(i)
+            let midSample = scene.start_sample + (scene.end_sample - scene.start_sample) / 2
+            guard boo_timeline_scene_at(midSample) == i else {
+                throw PreviewError("Timeline lookup mismatch for scene index \(i).")
+            }
+            let id = scene.id.map { String(cString: $0) } ?? ""
+            let startSeconds = Double(scene.start_sample) / sampleRate
+            let endSeconds = Double(scene.end_sample) / sampleRate
+            let durationSeconds = endSeconds - startSeconds
+            totalSeconds += durationSeconds
+            print(String(format: "%@ | %.2fs - %.2fs | %.2fs", id, startSeconds, endSeconds, durationSeconds))
+        }
+        let filmSeconds = Double(info.duration_samples) / sampleRate
+        print(String(format: "total | %d scenes | %.2fs (film %.2fs) | %d Hz | edition=%@ | seed=%llu",
+                     count, totalSeconds, filmSeconds, info.sample_rate, edition, info.seed))
+        return
+    }
     let renderer = try TaipeiRenderer(libraryURL: resources.appendingPathComponent("Taipei.metallib"),
                                       useNeuralCaustics: useNeuralCaustics)
     if arguments.count >= 3, arguments[1] == "--profile" {
@@ -174,7 +202,7 @@ func runPreview() throws {
     if !launchesWindow {
         guard (3...4).contains(arguments.count), let seconds = Float(arguments[1]),
               seconds.isFinite, (0..<Float(TaipeiDurationSeconds)).contains(seconds) else {
-            throw PreviewError("Usage: TaipeiPreview [--scalar] [[--muted] [--show-technologies] | --technologies | --profile heights... | seconds output.png [height]]")
+            throw PreviewError("Usage: TaipeiPreview [--scalar] [[--muted] [--show-technologies] | --technologies | --timeline | --profile heights... | seconds output.png [height]]")
         }
         let height = arguments.count == 4 ? try renderHeight(arguments[3]) : 540
         try renderer.capture(seconds: seconds, height: height, to: URL(fileURLWithPath: arguments[2]))
