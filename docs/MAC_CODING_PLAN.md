@@ -53,7 +53,8 @@ W1 → W2 → W3 → W4 → W5 (4060 test)
 
 ## A. Foundation
 
-### A1: Reproducible shader inputs (Mac + 5080) · S
+### A1: Reproducible shader inputs (Mac + 5080) · S · ✅ done 2026-12-11
+- Note: the SPIR-V-capable DXC 1.10 is in the 5080's git-ignored `platform/mac-taipei/.build/platform-tools/dxc`. Back it up or script its download before cleaning that folder.
 - **New file** `platform/mac-taipei/fetch-spv.sh`. It runs `compile-shaders.ps1` on the 5080 with `ssh jeffr@10.55.0.1 "powershell -File D:\boo-sah-sah\mac-port-source\platform\mac-taipei\compile-shaders.ps1 -Dxc <path>"`, then copies `*.spv` into `.build/` with scp.
   - Find the DXC path on the 5080 once (search `D:\boo-sah-sah\mac-port-source\build\dependencies` and the Windows SDK bin folders), and keep it in a variable at the top of the script.
   - The 5080 copy must first be synced from the Mac commit. Push with `git bundle`, or note in the script that the HLSL on both sides must match.
@@ -61,7 +62,7 @@ W1 → W2 → W3 → W4 → W5 (4060 test)
 - **Delete** the stale `platform/mac-taipei/{vertex,fragment}.spv` from git. They are old names that build.sh doesn't use.
 - **Check:** `rm -rf .build && bash fetch-spv.sh && bash build.sh && ".build/Taipei Preview.app/Contents/MacOS/TaipeiPreview" --technologies | grep -c Active` must print ≥ 3.
 
-### A2: One-command Mac check (Mac) · S
+### A2: One-command Mac check (Mac) · S · ✅ done 2026-12-11
 - **New file** `platform/mac-taipei/check.sh`. It builds, then prints one compact table:
   - `--technologies` status per row.
   - `--profile 1440` median and p95.
