@@ -1,0 +1,160 @@
+# BOO SAH SAH: Mac coding plan and Windows Reflex tasks
+
+Planner: Opus, 2026-12-11. Executors: Sonnet subagents or the `agy` CLI. Read `MAC_VERSION_GUIDE.md` first for the scope and design reasons. This file holds only the work.
+
+## 0. How to run this plan
+
+**Executors and where they run**
+
+| Executor | Machine | Use for | State on 2026-12-11 |
+|---|---|---|---|
+| Sonnet subagent | Mac (this checkout) | Every Mac card | Working |
+| `agy -p` | Mac `~/boo-sah-sah/mac-port` | Mac cards (**preferred**) | **Working** (credits upgraded, retested 2026-12-11) |
+| `agy -p` | 5080 `D:\boo-sah-sah\mac-port-source` | W cards, A3 | **Not signed in for SSH sessions**: the user must run `agy` once in a terminal on the 5080 |
+| Test rig | 4060 (MRKT, 10.55.0.3) | W5 Reflex on a second GPU | Available. GUI runs need an interactive scheduled task, deleted afterwards |
+
+**agy model per card** (the user's routing, 2026-12-11: **Neon by default on the Mac, Hydrogen only for very easy cards**, Carbon for mathematically complex code):
+
+| Model (`--model`) | Cards |
+|---|---|
+| `gemini-4-neon-high` | Default: A1, A2, A3, B1, B2, B3, D2, E1, W0–W4 |
+| `gemini-4-hydrogen-medium` | Very easy only: F1 (label strings), G1 (packaging script), W5 (test-run script) |
+| `gemini-4-carbon-high` | Maths-heavy: C0 (BC formats), C1–C6 (camera and shader maths), D1 (transforms). Use Neon to retry a card that fails twice. |
+
+Command: `agy -p "$(cat prompt.txt)" --model <model> --print-timeout 20m > card.log 2>&1`. Give agy one narrow card per run: broad briefs hit its time limit.
+
+**Rules for every card**
+- **One card, one executor, one commit** on branch `mac-port`, with a message that starts `[card-id]`.
+- **Return only** `git diff --stat`, the check output, and up to 5 lines of notes. No file dumps.
+- **The planner (Opus) reviews** the diff of the touched files plus the check output, then approves the commit or sends back exact fixes.
+- **Shared C++** (`src/`, `include/`) may change only behind `#ifdef _WIN32` / `__APPLE__` guards. Any card that touches shared C++ also needs W-BUILD on the 5080.
+- **Never change:** bird flight data (`src/render/bird_flight.hpp`), committed `.bmesh`/`.bphys`/`.btex` files, or anything under `third_party/`.
+- **Filter build output:** `2>&1 | grep -E 'error|fatal' | head -30`.
+
+**Executor prompt template** (paste the card below it):
+
+```
+You are implementing one task card in /Users/jab/boo-sah-sah/mac-port (git branch mac-port).
+Read docs/MAC_VERSION_GUIDE.md §3–4 and the card below. Change only the files the card names
+(new files allowed where it says). Run the card's Check. Commit with message "[<card-id>] <summary>".
+Reply with: git diff --stat, the Check output, and up to 5 lines of notes. Do not paste file contents.
+```
+
+**Order and parallelism.** Cards on the same line can run at the same time. They touch different files and machines.
+
+```
+A1 ‖ A3 ‖ W0      →  A2      →  B1  →  B2  →  B3
+C0  →  C1 ‖ C2 ‖ C3 ‖ C4 ‖ C5 ‖ C6   (each needs B2, C0)
+D1 ‖ D2  →  E1  →  F1  →  G1 (user signs)
+W1 → W2 → W3 → W4 → W5 (4060 test)
+```
+
+---
+
+## A. Foundation
+
+### A1: Reproducible shader inputs (Mac + 5080) · S
+- **New file** `platform/mac-taipei/fetch-spv.sh`. It runs `compile-shaders.ps1` on the 5080 with `ssh jeffr@10.55.0.1 "powershell -File D:\boo-sah-sah\mac-port-source\platform\mac-taipei\compile-shaders.ps1 -Dxc <path>"`, then copies `*.spv` into `.build/` with scp.
+  - Find the DXC path on the 5080 once (search `D:\boo-sah-sah\mac-port-source\build\dependencies` and the Windows SDK bin folders), and keep it in a variable at the top of the script.
+  - The 5080 copy must first be synced from the Mac commit. Push with `git bundle`, or note in the script that the HLSL on both sides must match.
+- **Edit** `platform/mac-taipei/README.md`: replace the manual `.spv` steps with `bash fetch-spv.sh && bash build.sh`.
+- **Delete** the stale `platform/mac-taipei/{vertex,fragment}.spv` from git. They are old names that build.sh doesn't use.
+- **Check:** `rm -rf .build && bash fetch-spv.sh && bash build.sh && ".build/Taipei Preview.app/Contents/MacOS/TaipeiPreview" --technologies | grep -c Active` must print ≥ 3.
+
+### A2: One-command Mac check (Mac) · S
+- **New file** `platform/mac-taipei/check.sh`. It builds, then prints one compact table:
+  - `--technologies` status per row.
+  - `--profile 1440` median and p95.
+  - For each `tests/mac-ref/<scene>-<tt>.png`: render the same time at 960×540 and run ffmpeg PSNR/SSIM against the reference and against `tests/mac-ref/thresholds.json`.
+  - A final line `CHECK PASS` or `CHECK FAIL (n)`.
+- Output stays at or under 40 lines. Exit non-zero on FAIL.
+- **New file** `tests/mac-ref/thresholds.json`. Seed it with `{"taipei_intro-30": {"psnr": 25.5, "ssim": 0.87}}`, a little below today's baseline of 26.1 / 0.884.
+- **Check:** `bash check.sh` ends with `CHECK PASS`.
+
+### A3: Reference frames from Windows (5080) · M
+- On the 5080, find the Windows app's fixed-time capture path. Look in `docs/m1_verification_report.md` and `docs/HARDWARE_VALIDATION_2026-11-13.md`, and grep `src/app/settings.cpp` for capture or screenshot flags. Use it to render each of the 7 scenes in `assets/cues/film_360s.json` at 4 timecodes: 10%, 35%, 60% and 85% of each scene's sample range.
+  - Settings: 960×540, grain and dither off if a flag exists, fixed seed, Family edition, raster fallback path (`fallback_visual`), since the Mac has no DXR.
+- Copy them to the Mac as `tests/mac-ref/<scene-id>-<seconds>.png`, plus `tests/mac-ref/README.md` listing the exact command and flags used.
+- **Check:** 28 PNGs at 960×540 (`sips -g pixelWidth`).
+- **Executor:** agy on the 5080 after sign-in. Otherwise a Sonnet subagent driving the 5080 over SSH with one batched script per call.
+
+## B. Film player
+
+### B1: Cue timeline (Mac, shared C++ read-only) · M
+- **New files** `platform/mac-taipei/timeline.{h,cpp}`. They parse `assets/cues/film_360s.json` with the existing neutral `src/core/json.cpp`. Cue fields: `scenes[] {id, start_sample, end_sample, visual, fallback_visual, audio_section, reveal_sample, preferred_engine}`, plus `sample_rate`, `duration_samples`, `edition` and `seed`.
+  - API: `boo_timeline_load(path)`, `boo_timeline_scene_at(sample) -> index`, `boo_timeline_scene_count()`, `boo_timeline_scene(i) -> struct`.
+  - Add the header to `PreviewBridging.h`.
+- **Edit** `build.sh`: compile `timeline.cpp` and `../../src/core/json.cpp`, and copy `assets/cues/film_360s.json` into the app's Resources.
+- **Check:** a new `--timeline` CLI flag in `main.swift` prints the 7 scene ids with start and end seconds. The ids must match the JSON and the times must add up to 360 s.
+
+### B2: Scene registry and full-length playback (Mac) · M
+- **New file** `platform/mac-taipei/FilmScene.swift` with `protocol FilmScene { init(device:library:) throws; func encode(_ cmd: MTLCommandBuffer, target: MTLTexture, seconds: Float, sceneSeconds: Float) }`.
+  - Wrap the existing Taipei path as `TaipeiScene`.
+  - Add `PlaceholderScene`, which draws the scene id and a progress bar with the existing post and composite path.
+- **Edit** `main.swift` / `TaipeiPipeline.swift`: the render loop asks the timeline for the scene at the audio-clock sample and calls that scene. Loop at 360 s, not 60 s. The `capture <seconds>` CLI uses film time.
+- **Check:** `TaipeiPreview 30 a.png` still meets the A2 threshold. `TaipeiPreview 200 b.png` renders the placeholder for the scene at 200 s. `check.sh` passes.
+
+### B3: Transport and editions (Mac) · S
+- Space toggles play and pause. Left and Right scrub 5 s (Shift for 30 s). The number keys 1–7 jump to scenes. The audio clock stays the master.
+- Editions: find how Windows picks Family or Midnight (grep `edition` in `src/core/cues.cpp` and `src/app/settings.cpp`) and mirror it with a `--edition family|midnight` flag plus a menu item.
+- **Check:** `--timeline --edition midnight` prints the Midnight variant's differences. A manual run shows scrubbing keeps the audio in sync, within 1 frame by the HUD timecode.
+
+## C. Acts
+
+### C0: Mesh and texture loading (Mac, shared C++ read-only) · M
+- Bridge the neutral `src/render/bmesh.cpp` and `btex.cpp` into the app.
+- **New file** `platform/mac-taipei/Assets.swift`. It turns `.bmesh` into `MTLBuffer`s and `.btex` into `MTLTexture`s. DXGI 83 maps to `.bc5_rgUnorm`, 98/99 to `.bc7_rgbaUnorm`/`_srgb`, plus RGBA8, RGBA16F and RG11B10F. Use storage mode private and upload through a blit.
+- Copy each scene's assets into Resources with build.sh, and verify SHA-256 against `assets/manifest.json` at load.
+- **Check:** `--assets` prints every mesh and texture from manifest.json with its vertex or mip count, and `OK` for each hash.
+
+### C1–C6: One card per scene (Mac) · M–L each
+Map each scene id in `film_360s.json` to its meshes (`shanghai_trestle`, `shenzhen_evtol`, `enamel_cathedral`, `microbial_sanctuary`, `glass_orchid_hero`, `dawn_alcove`, `taipei_basin_relief`, `taipei_101_hero`) by reading `src/render/city_modules.cpp` and `trilogy_renderer.cpp`. Do not port those files: read them to understand each scene.
+
+For each scene:
+1. Cross-compile only the HLSL entry points it needs. Add them to `compile-shaders.ps1` and the build.sh stage list. If a stage uses `RayQuery`/DXR, use the scene's `fallback_visual` raster path instead.
+2. Implement `<Scene>Scene: FilmScene`, with camera paths and cue reveals from the neutral C++ (`city_modules.cpp`, `m1_scene.cpp`).
+3. Add the scene's references to `thresholds.json`. Start at the first accepted build's score minus 0.5 dB, with a minimum floor of 22 dB / 0.80.
+- **Check:** `check.sh` passes all 4 timecodes for that scene, and the scene shows no placeholder.
+- Parallel runs are fine. Each card adds its own new Swift file and its own lines in the build lists. **Merge conflicts in build.sh and compile-shaders.ps1 are expected.** The planner merges them in order.
+
+## D. Physics and birds
+
+### D1: Baked physics playback (Mac) · M
+- Bridge `src/core/baked_physics.cpp` and play `.bphys` tracks (parcel winch, iris gears, Taipei 101 damper, canopy cloth `.bphys` v2 grid tracks) in the scenes that use them.
+- The committed files are the source of truth: no simulation on the Mac.
+- **Check:** for each track, the transform at 3 timecodes matches the C++ reference evaluation exactly (`--bphys-dump`).
+
+### D2: Bird identity (Mac) · S
+- Make sure the authored birds come from `bird_flight.hpp` with no changes.
+- **Check:** `--birds-dump <t>` prints bird positions at 5 timecodes. They must be byte-identical to the same dump from the Windows build (agy on the 5080 adds the equivalent `--birds-dump` there, guarded and read-only, if it doesn't exist).
+
+## E–G. Finish
+
+### E1: Performance budget (Mac) · M
+- Profile the whole film: `--profile-film` samples 3 points per scene at 1440p. Where a scene's p95 is above 16.6 ms, render at 1080p internally and upscale with MetalFX temporal (needs motion vectors) or spatial.
+- Older GPUs (below family 10): scalar caustics with a 1080p ceiling.
+- **Check:** `--profile-film` p95 ≤ 16.6 ms on every row, and `check.sh` passes.
+
+### F1: Honest labels (Mac) · S
+- The Technologies panel gets a row per Windows engine, marked "Apple equivalent: …" or "Windows only". Add a Mac section in `README.md`.
+- UI strings come from `assets/strings/*.json` in all 25 languages (they already exist for the Windows rows; add only new keys).
+- **Check:** `--technologies` shows no "Awaiting port" rows. Every row is Active, Apple equivalent, or Windows only.
+
+### G1: Package (Mac; the user signs) · S
+- **New file** `platform/mac-taipei/package.sh`: release build, arm64 (universal optional), drop the `.mp3` duplicates, `codesign --options runtime`, then `xcrun notarytool submit --wait` and `stapler staple`.
+- **User step:** Apple Developer ID certificate and notarytool keychain profile.
+- **Check:** `spctl -a -vv` reports "accepted, source=Notarized Developer ID".
+
+---
+
+## W. Windows: Reflex (5080 code, 4060 test)
+
+Details and evidence: `REFLEX_STATUS.md`. Every W card ends with **W-BUILD**: on the 5080, run `cmake --build --preset <release preset>` with output filtered to errors, then the unit tests. The Mac can't build Windows code.
+
+- **W0 · Build health · S.** Fix `include/boo/render.hpp` so `LateWarpFrameOutput` is declared before its use at line 381. Build e4e70db clean. Check: W-BUILD green.
+- **W1 · Warp fallback · S.** With `BOO_HAS_STREAMLINE_LATEWARP` undefined, `--reflex warp` acts as On and logs one line. Leave Shift+8 at 3 modes. Check: a unit test plus the log line in a run.
+- **W2 · Latency markers · S.** Send the PCL `eInputSample` marker at input poll (`src/app/main.cpp` input loop → `FrameGeneration`), and add `ePCLStatsPing` if Streamline needs it for the overlay. Check: W-BUILD, and the NVIDIA overlay or FrameView shows PC latency on the 5080.
+- **W3 · Report latency · S.** Export `ReflexHardwareReport.totalPcLatencyMs` (avg and p95) into the diagnostics JSON at `src/app/diagnostics.cpp:261`, and show it on the HUD next to the Reflex state at `main.cpp:4522`. Add new strings in all 25 languages. Check: the diagnostics JSON has the field after a 30 s run.
+- **W4 · Tests · S.** Unit tests for: FG idle when Reflex is Off, the warp→On fallback, and parsing aliases. Rename `tests/integration/warp_playback.cmake` to `d3d12_warp_adapter_playback.cmake`. Check: unit tests green.
+- **W5 · Second-machine test on the 4060 · S.** Copy the release build to MRKT. Run 60 s each at `--reflex off`, `on` and `boost` through a one-off interactive scheduled task, then collect the three diagnostics JSONs and delete the task and test folder. Check: one table with mode, avg and p95 PC latency, and fps. Expect On and Boost lower than Off. Also confirm DLSS-G turns itself off when Reflex is Off.
+- **Frame Warp:** parked until NVIDIA publishes the Streamline Latewarp SDK. The remaining steps are in `REFLEX_STATUS.md`.
