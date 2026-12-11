@@ -90,17 +90,38 @@ try:
 except Exception as exc:
     thresholds_err = str(exc)
 
-ref_files = sorted(glob.glob(os.path.join(ref_dir, "*.png")))
-if not ref_files:
-    rows.append(("References", "FAIL", f"no *.png found in {ref_dir}"))
+ref_items = []
+for group in ("m1", "film"):
+    group_dir = os.path.join(ref_dir, group)
+    for ref_path in sorted(glob.glob(os.path.join(group_dir, "*.png"))):
+        stem = os.path.splitext(os.path.basename(ref_path))[0]
+        ref_items.append((group, stem, f"{group}/{stem}", ref_path))
+
+if not ref_items:
+    rows.append(("References", "FAIL", f"no *.png found in {ref_dir}/{{m1,film}}"))
     failures += 1
 elif thresholds_err is not None:
     rows.append(("Thresholds", "FAIL", thresholds_err))
     failures += 1
+elif not isinstance(thresholds, dict):
+    rows.append(("Thresholds", "FAIL", "thresholds.json must be a JSON object"))
+    failures += 1
 else:
-    for ref_path in ref_files:
-        stem = os.path.splitext(os.path.basename(ref_path))[0]
-        label = f"Ref {stem}"
+    seen_keys = set()
+    skipped = 0
+    for group, stem, key, ref_path in ref_items:
+        seen_keys.add(key)
+        if key not in thresholds:
+            skipped += 1
+            continue
+
+        label = f"Ref {key}"
+        entry = thresholds[key]
+        if not isinstance(entry, dict) or "psnr" not in entry or "ssim" not in entry:
+            rows.append((label, "FAIL", "invalid threshold entry"))
+            failures += 1
+            continue
+
         m_time = re.match(r"^.+-([0-9]+(?:\.[0-9]+)?)$", stem)
         if not m_time:
             rows.append((label, "FAIL", "cannot parse seconds from filename"))
@@ -109,14 +130,43 @@ else:
 
         t_val = float(m_time.group(1))
         t_arg = str(int(t_val)) if t_val.is_integer() else str(t_val)
-        out_png = os.path.join(tmp_dir, f"{stem}.png")
+        safe_name = key.replace("/", "_")
+        out_png = os.path.join(tmp_dir, f"{safe_name}.png")
 
-        render = subprocess.run([bin_path, t_arg, out_png, "540"], capture_output=True, text=True)
-        if render.returncode != 0 or not os.path.isfile(out_png):
-            err = (render.stderr.strip() or f"exit {render.returncode}").splitlines()[-1]
-            rows.append((label, "FAIL", f"render failed: {err}"))
-            failures += 1
-            continue
+        if group == "film":
+            raw_png = os.path.join(tmp_dir, f"{safe_name}_1440.png")
+            render = subprocess.run([bin_path, t_arg, raw_png, "1440"], capture_output=True, text=True)
+            if render.returncode != 0 or not os.path.isfile(raw_png):
+                err = (render.stderr.strip() or f"exit {render.returncode}").splitlines()[-1]
+                rows.append((label, "FAIL", f"render failed: {err}"))
+                failures += 1
+                continue
+            scale = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-y",
+                    "-i",
+                    raw_png,
+                    "-vf",
+                    "scale=960:540:flags=lanczos",
+                    out_png,
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if scale.returncode != 0 or not os.path.isfile(out_png):
+                err = (scale.stderr.strip() or f"exit {scale.returncode}").splitlines()[-1]
+                rows.append((label, "FAIL", f"downscale failed: {err}"))
+                failures += 1
+                continue
+        else:
+            render = subprocess.run([bin_path, t_arg, out_png, "540"], capture_output=True, text=True)
+            if render.returncode != 0 or not os.path.isfile(out_png):
+                err = (render.stderr.strip() or f"exit {render.returncode}").splitlines()[-1]
+                rows.append((label, "FAIL", f"render failed: {err}"))
+                failures += 1
+                continue
 
         ff = subprocess.run(
             [
@@ -147,23 +197,26 @@ else:
         ssim_val = float(ssim_m.group(1))
         psnr_str = "inf" if psnr_val == float("inf") else f"{psnr_val:.2f}"
 
-        entry = thresholds.get(stem)
-        if not isinstance(entry, dict) or "psnr" not in entry or "ssim" not in entry:
-            rows.append((label, "FAIL", f"PSNR {psnr_str} SSIM {ssim_val:.3f} (no threshold)"))
-            failures += 1
-            continue
-
         min_psnr = float(entry["psnr"])
         min_ssim = float(entry["ssim"])
         passed = (psnr_val >= min_psnr) and (ssim_val >= min_ssim)
         status = "PASS" if passed else "FAIL"
         if not passed:
             failures += 1
+        scale_note = "1440->960x540  " if group == "film" else ""
         detail = (
-            f"t={t_arg}s  PSNR {psnr_str} (>={min_psnr:g})  "
+            f"t={t_arg}s  {scale_note}PSNR {psnr_str} (>={min_psnr:g})  "
             f"SSIM {ssim_val:.3f} (>={min_ssim:g})"
         )
         rows.append((label, status, detail))
+
+    for key in sorted(thresholds.keys()):
+        if key not in seen_keys:
+            rows.append((f"Ref {key}", "FAIL", "reference PNG not found"))
+            failures += 1
+
+    if skipped > 0:
+        rows.append(("References", "skip", f"{skipped} skipped"))
 
 col1 = max([len("CHECK")] + [len(r[0]) for r in rows])
 col2 = max([len("STATUS")] + [len(r[1]) for r in rows])

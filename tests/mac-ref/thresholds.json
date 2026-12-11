@@ -1,6 +1,6 @@
 {
-  "taipei_intro-30": {
-    "psnr": 25.5,
-    "ssim": 0.87
+  "m1/m1_slice-30": {
+    "psnr": 60,
+    "ssim": 0.999
   }
 }
