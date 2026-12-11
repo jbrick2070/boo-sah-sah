@@ -174,7 +174,7 @@ Goal: exactly one `boo-sah-sah` folder per machine, outside `C:\fadester` (a dif
 
 Details and evidence: `REFLEX_STATUS.md`. Every W card ends with **W-BUILD**: on the 5080, run `cmake --build --preset <release preset>` with output filtered to errors, then the unit tests. The Mac can't build Windows code.
 
-- **W0 · Build health · S.** Fix `include/boo/render.hpp` so `LateWarpFrameOutput` is declared before its use at line 381. Build e4e70db clean. Check: W-BUILD green.
+- **W0 · Branch and build health · S.** Create `windows-reflex` off `main` on the 5080 and bring over only the Windows-side files from e4e70db (Reflex warp files and the edits to `frame_generation`, `d3d12_context`, `settings`, `window`, `render.hpp`, `api.hpp`, `CMakeLists.txt`; not `platform/`). Fix `include/boo/render.hpp` so `LateWarpFrameOutput` is declared before its use at line 381. Build e4e70db clean. Check: W-BUILD green.
 - **W1 · Warp fallback · S.** With `BOO_HAS_STREAMLINE_LATEWARP` undefined, `--reflex warp` acts as On and logs one line. Leave Shift+8 at 3 modes. Check: a unit test plus the log line in a run.
 - **W2 · Latency markers · S.** Send the PCL `eInputSample` marker at input poll (`src/app/main.cpp` input loop → `FrameGeneration`), and add `ePCLStatsPing` if Streamline needs it for the overlay. Check: W-BUILD, and the NVIDIA overlay or FrameView shows PC latency on the 5080.
 - **W3 · Report latency · S.** Export `ReflexHardwareReport.totalPcLatencyMs` (avg and p95) into the diagnostics JSON at `src/app/diagnostics.cpp:261`, and show it on the HUD next to the Reflex state at `main.cpp:4522`. Add new strings in all 25 languages. Check: the diagnostics JSON has the field after a 30 s run.
