@@ -28,7 +28,7 @@ xcrun clang++ -std=c++20 -O2 -I../../include -c ../../src/audio/engine.cpp -o "$
 xcrun clang++ -std=c++20 -O2 -I../../include -c score.cpp -o "$build/score.o"
 xcrun clang++ -std=c++20 -O2 -I../../include -c ../../src/core/json.cpp -o "$build/json.o"
 xcrun clang++ -std=c++20 -O2 -I../../include -c timeline.cpp -o "$build/timeline.o"
-xcrun swiftc -O -import-objc-header PreviewBridging.h main.swift TaipeiPipeline.swift RayProbe.swift Technologies.swift \
+xcrun swiftc -O -import-objc-header PreviewBridging.h main.swift FilmRenderer.swift TaipeiPipeline.swift RayProbe.swift Technologies.swift \
     "$build/camera.o" "$build/caustics.o" "$build/m1_scene.o" "$build/post.o" "$build/audio_engine.o" "$build/score.o" \
     "$build/json.o" "$build/timeline.o" \
     -lc++ -Xlinker -dead_strip -o "$binary/TaipeiPreview"

@@ -34,11 +34,13 @@ final class TaipeiView: MTKView {
 }
 
 final class TaipeiRenderer: NSObject, MTKViewDelegate {
-    let pipeline: TaipeiPipeline
+    let filmRenderer: FilmRenderer
+    var pipeline: TaipeiPipeline { filmRenderer.pipeline }
     var score: AVAudioPlayer?
 
     init(libraryURL: URL, useNeuralCaustics: Bool) throws {
-        pipeline = try TaipeiPipeline(libraryURL: libraryURL, useNeuralCaustics: useNeuralCaustics)
+        let pipeline = try TaipeiPipeline(libraryURL: libraryURL, useNeuralCaustics: useNeuralCaustics)
+        filmRenderer = try FilmRenderer(pipeline: pipeline)
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -52,8 +54,15 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate {
         guard let elapsed = score?.currentTime else { return }
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let command = pipeline.queue.makeCommandBuffer() else { return }
+        let sampleRate = Double(filmRenderer.sampleRate)
+        let durationSamples = filmRenderer.durationSamples
+        let rawSample = Int64((elapsed * sampleRate).rounded(.down))
+        let sample = durationSamples > 0
+            ? ((rawSample % durationSamples) + durationSamples) % durationSamples
+            : max(0, rawSample)
+        let filmSeconds = Float(Double(sample) / sampleRate)
         do {
-            try pipeline.encode(command, to: pass, seconds: Float(elapsed))
+            try filmRenderer.encode(command, to: pass, filmSeconds: filmSeconds)
             command.present(drawable)
             command.commit()
         } catch {
@@ -71,7 +80,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate {
         guard let output = pipeline.device.makeTexture(descriptor: descriptor) else {
             throw PreviewError("Could not create the capture target.")
         }
-        let gpuMilliseconds = try pipeline.renderAndWait(to: output, seconds: seconds)
+        let (gpuMilliseconds, scene) = try filmRenderer.renderAndWait(to: output, filmSeconds: seconds)
 
         var rgba = [UInt8](repeating: 0, count: width * height * 4)
         rgba.withUnsafeMutableBytes {
@@ -90,7 +99,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate {
             throw PreviewError("Could not encode the PNG image.")
         }
         try png.write(to: url)
-        print("\(pipeline.device.name) | \(width)x\(height) | t=\(seconds)s | GPU \(gpuMilliseconds) ms | \(url.path)")
+        print("\(pipeline.device.name) | \(width)x\(height) | t=\(seconds)s | scene=\(scene.id) | GPU \(gpuMilliseconds) ms | \(url.path)")
     }
 
     func profile(heights: [Int]) throws {
@@ -129,6 +138,7 @@ func renderHeight(_ argument: String) throws -> Int {
 func writeScore(to url: URL) throws {
     let sampleRate = Double(TaipeiSampleRate)
     let frames = AVAudioFrameCount(TaipeiDurationSeconds * TaipeiSampleRate)
+    let filmLoopCount = 6 // 6 x 60 s = 360 s full film clock
     guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate,
                                      channels: 2, interleaved: true),
           let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else {
@@ -139,9 +149,37 @@ func writeScore(to url: URL) throws {
         throw PreviewError("Could not access the Taipei score samples.")
     }
     taipeiRenderScore(samples.assumingMemoryBound(to: Float.self))
-    let file = try AVAudioFile(forWriting: url, settings: format.settings,
+    let fileSettings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatLinearPCM,
+        AVSampleRateKey: sampleRate,
+        AVNumberOfChannelsKey: 2,
+        AVLinearPCMBitDepthKey: 16,
+        AVLinearPCMIsFloatKey: false,
+        AVLinearPCMIsBigEndianKey: false,
+        AVLinearPCMIsNonInterleaved: false
+    ]
+    let file = try AVAudioFile(forWriting: url, settings: fileSettings,
                                commonFormat: .pcmFormatFloat32, interleaved: true)
-    try file.write(from: buffer)
+    for _ in 0..<filmLoopCount {
+        try file.write(from: buffer)
+    }
+}
+
+func sceneStartSeconds(for sceneID: String) throws -> Double {
+    let info = boo_timeline_info()
+    let sampleRate = Double(info.sample_rate)
+    let count = boo_timeline_scene_count()
+    var available: [String] = []
+    available.reserveCapacity(Int(count))
+    for i in 0..<count {
+        let scene = boo_timeline_scene(i)
+        let id = scene.id.map { String(cString: $0) } ?? ""
+        available.append(id)
+        if id == sceneID {
+            return Double(scene.start_sample) / sampleRate
+        }
+    }
+    throw PreviewError("Unknown scene '\(sceneID)'. Available scenes: \(available.joined(separator: ", "))")
 }
 
 func runPreview() throws {
@@ -155,11 +193,11 @@ func runPreview() throws {
     let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
     let contents = executable.deletingLastPathComponent().deletingLastPathComponent()
     let resources = contents.appendingPathComponent("Resources")
+    let timelineURL = resources.appendingPathComponent("film_360s.json")
+    guard boo_timeline_load(timelineURL.path) else {
+        throw PreviewError("Could not load cue timeline at \(timelineURL.path).")
+    }
     if arguments.count == 2, arguments[1] == "--timeline" {
-        let timelineURL = resources.appendingPathComponent("film_360s.json")
-        guard boo_timeline_load(timelineURL.path) else {
-            throw PreviewError("Could not load cue timeline at \(timelineURL.path).")
-        }
         let info = boo_timeline_info()
         let sampleRate = Double(info.sample_rate)
         let count = boo_timeline_scene_count()
@@ -197,22 +235,64 @@ func runPreview() throws {
         }
         return
     }
-    let launchFlags = arguments.dropFirst()
-    let launchesWindow = launchFlags.allSatisfy { $0 == "--muted" || $0 == "--show-technologies" }
-    if !launchesWindow {
-        guard (3...4).contains(arguments.count), let seconds = Float(arguments[1]),
-              seconds.isFinite, (0..<Float(TaipeiDurationSeconds)).contains(seconds) else {
-            throw PreviewError("Usage: TaipeiPreview [--scalar] [[--muted] [--show-technologies] | --technologies | --timeline | --profile heights... | seconds output.png [height]]")
+
+    var muted = false
+    var showTechnologies = false
+    var startSceneID: String?
+    var positional: [String] = []
+    var index = 1
+    while index < arguments.count {
+        let arg = arguments[index]
+        switch arg {
+        case "--muted":
+            muted = true
+            index += 1
+        case "--show-technologies":
+            showTechnologies = true
+            index += 1
+        case "--scene":
+            guard index + 1 < arguments.count else {
+                throw PreviewError("Missing scene id after --scene.")
+            }
+            startSceneID = arguments[index + 1]
+            index += 2
+        default:
+            positional.append(arg)
+            index += 1
         }
-        let height = arguments.count == 4 ? try renderHeight(arguments[3]) : 540
-        try renderer.capture(seconds: seconds, height: height, to: URL(fileURLWithPath: arguments[2]))
+    }
+
+    let filmDuration = Float(renderer.filmRenderer.durationSeconds)
+    if !positional.isEmpty {
+        if let startSceneID {
+            guard (1...2).contains(positional.count), !muted, !showTechnologies else {
+                throw PreviewError("Usage: TaipeiPreview [--scalar] [[--muted] [--show-technologies] [--scene id] | --technologies | --timeline | --profile heights... | seconds output.png [height]]")
+            }
+            let startSeconds = Float(try sceneStartSeconds(for: startSceneID))
+            let height = positional.count == 2 ? try renderHeight(positional[1]) : 540
+            try renderer.capture(seconds: startSeconds, height: height, to: URL(fileURLWithPath: positional[0]))
+        } else {
+            guard (2...3).contains(positional.count), !muted, !showTechnologies,
+                  let seconds = Float(positional[0]), seconds.isFinite,
+                  (0..<filmDuration).contains(seconds) else {
+                throw PreviewError("Usage: TaipeiPreview [--scalar] [[--muted] [--show-technologies] [--scene id] | --technologies | --timeline | --profile heights... | seconds output.png [height]]")
+            }
+            let height = positional.count == 3 ? try renderHeight(positional[2]) : 540
+            try renderer.capture(seconds: seconds, height: height, to: URL(fileURLWithPath: positional[1]))
+        }
     } else {
+        let startSeconds = try startSceneID.map(sceneStartSeconds(for:)) ?? 0.0
         let score = try AVAudioPlayer(contentsOf: resources.appendingPathComponent("TaipeiScore.wav"))
-        guard abs(score.duration - Double(TaipeiDurationSeconds)) < 0.001, score.prepareToPlay() else {
-            throw PreviewError("Could not prepare the 60-second Taipei score.")
+        let expectedDuration = renderer.filmRenderer.durationSeconds
+        guard abs(score.duration - expectedDuration) < 0.01, score.prepareToPlay() else {
+            throw PreviewError("Could not prepare the \(Int(expectedDuration))-second film score.")
         }
         score.numberOfLoops = -1
-        score.volume = launchFlags.contains("--muted") ? 0 : 1
+        score.volume = muted ? 0 : 1
+        if startSeconds > 0 {
+            score.currentTime = startSeconds
+            score.prepareToPlay()
+        }
         renderer.score = score
         let app = NSApplication.shared
         let delegate = PreviewAppDelegate()
@@ -248,9 +328,9 @@ func runPreview() throws {
         window.contentView = view
         window.center()
         window.makeKeyAndOrderFront(nil)
-        guard score.play() else { throw PreviewError("Could not start the Taipei score.") }
+        guard score.play() else { throw PreviewError("Could not start the film score.") }
         app.activate()
-        if launchFlags.contains("--show-technologies") { technologyPanel.show(nil) }
+        if showTechnologies { technologyPanel.show(nil) }
         withExtendedLifetime((delegate, technologyPanel, window, renderer)) { app.run() }
     }
 }
