@@ -1,0 +1,387 @@
+{
+    "entryPoints" : [
+        {
+            "name" : "VSMain",
+            "mode" : "vert"
+        }
+    ],
+    "types" : {
+        "_16" : {
+            "name" : "type.Scene",
+            "members" : [
+                {
+                    "name" : "eye",
+                    "type" : "vec3",
+                    "offset" : 0
+                },
+                {
+                    "name" : "fov",
+                    "type" : "float",
+                    "offset" : 12
+                },
+                {
+                    "name" : "right",
+                    "type" : "vec3",
+                    "offset" : 16
+                },
+                {
+                    "name" : "aspect",
+                    "type" : "float",
+                    "offset" : 28
+                },
+                {
+                    "name" : "up",
+                    "type" : "vec3",
+                    "offset" : 32
+                },
+                {
+                    "name" : "time",
+                    "type" : "float",
+                    "offset" : 44
+                },
+                {
+                    "name" : "forward",
+                    "type" : "vec3",
+                    "offset" : 48
+                },
+                {
+                    "name" : "reveal",
+                    "type" : "float",
+                    "offset" : 60
+                },
+                {
+                    "name" : "width",
+                    "type" : "uint",
+                    "offset" : 64
+                },
+                {
+                    "name" : "height",
+                    "type" : "uint",
+                    "offset" : 68
+                },
+                {
+                    "name" : "act",
+                    "type" : "uint",
+                    "offset" : 72
+                },
+                {
+                    "name" : "canonical",
+                    "type" : "uint",
+                    "offset" : 76
+                },
+                {
+                    "name" : "daylight",
+                    "type" : "float",
+                    "offset" : 80
+                },
+                {
+                    "name" : "pulse",
+                    "type" : "float",
+                    "offset" : 84
+                },
+                {
+                    "name" : "showFlags",
+                    "type" : "uint",
+                    "offset" : 88
+                },
+                {
+                    "name" : "moodAccent",
+                    "type" : "float",
+                    "offset" : 92
+                },
+                {
+                    "name" : "moodBloom",
+                    "type" : "float",
+                    "offset" : 96
+                },
+                {
+                    "name" : "moodLight",
+                    "type" : "float",
+                    "offset" : 100
+                },
+                {
+                    "name" : "moodCut",
+                    "type" : "float",
+                    "offset" : 104
+                },
+                {
+                    "name" : "audioPacked",
+                    "type" : "uint",
+                    "offset" : 108
+                },
+                {
+                    "name" : "sunOverrideDir",
+                    "type" : "vec3",
+                    "offset" : 112
+                },
+                {
+                    "name" : "sunOverrideScale",
+                    "type" : "float",
+                    "offset" : 124
+                },
+                {
+                    "name" : "accumFrame",
+                    "type" : "uint",
+                    "offset" : 128
+                },
+                {
+                    "name" : "interFlags",
+                    "type" : "uint",
+                    "offset" : 132
+                },
+                {
+                    "name" : "jitterNdc",
+                    "type" : "vec2",
+                    "offset" : 136
+                },
+                {
+                    "name" : "courierLamp",
+                    "type" : "vec4",
+                    "offset" : 144
+                }
+            ]
+        },
+        "_18" : {
+            "name" : "type.Draw",
+            "members" : [
+                {
+                    "name" : "taipeiKit",
+                    "type" : "vec4",
+                    "offset" : 0
+                },
+                {
+                    "name" : "instanceBase",
+                    "type" : "uint",
+                    "offset" : 16
+                }
+            ]
+        },
+        "_21" : {
+            "name" : "InstanceData",
+            "members" : [
+                {
+                    "name" : "world",
+                    "type" : "vec4",
+                    "array" : [
+                        3
+                    ],
+                    "array_size_is_literal" : [
+                        true
+                    ],
+                    "offset" : 0,
+                    "array_stride" : 16
+                },
+                {
+                    "name" : "worldToObject",
+                    "type" : "vec4",
+                    "array" : [
+                        3
+                    ],
+                    "array_size_is_literal" : [
+                        true
+                    ],
+                    "offset" : 48,
+                    "array_stride" : 16
+                },
+                {
+                    "name" : "meshId",
+                    "type" : "uint",
+                    "offset" : 96
+                },
+                {
+                    "name" : "materialSlice",
+                    "type" : "uint",
+                    "offset" : 100
+                },
+                {
+                    "name" : "buildingSeed",
+                    "type" : "uint",
+                    "offset" : 104
+                },
+                {
+                    "name" : "flags",
+                    "type" : "uint",
+                    "offset" : 108
+                }
+            ]
+        },
+        "_20" : {
+            "name" : "type.StructuredBuffer.InstanceData",
+            "members" : [
+                {
+                    "name" : "_m0",
+                    "type" : "_21",
+                    "array" : [
+                        0
+                    ],
+                    "array_size_is_literal" : [
+                        true
+                    ],
+                    "offset" : 0,
+                    "array_stride" : 112
+                }
+            ]
+        },
+        "_23" : {
+            "name" : "type.StructuredBuffer.uint",
+            "members" : [
+                {
+                    "name" : "_m0",
+                    "type" : "uint",
+                    "array" : [
+                        0
+                    ],
+                    "array_size_is_literal" : [
+                        true
+                    ],
+                    "offset" : 0,
+                    "array_stride" : 4
+                }
+            ]
+        },
+        "_26" : {
+            "name" : "Vertex",
+            "members" : [
+                {
+                    "name" : "p",
+                    "type" : "vec4",
+                    "offset" : 0
+                },
+                {
+                    "name" : "n",
+                    "type" : "vec4",
+                    "offset" : 16
+                },
+                {
+                    "name" : "uv",
+                    "type" : "vec4",
+                    "offset" : 32
+                },
+                {
+                    "name" : "tangent",
+                    "type" : "vec4",
+                    "offset" : 48
+                }
+            ]
+        },
+        "_25" : {
+            "name" : "type.StructuredBuffer.Vertex",
+            "members" : [
+                {
+                    "name" : "_m0",
+                    "type" : "_26",
+                    "array" : [
+                        0
+                    ],
+                    "array_size_is_literal" : [
+                        true
+                    ],
+                    "offset" : 0,
+                    "array_stride" : 64
+                }
+            ]
+        }
+    },
+    "outputs" : [
+        {
+            "type" : "vec3",
+            "name" : "out.var.TEXCOORD0",
+            "location" : 0
+        },
+        {
+            "type" : "vec3",
+            "name" : "out.var.TEXCOORD1",
+            "location" : 1
+        },
+        {
+            "type" : "vec4",
+            "name" : "out.var.TEXCOORD2",
+            "location" : 2
+        },
+        {
+            "type" : "uint",
+            "name" : "out.var.TEXCOORD3",
+            "location" : 3
+        },
+        {
+            "type" : "vec4",
+            "name" : "out.var.TEXCOORD4",
+            "location" : 4
+        },
+        {
+            "type" : "uint",
+            "name" : "out.var.TEXCOORD5",
+            "location" : 5
+        },
+        {
+            "type" : "uint",
+            "name" : "out.var.TEXCOORD6",
+            "location" : 6
+        },
+        {
+            "type" : "float",
+            "name" : "out.var.TEXCOORD7",
+            "location" : 7
+        },
+        {
+            "type" : "vec2",
+            "name" : "out.var.TEXCOORD8",
+            "location" : 8
+        },
+        {
+            "type" : "vec3",
+            "name" : "out.var.TEXCOORD9",
+            "location" : 9
+        }
+    ],
+    "ssbos" : [
+        {
+            "type" : "_20",
+            "name" : "sceneInstances",
+            "readonly" : true,
+            "block_size" : 0,
+            "set" : 0,
+            "binding" : 40
+        },
+        {
+            "type" : "_23",
+            "name" : "meshFirstIndices",
+            "readonly" : true,
+            "block_size" : 0,
+            "set" : 0,
+            "binding" : 41
+        },
+        {
+            "type" : "_25",
+            "name" : "vertices",
+            "readonly" : true,
+            "block_size" : 0,
+            "set" : 0,
+            "binding" : 32
+        },
+        {
+            "type" : "_23",
+            "name" : "indices",
+            "readonly" : true,
+            "block_size" : 0,
+            "set" : 0,
+            "binding" : 33
+        }
+    ],
+    "ubos" : [
+        {
+            "type" : "_16",
+            "name" : "type.Scene",
+            "block_size" : 160,
+            "set" : 0,
+            "binding" : 0
+        },
+        {
+            "type" : "_18",
+            "name" : "type.Draw",
+            "block_size" : 20,
+            "set" : 0,
+            "binding" : 1
+        }
+    ]
+}

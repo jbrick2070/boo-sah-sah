@@ -1,0 +1,202 @@
+{
+    "entryPoints" : [
+        {
+            "name" : "VSLiveParticles",
+            "mode" : "vert"
+        }
+    ],
+    "types" : {
+        "_10" : {
+            "name" : "type.M1SceneCB",
+            "members" : [
+                {
+                    "name" : "gCamEye",
+                    "type" : "vec3",
+                    "offset" : 0
+                },
+                {
+                    "name" : "gFovY",
+                    "type" : "float",
+                    "offset" : 12
+                },
+                {
+                    "name" : "gCamRight",
+                    "type" : "vec3",
+                    "offset" : 16
+                },
+                {
+                    "name" : "gAspect",
+                    "type" : "float",
+                    "offset" : 28
+                },
+                {
+                    "name" : "gCamUp",
+                    "type" : "vec3",
+                    "offset" : 32
+                },
+                {
+                    "name" : "gFilmTime",
+                    "type" : "float",
+                    "offset" : 44
+                },
+                {
+                    "name" : "gCamForward",
+                    "type" : "vec3",
+                    "offset" : 48
+                },
+                {
+                    "name" : "gRevealOpen01",
+                    "type" : "float",
+                    "offset" : 60
+                },
+                {
+                    "name" : "gCanvasWidth",
+                    "type" : "uint",
+                    "offset" : 64
+                },
+                {
+                    "name" : "gCanvasHeight",
+                    "type" : "uint",
+                    "offset" : 68
+                },
+                {
+                    "name" : "gExpectSeq",
+                    "type" : "uint",
+                    "offset" : 72
+                },
+                {
+                    "name" : "gSceneFlags",
+                    "type" : "uint",
+                    "offset" : 76
+                },
+                {
+                    "name" : "gEmissivePulse",
+                    "type" : "float",
+                    "offset" : 80
+                },
+                {
+                    "name" : "gMoodIntensity",
+                    "type" : "float",
+                    "offset" : 84
+                },
+                {
+                    "name" : "gShotIndex",
+                    "type" : "uint",
+                    "offset" : 88
+                },
+                {
+                    "name" : "gDeterministicSeed",
+                    "type" : "uint",
+                    "offset" : 92
+                },
+                {
+                    "name" : "gMeshBaseIndices",
+                    "type" : "uvec4",
+                    "offset" : 96
+                }
+            ]
+        },
+        "_13" : {
+            "name" : "GpuLiveParticle",
+            "members" : [
+                {
+                    "name" : "posAndAge",
+                    "type" : "vec4",
+                    "offset" : 0
+                },
+                {
+                    "name" : "velAndKind",
+                    "type" : "vec4",
+                    "offset" : 16
+                }
+            ]
+        },
+        "_12" : {
+            "name" : "type.StructuredBuffer.GpuLiveParticle",
+            "members" : [
+                {
+                    "name" : "_m0",
+                    "type" : "_13",
+                    "array" : [
+                        0
+                    ],
+                    "array_size_is_literal" : [
+                        true
+                    ],
+                    "offset" : 0,
+                    "array_stride" : 32
+                }
+            ]
+        },
+        "_15" : {
+            "name" : "type.RotorWashCB",
+            "members" : [
+                {
+                    "name" : "gRotorHubs",
+                    "type" : "vec4",
+                    "array" : [
+                        6
+                    ],
+                    "array_size_is_literal" : [
+                        true
+                    ],
+                    "offset" : 0,
+                    "array_stride" : 16
+                },
+                {
+                    "name" : "gWakeAxisAndMotion",
+                    "type" : "vec4",
+                    "offset" : 96
+                }
+            ]
+        }
+    },
+    "outputs" : [
+        {
+            "type" : "vec2",
+            "name" : "out.var.TEXCOORD0",
+            "location" : 0
+        },
+        {
+            "type" : "vec4",
+            "name" : "out.var.TEXCOORD1",
+            "location" : 1
+        },
+        {
+            "type" : "float",
+            "name" : "out.var.TEXCOORD2",
+            "location" : 2
+        },
+        {
+            "type" : "float",
+            "name" : "out.var.TEXCOORD3",
+            "location" : 3
+        }
+    ],
+    "ssbos" : [
+        {
+            "type" : "_12",
+            "name" : "gInParticles",
+            "readonly" : true,
+            "block_size" : 0,
+            "set" : 0,
+            "binding" : 32
+        }
+    ],
+    "ubos" : [
+        {
+            "type" : "_10",
+            "name" : "type.M1SceneCB",
+            "block_size" : 112,
+            "set" : 0,
+            "binding" : 0
+        },
+        {
+            "type" : "_15",
+            "name" : "type.RotorWashCB",
+            "block_size" : 112,
+            "set" : 0,
+            "binding" : 1
+        }
+    ]
+}

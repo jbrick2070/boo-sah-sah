@@ -1,0 +1,253 @@
+{
+    "entryPoints" : [
+        {
+            "name" : "PSPresentLetterboxHud",
+            "mode" : "frag"
+        }
+    ],
+    "types" : {
+        "_5" : {
+            "name" : "type.M1PresentCB",
+            "members" : [
+                {
+                    "name" : "gSwapchainAndCanvas",
+                    "type" : "vec4",
+                    "offset" : 0
+                },
+                {
+                    "name" : "gLetterboxRect",
+                    "type" : "vec4",
+                    "offset" : 16
+                },
+                {
+                    "name" : "gFilmTime",
+                    "type" : "float",
+                    "offset" : 32
+                },
+                {
+                    "name" : "gDuration",
+                    "type" : "float",
+                    "offset" : 36
+                },
+                {
+                    "name" : "gActProgress",
+                    "type" : "float",
+                    "offset" : 40
+                },
+                {
+                    "name" : "gFps",
+                    "type" : "float",
+                    "offset" : 44
+                },
+                {
+                    "name" : "gGpuMs",
+                    "type" : "float",
+                    "offset" : 48
+                },
+                {
+                    "name" : "gP95Ms",
+                    "type" : "float",
+                    "offset" : 52
+                },
+                {
+                    "name" : "gVramUsedMb",
+                    "type" : "float",
+                    "offset" : 56
+                },
+                {
+                    "name" : "gVramBudgetMb",
+                    "type" : "float",
+                    "offset" : 60
+                },
+                {
+                    "name" : "gHudFlags",
+                    "type" : "uint",
+                    "offset" : 64
+                },
+                {
+                    "name" : "gEnginePacked",
+                    "type" : "uint",
+                    "offset" : 68
+                },
+                {
+                    "name" : "gSwapchainBits",
+                    "type" : "uint",
+                    "offset" : 72
+                },
+                {
+                    "name" : "gBenchProgress",
+                    "type" : "float",
+                    "offset" : 76
+                },
+                {
+                    "name" : "gAudioBands",
+                    "type" : "vec4",
+                    "offset" : 80
+                },
+                {
+                    "name" : "gBenchPrimary",
+                    "type" : "vec4",
+                    "offset" : 96
+                },
+                {
+                    "name" : "gBenchFill",
+                    "type" : "vec4",
+                    "offset" : 112
+                },
+                {
+                    "name" : "gRecentGpuMs",
+                    "type" : "vec4",
+                    "array" : [
+                        4
+                    ],
+                    "array_size_is_literal" : [
+                        true
+                    ],
+                    "offset" : 128,
+                    "array_stride" : 16
+                },
+                {
+                    "name" : "gVolumeAndPadding",
+                    "type" : "vec4",
+                    "offset" : 192
+                },
+                {
+                    "name" : "gLivePillarMetrics",
+                    "type" : "vec4",
+                    "array" : [
+                        4
+                    ],
+                    "array_size_is_literal" : [
+                        true
+                    ],
+                    "offset" : 208,
+                    "array_stride" : 16
+                },
+                {
+                    "name" : "gLivePillarMeta",
+                    "type" : "uvec4",
+                    "offset" : 272
+                },
+                {
+                    "name" : "gCaptionPacked",
+                    "type" : "uvec4",
+                    "array" : [
+                        4
+                    ],
+                    "array_size_is_literal" : [
+                        true
+                    ],
+                    "offset" : 288,
+                    "array_stride" : 16
+                },
+                {
+                    "name" : "gCaptionStyle",
+                    "type" : "vec4",
+                    "offset" : 352
+                },
+                {
+                    "name" : "gInteractiveState",
+                    "type" : "vec4",
+                    "offset" : 368
+                },
+                {
+                    "name" : "gInteractiveMeta",
+                    "type" : "uvec4",
+                    "offset" : 384
+                },
+                {
+                    "name" : "gNeuralMs",
+                    "type" : "vec4",
+                    "offset" : 400
+                },
+                {
+                    "name" : "gNeuralQuality",
+                    "type" : "vec4",
+                    "offset" : 416
+                },
+                {
+                    "name" : "gNeuralMeta",
+                    "type" : "uvec4",
+                    "offset" : 432
+                },
+                {
+                    "name" : "gGpuSensorA",
+                    "type" : "vec4",
+                    "offset" : 448
+                },
+                {
+                    "name" : "gGpuSensorB",
+                    "type" : "vec4",
+                    "offset" : 464
+                },
+                {
+                    "name" : "gCpuWorkout",
+                    "type" : "vec4",
+                    "offset" : 480
+                },
+                {
+                    "name" : "gPhysx",
+                    "type" : "vec4",
+                    "offset" : 496
+                }
+            ]
+        }
+    },
+    "inputs" : [
+        {
+            "type" : "vec2",
+            "name" : "in.var.TEXCOORD0",
+            "location" : 0
+        }
+    ],
+    "outputs" : [
+        {
+            "type" : "vec4",
+            "name" : "out.var.SV_Target",
+            "location" : 0
+        }
+    ],
+    "separate_images" : [
+        {
+            "type" : "texture2D",
+            "name" : "gCanvasCleanTex",
+            "set" : 0,
+            "binding" : 32
+        },
+        {
+            "type" : "texture2D",
+            "name" : "gCanvasAbCompareTex",
+            "set" : 0,
+            "binding" : 33
+        },
+        {
+            "type" : "texture2D",
+            "name" : "gCodecDecodedTex",
+            "set" : 0,
+            "binding" : 34
+        },
+        {
+            "type" : "texture2D",
+            "name" : "gUiTextTex",
+            "set" : 0,
+            "binding" : 35
+        }
+    ],
+    "separate_samplers" : [
+        {
+            "type" : "sampler",
+            "name" : "gLinearClamp",
+            "set" : 0,
+            "binding" : 64
+        }
+    ],
+    "ubos" : [
+        {
+            "type" : "_5",
+            "name" : "type.M1PresentCB",
+            "block_size" : 512,
+            "set" : 0,
+            "binding" : 0
+        }
+    ]
+}

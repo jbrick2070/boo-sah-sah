@@ -1,0 +1,160 @@
+{
+    "entryPoints" : [
+        {
+            "name" : "CSLiveParticlesSub",
+            "mode" : "comp",
+            "workgroup_size" : [
+                64,
+                1,
+                1
+            ],
+            "workgroup_size_is_spec_constant_id" : [
+                false,
+                false,
+                false
+            ]
+        }
+    ],
+    "types" : {
+        "_4" : {
+            "name" : "type.M1SceneCB",
+            "members" : [
+                {
+                    "name" : "gCamEye",
+                    "type" : "vec3",
+                    "offset" : 0
+                },
+                {
+                    "name" : "gFovY",
+                    "type" : "float",
+                    "offset" : 12
+                },
+                {
+                    "name" : "gCamRight",
+                    "type" : "vec3",
+                    "offset" : 16
+                },
+                {
+                    "name" : "gAspect",
+                    "type" : "float",
+                    "offset" : 28
+                },
+                {
+                    "name" : "gCamUp",
+                    "type" : "vec3",
+                    "offset" : 32
+                },
+                {
+                    "name" : "gFilmTime",
+                    "type" : "float",
+                    "offset" : 44
+                },
+                {
+                    "name" : "gCamForward",
+                    "type" : "vec3",
+                    "offset" : 48
+                },
+                {
+                    "name" : "gRevealOpen01",
+                    "type" : "float",
+                    "offset" : 60
+                },
+                {
+                    "name" : "gCanvasWidth",
+                    "type" : "uint",
+                    "offset" : 64
+                },
+                {
+                    "name" : "gCanvasHeight",
+                    "type" : "uint",
+                    "offset" : 68
+                },
+                {
+                    "name" : "gExpectSeq",
+                    "type" : "uint",
+                    "offset" : 72
+                },
+                {
+                    "name" : "gSceneFlags",
+                    "type" : "uint",
+                    "offset" : 76
+                },
+                {
+                    "name" : "gEmissivePulse",
+                    "type" : "float",
+                    "offset" : 80
+                },
+                {
+                    "name" : "gMoodIntensity",
+                    "type" : "float",
+                    "offset" : 84
+                },
+                {
+                    "name" : "gShotIndex",
+                    "type" : "uint",
+                    "offset" : 88
+                },
+                {
+                    "name" : "gDeterministicSeed",
+                    "type" : "uint",
+                    "offset" : 92
+                },
+                {
+                    "name" : "gMeshBaseIndices",
+                    "type" : "uvec4",
+                    "offset" : 96
+                }
+            ]
+        },
+        "_7" : {
+            "name" : "GpuLiveParticle",
+            "members" : [
+                {
+                    "name" : "posAndAge",
+                    "type" : "vec4",
+                    "offset" : 0
+                },
+                {
+                    "name" : "velAndKind",
+                    "type" : "vec4",
+                    "offset" : 16
+                }
+            ]
+        },
+        "_6" : {
+            "name" : "type.RWStructuredBuffer.GpuLiveParticle",
+            "members" : [
+                {
+                    "name" : "_m0",
+                    "type" : "_7",
+                    "array" : [
+                        0
+                    ],
+                    "array_size_is_literal" : [
+                        true
+                    ],
+                    "offset" : 0,
+                    "array_stride" : 32
+                }
+            ]
+        }
+    },
+    "ssbos" : [
+        {
+            "type" : "_6",
+            "name" : "gOutParticles",
+            "block_size" : 0,
+            "set" : 0,
+            "binding" : 96
+        }
+    ],
+    "ubos" : [
+        {
+            "type" : "_4",
+            "name" : "type.M1SceneCB",
+            "block_size" : 112,
+            "set" : 0,
+            "binding" : 0
+        }
+    ]
+}
