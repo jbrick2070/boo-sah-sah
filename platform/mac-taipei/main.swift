@@ -343,6 +343,25 @@ func runPreview() throws {
         try runBakedPhysicsDump(resourcesURL: resources, track: arguments[1], seconds: seconds)
         return
     }
+    if arguments == ["--selftest-film-core"] {
+        guard boo_film_scene_constants_size() == 160,
+              boo_film_cbuffer_asserts_compiled(),
+              boo_film_run_selftest(resources.path) else {
+            throw PreviewError("Film core self-test failed.")
+        }
+        return
+    }
+    if !arguments.isEmpty, arguments[0] == "--constants-dump" {
+        guard arguments.count == 2,
+              let seconds = Float(arguments[1]), seconds.isFinite else {
+            throw PreviewError("Usage: TaipeiPreview --constants-dump <film-seconds>")
+        }
+        let editionCode: UInt32 = (edition == .midnight) ? 1 : 0
+        guard boo_film_dump_constants(seconds, editionCode, resources.path) else {
+            throw PreviewError("Failed to dump SceneConstants at \(seconds)s.")
+        }
+        return
+    }
     let renderer = try TaipeiRenderer(libraryURL: resources.appendingPathComponent("Taipei.metallib"),
                                       useNeuralCaustics: useNeuralCaustics,
                                       edition: edition)
@@ -385,7 +404,7 @@ func runPreview() throws {
         }
     }
 
-    let usage = "Usage: TaipeiPreview [--scalar] [--edition family|midnight] [[--muted] [--show-technologies] [--scene id] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --selftest-transport | --profile heights... | seconds output.png [height]]"
+    let usage = "Usage: TaipeiPreview [--scalar] [--edition family|midnight] [[--muted] [--show-technologies] [--scene id] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile heights... | seconds output.png [height]]"
     let filmDuration = Float(renderer.filmRenderer.durationSeconds)
     if !positional.isEmpty {
         if let startSceneID {

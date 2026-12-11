@@ -33,6 +33,8 @@ xcrun clang++ -std=c++20 -O2 -I../../include -c ../../src/render/btex.cpp -o "$b
 xcrun clang++ -std=c++20 -O2 -I../../include -c AssetsBridge.cpp -o "$build/AssetsBridge.o"
 xcrun clang++ -std=c++20 -O2 -I../../include -c ../../src/core/baked_physics.cpp -o "$build/baked_physics.o"
 xcrun clang++ -std=c++20 -O2 -I../../include -c ../../src/render/city_modules.cpp -o "$build/city_modules.o"
+xcrun clang++ -std=c++20 -O2 -I../../include -c ../../src/inference/scripted_director.cpp -o "$build/scripted_director.o"
+xcrun clang++ -std=c++20 -O2 -I../../include -I../../src/render -I. -c film/film_core.cpp -o "$build/film_core.o"
 xcrun clang++ -std=c++20 -O2 -I../../include -c BakedBridge.cpp -o "$build/BakedBridge.o"
 xcrun clang++ -std=c++20 -O2 -I../../include bphys_ref.cpp \
     "$build/baked_physics.o" "$build/city_modules.o" "$build/m1_scene.o" \
@@ -41,7 +43,7 @@ xcrun clang++ -std=c++20 -O2 -I../../include bphys_ref.cpp \
 xcrun swiftc -O -import-objc-header PreviewBridging.h main.swift Assets.swift BakedPhysics.swift FilmRenderer.swift Transport.swift TaipeiPipeline.swift RayProbe.swift Technologies.swift \
     "$build/camera.o" "$build/caustics.o" "$build/m1_scene.o" "$build/post.o" "$build/audio_engine.o" "$build/score.o" \
     "$build/json.o" "$build/timeline.o" "$build/bmesh.o" "$build/btex.o" "$build/AssetsBridge.o" \
-    "$build/baked_physics.o" "$build/city_modules.o" "$build/BakedBridge.o" \
+    "$build/baked_physics.o" "$build/city_modules.o" "$build/scripted_director.o" "$build/film_core.o" "$build/BakedBridge.o" \
     -lc++ -Xlinker -dead_strip -o "$binary/TaipeiPreview"
 "$binary/TaipeiPreview" --render-score "$resources/TaipeiScore.wav"
 cp ../../assets/cues/film_360s.json "$resources/film_360s.json"
