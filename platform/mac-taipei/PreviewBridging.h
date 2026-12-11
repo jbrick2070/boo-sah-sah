@@ -1,4 +1,5 @@
 #include "AssetsBridge.h"
+#include "BakedBridge.h"
 #include "camera.h"
 #include "caustics.h"
 #include "post.h"

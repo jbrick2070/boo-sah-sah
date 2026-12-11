@@ -117,20 +117,29 @@ final class FilmRenderer {
     let sampleRate: Int32
     let durationSamples: Int64
 
+    var edition: FilmEdition
+
     var durationSeconds: Double {
         Double(durationSamples) / Double(sampleRate)
     }
 
-    private static let labelTexWidth = 640
+    private struct OverlayCacheKey: Equatable {
+        let sceneIndex: Int32
+        let wholeSeconds: Int
+        let edition: FilmEdition
+    }
+
+    private static let labelTexWidth = 860
     private static let labelTexHeight = 80
 
     private let overlayPipeline: MTLRenderPipelineState
     private let overlaySampler: MTLSamplerState
     private let labelTexture: MTLTexture
-    private var cachedSceneIndex: Int32 = -1
+    private var cachedOverlayKey: OverlayCacheKey?
 
-    init(pipeline: TaipeiPipeline) throws {
+    init(pipeline: TaipeiPipeline, edition: FilmEdition = .family) throws {
         self.pipeline = pipeline
+        self.edition = edition
         let info = boo_timeline_info()
         self.sampleRate = info.sample_rate > 0 ? info.sample_rate : Int32(TaipeiSampleRate)
         self.durationSamples = info.duration_samples > 0
@@ -184,8 +193,13 @@ final class FilmRenderer {
 
     func sceneState(at filmSeconds: Float) -> FilmSceneState {
         let totalSeconds = durationSeconds
+        let clampedAtEnd = totalSeconds > 0
+            && Double(filmSeconds) >= totalSeconds
+            && Double(filmSeconds) <= totalSeconds + 1e-4
         let wrappedSeconds: Double
-        if totalSeconds > 0 {
+        if clampedAtEnd {
+            wrappedSeconds = totalSeconds
+        } else if totalSeconds > 0 {
             var t = Double(filmSeconds).truncatingRemainder(dividingBy: totalSeconds)
             if t < 0 { t += totalSeconds }
             wrappedSeconds = t
@@ -196,7 +210,9 @@ final class FilmRenderer {
         let rate = Double(sampleRate)
         let rawSample = Int64((wrappedSeconds * rate).rounded(.down))
         let sample: Int64
-        if durationSamples > 0 {
+        if clampedAtEnd && durationSamples > 0 {
+            sample = durationSamples
+        } else if durationSamples > 0 {
             sample = ((rawSample % durationSamples) + durationSamples) % durationSamples
         } else {
             sample = max(0, rawSample)
@@ -221,7 +237,8 @@ final class FilmRenderer {
     }
 
     @discardableResult
-    func encode(_ cmd: MTLCommandBuffer, to target: MTLRenderPassDescriptor, filmSeconds: Float) throws -> FilmSceneState {
+    func encode(_ cmd: MTLCommandBuffer, to target: MTLRenderPassDescriptor,
+                filmSeconds: Float, showOverlay: Bool? = nil) throws -> FilmSceneState {
         let state = sceneState(at: filmSeconds)
         let m1Period = Float(TaipeiDurationSeconds)
         let isDirectM1 = filmSeconds >= 0 && filmSeconds < m1Period
@@ -237,7 +254,7 @@ final class FilmRenderer {
 
         try pipeline.encode(cmd, to: target, seconds: m1Seconds)
 
-        if !isDirectM1 {
+        if showOverlay ?? !isDirectM1 {
             guard let destination = target.colorAttachments[0].texture else {
                 throw PreviewError("The film overlay needs an output texture.")
             }
@@ -264,9 +281,11 @@ final class FilmRenderer {
     }
 
     private func encodeOverlay(_ cmd: MTLCommandBuffer, to destination: MTLTexture, state: FilmSceneState) throws {
-        if cachedSceneIndex != state.index {
-            try rasterizeSceneLabel(state: state)
-            cachedSceneIndex = state.index
+        let wholeSeconds = max(0, Int(floor(state.filmSeconds)))
+        let key = OverlayCacheKey(sceneIndex: state.index, wholeSeconds: wholeSeconds, edition: edition)
+        if cachedOverlayKey != key {
+            try rasterizeSceneLabel(state: state, wholeSeconds: wholeSeconds, edition: edition)
+            cachedOverlayKey = key
         }
 
         let width = Float(destination.width)
@@ -277,7 +296,7 @@ final class FilmRenderer {
         let marginX: Float = marginY / aspect
         let padY: Float = 0.014
         let padX: Float = padY / aspect
-        let textH: Float = 0.068
+        let textH: Float = 0.058
         let labelAspect = Float(Self.labelTexWidth) / Float(Self.labelTexHeight)
         let textW: Float = textH * labelAspect / aspect
         let gapY: Float = 0.008
@@ -322,7 +341,7 @@ final class FilmRenderer {
         encoder.endEncoding()
     }
 
-    private func rasterizeSceneLabel(state: FilmSceneState) throws {
+    private func rasterizeSceneLabel(state: FilmSceneState, wholeSeconds: Int, edition: FilmEdition) throws {
         let width = Self.labelTexWidth
         let height = Self.labelTexHeight
         let bytesPerRow = width * 4
@@ -332,11 +351,18 @@ final class FilmRenderer {
 
         let sceneCount = max(1, Int(boo_timeline_scene_count()))
         let prefixText = String(format: "%02d/%02d  ", Int(state.index) + 1, sceneCount)
+        let timeText = String(format: "  %02d:%02d", wholeSeconds / 60, wholeSeconds % 60)
+        let editionText = "  ·  \(edition.rawValue)"
 
-        let prefixFont = CTFontCreateWithName("Menlo-Bold" as CFString, 26, nil)
-        let titleFont = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, 30, nil)
+        let prefixFont = CTFontCreateWithName("Menlo-Bold" as CFString, 24, nil)
+        let titleFont = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, 27, nil)
+        let metaFont = CTFontCreateWithName("Menlo-Bold" as CFString, 23, nil)
         let prefixColor = CGColor(colorSpace: colorSpace, components: [0.38, 0.88, 0.98, 1.0])!
         let titleColor = CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 1.0])!
+        let timeColor = CGColor(colorSpace: colorSpace, components: [0.92, 0.95, 1.0, 1.0])!
+        let editionColor = edition == .midnight
+            ? CGColor(colorSpace: colorSpace, components: [0.96, 0.44, 0.84, 1.0])!
+            : CGColor(colorSpace: colorSpace, components: [0.62, 0.92, 0.78, 1.0])!
 
         let attributed = NSMutableAttributedString()
         attributed.append(NSAttributedString(
@@ -353,13 +379,29 @@ final class FilmRenderer {
                 kCTForegroundColorAttributeName as NSAttributedString.Key: titleColor
             ]
         ))
+        attributed.append(NSAttributedString(
+            string: timeText,
+            attributes: [
+                kCTFontAttributeName as NSAttributedString.Key: metaFont,
+                kCTForegroundColorAttributeName as NSAttributedString.Key: timeColor
+            ]
+        ))
+        attributed.append(NSAttributedString(
+            string: editionText,
+            attributes: [
+                kCTFontAttributeName as NSAttributedString.Key: metaFont,
+                kCTForegroundColorAttributeName as NSAttributedString.Key: editionColor
+            ]
+        ))
 
         let line = CTLineCreateWithAttributedString(attributed)
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
         var leading: CGFloat = 0
-        _ = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
+        let lineWidth = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
         let baselineY = (CGFloat(height) - (ascent + descent)) * 0.5 + descent
+        let maxDrawWidth = CGFloat(width - 16)
+        let scaleX = lineWidth > maxDrawWidth && lineWidth > 0 ? maxDrawWidth / lineWidth : 1.0
 
         let ok: Bool = pixels.withUnsafeMutableBytes { rawBuffer in
             guard let base = rawBuffer.baseAddress,
@@ -376,7 +418,7 @@ final class FilmRenderer {
             ctx.setShouldAntialias(true)
             ctx.setAllowsFontSmoothing(true)
             ctx.setShouldSmoothFonts(true)
-            ctx.textMatrix = .identity
+            ctx.textMatrix = CGAffineTransform(scaleX: scaleX, y: 1.0)
             ctx.textPosition = CGPoint(x: 8, y: baselineY)
             CTLineDraw(line, ctx)
 

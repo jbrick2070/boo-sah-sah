@@ -93,7 +93,7 @@ W1 → W2 → W3 → W4 → W5 (4060 test)
 - **Edit** `main.swift` / `TaipeiPipeline.swift`: the render loop asks the timeline for the scene at the audio-clock sample and calls that scene. Loop at 360 s, not 60 s. The `capture <seconds>` CLI uses film time.
 - **Check:** `TaipeiPreview 30 a.png` still meets the A2 threshold. `TaipeiPreview 200 b.png` renders the placeholder for the scene at 200 s. `check.sh` passes.
 
-### B3: Transport and editions (Mac) · S
+### B3: Transport and editions (Mac) · S · ✅ done 2026-12-11
 - Space toggles play and pause. Left and Right scrub 5 s (Shift for 30 s). The number keys 1–7 jump to scenes. The audio clock stays the master.
 - Editions: find how Windows picks Family or Midnight (grep `edition` in `src/core/cues.cpp` and `src/app/settings.cpp`) and mirror it with a `--edition family|midnight` flag plus a menu item.
 - **Check:** `--timeline --edition midnight` prints the Midnight variant's differences. A manual run shows scrubbing keeps the audio in sync, within 1 frame by the HUD timecode.
@@ -128,7 +128,7 @@ All 7 scenes run through **one** raster pipeline (`m1_taipei_slice.cpp` 6.4k LOC
 
 ## D. Physics and birds
 
-### D1: Baked physics playback (Mac) · M
+### D1: Baked physics playback (Mac) · M · ✅ done 2026-12-11 (5 tracks x 3 times bit-identical to the C++ evaluator)
 - Bridge `src/core/baked_physics.cpp` and play `.bphys` tracks (parcel winch, iris gears, Taipei 101 damper, canopy cloth `.bphys` v2 grid tracks) in the scenes that use them.
 - The committed files are the source of truth: no simulation on the Mac.
 - **Check:** for each track, the transform at 3 timecodes matches the C++ reference evaluation exactly (`--bphys-dump`).
@@ -175,7 +175,7 @@ Goal: exactly one `boo-sah-sah` folder per machine, outside `C:\fadester` (a dif
 
 ---
 
-## W. Windows: Reflex (5080 code, 4060 test)
+## W. Windows: Reflex (5080 code, 4060 test) **PARKED 2026-12-11: not needed for the Mac App Store; Reflex would be a separate Windows release (2.4.3). W0 is done; W1-W5 wait for the user.**
 
 Details and evidence: `REFLEX_STATUS.md`. Every W card ends with **W-BUILD**: on the 5080, run `cmake --build --preset <release preset>` with output filtered to errors, then the unit tests. The Mac can't build Windows code.
 
