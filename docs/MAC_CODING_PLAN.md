@@ -141,6 +141,9 @@ For each scene:
 - UI strings come from `assets/strings/*.json` in all 25 languages (they already exist for the Windows rows; add only new keys).
 - **Check:** `--technologies` shows no "Awaiting port" rows. Every row is Active, Apple equivalent, or Windows only.
 
+### G0: Code review gate before the store (Claude) · S
+- **The user requires this (2026-12-11):** run `/code-review` on branch `mac-port` against release `b01f460` before any App Store Connect upload. Fix every confirmed finding, rerun `check.sh` and W-BUILD, and only then do G1's upload step.
+
 ### G1: Mac App Store build and submission (Mac; user steps marked) · M
 - **Target: Mac App Store** (the user decided this 2026-12-11).
 - **New file** `platform/mac-taipei/BooSahSah.entitlements`: `com.apple.security.app-sandbox` true. No network, camera or file entitlements unless a feature needs one. Audio output needs no entitlement.
