@@ -1,6 +1,6 @@
 # BOO SAH SAH for Mac: scope and build guide
 
-Status 2026-12-11. Branch `mac-port` (from release 2.4.2.0, commit e4e70db). The Mac checkout is `~/boo-sah-sah/mac-port`, and the source of truth is `D:\boo-sah-sah\mac-port-source` on the 5080.
+Status 2026-12-11. Branch `mac-port` (from release 2.4.2.0, commit e4e70db). The Mac checkout is `~/boo-sah-sah`, and the source of truth is `D:\boo-sah-sah` on the 5080.
 
 ## 1. What the Mac version is
 
@@ -24,7 +24,7 @@ The authored birds must stay bit-identical in their places and flights (black ki
 The Swift + Metal prototype in `platform/mac-taipei/` builds and runs from the synced tree:
 
 ```bash
-cd ~/boo-sah-sah/mac-port/platform/mac-taipei && bash build.sh
+cd ~/boo-sah-sah/platform/mac-taipei && bash build.sh
 ```
 
 - Build: clean. The only warnings are unused variables in SPIRV-Cross output.

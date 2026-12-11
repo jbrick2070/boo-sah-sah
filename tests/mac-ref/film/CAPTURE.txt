@@ -3,7 +3,7 @@ D:\boo-sah-sah\mac-port-regression-20261208\Release\boo_integration_tests.exe
 (companion test/capture executable built alongside D:\boo-sah-sah\mac-port-regression-20261208\Release\boo_sah_sah.exe)
 
 EXACT COMMAND LINES
-1) Capture (CWD: D:\boo-sah-sah\mac-port-source):
+1) Capture (CWD: D:\boo-sah-sah):
 D:\boo-sah-sah\mac-port-regression-20261208\Release\boo_integration_tests.exe --film-captures --no-activate --capture-dir D:\boo-sah-sah\mac-ref-out\_raw --film-capture-seconds 5,16,27,38,51,64,78,92,105,118,130,143,155,166,177,188,200,213,225,238,248,256,263,271,284,305,326,347
 
 2) Select the 28 *_raster.png frames, downscale 2560x1440 -> 960x540 (Pillow 12.2.0 Image.Resampling.LANCZOS RGB PNG), rename to <scene-id>-<seconds>.png, and remove _raw:

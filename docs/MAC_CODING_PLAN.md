@@ -9,8 +9,8 @@ Planner: Opus, 2026-12-11. Executors: Sonnet subagents or the `agy` CLI. Read `M
 | Executor | Machine | Use for | State on 2026-12-11 |
 |---|---|---|---|
 | Sonnet subagent | Mac (this checkout) | Every Mac card | Working |
-| `agy -p` | Mac `~/boo-sah-sah/mac-port` | Mac cards (**preferred**) | **Working** (credits upgraded, retested 2026-12-11) |
-| `agy -p` | 5080 `D:\boo-sah-sah\mac-port-source` | W cards, A3 | **Not signed in for SSH sessions**: the user must run `agy` once in a terminal on the 5080 |
+| `agy -p` | Mac `~/boo-sah-sah` | Mac cards (**preferred**) | **Working** (credits upgraded, retested 2026-12-11) |
+| `agy -p` | 5080 `D:\boo-sah-sah` | W cards, A3 | **Not signed in for SSH sessions**: the user must run `agy` once in a terminal on the 5080 |
 | Test rig | 4060 (MRKT, 10.55.0.3) | W5 Reflex on a second GPU | Available. GUI runs need an interactive scheduled task, deleted afterwards |
 
 **agy model per card** (the user's routing, 2026-12-11: **Neon by default on the Mac, Hydrogen only for very easy cards**, Carbon for mathematically complex code):
@@ -34,7 +34,7 @@ Command: `agy -p "$(cat prompt.txt)" --model <model> --print-timeout 20m > card.
 **Executor prompt template** (paste the card below it):
 
 ```
-You are implementing one task card in /Users/jab/boo-sah-sah/mac-port (git branch mac-port).
+You are implementing one task card in /Users/jab/boo-sah-sah (git branch mac-port).
 Read docs/MAC_VERSION_GUIDE.md §3–4 and the card below. Change only the files the card names
 (new files allowed where it says). Run the card's Check. Commit with message "[<card-id>] <summary>".
 Reply with: git diff --stat, the Check output, and up to 5 lines of notes. Do not paste file contents.
@@ -55,8 +55,8 @@ W1 → W2 → W3 → W4 → W5 (4060 test)
 
 ### A1: Reproducible shader inputs (Mac + 5080) · S · ✅ done 2026-12-11
 - Note: the SPIR-V-capable DXC 1.10 is in the 5080's git-ignored `platform/mac-taipei/.build/platform-tools/dxc`. Back it up or script its download before cleaning that folder.
-- **New file** `platform/mac-taipei/fetch-spv.sh`. It runs `compile-shaders.ps1` on the 5080 with `ssh jeffr@10.55.0.1 "powershell -File D:\boo-sah-sah\mac-port-source\platform\mac-taipei\compile-shaders.ps1 -Dxc <path>"`, then copies `*.spv` into `.build/` with scp.
-  - Find the DXC path on the 5080 once (search `D:\boo-sah-sah\mac-port-source\build\dependencies` and the Windows SDK bin folders), and keep it in a variable at the top of the script.
+- **New file** `platform/mac-taipei/fetch-spv.sh`. It runs `compile-shaders.ps1` on the 5080 with `ssh jeffr@10.55.0.1 "powershell -File D:\boo-sah-sah\platform\mac-taipei\compile-shaders.ps1 -Dxc <path>"`, then copies `*.spv` into `.build/` with scp.
+  - Find the DXC path on the 5080 once (search `D:\boo-sah-sah\build\dependencies` and the Windows SDK bin folders), and keep it in a variable at the top of the script.
   - The 5080 copy must first be synced from the Mac commit. Push with `git bundle`, or note in the script that the HLSL on both sides must match.
 - **Edit** `platform/mac-taipei/README.md`: replace the manual `.spv` steps with `bash fetch-spv.sh && bash build.sh`.
 - **Delete** the stale `platform/mac-taipei/{vertex,fragment}.spv` from git. They are old names that build.sh doesn't use.
@@ -144,15 +144,15 @@ All 7 scenes run through **one** raster pipeline (`m1_taipei_slice.cpp` 6.4k LOC
 - UI strings come from `assets/strings/*.json` in all 25 languages (they already exist for the Windows rows; add only new keys).
 - **Check:** `--technologies` shows no "Awaiting port" rows. Every row is Active, Apple equivalent, or Windows only.
 
-### H1: One clean folder per machine (Claude; user asked 2026-12-11) · M · **do right after C1b, before any other card**
+### H1: One clean folder per machine (Claude; user asked 2026-12-11) · M · ✅ done 2026-12-11 *(brief kept for the record)*
 Goal: exactly one `boo-sah-sah` folder per machine, outside `C:\fadester` (a different project). Nothing is permanently deleted: leftovers are moved to a dated archive the user can empty.
 - **5080:** the repo root becomes `D:\boo-sah-sah` itself. **No archive: GitHub holds the history, so leftovers are deleted** (the user's decision, 2026-12-11).
   1. First copy what is not in git or is still needed: `mac-port-regression-20261208\Release\{boo_integration_tests.exe,boo_sah_sah.exe}` plus the files they load to `D:\boo-scratch\regression-release` (needed for W6), and the three promo files `boo-sah-sah-linkedin-1200x627.png`, `boo-sah-sah-thumbnail-1920x1080.png`, `reddit-post-2.4.2.md` (**not in any git repo**) to `D:\boo-scratch\promo`. Confirm the copied exe starts (`--help`) before deleting anything.
   2. Delete: `D:\boo-sah-sah-backups`, `C:\fadester\boo-sah-sah` (old 1.x, 0 commits ahead of origin), and everything in `D:\boo-sah-sah` except `mac-port-source`: `mac-port-regression-20261208`, `mac-ref-out` (the 28 frames are in `tests/mac-ref/film`), the loose Mac preview PNGs (`taipei-*.png`, `taipei-optics-*.png`), the agy scratch files and `spv-build`. Before each delete, list its size and last-write date. Do not touch `C:\fadester\release-drafts` or `C:\fadester\hand-test-kit`.
-  3. Move the contents of `D:\boo-sah-sah\mac-port-source` (including `.git` and `build`) up one level into `D:\boo-sah-sah`; remove the then-empty `mac-port-source`. Delete `build\CMakeCache.txt` and `build\CMakeFiles` only, so CMake reconfigures at the new path.
+  3. Move the contents of `D:\boo-sah-sah` (including `.git` and `build`) up one level into `D:\boo-sah-sah`; remove the then-empty `mac-port-source`. Delete `build\CMakeCache.txt` and `build\CMakeFiles` only, so CMake reconfigures at the new path.
   4. Shader scratch moves out of the repo to `D:\boo-scratch\spv-build`. Update every path that names `mac-port-source` or `D:\boo-sah-sah\spv-build`: `platform/mac-taipei/fetch-spv.sh` defaults, `docs/SOURCE_OF_TRUTH.md`, `docs/MAC_CODING_PLAN.md`, and the agy prompt templates.
   5. The local-only commits (the `mac-port` branch, including the e4e70db WIP) exist only in the Mac and 5080 copies, so **never delete or re-clone those two repos** until the branch is pushed.
-- **Mac:** the repo root becomes `~/boo-sah-sah` itself: move `~/boo-sah-sah/mac-port` up one level (`.git` included), the Trash folder `~/.Trash/boo-cleanup-20261211` can be emptied by the user. Update the same docs and the plan's paths (`.../mac-port` becomes `~/boo-sah-sah`).
+- **Mac:** the repo root becomes `~/boo-sah-sah` itself: move `~/boo-sah-sah` up one level (`.git` included), the Trash folder `~/.Trash/boo-cleanup-20261211` can be emptied by the user. Update the same docs and the plan's paths (`.../mac-port` becomes `~/boo-sah-sah`).
 - **4060:** nothing to clean (no copy).
 - **Check:** `git status` is clean on both machines at the new roots; the Mac `check.sh` ends with CHECK PASS; on the 5080 `git log -1` equals the Mac's HEAD; `D:\boo-sah-sah` holds only repo files; `dir C:\fadester` shows no `boo-sah-sah`.
 - The Claude project memory folder name for the 5080 (`D--boo-sah-sah`) already matches the new root.
