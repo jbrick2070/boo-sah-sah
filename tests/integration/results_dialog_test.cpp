@@ -334,8 +334,11 @@ void testResetSave(HDESK desktop, DWORD pid, HWND dialog, const std::wstring& ca
         require(foundEdit, "Could not locate the file name edit; destination left untouched");
         const auto file = destination.wstring();
         DWORD_PTR result{};
-        require(SendMessageTimeoutW(edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(file.c_str()),SMTO_ABORTIFHUNG,500,&result) &&
-            result && textOf(edit)==file, "Could not verify the selected file");
+        // Replace the selection, as typing does, so the dialog is notified of the new name.
+        // Some Windows builds ignore WM_SETTEXT here and save the suggested name instead.
+        require(SendMessageTimeoutW(edit,EM_SETSEL,0,-1,SMTO_ABORTIFHUNG,500,&result) &&
+            SendMessageTimeoutW(edit,EM_REPLACESEL,FALSE,reinterpret_cast<LPARAM>(file.c_str()),SMTO_ABORTIFHUNG,500,&result) &&
+            textOf(edit)==file, "Could not verify the selected file");
         require(PostMessageW(picker,WM_COMMAND,IDOK,reinterpret_cast<LPARAM>(GetDlgItem(picker,IDOK))) != FALSE,
             "Could not accept verified file");
         HWND acknowledgement{};
