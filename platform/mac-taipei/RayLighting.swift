@@ -47,6 +47,13 @@ final class FilmRayLighting {
         var declined = FilmRayReceiverAtlas.Declined()
         var cutoutInstances = 0
         var tlasBytes = 0, referencedBLAS = 0
+        /// Deformed rows included through a current-pose BLAS this frame, and the meshIds that were rebuilt.
+        var dynamicRows = 0
+        var dynamicGeometries: [Int] = []
+        /// Deform patches actually blitted this frame (ray-enabled frames only).
+        var appliedPatches: [FilmRayReceiverAtlas.AppliedPatch] = []
+        /// Source bytes of those patches; filled only when `captureDeformPatches` is set by a headless gate.
+        var patchData: [FilmMeshRenderer.GatePatchData] = []
     }
 
     let atlas: FilmRayReceiverAtlas
@@ -62,6 +69,8 @@ final class FilmRayLighting {
     var forceFallback = false
     /// Offers this (previously built) snapshot instead of building a fresh TLAS; it must be refused as stale.
     var snapshotOverride: FilmRayReceiverAtlas.Snapshot?
+    /// Copies each blitted deform patch's source vertices into the frame report so a gate can build a CPU reference.
+    var captureDeformPatches = false
 
     private(set) var serial: UInt64 = 0
     var lastReport = FrameReport()

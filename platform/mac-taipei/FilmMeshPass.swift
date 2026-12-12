@@ -1335,6 +1335,9 @@ final class FilmMeshRenderer {
 
         // Apply any deforming cloth vertex patches (wind_banner / canopy_cloth, src/render/trilogy_renderer.cpp:913-917)
         // and zero the verified counter buffer via GPU blit (src/render/trilogy_renderer.cpp:3797).
+        // `appliedPatches` lists only patches actually copied below; the ray scene may trust nothing else.
+        var appliedPatches: [FilmRayReceiverAtlas.AppliedPatch] = []
+        var appliedPatchData: [GatePatchData] = []
         do {
             var patchesToCopy: [(stageOffset: Int, vbOffset: Int, byteSize: Int)] = []
             if frameView.deform_patch_count > 0 {
@@ -1369,6 +1372,18 @@ final class FilmMeshRenderer {
                             if vbOffset + byteSize <= vertexBuffer.length {
                                 memcpy(stageBase.advanced(by: runningOffset), src, byteSize)
                                 patchesToCopy.append((runningOffset, vbOffset, byteSize))
+                                if let ray = rayLighting {   // ray bookkeeping only; the default raster path does none of this
+                                    var finite = true
+                                    let floats = src.assumingMemoryBound(to: Float.self)
+                                    scan: for v in 0..<Int(patch.vertex_count) {
+                                        for c in 0..<3 where !floats[v * 16 + c].isFinite { finite = false; break scan }
+                                    }
+                                    appliedPatches.append(.init(firstVertex: Int(patch.first_vertex), vertexCount: Int(patch.vertex_count), finite: finite))
+                                    if ray.captureDeformPatches {
+                                        appliedPatchData.append(GatePatchData(firstVertex: Int(patch.first_vertex), vertexCount: Int(patch.vertex_count),
+                                                                              bytes: Data(bytes: src, count: byteSize)))
+                                    }
+                                }
                                 runningOffset += byteSize
                             }
                         }
@@ -1392,7 +1407,8 @@ final class FilmMeshRenderer {
             preBlit.endEncoding()
         }
 
-        // 0.5. Opt-in ray scene for this frame. Ready-only: no wait, no BLAS build, no second scene evaluation.
+        // 0.5. Opt-in ray scene for this frame. Acquire the immutable catalogue without waiting, then rebuild
+        //      proven cloth BLAS from this frame's patches without evaluating the scene again.
         //      Any problem leaves `raySnapshot` nil and the frame renders with the unchanged raster fragments.
         var raySnapshot: FilmRayReceiverAtlas.Snapshot?
         var rayReport = FilmRayLighting.FrameReport()
@@ -1413,7 +1429,7 @@ final class FilmMeshRenderer {
                     } else {
                         candidate = try ray.atlas.encodeScene(
                             catalogue: catalogue, instanceTable: activeInstanceBuffer, count: instCount,
-                            ringSlot: ringSlot, serial: rayReport.serial, command: command)
+                            ringSlot: ringSlot, serial: rayReport.serial, patches: appliedPatches, command: command)
                     }
                     // A TLAS is valid only for the exact frame, ring slot and table it was built for.
                     if candidate.matches(serial: rayReport.serial, ringSlot: ringSlot, table: activeInstanceBuffer, rows: instCount) {
@@ -1430,6 +1446,8 @@ final class FilmMeshRenderer {
             } else {
                 rayReport.fallbackReason = "BLAS catalogue not ready"
             }
+            rayReport.appliedPatches = appliedPatches
+            rayReport.patchData = appliedPatchData
             // Counters are cleared every frame while opted in, so a fallback frame can prove it ran no ray queries.
             if let clear = command.makeBlitCommandEncoder() {
                 clear.label = "Film ray counters clear"
@@ -1443,6 +1461,8 @@ final class FilmMeshRenderer {
                 rayReport.cutoutInstances = snap.cutouts
                 rayReport.tlasBytes = snap.tlasBytes
                 rayReport.referencedBLAS = snap.referenced.count
+                rayReport.dynamicRows = snap.dynamicRows
+                rayReport.dynamicGeometries = snap.dynamicBLAS.keys.sorted()
                 ray.lastSnapshot = snap
             }
         }
@@ -2115,6 +2135,13 @@ final class FilmMeshRenderer {
         }
 
         return targets.hdr
+    }
+
+    /// Gate-only copy of a deform patch's source vertices (the frame view's pointers die at the next prepare).
+    struct GatePatchData {
+        let firstVertex: Int
+        let vertexCount: Int
+        let bytes: Data
     }
 
     /// Headless gate capture: one production frame plus byte copies of the HDR, linear distance and DoF distance

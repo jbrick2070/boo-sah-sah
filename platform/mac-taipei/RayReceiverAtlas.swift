@@ -12,12 +12,20 @@ import os
 /// - One TLAS per frame over the exact 112-byte instance table the raster path uploaded for this ring slot. The
 ///   Metal userID is the instance's index in that table, so `meshFirstIndices[table[userID].meshId] + 3 * primitive`
 ///   is the authored triangle. Material and flags are read from the same table row.
-/// - Vertex-deformed geometry (wind banner, canopy cloth) is DECLINED, as is any geometry whose indices touch a
-///   deformed geometry's vertices. Deformation stays out of the atlas until it can be refit exactly.
-///   Raster-only parts (horizon sectors, media facades, wakes, capsules, pods, strobes) are declined too.
+/// - Vertex-deformed geometry (wind banner, canopy cloth) has no immutable BLAS. Per frame, a deformed geometry is
+///   included only when every vertex its indices use lies inside exactly one deform patch that THIS frame's blit
+///   actually copied into the live vertex buffer (the restore-to-rest patch counts: it is the current pose), no other
+///   copied patch overlaps those vertices, and the patch positions are finite. For those geometries the frame builds a
+///   command-local BLAS from the LIVE vertex buffer, encoded after the patch blit and before the TLAS build, with the
+///   same index range, triangle count and opacity as the immutable build. A deformed row with no such proof (no patch
+///   this frame, partial/dropped/overlapping/nonfinite patch, seek gap) is DECLINED and its batch stays raster; the
+///   rest or previous pose is never substituted. Any geometry whose indices touch a deformed geometry's vertices is
+///   still declined (it would need the same dynamic source). Raster-only parts (horizon sectors, media facades, wakes,
+///   capsules, pods, strobes) are declined too.
 /// - Rigid per-part transforms (iris vanes, damper, parcel, birds, vehicles, city placements) are included.
 final class FilmRayReceiverAtlas {
     struct Declined {
+        /// `vertexDeformed` counts deformed rows WITHOUT a proven current-pose patch this frame (proven rows are included).
         var vertexDeformed = 0, rasterOnly = 0
         var invalidGeometry = 0, alphaMismatch = 0, nonfiniteTransform = 0
         var sharesDeformedVertex = 0
@@ -50,6 +58,17 @@ final class FilmRayReceiverAtlas {
         case failed(String)
     }
 
+    /// A deform patch the renderer actually blitted into the live vertex buffer this frame (vertex units).
+    struct AppliedPatch {
+        let firstVertex: Int
+        let vertexCount: Int
+        /// Every position component in the copied data is finite.
+        let finite: Bool
+        init(firstVertex: Int, vertexCount: Int, finite: Bool) {
+            self.firstVertex = firstVertex; self.vertexCount = vertexCount; self.finite = finite
+        }
+    }
+
     /// One published frame. Retain until the command buffer using `scene` completes.
     struct Snapshot {
         let scene: MTLAccelerationStructure
@@ -58,6 +77,11 @@ final class FilmRayReceiverAtlas {
         let instanceTable: MTLBuffer
         let descriptorBuffer: MTLBuffer
         let scratch: MTLBuffer
+        /// Command-local BLAS rebuilt this frame from the live vertex buffer, by meshId, with their scratch.
+        /// Retained here so they outlive the command buffer; the immutable catalogue is never touched.
+        let dynamicBLAS: [Int: MTLAccelerationStructure]
+        let dynamicScratch: [MTLBuffer]
+        let dynamicRows: Int
         /// Table indices (== Metal userID) that are in the TLAS, ascending.
         let included: [UInt32]
         /// `rowCovered[row]` is true when that table row is in the TLAS.
@@ -109,6 +133,10 @@ final class FilmRayReceiverAtlas {
     private let eligible: [Bool]
     private let valid: [Bool]
     private let sharesDeformed: [Bool]
+    /// Valid, deformed, not raster-only: candidates for a per-frame BLAS from the live vertex buffer.
+    private let deformable: [Bool]
+    /// For each deformable geometry, the coalesced half-open vertex intervals its indices use (ascending).
+    private let deformedIntervals: [[Range<Int>]]
     private let state = OSAllocatedUnfairLock<Preparation>(initialState: .idle)
     private let settled = DispatchGroup()
 
@@ -163,6 +191,23 @@ final class FilmRayReceiverAtlas {
         }
         self.sharesDeformed = shares
         self.eligible = usable
+        var candidates = [Bool](repeating: false, count: geometry.count)
+        var intervals = [[Range<Int>]](repeating: [], count: geometry.count)
+        for g in 0..<geometry.count where ok[g] {
+            let flags = geometry[g].flags
+            guard flags & UInt32(BOO_FILM_GEOMETRY_VERTEX_DEFORMED) != 0, flags & UInt32(BOO_FILM_GEOMETRY_RASTER_ONLY) == 0 else { continue }
+            let first = Int(firstIndices[g])
+            var used = Set<Int>()
+            for i in first..<(first + Int(geometry[g].index_count)) { used.insert(Int(cpuIndices[i])) }
+            var runs: [Range<Int>] = []
+            for v in used.sorted() {
+                if let last = runs.last, last.upperBound == v { runs[runs.count - 1] = last.lowerBound..<(v + 1) } else { runs.append(v..<(v + 1)) }
+            }
+            candidates[g] = !runs.isEmpty
+            intervals[g] = runs
+        }
+        self.deformable = candidates
+        self.deformedIntervals = intervals
     }
 
     // MARK: Preparation (worker) and acquisition (render thread)
@@ -268,11 +313,32 @@ final class FilmRayReceiverAtlas {
         return Catalogue(blas: structures, vertexCopy: vertexCopy, buildSeconds: seconds)
     }
 
-    /// Encodes this frame's TLAS into `command` over a published catalogue. Builds no BLAS and never waits.
+    /// Deformed geometries whose every used vertex is inside one finite patch copied this frame and touched by no
+    /// other copied patch. Empty when nothing was patched (rest/previous pose is never assumed).
+    private func provenDeformed(_ patches: [AppliedPatch]) -> Set<Int> {
+        guard !patches.isEmpty else { return [] }
+        var result = Set<Int>()
+        for g in 0..<geometry.count where deformable[g] {
+            var all = true
+            for run in deformedIntervals[g] {
+                let owners = patches.filter { $0.vertexCount > 0 && $0.firstVertex < run.upperBound && run.lowerBound < $0.firstVertex + $0.vertexCount }
+                guard owners.count == 1, let owner = owners.first, owner.finite,
+                      owner.firstVertex <= run.lowerBound, run.upperBound <= owner.firstVertex + owner.vertexCount else { all = false; break }
+            }
+            if all { result.insert(g) }
+        }
+        return result
+    }
+
+    /// Encodes proven current-pose BLAS and this frame's TLAS over the published immutable catalogue without waiting.
     /// `instanceTable` must be shared storage holding `count` rows of the 112-byte InstanceData layout.
     /// Throws `Unavailable` (fail closed) when anything is missing or inconsistent.
+    ///
+    /// `patches` are the deform patches the caller blitted into the live vertex buffer EARLIER IN THIS SAME command
+    /// buffer (pass `[]` when none, or when the live buffer is not being patched by this command). Deformed geometry
+    /// proven current by them is rebuilt here into command-local BLAS before the TLAS build.
     func encodeScene(catalogue: Catalogue, instanceTable: MTLBuffer, count: Int, ringSlot: Int = 0, serial: UInt64 = 0,
-                     command: MTLCommandBuffer) throws -> Snapshot {
+                     patches: [AppliedPatch] = [], command: MTLCommandBuffer) throws -> Snapshot {
         guard count > 0, count <= 0xFF_FFFF, instanceTable.storageMode == .shared, instanceTable.length >= count * 112 else {
             throw Unavailable("Receiver instance table must be shared storage with 1...16777215 rows.")
         }
@@ -285,6 +351,8 @@ final class FilmRayReceiverAtlas {
         var wantedGeometry: [Int] = []
         var wantedSlot = [Int: UInt32]()
         var cutouts = 0, maskTwo = 0
+        let proven = provenDeformed(patches)
+        var dynamicRows = 0
 
         for id in 0..<count {
             let row = raw.advanced(by: id * 112)
@@ -293,7 +361,8 @@ final class FilmRayReceiverAtlas {
             let meshId = Int(words[0]), material = words[1]
             guard meshId < geometry.count, valid[meshId] else { declined.invalidGeometry += 1; continue }
             let info = geometry[meshId]
-            if info.flags & UInt32(BOO_FILM_GEOMETRY_VERTEX_DEFORMED) != 0 { declined.vertexDeformed += 1; continue }
+            let isDeformed = info.flags & UInt32(BOO_FILM_GEOMETRY_VERTEX_DEFORMED) != 0
+            if isDeformed && !proven.contains(meshId) { declined.vertexDeformed += 1; continue }
             if info.flags & UInt32(BOO_FILM_GEOMETRY_RASTER_ONLY) != 0 { declined.rasterOnly += 1; continue }
             if sharesDeformed[meshId] { declined.sharesDeformedVertex += 1; continue }
             // Instances may override the submesh material (the raster path reads it from this same row), which only
@@ -302,8 +371,10 @@ final class FilmRayReceiverAtlas {
             var finite = true
             for i in 0..<12 where !world[i].isFinite { finite = false }
             guard finite else { declined.nonfiniteTransform += 1; continue }
-            guard eligible[meshId], catalogue.blas[meshId] != nil else {
-                throw Unavailable("Geometry \(meshId) used by table row \(id) has no published BLAS.")
+            if !isDeformed {
+                guard eligible[meshId], catalogue.blas[meshId] != nil else {
+                    throw Unavailable("Geometry \(meshId) used by table row \(id) has no published BLAS.")
+                }
             }
 
             let slot: UInt32
@@ -324,13 +395,43 @@ final class FilmRayReceiverAtlas {
             d.transformationMatrix = MTLPackedFloat4x3(columns: (column(0), column(1), column(2), column(3)))
             descriptors.append(d)
             included.append(UInt32(id))
+            if isDeformed { dynamicRows += 1 }
             rowCovered[id] = true
             if Self.isCutout(material: material) { cutouts += 1 }
             if d.mask == 2 { maskTwo += 1 }
         }
         guard !descriptors.isEmpty else { throw Unavailable("No receiver instances survived filtering.") }
 
-        let referenced = wantedGeometry.map { catalogue.blas[$0]! }
+        // Command-local BLAS for proven deformed geometry, from the LIVE vertex buffer. All allocation happens before any
+        // encoder is opened so a failure leaves the command untouched and the caller falls back to raster.
+        var dynamicBLAS = [Int: MTLAccelerationStructure]()
+        var dynamicScratch: [MTLBuffer] = []
+        var dynamicBuilds: [(MTLAccelerationStructure, MTLAccelerationStructureDescriptor, MTLBuffer)] = []
+        for g in wantedGeometry where geometry[g].flags & UInt32(BOO_FILM_GEOMETRY_VERTEX_DEFORMED) != 0 {
+            let tri = MTLAccelerationStructureTriangleGeometryDescriptor()
+            tri.vertexBuffer = vertexBuffer          // live, patched by this command's deform blit
+            tri.vertexBufferOffset = 0
+            tri.vertexStride = 64
+            tri.vertexFormat = .float3
+            tri.indexBuffer = indexBuffer
+            tri.indexBufferOffset = Int(firstIndices[g]) * 4
+            tri.indexType = .uint32
+            tri.triangleCount = Int(geometry[g].index_count) / 3
+            tri.opaque = !Self.isCutout(material: geometry[g].material)
+            let desc = MTLPrimitiveAccelerationStructureDescriptor()
+            desc.geometryDescriptors = [tri]
+            let sizes = device.accelerationStructureSizes(descriptor: desc)
+            guard let structure = device.makeAccelerationStructure(size: sizes.accelerationStructureSize),
+                  let scratch = device.makeBuffer(length: max(1, sizes.buildScratchBufferSize), options: .storageModePrivate) else {
+                throw Unavailable("Could not allocate the current-pose BLAS for geometry \(g).")
+            }
+            structure.label = "Receiver current-pose BLAS \(g)"
+            scratch.label = "Receiver current-pose BLAS scratch \(g)"
+            dynamicBLAS[g] = structure
+            dynamicScratch.append(scratch)
+            dynamicBuilds.append((structure, desc, scratch))
+        }
+        let referenced = wantedGeometry.map { dynamicBLAS[$0] ?? catalogue.blas[$0]! }
         let stride = MemoryLayout<MTLAccelerationStructureUserIDInstanceDescriptor>.stride
         guard let descriptorBuffer = descriptors.withUnsafeBytes({
             device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
@@ -344,15 +445,29 @@ final class FilmRayReceiverAtlas {
         tlas.instancedAccelerationStructures = referenced
         let sizes = device.accelerationStructureSizes(descriptor: tlas)
         guard let scene = device.makeAccelerationStructure(size: sizes.accelerationStructureSize),
-              let scratch = device.makeBuffer(length: max(1, sizes.buildScratchBufferSize), options: .storageModePrivate),
-              let encoder = command.makeAccelerationStructureCommandEncoder() else {
-            throw Unavailable("Could not allocate or encode the receiver TLAS.")
+              let scratch = device.makeBuffer(length: max(1, sizes.buildScratchBufferSize), options: .storageModePrivate) else {
+            throw Unavailable("Could not allocate the receiver TLAS.")
+        }
+        // BLAS rebuilds end their own encoder first, so the TLAS build below sees finished bottom-level structures.
+        if !dynamicBuilds.isEmpty {
+            guard let blasEncoder = command.makeAccelerationStructureCommandEncoder() else {
+                throw Unavailable("Could not encode the current-pose BLAS rebuild.")
+            }
+            blasEncoder.label = "Receiver current-pose BLAS rebuild"
+            for item in dynamicBuilds {
+                blasEncoder.build(accelerationStructure: item.0, descriptor: item.1, scratchBuffer: item.2, scratchBufferOffset: 0)
+            }
+            blasEncoder.endEncoding()
+        }
+        guard let encoder = command.makeAccelerationStructureCommandEncoder() else {
+            throw Unavailable("Could not encode the receiver TLAS.")
         }
         scene.label = "Receiver TLAS"
         encoder.build(accelerationStructure: scene, descriptor: tlas, scratchBuffer: scratch, scratchBufferOffset: 0)
         encoder.endEncoding()
         return Snapshot(scene: scene, catalogue: catalogue, referenced: referenced, instanceTable: instanceTable,
-                        descriptorBuffer: descriptorBuffer, scratch: scratch, included: included, rowCovered: rowCovered,
+                        descriptorBuffer: descriptorBuffer, scratch: scratch,
+                        dynamicBLAS: dynamicBLAS, dynamicScratch: dynamicScratch, dynamicRows: dynamicRows, included: included, rowCovered: rowCovered,
                         tableCount: count, declined: declined, cutouts: cutouts, maskTwo: maskTwo,
                         tlasBytes: scene.size, serial: serial, ringSlot: ringSlot)
     }

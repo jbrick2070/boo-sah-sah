@@ -1259,6 +1259,7 @@ func runPreview() throws {
     var runProfileFilm = false
     var runReceiverCheck = false
     var rayLightingGate: (library: URL, conversion: URL)?
+    var rayDeformGate: (library: URL, conversion: URL)?
     var runSandboxTest = false
     var runLiveInputTest = false
     var positional: [String] = []
@@ -1299,6 +1300,12 @@ func runPreview() throws {
                 throw PreviewError("Usage: --selftest-ray-lighting <materials.metallib> <conversion.json> [--seconds t] [--out dir]")
             }
             rayLightingGate = (URL(fileURLWithPath: arguments[index + 1]), URL(fileURLWithPath: arguments[index + 2]))
+            index += 3
+        case "--selftest-ray-deform":
+            guard index + 2 < arguments.count else {
+                throw PreviewError("Usage: --selftest-ray-deform <materials.metallib> <conversion.json> [--out dir]")
+            }
+            rayDeformGate = (URL(fileURLWithPath: arguments[index + 1]), URL(fileURLWithPath: arguments[index + 2]))
             index += 3
         case "--selftest-sandbox":
             runSandboxTest = true
@@ -1387,6 +1394,12 @@ func runPreview() throws {
 
     if runSandboxTest {
         try runSandboxSelfTest(renderer: renderer, resourcesURL: resources, edition: edition, muted: muted)
+        return
+    }
+
+    if let gate = rayDeformGate {
+        let out = URL(fileURLWithPath: explicitOutPath ?? ".build/ray-deform-gate", isDirectory: true)
+        try runRayDeformGate(renderer: renderer, edition: edition, libraryURL: gate.library, conversionURL: gate.conversion, outDirectory: out)
         return
     }
 
