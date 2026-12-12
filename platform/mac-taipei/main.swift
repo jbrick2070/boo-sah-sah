@@ -52,6 +52,7 @@ final class TaipeiView: MTKView {
     var onJumpToScene: ((Int) -> Void)?
     var onToggleOverlay: (() -> Void)?
     var onToggleSignalHijack: (() -> Void)?
+    var onChangeTrack: ((Bool) -> Void)?
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -101,6 +102,13 @@ final class TaipeiView: MTKView {
             return
         }
         if let chars = event.charactersIgnoringModifiers,
+           chars.lowercased() == "z" {
+            if !event.isARepeat {
+                onChangeTrack?(!event.modifierFlags.contains(.shift))
+            }
+            return
+        }
+        if let chars = event.charactersIgnoringModifiers,
            chars.lowercased() == "v" {
             if !event.isARepeat {
                 onToggleSignalHijack?()
@@ -125,6 +133,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     let resourcesURL: URL
     var pipeline: TaipeiPipeline { filmRenderer.pipeline }
     var score: AVAudioPlayer?
+    var soundtrack: SoundtrackDeck?
     var transportClock: FilmTransportClock?
     var familyEditionMenuItem: NSMenuItem?
     var midnightEditionMenuItem: NSMenuItem?
@@ -171,8 +180,23 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
 
     @objc func toggleMute(_ sender: Any?) {
         isMuted.toggle()
-        score?.volume = isMuted ? 0 : 1
+        if let soundtrack {
+            soundtrack.muted = isMuted
+        } else {
+            score?.volume = isMuted ? 0 : 1
+        }
     }
+
+    // Choosing a track also unmutes, as on Windows.
+    private func changeTrack(_ change: (SoundtrackDeck) -> Void) {
+        guard let soundtrack else { return }
+        if isMuted { toggleMute(nil) }
+        change(soundtrack)
+    }
+
+    @objc func nextTrack(_ sender: Any?) { changeTrack { $0.next() } }
+    @objc func previousTrack(_ sender: Any?) { changeTrack { $0.previous() } }
+    @objc func selectTrack(_ sender: NSMenuItem) { changeTrack { $0.select(sender.tag) } }
 
     private func swapScoreForEdition(_ newEdition: FilmEdition) {
         guard let clock = transportClock else { return }
@@ -186,6 +210,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             )
             clock.replacePlayhead(newScore)
             score = newScore
+            soundtrack?.apply()
         } catch {
             fputs("Failed to switch score to \(newEdition.rawValue): \(error)\n", stderr)
         }
@@ -209,6 +234,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             menuItem.state = (edition == .family) ? .on : .off
         } else if menuItem.action == #selector(selectMidnightEdition(_:)) {
             menuItem.state = (edition == .midnight) ? .on : .off
+        } else if menuItem.action == #selector(selectTrack(_:)) {
+            menuItem.state = (soundtrack?.slot == menuItem.tag) ? .on : .off
         }
         return true
     }
@@ -804,8 +831,25 @@ func runSandboxSelfTest(renderer: TaipeiRenderer, resourcesURL: URL, edition: Fi
     Thread.sleep(forTimeInterval: 0.7)
     let finalTime = clock.currentSeconds
     let stillPlaying = score.isPlaying
+
+    // The bundled songs must open from inside the app and follow the real clock (muted).
+    let deck = SoundtrackDeck(resourcesURL: resourcesURL)
+    deck.muted = true
+    deck.filmState = { (clock.isPlaying, clock.durationSeconds - clock.currentSeconds) }
+    var songsPlayed = 0
+    for slot in 1...SoundtrackDeck.songFiles.count {
+        deck.select(slot)
+        Thread.sleep(forTimeInterval: 0.4)
+        if deck.slot == slot, deck.player?.isPlaying == true, (deck.player?.currentTime ?? 0) > 0.1 { songsPlayed += 1 }
+    }
     clock.pause()
+    deck.apply()
+    let songStopped = deck.player?.isPlaying == false
+    deck.select(0)
     score.stop()
+    guard songsPlayed == SoundtrackDeck.songFiles.count, songStopped else {
+        throw PreviewError("Sandbox self-test songs failed (played \(songsPlayed), stopped with film: \(songStopped)).")
+    }
 
     guard stillPlaying, afterJump >= 145.0, afterScrub >= afterJump + 4.5, finalTime >= afterScrub + 0.3 else {
         throw PreviewError(String(
@@ -821,6 +865,7 @@ func runSandboxSelfTest(renderer: TaipeiRenderer, resourcesURL: URL, edition: Fi
         sandboxTag, verifiedAssets, langFiles.count, causticsTag, fxTag,
         frameTimesMs[0], frameTimesMs[1], frameTimesMs[2], afterJump, afterScrub, finalTime
     ))
+    print("songs \(songsPlayed)/\(SoundtrackDeck.songFiles.count) played and paused with the film")
     print("SANDBOX OK")
     fflush(stdout)
 }
@@ -862,6 +907,7 @@ func printHelp() {
       --constants-dump <t>         Dump SceneConstants and active parts at <t> s
       --selftest-film-core         Run film core layout and part-window self-tests
       --selftest-transport         Run audio-clock transport self-tests
+      --selftest-soundtrack        Run silent checks of the bundled songs
       --selftest-sandbox           Verify assets, languages, Metal/MetalFX, 3 frames, 2s audio
       --selftest-live-input        With --duration, dispatch scene jump (4) and +5s scrub keys
       --profile-film               Profile 21 film samples at 1440p against 16.6 ms p95
@@ -991,6 +1037,11 @@ func runPreview() throws {
     let timelineURL = resources.appendingPathComponent("film_360s.json")
     guard boo_timeline_load(timelineURL.path) else {
         throw PreviewError("Could not load cue timeline at \(timelineURL.path).")
+    }
+    if arguments == ["--selftest-soundtrack"] {
+        guard let resourcesURL = Bundle.main.resourceURL else { throw PreviewError("No app resources.") }
+        try runSoundtrackSelfTest(resourcesURL: resourcesURL)
+        return
     }
     if arguments == ["--selftest-transport"] {
         try runTransportSelfTest()
@@ -1306,6 +1357,15 @@ func runPreview() throws {
         renderer.isMuted = muted
         renderer.score = score
         renderer.transportClock = transportClock
+        let soundtrack = SoundtrackDeck(resourcesURL: resources)
+        soundtrack.muted = muted
+        soundtrack.scorePlayer = { [weak renderer] in renderer?.score }
+        soundtrack.filmState = { [weak renderer] in
+            guard let clock = renderer?.transportClock else { return (false, 0) }
+            return (clock.isPlaying, clock.durationSeconds - clock.currentSeconds)
+        }
+        renderer.soundtrack = soundtrack
+        soundtrack.select(1)
         let app = NSApplication.shared
         let delegate = PreviewAppDelegate()
         let technologyPanel = TechnologyPanel(pipeline: renderer.pipeline,
@@ -1361,6 +1421,28 @@ func runPreview() throws {
         viewMenuItem.submenu = viewMenu
         menuBar.addItem(viewMenuItem)
 
+        let soundtrackMenuItem = NSMenuItem()
+        let soundtrackMenu = NSMenu(title: strings.text("mac.menu.soundtrack", fallback: "Soundtrack"))
+        let nextItem = soundtrackMenu.addItem(withTitle: strings.text("mac.menu.next_track", fallback: "Next Track"),
+                                              action: #selector(TaipeiRenderer.nextTrack(_:)), keyEquivalent: "z")
+        nextItem.keyEquivalentModifierMask = []
+        nextItem.target = renderer
+        let previousItem = soundtrackMenu.addItem(withTitle: strings.text("mac.menu.prev_track", fallback: "Previous Track"),
+                                                  action: #selector(TaipeiRenderer.previousTrack(_:)), keyEquivalent: "Z")
+        previousItem.keyEquivalentModifierMask = []
+        previousItem.target = renderer
+        soundtrackMenu.addItem(.separator())
+        let trackTitles = SoundtrackDeck.songTitles.enumerated().map { ($0.offset + 1, $0.element) }
+            + [(0, strings.text("mac.menu.film_score", fallback: "Film Score"))]
+        for (slot, title) in trackTitles {
+            let item = soundtrackMenu.addItem(withTitle: title,
+                                              action: #selector(TaipeiRenderer.selectTrack(_:)), keyEquivalent: "")
+            item.tag = slot
+            item.target = renderer
+        }
+        soundtrackMenuItem.submenu = soundtrackMenu
+        menuBar.addItem(soundtrackMenuItem)
+
         let windowMenuItem = NSMenuItem()
         let windowMenu = NSMenu(title: strings.text("mac.menu.window", fallback: "Window"))
         windowMenu.addItem(withTitle: strings.text("mac.menu.minimize", fallback: "Minimize"),
@@ -1395,6 +1477,9 @@ func runPreview() throws {
         view.onJumpToScene = { [weak renderer] sceneNumber in renderer?.jumpToScene(sceneNumber) }
         view.onToggleOverlay = { [weak renderer] in renderer?.toggleOverlay() }
         view.onToggleSignalHijack = { [weak renderer] in renderer?.toggleSignalHijack() }
+        view.onChangeTrack = { [weak renderer] forward in
+            if forward { renderer?.nextTrack(nil) } else { renderer?.previousTrack(nil) }
+        }
         window.contentView = view
         // Closing the film window quits, even if the Technologies panel is still open.
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification,
@@ -1405,6 +1490,8 @@ func runPreview() throws {
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
         guard transportClock.resume() else { throw PreviewError("Could not start the film score.") }
+        soundtrack.apply()
+        soundtrack.startFollowing()
         app.activate()
         if showTechnologies { technologyPanel.show(nil) }
         if let dur = liveDurationSeconds {

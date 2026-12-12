@@ -21,6 +21,10 @@
     "mac.menu.minimize": "Minimize",
     "mac.menu.zoom": "Zoom",
     "mac.menu.close": "Close",
+    "mac.menu.soundtrack": "Soundtrack",
+    "mac.menu.next_track": "Next Track",
+    "mac.menu.prev_track": "Previous Track",
+    "mac.menu.film_score": "Film Score",
     "mac.menu.quit": {
       "text": "Quit BOO SAH SAH",
       "note": "App menu item to quit the macOS application."
