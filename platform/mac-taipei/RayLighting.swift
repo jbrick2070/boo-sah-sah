@@ -105,8 +105,8 @@ final class FilmRayLighting {
     let verified: [Variant: MTLBuffer]
     let libraryDigest: String
 
-    /// Explicit opt-in: the authored High four-sample diffuse path in the opaque ray fragment. Off by default and never set by
-    /// the app; only affects frames that already use the ray scene (same readiness, exclusions, lighting and fixed seed).
+    /// The authored High four-sample diffuse path in the opaque ray fragment.
+    /// Enabled only by the demo HUD or a gate, on frames that already use the ray scene.
     var highDiffusePath = false
     /// Gate-only: sets the original benchmark bit 19 in the opaque ray Scene constants so `verified[2]` bit 0 reports the
     /// source four-path execution. Changes no shading.
@@ -114,7 +114,7 @@ final class FilmRayLighting {
 
     /// Explicit opt-in: split guides and the authored spatial resolve on the High opaque draw (source interFlags bit 4). Only
     /// takes effect with `highDiffusePath`, a ready exact-frame TLAS and a successfully enabled `splitResolve`; any failed
-    /// preflight leaves the ordinary single color pass untouched. Off by default; never set by the app.
+    /// preflight leaves the ordinary single color pass untouched. Off by default.
     var splitGuides = false
     /// Test hook: fails the split preflight as if a resource were unavailable.
     var forceSplitPreflightFailure = false

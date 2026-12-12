@@ -193,17 +193,37 @@ final class FilmMeshRenderer {
     let resourcesURL: URL
     let filmSeed: UInt64
     var useTensorCaustics: Bool
-    var useMetalFX: Bool
+    var useMetalFX: Bool {
+        didSet { if oldValue != useMetalFX { failedSpatialSize = nil } }
+    }
+    /// A manual ceiling never enlarges a smaller window or modifies the automatic budget.
+    var renderHeightLimit: Int? {
+        didSet { if oldValue != renderHeightLimit { failedSpatialSize = nil } }
+    }
+    var particlesEnabled = true
+    var bloomEnabled = true
+    var filmGradeEnabled = true
+    var depthOfFieldEnabled = true
     let supportsMetalFXSpatial: Bool
     /// What the last encoded frame did with the live particles (main thread; for the Technologies panel).
     private(set) var lastFrameDrewParticles = false
     private(set) var lastFrameRotorWash = false
+    private(set) var lastFrameFocus = false
+    private(set) var lastFrameScaled = false
+    private(set) var lastFrameResolution: (width: Int, height: Int, outputWidth: Int, outputHeight: Int)?
+    // The scalar path can step down to 900p. Returning to tensors must restore
+    // that path's own measured cap and timing window.
+    private struct BudgetKey: Hashable {
+        let sceneID: String
+        let tensor: Bool
+    }
     private let budgetLock = NSLock()
-    private var sceneInternalHeightCap: [String: Int] = [:]
-    private var sceneGpuSamples: [String: [Double]] = [:]
+    private var sceneInternalHeightCap: [BudgetKey: Int] = [:]
+    private var sceneGpuSamples: [BudgetKey: [Double]] = [:]
 
+    var supportsMetal4TensorCaustics: Bool { sirenTensorPipeline != nil }
     var usesMetal4TensorCaustics: Bool {
-        useTensorCaustics && sirenTensorPipeline != nil
+        useTensorCaustics && supportsMetal4TensorCaustics
     }
 
     private let bindings: FilmBindingsManifest
@@ -348,7 +368,7 @@ final class FilmMeshRenderer {
     private let msGgxLutTex: MTLTexture
     private let localProbesTex: MTLTexture
     private let tensorFieldTex: MTLTexture
-    private let dummyCodecTex: MTLTexture
+    private let blackTexture: MTLTexture
     private let dummyUiTextTex: MTLTexture
 
     // 4 static samplers mirrored explicitly from src/render/trilogy_renderer.cpp:2096-2127
@@ -392,6 +412,9 @@ final class FilmMeshRenderer {
     private var gatePreGlassRequested = false
     private var gatePreGlassRecorded = false
     private var spatialState: MetalFXSpatialState?
+    // Avoid repeatedly rebuilding a rejected scaler every frame. Changing
+    // the resolution preset or cycling MetalFX allows a fresh attempt.
+    private var failedSpatialSize: (Int, Int, Int, Int)?
     private var flipScratchTex: MTLTexture?
 
     init(
@@ -586,9 +609,9 @@ final class FilmMeshRenderer {
               let uiTextDummy = device.makeTexture(descriptor: uiTextDummyDesc) else {
             throw PreviewError("Could not allocate present-pass placeholder textures.")
         }
-        codecDummy.label = "Film gCodecDecodedTex placeholder"
+        codecDummy.label = "Film black pixel (codec and bloom)"
         uiTextDummy.label = "Film gUiTextTex placeholder"
-        dummyCodecTex = codecDummy
+        blackTexture = codecDummy
         dummyUiTextTex = uiTextDummy
 
         // Verify all 8 committed .bmesh files through AssetCatalog (SHA-256 + 64 B vertex stride check)
@@ -1061,52 +1084,54 @@ final class FilmMeshRenderer {
     /// Returns true if this call newly stepped down `sceneID`.
     @discardableResult
     func recordMeasuredGpuTime(sceneID: String, outputHeight: Int, gpuMs: Double) -> Bool {
-        guard gpuMs.isFinite, gpuMs > 0, outputHeight > 1080,
+        guard renderHeightLimit == nil, gpuMs.isFinite, gpuMs > 0, outputHeight > 1080,
               useMetalFX, supportsMetalFXSpatial else {
             return false
         }
-        let defaultCap = usesMetal4TensorCaustics ? outputHeight : 1080
-        let minCap = usesMetal4TensorCaustics ? 1080 : 900
+        let key = BudgetKey(sceneID: sceneID, tensor: usesMetal4TensorCaustics)
+        let defaultCap = key.tensor ? outputHeight : 1080
+        let minCap = key.tensor ? 1080 : 900
 
         budgetLock.lock()
         defer { budgetLock.unlock() }
-        let currentCap = sceneInternalHeightCap[sceneID] ?? defaultCap
+        let currentCap = sceneInternalHeightCap[key] ?? defaultCap
         if currentCap <= minCap {
             return false
         }
-        var window = sceneGpuSamples[sceneID] ?? []
+        var window = sceneGpuSamples[key] ?? []
         window.append(gpuMs)
         if window.count > Self.measuredCostWindowFrames {
             window.removeFirst(window.count - Self.measuredCostWindowFrames)
         }
-        sceneGpuSamples[sceneID] = window
+        sceneGpuSamples[key] = window
         guard window.count >= Self.measuredCostMinSamples else {
             return false
         }
         let sorted = window.sorted()
         let p95 = sorted[(sorted.count * 95 + 99) / 100 - 1]
         if p95 > Self.metalFXPromotionMs {
-            sceneInternalHeightCap[sceneID] = minCap
-            sceneGpuSamples.removeValue(forKey: sceneID)
+            sceneInternalHeightCap[key] = minCap
+            sceneGpuSamples.removeValue(forKey: key)
             return true
         }
         return false
     }
 
     private func internalHeightCap(for sceneID: String, outputHeight: Int) -> Int {
-        let defaultCap = usesMetal4TensorCaustics ? outputHeight : min(outputHeight, 1080)
+        let key = BudgetKey(sceneID: sceneID, tensor: usesMetal4TensorCaustics)
+        let defaultCap = key.tensor ? outputHeight : min(outputHeight, 1080)
         budgetLock.lock()
         defer { budgetLock.unlock() }
-        return min(defaultCap, sceneInternalHeightCap[sceneID] ?? defaultCap)
+        return min(defaultCap, sceneInternalHeightCap[key] ?? defaultCap)
     }
 
     func resolutionPlan(outputWidth: Int, outputHeight: Int, sceneID: String) -> InternalResolutionPlan {
-        guard outputHeight > 1080 else {
-            return .native(width: outputWidth, height: outputHeight)
-        }
-
         let targetHeight: Int
-        if !usesMetal4TensorCaustics {
+        if let limit = renderHeightLimit, limit > 0 {
+            targetHeight = min(outputHeight, limit)
+        } else if outputHeight <= 1080 {
+            return .native(width: outputWidth, height: outputHeight)
+        } else if !usesMetal4TensorCaustics {
             // Below GPU family 10 (or --no-tensor): enforce <= 1080p internal ceiling
             // (and allow measured-cost step to 900p when MetalFX is enabled).
             let cap = useMetalFX ? internalHeightCap(for: sceneID, outputHeight: outputHeight) : 1080
@@ -1121,8 +1146,12 @@ final class FilmMeshRenderer {
             return .native(width: outputWidth, height: outputHeight)
         }
         let rawWidth = max(2, (outputWidth * targetHeight + outputHeight / 2) / outputHeight)
-        let scaledWidth = (rawWidth + 1) & ~1
-        if useMetalFX && supportsMetalFXSpatial {
+        let scaledWidth = min(outputWidth, (rawWidth + 1) & ~1)
+        // The HUD offers at most a 2× upscale on each axis. Spatial scaler
+        // creation still determines whether the device accepts this exact pair.
+        let withinRange = renderHeightLimit == nil || (2 * scaledWidth >= outputWidth && 2 * targetHeight >= outputHeight)
+        let rejected = failedSpatialSize.map { $0 == (scaledWidth, targetHeight, outputWidth, outputHeight) } ?? false
+        if useMetalFX && supportsMetalFXSpatial && withinRange && !rejected {
             return .scaledMetalFX(width: scaledWidth, height: targetHeight,
                                   outWidth: outputWidth, outHeight: outputHeight)
         }
@@ -1184,7 +1213,7 @@ final class FilmMeshRenderer {
         return created
     }
 
-    // MARK: Receiver geometry seam (ray atlas); nothing here is reachable from playback.
+    // MARK: Receiver geometry (opt-in ray atlas)
 
     /// Immutable-geometry atlas over the production vertex/index/meshFirstIndices buffers.
     func makeReceiverAtlas() throws -> FilmRayReceiverAtlas {
@@ -1203,6 +1232,14 @@ final class FilmMeshRenderer {
     /// catalogue is published, and whenever a frame's ray scene is unavailable or inconsistent.
     @discardableResult
     func enableRayLighting(libraryURL: URL, conversionURL: URL) throws -> FilmRayLighting {
+        let ray = try makeDemoRays(libraryURL: libraryURL, conversionURL: conversionURL)
+        installDemoRays(ray)
+        return ray
+    }
+
+    /// Safe to prepare off the draw thread. This reads only immutable scene data
+    /// and the new atlas builds from its own vertex copy on a dedicated queue.
+    func makeDemoRays(libraryURL: URL, conversionURL: URL) throws -> FilmRayLighting {
         let filmLibrary = try device.makeLibrary(URL: resourcesURL.appendingPathComponent("film.metallib"))
         var vertexFunctions: [String: MTLFunction] = [:]
         for name in ["VSMain", "VSSky"] {
@@ -1213,11 +1250,13 @@ final class FilmMeshRenderer {
         let ray = try FilmRayLighting.make(device: device, vertexFunctions: vertexFunctions, atlas: atlas,
                                            libraryURL: libraryURL, conversionURL: conversionURL)
         atlas.startPreparation()
-        rayLighting = ray
         return ray
     }
 
-    func disableRayLighting() { rayLighting = nil }
+    /// Publish the configured pipelines only on the draw thread, between frames.
+    func installDemoRays(_ ray: FilmRayLighting?) { rayLighting = ray }
+
+    func disableRayLighting() { installDemoRays(nil) }
 
     /// The film-library companion of the authored raster `PSMain` and the binding tables it is verified against, or nil when
     /// the library or the manifest does not carry it (a mixed-coverage frame then fails closed to the unsplit path).
@@ -1369,9 +1408,16 @@ final class FilmMeshRenderer {
         case .scaledMetalFX(let inW, let inH, let outW, let outH):
             width = inW
             height = inH
-            let fx = try ensureSpatialScaler(inputWidth: inW, inputHeight: inH, outputWidth: outW, outputHeight: outH)
-            activeSpatialFX = fx
-            extraCleanUsage = fx.scaler.colorTextureUsage
+            do {
+                let fx = try ensureSpatialScaler(inputWidth: inW, inputHeight: inH, outputWidth: outW, outputHeight: outH)
+                activeSpatialFX = fx
+                extraCleanUsage = fx.scaler.colorTextureUsage
+            } catch {
+                // No pass has started. Use the same canvas with the normal
+                // Catmull-Rom presentation path and report its actual size.
+                failedSpatialSize = (inW, inH, outW, outH)
+                NSLog("MetalFX unavailable, using Catmull-Rom: %@", String(describing: error))
+            }
         case .scaledPresent(let inW, let inH, _, _):
             width = inW
             height = inH
@@ -2083,7 +2129,6 @@ final class FilmMeshRenderer {
             }
             colorEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             colorEnc.endEncoding()
-            rayLighting?.lastReport = rayReport
 
             // 4. Refractive glass snapshot & glass pass (src/render/trilogy_renderer.cpp:2224-2236, 4151-4191)
             // The snapshot blit also runs for a gate's explicit pre-glass diagnostic request, even with no glass draws.
@@ -2176,10 +2221,12 @@ final class FilmMeshRenderer {
         // 4.5. Pass 1.5: Live 3D Particle Simulation (CSLiveParticlesSub, 8192 GpuLiveParticle x 32 B)
         //      + Instanced Soft-Depth Additive HDR Shading (VSLiveParticles + PSLiveParticles)
         //      (from src/render/m1_taipei_slice.cpp:4388-4489; assets/shaders/m1_taipei_slice.hlsl:5318-5770)
-        do {
+        // Also publish the orbital fallback. A cut must not retain the previous shot's ray badges.
+        rayLighting?.lastReport = rayReport
+        lastFrameDrewParticles = particlesEnabled && frameView.particle_draw_active && frameView.particle_draw_instances > 0
+        lastFrameRotorWash = lastFrameDrewParticles && frameView.rotor_wash_constants.axis_and_motion.3 > 0
+        if particlesEnabled {
             let activeParticleBuffer = particleBuffers[ringSlot]
-            lastFrameDrewParticles = frameView.particle_draw_active && frameView.particle_draw_instances > 0
-            lastFrameRotorWash = lastFrameDrewParticles && frameView.rotor_wash_constants.axis_and_motion.3 > 0
             var partSceneCB = frameView.particle_scene_constants
             let dispatchCount = min(Self.maxSubParticles, Int(frameView.particle_dispatch_count))
             if dispatchCount > 0 {
@@ -2196,7 +2243,7 @@ final class FilmMeshRenderer {
                 partCs.endEncoding()
             }
 
-            if frameView.particle_draw_active, frameView.particle_draw_instances > 0 {
+            if lastFrameDrewParticles {
                 let partPass = MTLRenderPassDescriptor()
                 partPass.colorAttachments[0].texture = targets.hdr
                 partPass.colorAttachments[0].loadAction = .load
@@ -2229,7 +2276,7 @@ final class FilmMeshRenderer {
 
         // 5. Pass 2A & 2B: Six-Level Karis 13-Tap Downsample + Weighted 9-Tap Tent Additive HDR Bloom
         //    (from src/render/m1_taipei_slice.cpp:3931-3974; src/render/m1_post.hpp:9-64; assets/shaders/m1_taipei_slice.hlsl:1637-1728)
-        let bloomCount = max(1, min(FilmRasterTargets.maxBloomMips, Int(frameView.bloom_count)))
+        let bloomCount = bloomEnabled ? max(1, min(FilmRasterTargets.maxBloomMips, Int(frameView.bloom_count))) : 0
         try withUnsafePointer(to: &frameView.bloom_down_constants) { tuplePtr in
             let downCBs = UnsafeRawPointer(tuplePtr).assumingMemoryBound(to: BooFilmPostConstants.self)
             for m in 0..<bloomCount {
@@ -2302,23 +2349,37 @@ final class FilmMeshRenderer {
             compEnc.setDepthStencilState(orbitalDepthState)
 
             var compCB = frameView.composite_constants
+            // See buildFilmPostChainConstants in film_core.cpp. Preserve the filmic tone map
+            // and the source's comfort flags when bypassing individual lens effects.
+            if !depthOfFieldEnabled { compCB.is_first_downsample &= ~0x20100 }
+            // Zero focus weight selects autofocus, which still draws bokeh.
+            lastFrameFocus = compCB.is_first_downsample & 0x1ff == 0x100
+            if !bloomEnabled { compCB.is_first_downsample &= ~0x200 }
+            if !filmGradeEnabled {
+                // kGradeNeutral: identity slope, saturation, power and tints, zero offset.
+                compCB.grade = (1, 1, 1, 1, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1)
+            }
             compEnc.setVertexBytes(&compCB, length: MemoryLayout<BooFilmPostConstants>.size, index: compVsBufPost)
             compEnc.setVertexTexture(targets.distance, index: compVsTexDist)
 
             compEnc.setFragmentBytes(&compCB, length: MemoryLayout<BooFilmPostConstants>.size, index: compPsBufPost)
-            let haloAIdx = max(0, min(bloomCount - 1, Int(frameView.halo_a_mip)))
-            let haloBIdx = max(0, min(bloomCount - 1, Int(frameView.halo_b_mip)))
+            // Streaks and halation sample the mip chain independently of bloom_intensity.
+            // Bind the immutable zero pixel to every input when both bloom passes are skipped.
+            func bloomTexture(_ mip: Int) -> MTLTexture {
+                guard bloomCount > 0 else { return blackTexture }
+                return targets.bloom[max(0, min(bloomCount - 1, mip))]
+            }
             compEnc.setFragmentTexture(targets.hdr, index: compPsTexHdr)
-            compEnc.setFragmentTexture(targets.bloom[0], index: compPsTexBloom0)
+            compEnc.setFragmentTexture(bloomTexture(0), index: compPsTexBloom0)
             compEnc.setFragmentTexture(targets.dofDistance, index: compPsTexDofDist)
-            compEnc.setFragmentTexture(targets.bloom[haloAIdx], index: compPsTexHaloA)
-            compEnc.setFragmentTexture(targets.bloom[haloBIdx], index: compPsTexHaloB)
+            compEnc.setFragmentTexture(bloomTexture(Int(frameView.halo_a_mip)), index: compPsTexHaloA)
+            compEnc.setFragmentTexture(bloomTexture(Int(frameView.halo_b_mip)), index: compPsTexHaloB)
             compEnc.setFragmentSamplerState(linearClampSampler, index: compPsSampClamp)
             compEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             compEnc.endEncoding()
         }
 
-        // 6.5. Optional MetalFX spatial upscale (1080p internal -> 1440p clean canvas)
+        // 6.5. Optional MetalFX spatial upscale from the internal to the output canvas.
         let presentSrcTex: MTLTexture
         let presentSrcWidth: Int
         let presentSrcHeight: Int
@@ -2385,10 +2446,10 @@ final class FilmMeshRenderer {
             #if BOO_FILM_CODEC
             let decoded = codec?.record(command, clean: presentSrcTex, constants: presentCB,
                                         scene: sceneID, scaled: activeSpatialFX != nil, live: live)
-            let codecTexture = decoded ?? dummyCodecTex
+            let codecTexture = decoded ?? blackTexture
             if decoded != nil { presentCB.hud_flags |= 1 << 13 }
             #else
-            let codecTexture = dummyCodecTex
+            let codecTexture = blackTexture
             #endif
             guard let presEnc = command.makeRenderCommandEncoder(descriptor: presentPassDesc) else {
                 throw PreviewError("Could not start film present pass.")
@@ -2428,6 +2489,8 @@ final class FilmMeshRenderer {
             flipBlit.endEncoding()
         }
 
+        lastFrameScaled = activeSpatialFX != nil
+        lastFrameResolution = (width, height, outputCanvasWidth, outputCanvasHeight)
         return targets.hdr
     }
 

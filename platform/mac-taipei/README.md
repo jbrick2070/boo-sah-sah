@@ -1,6 +1,6 @@
 # BOO SAH SAH — Mac Metal Film Player
 
-This native macOS player renders the full 360-second seven-scene film (`assets/cues/film_360s.json`) in both **Family** and **Midnight** editions through the unified Metal raster pipeline across the entire 0–360 s timeline. Separate 48 kHz procedural stereo scores (`TaipeiScore-family.wav` and `TaipeiScore-midnight.wav`) are rendered at build time and bundled; CoreAudio drives playback once from `0:00` to `6:00` (stopping on the last frame, where `Space` restarts from `0:00` and scrubbing/jumping remain active), swapping to the matching score at the current film time when switching editions. The HUD overlay is off by default. See [`docs/EDITIONS_TODO.md`](../../docs/EDITIONS_TODO.md) for the full Mac vs Windows edition breakdown (real-time 12 ms WASAPI crossfade, froxel volumetric fog, per-edition film subtitles, CUDA particle seed XOR, and legacy `--m1-slice` edition flags remain Windows-only).
+This native macOS player renders the full 360-second seven-scene film (`assets/cues/film_360s.json`) in both **Family** and **Midnight** editions through the unified Metal raster pipeline across the entire 0–360 s timeline. Separate 48 kHz procedural stereo scores (`TaipeiScore-family.wav` and `TaipeiScore-midnight.wav`) are rendered at build time and bundled; CoreAudio drives playback once from `0:00` to `6:00` (stopping on the last frame, where `Space` restarts from `0:00` and scrubbing/jumping remain active), swapping to the matching score at the current film time when switching editions. The standard player starts with a clean picture. For the interactive hardware demo use the [parity preview](#full-technology-demo). See [`docs/EDITIONS_TODO.md`](../../docs/EDITIONS_TODO.md) for the full Mac vs Windows edition breakdown (real-time 12 ms WASAPI crossfade, froxel volumetric fog, per-edition film subtitles, CUDA particle seed XOR, and legacy `--m1-slice` edition flags remain Windows-only).
 
 On Apple GPU family 10 and later, the caustic field runs the PC version's 64-layer SIREN model using Metal 4 tensor operations. The scalar Metal compute shader is available through `--no-tensor` / `--scalar` and serves as the fallback on earlier devices.
 
@@ -36,6 +36,74 @@ bash check.sh
 ```
 
 Third-party attributions and credits appear in **About BOO SAH SAH** (app menu), at the bottom of the **Technologies** panel (`Cmd-T`), and via `TaipeiPreview --credits`.
+
+## Full technology demo
+
+The Mac parity preview has one player and one HUD. Build it from this directory with the verified ray cache. If the cache needs refreshing, run `bash fetch-spv.sh --rays` on the wired development setup first.
+
+```sh
+python3 -I shader-cache.py --rays
+bash build.sh --parity-preview
+open ".build/Taipei Parity Preview.app" --args --overlay
+```
+
+Double-clicking the parity app starts with the full HUD. **H** switches between the full panel and clean cinema. **Tab** or **F1** cycles through the panel, a compact strip with clickable abbreviations, a docked **+ HUD** tab and a clean picture. Minus collapses a level, plus restores the panel and the sidebar button switches sides. **F**, **Control-Command-F**, or the diagonal arrows enter or leave native macOS full screen. The View menu includes the HUD, neural comparison and full-screen commands. Start the parity player with `--no-overlay` for clean playback. Timed runs and CLI captures keep their original defaults.
+
+**I** restores the full Windows-style dashboard with hardware, effects, neural textures, statistics and resolution together. Backtick cycles through full, mini and the docked tab. The bottom bar has previous act, play or pause, next act, mute, song selection, restore defaults and technology details. Select Auto or set a render ceiling of 720p, 900p, 1080p or 1440p. A smaller window still limits the drawable. The resolution readout shows the completed frame’s render size → output size. Display reports the window's pixel area. Auto maintains separate resolution budgets for scalar and tensor caustics. Manual resolutions and ray experiments leave those budgets alone.
+
+The last two seconds of samples show completed frames per second, distinct Metal presentation timestamps per second, median CPU encode time, median GPU time and GPU p95. A dash means that a measurement is unavailable. App physical footprint and Metal allocation may overlap on unified memory. The last line lists extra MetalFX device capabilities awaiting integration. Hover there for the complete feature inventory. A LIVE badge on a row identifies activity in the film. A supported feature can remain IDLE until the relevant cue, resolution or effect is selected.
+
+Click a row to switch an effect, including while paused. Clicking an IDLE row disables the pending request. Clicking OFF enables it. The header reports frame dimensions, render rate and median GPU duration, falling back to the last valid frame duration when held. **⌘T** opens the detailed technology report. **Restore defaults** clears the experiments, retaining the launch settings for tensor caustics and MetalFX. **Esc** backs out of a comparison or closes the HUD. These controls stay in the local view above the clean texture.
+
+| Switch | What changes |
+| --- | --- |
+| Ray tracing | Builds the acceleration structures in the background, then lights covered batches with Metal rays. The player keeps raster lighting during preparation, on unsupported shots and on failure. First-time Metal pipeline compilation can take over a minute. |
+| Path tracing | Enables rays and four diffuse paths in eligible opaque draws. |
+| Spatial resolve | Enables both dependencies and applies the authored 16-tap spatial filter. Disabling a dependency disables the stages that require it. |
+| MetalFX | Enables spatial upscaling when the internal resolution is lower than the output. Native shots show Idle. |
+| Neural caustics | Switches the same 64-layer SIREN between Metal 4 tensors and the scalar GPU implementation. |
+| GPU particles | Toggles simulation and drawing, including rotor wash. Some shots have no particle draw. |
+| HDR bloom | Toggles downsampling, upsampling and the bloom inputs to the lens effects. |
+| Depth of field | Toggles autofocus and authored bokeh. |
+| Film grade | Switches the shot grade to neutral without changing the filmic tone map. |
+| Madame N | Toggles the original Core ML director and the scripted director. The authored locks stay in effect. |
+| Audio response | Controls how measured frequency bands drive the image, without muting the song. |
+| Signal Hijack | **V** toggles the full-screen broadcast effect. |
+| H.264 | Selects hardware VideoToolbox for Signal Hijack or the HUD monitor at 245–275 s. Enable **V** for an immediate full-screen test while playing. The shader takes over during startup, on pause or when the hardware frame is late. |
+
+The lightweight player built with plain `bash build.sh` leaves the optional ray, director and VideoToolbox controls unavailable. The release defaults stay on raster lighting and the scripted director. The original 60-second slice retains its own overlay.
+
+### Glass Orchid and the Neural Engine
+
+**Shift-N** opens a solo comparison of the original, reconstruction and 4× error. The player holds the film, then restores the preceding play state. Choose **CPU + Neural Engine**, **CPU + GPU** or **CPU only** for a per-device comparison. If a model call fails on the first two routes, the player retries on CPU and displays the fallback. Click the magnifier to zoom all three views together. The decoder runs on demand and the comparison does not alter the film or its clean output.
+
+The Mac uses the Windows 64×64×8 quantized texture, eight position features and the same 16 → 32 → 32 → 3 network. The 39,628-byte payload includes the grid, scales, offsets and FP32 decoder. The ratio compares that payload to a 512² RGBA8 image. The app bundles the original separately for scoring, so the ratio measures texture representation only. The HUD reports RGB PSNR on rounded 8-bit samples and the median of seven warm predictions. Feature preparation, model loading, readback and scoring are outside that timer.
+
+`OrchidDecoder.mlmodel` is generated by `make-orchid-model.py` with coremltools 9.0 and NumPy 2.3.5. The build checks its SHA-256 and the original neural asset before Xcode compilation. No Python model dependencies are needed to build or run the player.
+
+```sh
+bin=".build/Taipei Parity Preview.app/Contents/MacOS/TaipeiPreview"
+MTL_DEBUG_LAYER=1 "$bin" --selftest-tech-hud
+BOO_HUD_PROFILE=1 "$bin" --selftest-tech-hud
+xcrun xctrace record --template 'Core ML' --instrument 'Neural Engine' --instrument 'Points of Interest' --no-prompt --time-limit 15s --output "$TMPDIR/Orchid.trace" --launch -- "$PWD/$bin" --trace-orchid
+```
+
+Use the [Core ML and Neural Engine timelines](https://developer.apple.com/videos/play/wwdc2022/10027/) together. The HUD labels Core ML's preferred placement as a **compute plan**. For runtime attribution inspect the process's Core ML model-layer events and the hardware intervals contained in the `Orchid Auto`, `Orchid GPU` and `Orchid CPU` signposts. On the M6 with Xcode 27.2, the parity app reported `ANE_RUNTIME`, `MPS` and `BNNS` respectively for all three Glass Orchid layers in the Neural Engine, GPU and CPU runs. Each of 101 Neural Engine predictions contained a hardware interval. None of 101 CPU or 101 GPU predictions overlapped one. The ad-hoc App Sandbox run measured warm medians of 1.72 ms, 2.24 ms and 4.52 ms respectively. RGB PSNR was 32.35, 32.34 and 32.35 dB. These results apply to Glass Orchid only.
+
+### M6 moving shot at 105 s
+
+Each row measures 21 consecutive 2560×1440 offscreen GPU frames after three warmups. The four routes produced distinct images. The 540p comparison at 105 s drew 233 opaque ray batches in each ray-enabled mode. Only the raster measurement meets the 16.67 ms budget in this specific shot. The ray modes remain opt-in.
+
+| Route | Median | p95 |
+| --- | ---: | ---: |
+| Raster | 11.79 ms | 12.48 ms |
+| Scene rays | 67.97 ms | 68.77 ms |
+| Four diffuse paths | 125.07 ms | 126.82 ms |
+| Four diffuse paths and 16-tap spatial resolve | 135.80 ms | 138.90 ms |
+
+### Remaining Windows comparisons
+
+Track [Windows controls and comparisons](../../docs/USER_GUIDE.md) feature by feature. MetalFX temporal scaling, temporal denoising and frame interpolation have capability checks only. Other gaps include neural shading, the trainable radiance cache, full scene split comparisons, held history, froxel fog and external clean texture sharing in the sandbox. The local clean RGB10A2 stage precedes the HUD. NVIDIA Reflex, DLSS, CUDA and NVENC are specific to Windows builds.
 
 ## Shader provenance and ray diagnostics
 
@@ -77,7 +145,7 @@ A build without codec support passed the film-core test and reproduced the origi
 
 ## Optional Madame N director
 
-The parity preview adds the film's original Madame N model to the hardware codec preview. Each feature has its own launch flag. Both the normal build and the parity preview without `--coreml-director` retain the scripted director.
+The parity preview includes the original Madame N model, the hardware codec and the scene ray pipelines. The director and codec can be selected in the HUD or by launch flag. Both the normal build and the parity preview without `--coreml-director` retain the scripted director.
 
 ```sh
 bash build.sh --parity-preview
@@ -100,4 +168,4 @@ Family with Metal API Validation and Midnight under an ad-hoc App Sandbox signat
 
 In a moving shot beginning at 154 s, each run completed eight predictions over 90 frames. After 30 warmup frames, all 60 measured frames used the inferred controls and MetalFX at 1440p output. GPU p95 was 14.92 ms with validation and 15.06 ms in the sandbox. The sandbox model-call p95 on the separate numerical test was 0.014 ms. These tests used an offscreen target and a synthetic envelope for the moving shot. Visible presentation and live music still need a separate playback check.
 
-The compute plan preferred CPU on all seven layers. A targeted Instruments run recorded zero Neural Engine hardware intervals and zero Core ML signpost rows, leaving execution-device attribution unresolved. The preview makes no Neural Engine claim.
+The compute plan preferred CPU on all seven layers. A targeted Instruments run recorded zero Neural Engine hardware intervals and zero Core ML signpost rows, leaving execution-device attribution unresolved. The director makes no Neural Engine claim. The separate Glass Orchid decoder has its own runtime evidence above.

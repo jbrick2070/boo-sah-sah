@@ -140,6 +140,33 @@ final class FilmRenderer {
             filmMeshRenderer?.useMetalFX = useMetalFX
         }
     }
+    // The HUD can change these before the first frame or between any two draws.
+    // Keep the preloaded mesh in sync without rebuilding its assets or pipelines.
+    var renderHeightLimit: Int? {
+        didSet { filmMeshRenderer?.renderHeightLimit = renderHeightLimit }
+    }
+    var neuralCausticsEnabled: Bool {
+        didSet { filmMeshRenderer?.useTensorCaustics = neuralCausticsEnabled }
+    }
+    var particlesEnabled = true {
+        didSet { filmMeshRenderer?.particlesEnabled = particlesEnabled }
+    }
+    var bloomEnabled = true {
+        didSet { filmMeshRenderer?.bloomEnabled = bloomEnabled }
+    }
+    var filmGradeEnabled = true {
+        didSet { filmMeshRenderer?.filmGradeEnabled = filmGradeEnabled }
+    }
+    var depthOfFieldEnabled = true {
+        didSet { filmMeshRenderer?.depthOfFieldEnabled = depthOfFieldEnabled }
+    }
+    var reactiveAudioEnabled = true {
+        didSet {
+            #if BOO_FILM_DIRECTOR
+            if oldValue != reactiveAudioEnabled { director?.reset() }
+            #endif
+        }
+    }
 
     var durationSeconds: Double {
         Double(durationSamples) / Double(sampleRate)
@@ -162,9 +189,11 @@ final class FilmRenderer {
     private let labelTextureDescriptor: MTLTextureDescriptor
     private var cachedOverlayKey: OverlayCacheKey?
     private var filmMeshRenderer: FilmMeshRenderer?
+    var demoMesh: FilmMeshRenderer? { filmMeshRenderer }
 
     init(pipeline: TaipeiPipeline, resourcesURL: URL, edition: FilmEdition = .family) throws {
         self.pipeline = pipeline
+        neuralCausticsEnabled = pipeline.usesNeuralCaustics
         self.resourcesURL = resourcesURL
         self.edition = edition
         let info = boo_timeline_info()
@@ -314,7 +343,13 @@ final class FilmRenderer {
 
     func enableHardwareCodec() throws {
         let mesh = try ensureFilmMeshRenderer()
+        mesh.codec?.stop()
         mesh.codec = FilmCodec(function: pipeline.makeFunction(named: "filmCodec709"))
+    }
+
+    func disableHardwareCodec() {
+        codec?.stop()
+        filmMeshRenderer?.codec = nil
     }
     #endif
 
@@ -325,11 +360,12 @@ final class FilmRenderer {
         _ = try ensureFilmMeshRenderer()
     }
 
+    var tensorCausticsSupported: Bool {
+        filmMeshRenderer?.supportsMetal4TensorCaustics ?? pipeline.device.supportsFamily(.apple10)
+    }
+
     var usesFilmTensorCaustics: Bool {
-        if let existing = filmMeshRenderer {
-            return existing.usesMetal4TensorCaustics
-        }
-        return pipeline.usesNeuralCaustics
+        neuralCausticsEnabled && tensorCausticsSupported
     }
 
     /// nil until the first film frame has created the raster renderer.
@@ -364,18 +400,19 @@ final class FilmRenderer {
     }
 
     private func ensureFilmMeshRenderer() throws -> FilmMeshRenderer {
-        if let existing = filmMeshRenderer {
-            existing.useTensorCaustics = pipeline.usesNeuralCaustics
-            existing.useMetalFX = useMetalFX
-            return existing
-        }
+        if let existing = filmMeshRenderer { return existing }
         let created = try FilmMeshRenderer(
             device: pipeline.device,
             queue: pipeline.queue,
             resourcesURL: resourcesURL,
             seed: seed,
-            useTensorCaustics: pipeline.usesNeuralCaustics,
+            useTensorCaustics: neuralCausticsEnabled,
             useMetalFX: useMetalFX)
+        created.renderHeightLimit = renderHeightLimit
+        created.particlesEnabled = particlesEnabled
+        created.bloomEnabled = bloomEnabled
+        created.filmGradeEnabled = filmGradeEnabled
+        created.depthOfFieldEnabled = depthOfFieldEnabled
         filmMeshRenderer = created
         return created
     }
@@ -392,16 +429,24 @@ final class FilmRenderer {
     ) throws -> FilmSceneState {
         let state = sceneState(at: filmSeconds)
         let meshRenderer = try ensureFilmMeshRenderer()
-        #if BOO_FILM_DIRECTOR
         var controls = live
-        if let director, let live {
+        if !reactiveAudioEnabled {
+            controls?.audioLow = 0
+            controls?.audioMid = 0
+            controls?.audioHigh = 0
+            controls?.audioBeat = 0
+            controls?.audioLevel = 0
+            #if BOO_FILM_DIRECTOR
+            controls?.directorEnvelope = nil
+            #endif
+        }
+        #if BOO_FILM_DIRECTOR
+        if let director, let live = controls {
             let mood = director.evaluate(seconds: Float(state.filmSeconds), edition: edition,
                                          envelope: live.directorEnvelope, playing: live.directorPlaying)
             controls?.mood = mood
             director.observe(cmd, applied: mood?.inferred == true)
         }
-        #else
-        let controls = live
         #endif
         _ = try meshRenderer.encode(
             cmd,

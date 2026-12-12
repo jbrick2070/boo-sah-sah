@@ -1,0 +1,301 @@
+import AppKit
+import MetalKit
+import SwiftUI
+
+private func verifyDemo(_ condition: Bool, _ message: String) throws {
+    if !condition { throw PreviewError("Technology HUD: \(message)") }
+}
+
+@MainActor private func settleDemo(_ ready: () -> Bool) throws {
+    // Cold compilation of the three ray fragments can take over a minute.
+    let deadline = Date().addingTimeInterval(180)
+    while !ready() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    try verifyDemo(ready(), "worker timeout")
+}
+
+private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
+    print(String(format: "Glass Orchid | %@ | plan %@ | median %.3f ms | PSNR %.5f dB | %d bytes",
+                 result.device.rawValue, result.plan, result.milliseconds, result.psnr, OrchidDecoder.payloadBytes))
+    try verifyDemo(abs(result.psnr - 32.34565) < 0.05 && result.milliseconds > 0, "texture reconstruction")
+    try verifyDemo(result.device == device || result.device == .cpu, "CPU control")
+    for image in [result.original, result.decoded, result.errorMap] {
+        try verifyDemo(image.width == 512 && image.height == 512, "texture dimensions")
+    }
+}
+
+@MainActor func checkOrchid(resources: URL) throws {
+    var outcome: Result<Void, Error>?
+    Task {
+        do {
+            for device in OrchidDevice.allCases {
+                try verifyOrchid(try await OrchidDecoder.run(resources: resources, device: device), device: device)
+            }
+            outcome = .success(())
+        } catch { outcome = .failure(error) }
+    }
+    try settleDemo { outcome != nil }
+    try outcome?.get()
+}
+
+/// Render the actual UI at a known logical size without displaying a window.
+/// Opt-in screenshots go only to the caller's explicit diagnostic directory.
+@MainActor private func captureDemo(_ hud: TechnologyHUD, _ name: String, film: [UInt8]? = nil) throws {
+    guard let dir = ProcessInfo.processInfo.environment["BOO_HUD_CAPTURE_DIR"] else { return }
+    let shot: CGImage? = film.flatMap { pixels in
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB)
+        else { return nil }
+        return CGImage(width: 960, height: 540, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 3840,
+                       space: space, bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue)],
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+    for (width, height) in (film == nil ? [(960, 540), (480, 270)] : [(960, 540)]) {
+        let surface = DemoSurface(hud: hud).background {
+            if let shot { Image(decorative: shot, scale: 1).resizable() }
+        }.frame(width: CGFloat(width), height: CGFloat(height))
+        let renderer = ImageRenderer(content: surface)
+        renderer.scale = film == nil ? 2 : 1
+        guard let image = renderer.cgImage,
+              let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            throw PreviewError("HUD image unavailable")
+        }
+        try data.write(to: URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent("\(name)-\(width).png"))
+    }
+}
+
+@MainActor func checkTechnologyHUD(renderer: TaipeiRenderer, strings: UiStringsCatalog) throws {
+    _ = NSApplication.shared
+    try verifyDemo(FilmTiming.selfTest(), "frame timing, expiry or missing display timestamps")
+    let film = renderer.filmRenderer
+    try film.preloadFilmRaster()
+    guard let mesh = film.demoMesh else { throw PreviewError("Missing film mesh") }
+    let device = renderer.pipeline.device
+    let playhead = SimulatedAudioPlayhead(duration: film.durationSeconds, initialTime: 105)
+    renderer.transportClock = FilmTransportClock(playhead: playhead, sampleRate: film.sampleRate, durationSamples: film.durationSamples)
+    let view = TaipeiView(frame: NSRect(x: 0, y: 0, width: 960, height: 540), device: device)
+    view.isPaused = true
+    view.autoResizeDrawable = false
+    view.drawableSize = CGSize(width: 960, height: 540)
+    renderer.liveView = view
+    let hud = TechnologyHUD(renderer: renderer, strings: strings, details: {})
+    hud.attach(to: view)
+    let menu = NSMenu()
+    hud.addMenuItems(to: menu)
+    func key(_ code: UInt16, _ chars: String, _ flags: NSEvent.ModifierFlags = []) throws {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+              timestamp: 1, windowNumber: 0, context: nil, characters: chars, charactersIgnoringModifiers: chars,
+              isARepeat: false, keyCode: code) else { throw PreviewError("Missing key event") }
+        view.keyDown(with: event)
+    }
+    try key(4, "h")
+    try verifyDemo(renderer.showOverlay && hud.rows.count == DemoEffect.allCases.count && view.subviews.count == 1,
+                   "HUD did not open")
+    let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 960, height: 540, mipmapped: false)
+    desc.usage = .renderTarget
+    desc.storageMode = .shared
+    guard let output = device.makeTexture(descriptor: desc) else { throw PreviewError("Missing HUD test target") }
+    var controls = FilmLiveControls()
+    controls.audioLow = 0.9
+    controls.audioMid = 0.7
+    controls.audioHigh = 0.8
+    controls.audioBeat = 0.85
+    controls.audioLevel = 0.95
+    func frame(_ seconds: Float, progress: Bool = false) throws -> [UInt8] {
+        try autoreleasepool {
+            guard let cmd = renderer.pipeline.queue.makeCommandBuffer() else { throw PreviewError("HUD command") }
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = output
+            pass.colorAttachments[0].loadAction = .dontCare
+            pass.colorAttachments[0].storeAction = .store
+            let start = ProcessInfo.processInfo.systemUptime
+            try film.encodeFilmRaster(cmd, to: pass, filmSeconds: seconds, showOverlay: progress, live: controls)
+            let cpu = (ProcessInfo.processInfo.systemUptime - start) * 1000
+            let evidence = DemoFrame(mesh: mesh, live: controls)
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            try verifyDemo(cmd.status == .completed, "frame failed: \(String(describing: cmd.error))")
+            renderer.demoFrame = evidence.timed((cmd.gpuEndTime - cmd.gpuStartTime) * 1000)
+            if progress { renderer.hudTiming?.record(cpuMS: cpu, gpuMS: (cmd.gpuEndTime - cmd.gpuStartTime) * 1000) }
+            hud.refresh()
+            var bytes = [UInt8](repeating: 0, count: 960 * 540 * 4)
+            output.getBytes(&bytes, bytesPerRow: 960 * 4, from: MTLRegionMake2D(0, 0, 960, 540), mipmapLevel: 0)
+            return bytes
+        }
+    }
+    let reference = try frame(105)
+    let measure = ProcessInfo.processInfo.environment["BOO_HUD_PROFILE"] == "1"
+    if measure { try measureDemoRoute(film, name: "raster") }
+    try key(34, "i")
+    try verifyDemo(hud.level == .full && hud.sizeLine == "960×540 → 960×540", "render dimensions")
+    try verifyDemo(hud.statistics.contains { $0.0 == hud.text("presented") && $0.1 == "— fps" }, "invented display FPS")
+    try settleDemo { !hud.hardware.isEmpty }
+    try verifyDemo(hud.hardware.count >= 12, "capability inventory")
+    print("Device \(hud.deviceName) | \(hud.hardware.filter(\.supported).count)/\(hud.hardware.count) supported | \(hud.hardware.filter { $0.supported && $0.implemented }.count) in build")
+    let dashboard = try frame(105, progress: true)
+    try verifyDemo(renderer.hudTiming?.snapshot().gpuMS != nil && renderer.hudTiming?.snapshot().displayFPS == nil,
+                   "offscreen measurement is not presentation")
+    try verifyDemo(try frame(105) == reference, "progress contaminated the clean frame")
+    try captureDemo(hud, "hud", film: dashboard)
+    try key(48, "\t")
+    try verifyDemo(hud.level == .compact && renderer.hudMinimized, "compact HUD")
+    try captureDemo(hud, "compact", film: reference)
+    hud.onRight = true
+    try key(48, "\t")
+    try verifyDemo(hud.level == .tab && renderer.hudMinimized, "nested tab")
+    try captureDemo(hud, "tab", film: reference)
+    hud.onRight = false
+    try key(50, String(UnicodeScalar(96)))
+    try verifyDemo(!renderer.hudMinimized && menu.items.contains { $0.action == #selector(TechnologyHUD.fullScreen) },
+                   "restore HUD or full-screen menu")
+    let output1440 = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 2560, height: 1440, mipmapped: false)
+    output1440.storageMode = .private
+    output1440.usage = .renderTarget
+    guard let canvas = device.makeTexture(descriptor: output1440) else { throw PreviewError("Resolution test") }
+    for height in TechnologyHUD.heights {
+        hud.setLimit(height)
+        _ = try film.renderFilmRasterAndWait(to: canvas, filmSeconds: 105)
+        let dims = mesh.lastFrameResolution
+        try verifyDemo(dims?.height == height && dims?.width == height * 16 / 9 && dims?.outputHeight == 1440
+                       && dims?.outputWidth == 2560, "resolution \(height)")
+        print("Resolution \(height * 16 / 9)×\(height) → 2560×1440 | MetalFX \(mesh.lastFrameScaled)")
+        if height == 720 {
+            hud.set(.metalFX, false)
+            _ = try film.renderFilmRasterAndWait(to: canvas, filmSeconds: 105)
+            try verifyDemo(!mesh.lastFrameScaled && mesh.lastFrameResolution?.height == 720, "spatial fallback")
+            hud.set(.metalFX, true)
+        }
+    }
+    _ = try frame(105)
+    try verifyDemo(mesh.lastFrameResolution?.height == 540, "manual limit exceeded drawable")
+    hud.reset()
+    try verifyDemo(film.renderHeightLimit == nil, "Auto resolution")
+    try key(45, "N", .shift)
+    try verifyDemo(hud.comparing && !playhead.isPlaying && playhead.currentTime == 105, "Shift-N changed act")
+    for device in OrchidDevice.allCases {
+        if device != .neural { hud.runComparison(device) }
+        try settleDemo { !hud.running }
+        guard let result = hud.result else { throw PreviewError("Missing texture result") }
+        try verifyOrchid(result, device: device)
+        if device == .neural { try captureDemo(hud, "orchid") }
+    }
+    try key(53, "\u{1b}")
+    try verifyDemo(playhead.isPlaying && !hud.comparing && playhead.currentTime == 105, "resume after comparison")
+    renderer.togglePlayPause()
+    hud.toggleComparison()
+    hud.toggleComparison()
+    try verifyDemo(!playhead.isPlaying && !hud.comparing, "paused comparison or cancellation")
+    for effect in [DemoEffect.bloom, .grade, .focus, .particles, .reactive, .hijack] {
+        let before = effect != .hijack
+        var changed = false
+        for t: Float in [105, 154, 213, 250, 16] {
+            let baseline = t == 105 ? reference : try frame(t)
+            hud.set(effect, !before)
+            let other = try frame(t)
+            hud.set(effect, before)
+            let restored = try frame(t)
+            try verifyDemo(restored == baseline, "\(effect.rawValue) left stale pixels at \(t)")
+            if other != baseline {
+                let delta = zip(other, baseline).reduce(0) { $0 + ($1.0 == $1.1 ? 0 : 1) }
+                print("\(effect.rawValue) | \(t)s | changed \(delta) channel bytes, exact restore")
+                changed = true
+                break
+            }
+        }
+        try verifyDemo(changed, "\(effect.rawValue) did not affect any checked cue")
+    }
+    if film.usesFilmTensorCaustics {
+        hud.set(.caustics, false)
+        _ = try frame(105)
+        try verifyDemo(!mesh.usesMetal4TensorCaustics, "scalar")
+        if mesh.supportsMetalFXSpatial {
+            let scene = film.sceneState(at: 105).id
+            for _ in 0..<30 { _ = film.recordFilmGpuTime(sceneID: scene, outputHeight: 1440, gpuMs: 19) }
+            let scalar = film.liveFilmState(outputWidth: 2560, outputHeight: 1440, filmSeconds: 105)
+            try verifyDemo(scalar?.scaledWithMetalFX == true && scalar?.internalHeight == 900, "scaler")
+            hud.set(.metalFX, false)
+            try verifyDemo(film.liveFilmState(outputWidth: 2560, outputHeight: 1440, filmSeconds: 105)?.scaledWithMetalFX == false,
+                           "scaler disabled")
+        }
+        hud.reset()
+        let returned = try frame(105)
+        try verifyDemo(mesh.usesMetal4TensorCaustics && returned == reference, "tensor restore")
+        try verifyDemo(film.liveFilmState(outputWidth: 2560, outputHeight: 1440, filmSeconds: 105)?.internalHeight == 1440,
+                       "experimental samples changed the regular render budget")
+    }
+    #if BOO_FILM_DIRECTOR
+    hud.set(.director, true)
+    _ = try frame(154)
+    try settleDemo { film.director?.isBusy != true }
+    _ = try frame(154.05)
+    try verifyDemo(film.director?.status == .active, "director")
+    hud.set(.director, false)
+    #endif
+    #if BOO_FILM_CODEC
+    hud.set(.codec, true)
+    try verifyDemo(film.codec != nil, "codec enable")
+    hud.set(.hijack, true)
+    _ = try frame(250)
+    hud.set(.codec, false)
+    try verifyDemo(film.codec == nil && renderer.enableSignalHijack, "codec shader fallback")
+    hud.set(.hijack, false)
+    #endif
+    if hud.rows.contains(where: { $0.id == .rays && $0.available }) {
+        hud.set(.spatial, true)
+        hud.set(.rays, false)
+        try verifyDemo(renderer.demoRayMode == .raster && mesh.rayLighting == nil, "warmup cancellation")
+        hud.set(.rays, true)
+        try settleDemo { !renderer.demoRayPreparing }
+        guard let ray = mesh.rayLighting else { throw PreviewError("Ray preparation failed") }
+        var previous = reference
+        for effect in [DemoEffect.rays, .path, .spatial] {
+            hud.set(effect, true)
+            let pixels = try frame(105)
+            guard let evidence = renderer.demoFrame else { throw PreviewError("Missing ray evidence") }
+            try verifyDemo(evidence.rays && evidence.paths == (effect != .rays) && evidence.spatial == (effect == .spatial),
+                           "unexpected ray route \(effect.rawValue)")
+            try verifyDemo(pixels != previous, "no difference for \(effect.rawValue)")
+            print(String(format: "%@ | %d opaque ray batches | 540p GPU %.2f ms", effect.rawValue, evidence.batches, evidence.gpuMS))
+            if measure { try measureDemoRoute(film, name: effect.rawValue) }
+            previous = pixels
+        }
+        _ = try frame(298)
+        try verifyDemo(renderer.demoFrame?.rays == false && renderer.demoFrame?.particles == false,
+                       "stale badges on orbital cutaway")
+        _ = try frame(250)
+        try verifyDemo(renderer.demoFrame?.spatial == true, "split did not resume after orbital cutaway")
+        ray.forceFallback = true
+        _ = try frame(105)
+        try verifyDemo(renderer.demoFrame?.rays == false && renderer.demoFrame?.spatial == false, "ray fallback badge")
+        ray.forceFallback = false
+        hud.set(.path, false)
+        try verifyDemo(!ray.highDiffusePath && !ray.splitGuides, "path dependencies")
+        hud.set(.rays, false)
+    }
+    hud.reset()
+    try verifyDemo(try frame(105) == reference, "default restoration")
+    for _ in 0..<3 { try key(48, "\t") }
+    try verifyDemo(!renderer.showOverlay && view.subviews.isEmpty, "close HUD")
+    print("Technology HUD passed | \(hud.rows.count) controls | \(strings.languageTag) | no window presented")
+}
+
+private func measureDemoRoute(_ film: FilmRenderer, name: String) throws {
+    let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 2560, height: 1440, mipmapped: false)
+    desc.usage = .renderTarget
+    desc.storageMode = .private
+    guard let target = film.pipeline.device.makeTexture(descriptor: desc) else { throw PreviewError("No profile target") }
+    var samples = [Double]()
+    let mode = try film.filmResolutionModeTag(outputWidth: 2560, outputHeight: 1440, sceneID: film.sceneState(at: 105).id)
+    for i in -3..<21 {
+        let time = try autoreleasepool {
+            try film.renderFilmRasterAndWait(to: target, filmSeconds: 105 + Float(i) / 60).gpuMilliseconds
+        }
+        guard let mesh = film.demoMesh else { throw PreviewError("Missing mesh") }
+        if let ray = mesh.rayLighting {
+            let report = ray.lastReport
+            try verifyDemo(report.usedRay && (report.highPathLevel == 3) == ray.highDiffusePath
+                           && report.splitApplied == ray.splitGuides && report.opaqueRayBatches > 0, "profile route changed")
+        } else { try verifyDemo(name == "raster", "missing ray route") }
+        if i >= 0 { samples.append(time) }
+    }
+    samples.sort()
+    print(String(format: "%@ | %@ | 21 offscreen frames | median %.2f ms | p95 %.2f ms", name, mode, samples[10], samples[19]))
+}

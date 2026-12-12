@@ -63,6 +63,15 @@ struct TechnologySnapshot {
     var director: FilmDirector.Status?
     #endif
     var tensorCaustics = false
+    var demo: DemoFrame?
+    var rayMode = DemoRayMode.raster
+    var preparingRays = false
+    var textureEvidence: String?
+    var particlesEnabled = true
+    var bloomEnabled = true
+    var gradeEnabled = true
+    var focusEnabled = true
+    var audioResponse = true
     var reducedFlash = false
     var reducedMotion = false
     var live: LiveFilmState?
@@ -153,14 +162,26 @@ func technologies(
         rowKey: "mac.tech.row.d3d12", rowFallback: "Direct3D 12 renderer",
         evidenceKey: "mac.tech.ev.d3d12", evidenceFallback: "Metal raster frame completed on GPU",
         liveStatus: appleEquiv("mac.tech.equiv_metal_raster", fallback: "Metal rasterization"))
-    let bloomLine = renderLine(
+    func filmSwitch(_ key: String, _ enabled: Bool, _ active: Bool, _ detail: String) -> TechnologyLine {
+        let status = !enabled ? disabledStatus : active ? activeStatus : strings.text("mac.demo.idle", fallback: "Idle")
+        return TechnologyLine(technology: strings.text("mac.demo." + key, fallback: key), status: status, evidence: detail)
+    }
+    var bloomLine = renderLine(
         rowKey: "mac.tech.row.hdr_bloom", rowFallback: "HDR bloom",
         evidenceKey: "mac.tech.ev.hdr_bloom", evidenceFallback: "Six-level downsample and additive upsample on Metal",
         liveStatus: activeStatus)
-    let compositingLine = renderLine(
+    if !snapshot.bloomEnabled {
+        bloomLine = TechnologyLine(technology: bloomLine.technology, status: disabledStatus, evidence: "HUD · H")
+    }
+    var compositingLine = renderLine(
         rowKey: "mac.tech.row.compositing", rowFallback: "Film compositing",
         evidenceKey: "mac.tech.ev.compositing", evidenceFallback: "Sanctuary grade, halation, grain, and orbital cutaway",
         liveStatus: activeStatus)
+    if !snapshot.gradeEnabled || !snapshot.bloomEnabled || !snapshot.focusEnabled {
+        compositingLine = TechnologyLine(technology: compositingLine.technology,
+                                        status: snapshot.demo == nil ? supportedStatus : activeStatus,
+                                        evidence: "Metal · PSCompositeCanvas")
+    }
 
     let familyScoreURL = resourcesURL.appendingPathComponent(FilmEdition.family.scoreFileName)
     let midnightScoreURL = resourcesURL.appendingPathComponent(FilmEdition.midnight.scoreFileName)
@@ -190,7 +211,13 @@ func technologies(
 
     let dxrName = strings.text("mac.tech.row.dxr", fallback: "DXR ray tracing")
     let dxrLine: TechnologyLine
-    if pipeline.device.supportsRaytracing {
+    if snapshot.rayMode != .raster {
+        let used = snapshot.demo?.rays == true
+        let pending = strings.text("mac.demo.loading", fallback: "Preparing…")
+        dxrLine = TechnologyLine(technology: dxrName,
+            status: used ? activeStatus : snapshot.preparingRays ? pending : fallbackStatus("mac.tech.equiv_metal_raster", fallback: "Metal raster"),
+            evidence: used ? "Metal RT · TLAS · \(snapshot.demo?.batches ?? 0) PSRay" : "Metal raster")
+    } else if pipeline.device.supportsRaytracing {
         if runProbes && !snapshot.liveFilm {
             do {
                 let distance = try pipeline.probeRayTracing()
@@ -222,7 +249,9 @@ func technologies(
         )
     }
 
-    let pathTracingLine = TechnologyLine(
+    let rayBundle = FileManager.default.fileExists(atPath: resourcesURL.appendingPathComponent("ray-materials/boo-ray-materials.metallib").path)
+    let pathTracingLine = rayBundle ? filmSwitch("path", snapshot.rayMode >= .path, snapshot.demo?.paths == true,
+        "Metal RT · 4× diffuse · NRD " + windowsOnlyStatus) : TechnologyLine(
         technology: strings.text("mac.tech.row.path_tracing", fallback: "Path tracing & NRD denoising"),
         status: windowsOnlyStatus,
         evidence: strings.text("mac.tech.ev.path_tracing", fallback: "Windows DXR path tracer and NVIDIA NRD denoiser")
@@ -333,7 +362,9 @@ func technologies(
     )
     let particlesName = strings.text("mac.tech.row.cuda_particles", fallback: "CUDA particles")
     let particlesLine: TechnologyLine
-    if !filmMetallibReady {
+    if !snapshot.particlesEnabled {
+        particlesLine = TechnologyLine(technology: particlesName, status: disabledStatus, evidence: "HUD · H")
+    } else if !filmMetallibReady {
         particlesLine = TechnologyLine(technology: particlesName, status: probeFailedStatus,
                                        evidence: "Missing bundled film.metallib", failed: true)
     } else if snapshot.liveFilm, let live = snapshot.live, snapshot.framesCompleted > 0, !snapshot.m1Slice {
@@ -387,11 +418,15 @@ func technologies(
                 evidence: director == .unavailable ? "Core ML · " + unavailableStatus : "ScriptedDirector → Metal")
         }
         #endif
+        #if BOO_FILM_DIRECTOR
+        return TechnologyLine(technology: "Madame N · Core ML", status: disabledStatus, evidence: "ScriptedDirector → Metal · HUD")
+        #else
         return TechnologyLine(
             technology: strings.text("mac.tech.row.openvino_npu", fallback: "OpenVINO NPU director"),
             status: appleEquiv("mac.tech.equiv_scripted_director", fallback: "ScriptedDirector"),
             evidence: strings.text("mac.tech.ev.openvino_npu", fallback: "Deterministic CPU stage director (OpenVINO NPU is Windows only)")
         )
+        #endif
     }()
 
     let codecLine: TechnologyLine = {
@@ -412,6 +447,10 @@ func technologies(
             }
         }
         #endif
+        #if BOO_FILM_CODEC
+        return TechnologyLine(technology: "Signal Hijack · H.264", status: disabledStatus,
+                              evidence: "VideoToolbox · HUD / V · Shader")
+        #else
         return TechnologyLine(
             technology: strings.text("mac.tech.row.nvenc_codec", fallback: "NVENC / H.264 codec & webcam"),
             status: filmMetallibReady
@@ -422,6 +461,7 @@ func technologies(
                 : "Missing bundled film.metallib",
             failed: !filmMetallibReady
         )
+        #endif
     }()
 
     let froxelLine = TechnologyLine(
@@ -442,7 +482,7 @@ func technologies(
         evidence: strings.text("mac.tech.ev.msix_tools", fallback: "Native macOS .app player (no Explore, benchmark UI, or MSIX)")
     )
 
-    return [
+    var result = [
         d3d12Line,
         bloomLine,
         compositingLine,
@@ -461,6 +501,22 @@ func technologies(
         spoutLine,
         msixLine,
     ]
+    let textureReady = ["OrchidDecoder.mlmodelc", "neural_networks.bin"].allSatisfy {
+        FileManager.default.fileExists(atPath: resourcesURL.appendingPathComponent($0).path)
+    }
+    result.append(TechnologyLine(technology: strings.text("mac.demo.textures", fallback: "Neural textures"),
+        status: !textureReady ? unavailableStatus : snapshot.textureEvidence != nil ? probeOnlyStatus : supportedStatus,
+        evidence: "⇧N · Core ML · 512²" + (snapshot.textureEvidence.map { " · " + $0 } ?? "")))
+    if rayBundle {
+        result.append(filmSwitch("spatial", snapshot.rayMode == .spatial, snapshot.demo?.spatial == true, "Metal · 16×"))
+    }
+    if snapshot.liveFilm && !snapshot.m1Slice {
+        result.append(filmSwitch("grade", snapshot.gradeEnabled, snapshot.demo != nil, "Metal · CDL / OkLab"))
+        result.append(filmSwitch("focus", snapshot.focusEnabled, snapshot.demo?.focus == true, "Metal · Bokeh"))
+        result.append(filmSwitch("reactive", snapshot.audioResponse, snapshot.demo?.audio == true, "Core Audio → Metal"))
+        result.append(filmSwitch("hijack", snapshot.signalHijack, snapshot.demo != nil, "V · HUD"))
+    }
+    return result
 }
 
 final class TechnologyPanel: NSObject {

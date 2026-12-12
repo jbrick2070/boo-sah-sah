@@ -6,7 +6,7 @@ build=".build"
 macos_min="26.0"
 target_triple="arm64-apple-macos${macos_min}"
 app="$build/Taipei Preview.app"
-swift_sources=(main.swift)
+swift_sources=(main.swift TechnologyHUD.swift TechnologyHUDGate.swift FilmTiming.swift FilmHardware.swift OrchidDecoder.swift)
 film_objects="$build"
 codec=0
 director=0
@@ -29,6 +29,20 @@ resources="$app/Contents/Resources"
 mkdir -p "$binary" "$resources"
 
 python3 -I shader-cache.py || exit 1
+# The parity player includes the opt-in scene lighting paths. Never bundle
+# unverified shader conversions or silently leave the corresponding controls out.
+if (( director )); then
+    python3 -I shader-cache.py --rays
+    mkdir -p "$resources/ray-materials" "$resources/ray-history"
+    cp "$build"/ray-materials/{boo-ray-materials.metallib,conversion.json} "$resources/ray-materials/"
+    cp "$build"/ray-history/{history.metallib,bindings.json,translation.json} "$resources/ray-history/"
+fi
+shasum -a 256 --check --status <<'CHECKSUMS'
+c616aa333f6f14a82a04d8650d57ec0ecdd49675b9bc2efba27668c3195df998  ../../assets/neural/neural_networks.bin
+3bb8a733c1fee7f1f3db3bcd988bde6cf775d0a4df77122f94b23b5301294d3e  OrchidDecoder.mlmodel
+CHECKSUMS
+xcrun coremlcompiler compile OrchidDecoder.mlmodel "$resources" >/dev/null
+cp ../../assets/neural/neural_networks.bin "$resources/"
 stages=(fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment)
 metal_objects=()
 if (( codec )); then

@@ -52,6 +52,11 @@ final class TaipeiView: MTKView {
     var onScrub: ((Double) -> Void)?
     var onJumpToScene: ((Int) -> Void)?
     var onToggleOverlay: (() -> Void)?
+    var onCycleHUD: (() -> Void)?
+    var onCycleDashboard: (() -> Void)?
+    var onToggleNeuralTextures: (() -> Void)?
+    var onShowStatistics: (() -> Void)?
+    var onDismissHUD: (() -> Bool)?
     var onToggleSignalHijack: (() -> Void)?
     var onChangeTrack: ((Bool) -> Void)?
     var onToggleCaptions: (() -> Void)?
@@ -89,7 +94,7 @@ final class TaipeiView: MTKView {
     static func commandCharacter(typed: String?, keyCode: UInt16) -> String {
         let typed = typed?.lowercased() ?? ""
         if typed.first?.isASCII == true { return typed }
-        let positions: [UInt16: String] = [4: "h", 6: "z", 9: "v", 15: "r", 35: "p", 40: "k", 43: ",", 45: "n", 47: "."]
+        let positions: [UInt16: String] = [3: "f", 4: "h", 6: "z", 9: "v", 15: "r", 34: "i", 35: "p", 40: "k", 43: ",", 45: "n", 47: "."]
         return positions[keyCode] ?? typed
     }
 
@@ -100,6 +105,21 @@ final class TaipeiView: MTKView {
             return
         }
         let character = Self.commandCharacter(typed: event.charactersIgnoringModifiers, keyCode: event.keyCode)
+        if event.keyCode == 53, onDismissHUD?() == true { return }
+        if character == String(UnicodeScalar(96)) || event.keyCode == 50 {
+            if !event.isARepeat { onCycleDashboard?() }
+            return
+        }
+        if character == "f" || character == "i" {
+            if !event.isARepeat {
+                if character == "i" { onShowStatistics?() } else { window?.toggleFullScreen(nil) }
+            }
+            return
+        }
+        if character == "n", event.modifierFlags.contains(.shift) {
+            if !event.isARepeat { onToggleNeuralTextures?() }
+            return
+        }
         if event.keyCode == 49 || event.charactersIgnoringModifiers == " " {
             if !event.isARepeat {
                 onTogglePlayPause?()
@@ -120,6 +140,10 @@ final class TaipeiView: MTKView {
            let sceneNumber = Int(chars),
            (1...7).contains(sceneNumber) {
             onJumpToScene?(sceneNumber)
+            return
+        }
+        if event.keyCode == 48 || event.keyCode == 122 {
+            if !event.isARepeat { onCycleHUD?() }
             return
         }
         if character == "h" {
@@ -189,9 +213,19 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var midnightEditionMenuItem: NSMenuItem?
     var useM1Slice = false
     var showOverlay = false
+    var hudMinimized = false
+    var hudTiming: FilmTiming?
+    private var showProgress: Bool { showOverlay && !hudMinimized }
     var flipFilmRaster = false
     var trackLiveGpuTimings = false
     var isMuted = false
+    var demoRevision = 0
+    var demoFrame: DemoFrame?
+    var textureEvidence: String?
+    var demoRayMode = DemoRayMode.raster
+    var demoRayPreparing = false
+    var onTransport: (() -> Void)?
+    var onSettingsChanged: (() -> Void)?
     private let inFlightSemaphore = DispatchSemaphore(value: 3)
     // Written by Metal's completion queue and read on main, always under the lock.
     private let liveTimingLock = NSLock()
@@ -245,6 +279,15 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         snapshot.metalFXEnabled = useMetalFX
         snapshot.m1Slice = useM1Slice
         snapshot.signalHijack = enableSignalHijack
+        snapshot.demo = demoFrame
+        snapshot.rayMode = demoRayMode
+        snapshot.preparingRays = demoRayPreparing
+        snapshot.textureEvidence = textureEvidence
+        snapshot.particlesEnabled = filmRenderer.particlesEnabled
+        snapshot.bloomEnabled = filmRenderer.bloomEnabled
+        snapshot.gradeEnabled = filmRenderer.filmGradeEnabled
+        snapshot.focusEnabled = filmRenderer.depthOfFieldEnabled
+        snapshot.audioResponse = filmRenderer.reactiveAudioEnabled
         #if BOO_FILM_CODEC
         snapshot.hardwareCodec = filmRenderer.codec?.status
         #endif
@@ -315,7 +358,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     /// Every transport action reaches the song at once; the deck's timer is only a backup and the fade.
     private func transport(seeking: Bool = true, _ action: (FilmTransportClock) -> Void) {
         guard let clock = transportClock else { return }
+        onTransport?()
         action(clock)
+        if seeking { resetDemoEvidence() }
         #if BOO_FILM_DIRECTOR
         if seeking, let director = filmRenderer.director {
             director.reset()
@@ -351,7 +396,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         guard let view = view as? TaipeiView, let captionStrings, let transportClock else { return }
         let caption = FilmCaptions.evaluate(seconds: transportClock.currentSeconds,
                                             midnight: edition == .midnight, enabled: showCaptions)
-        view.captionView.raised = showOverlay
+        view.captionView.raised = showProgress
         // The volume level briefly takes the caption's place, except over the closing card.
         if volumeNoticeUntil > Date(), caption?.key != FilmCaptions.endCardKey, let soundtrack {
             let level = Int((soundtrack.volume * 100).rounded())
@@ -452,12 +497,24 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         transport { _ = $0.jumpToScene(oneBasedIndex) }
     }
 
-    func toggleOverlay() {
+    @objc func toggleOverlay() {
         showOverlay.toggle()
+        hudMinimized = false
+        hudTiming = showOverlay ? FilmTiming() : nil
+        onSettingsChanged?()
     }
 
     func toggleSignalHijack() {
         enableSignalHijack.toggle()
+        resetDemoEvidence()
+        onSettingsChanged?()
+    }
+
+    func resetDemoEvidence() {
+        demoRevision &+= 1
+        demoFrame = nil
+        if hudTiming != nil { hudTiming = FilmTiming() }
+        invalidateFrame()
     }
 
     func recordedLiveGpuTimings() -> (timings: [Double], firstFrameNanos: UInt64?) {
@@ -539,7 +596,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         let key = FrameKey(
             sample: Int64((seconds * Double(filmRenderer.sampleRate)).rounded(.down)),
             width: Int(view.drawableSize.width), height: Int(view.drawableSize.height),
-            edition: edition, overlay: showOverlay, signalHijack: enableSignalHijack,
+            edition: edition, overlay: showProgress, signalHijack: enableSignalHijack,
             m1Slice: useM1Slice, metalFX: useMetalFX, flip: flipFilmRaster, live: live)
         // Paused, finished or otherwise unchanged: the presented frame is still right. Captions and the volume
         // notice are views, updated above.
@@ -555,7 +612,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         let filmSeconds = Float(seconds)
         let state = filmRenderer.sceneState(at: filmSeconds)
         let useRasterThisFrame = !useM1Slice
-        let overlayThisFrame = showOverlay
+        let overlayThisFrame = showProgress
+        let timing = hudTiming
+        let cpuStart = timing == nil ? 0 : ProcessInfo.processInfo.systemUptime
         let outputHeight = pass.colorAttachments[0].texture?.height ?? Int(view.drawableSize.height)
         do {
             if useRasterThisFrame {
@@ -564,6 +623,12 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
                                                   live: live)
             } else {
                 try filmRenderer.encode(command, to: pass, filmSeconds: filmSeconds, showOverlay: overlayThisFrame)
+            }
+            let revision = demoRevision
+            let evidence = DemoFrame(mesh: useRasterThisFrame ? filmRenderer.demoMesh : nil, live: live)
+            let cpuMS = timing == nil ? 0 : (ProcessInfo.processInfo.systemUptime - cpuStart) * 1000
+            if let timing {
+                drawable.addPresentedHandler { timing.present($0.presentedTime) }
             }
             command.addCompletedHandler { [weak self, weak view] cmd in
                 let failure: Error? = cmd.status == .error
@@ -579,11 +644,18 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
                         self.liveGpuMilliseconds.append((cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0)
                     }
                     self.liveTimingLock.unlock()
-                    if useRasterThisFrame, cmd.gpuEndTime > cmd.gpuStartTime, cmd.gpuStartTime > 0 {
+                    if useRasterThisFrame {
                         // The render budget state is also read by encode() every frame on main; update it there.
-                        let ms = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
+                        let ms = cmd.gpuStartTime > 0 && cmd.gpuEndTime > cmd.gpuStartTime
+                            ? (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0 : 0
+                        timing?.record(cpuMS: cpuMS, gpuMS: ms)
                         DispatchQueue.main.async { [weak self] in
-                            self?.filmRenderer.recordFilmGpuTime(sceneID: state.id, outputHeight: outputHeight, gpuMs: ms)
+                            guard let self, revision == self.demoRevision else { return }
+                            self.demoFrame = evidence.timed(ms)
+                            // Keep the optional ray workload out of the raster resolution budget.
+                            if self.demoRayMode == .raster && ms > 0 {
+                                self.filmRenderer.recordFilmGpuTime(sceneID: state.id, outputHeight: outputHeight, gpuMs: ms)
+                            }
                         }
                     }
                 }
@@ -1157,12 +1229,12 @@ func printHelp() {
     Usage: TaipeiPreview [options] [seconds output.png [height]]
 
     Default playback and CLI captures use the full 360 s film raster pipeline for all
-    film times (0-360 s) with the HUD overlay off by default.
+    film times (0-360 s). Interactive parity previews open with the HUD.
 
     Options:
       -h, --help                   Show this help text and exit
       --edition family|midnight    Select Family (default) or Midnight edition
-      --overlay                    Start with the HUD overlay enabled (off by default)
+      --overlay / --no-overlay     Start with the HUD shown / hidden
       --m1-slice                   Use the legacy 60 s M1 Taipei slice renderer
       --film-raster                No-op alias (film raster is now the default)
       --no-film-raster             Alias for --m1-slice
@@ -1200,13 +1272,21 @@ func printHelp() {
       Space                        Play / Pause
       Left / Right                 Scrub -5 s / +5 s (hold Shift for +/-30 s)
       1-7                          Jump to scene 1-7
-      H                            Toggle HUD overlay (scene label, progress, mm:ss, edition)
+      H                            Show the full HUD or hide it for clean cinema
+      Tab / F1                     Cycle full HUD, compact strip, docked tab and clean cinema
+      Backtick                     Cycle full, compact and docked like Windows
+      I                            Show live statistics and resolution choices
+      F / Ctrl-Cmd-F               Enter or leave full screen
+      Shift-N                      Compare neural textures, original and error
+      Esc                          Return to the film or close the HUD
       V                            Toggle Signal Hijack shader codec substitute
       Cmd-T                        Open Technologies panel
       Cmd-Shift-M                  Toggle mute
       Film menu                    Reduce Flashing / Reduce Motion (both off by default)
     """
     print(text)
+    print("  --selftest-tech-hud          Check demo switches, fallback, film frames and neural texture quality")
+    print("  --trace-orchid               Profile Glass Orchid and the CPU control in Instruments")
     #if BOO_FILM_DIRECTOR
     print("  --coreml-director           Enable the Madame N director for live playback")
     print("  --selftest-film-director    Check model fidelity and scene modulation offscreen")
@@ -1217,7 +1297,7 @@ func printHelp() {
     #endif
 }
 
-func runPreview() throws {
+@MainActor func runPreview() throws {
     let rawArguments = Array(CommandLine.arguments.dropFirst())
     if rawArguments.contains("--help") || rawArguments.contains("-h") {
         printHelp()
@@ -1408,10 +1488,18 @@ func runPreview() throws {
         return
     }
     let strings = UiStringsCatalog(resourcesURL: resources, preferredLanguage: preferredLanguage)
+    if arguments == ["--trace-orchid"] {
+        try checkOrchid(resources: resources)
+        return
+    }
     let renderer = try TaipeiRenderer(libraryURL: resources.appendingPathComponent("Taipei.metallib"),
                                       resourcesURL: resources,
                                       useNeuralCaustics: useNeuralCaustics,
                                       edition: edition)
+    if arguments == ["--selftest-tech-hud"] {
+        try checkTechnologyHUD(renderer: renderer, strings: strings)
+        return
+    }
     #if BOO_FILM_CODEC
     if arguments == ["--selftest-film-codec"] {
         try runFilmCodecGate(renderer.filmRenderer)
@@ -1473,6 +1561,9 @@ func runPreview() throws {
             index += 1
         case "--overlay":
             showOverlay = true
+            index += 1
+        case "--no-overlay":
+            showOverlay = false
             index += 1
         case "--m1-slice", "--no-film-raster":
             useM1Slice = true
@@ -1740,6 +1831,13 @@ func runPreview() throws {
         }
         if !useM1Slice {
             try renderer.filmRenderer.preloadFilmRaster()
+            #if BOO_FILM_DIRECTOR
+            // Make the HUD discoverable on a regular double-click of the demo.
+            // CLI captures, timed audits and the standard player keep their defaults.
+            if liveDurationSeconds == nil && !arguments.contains("--no-overlay") {
+                renderer.showOverlay = true
+            }
+            #endif
             #if BOO_FILM_CODEC
             if hardwareCodec { try renderer.filmRenderer.enableHardwareCodec() }
             #endif
@@ -1824,6 +1922,9 @@ func runPreview() throws {
 
         let viewMenuItem = NSMenuItem()
         let viewMenu = NSMenu(title: strings.text("mac.menu.view", fallback: "View"))
+        let hud = TechnologyHUD(renderer: renderer, strings: strings, details: { technologyPanel.show(nil) })
+        hud.addMenuItems(to: viewMenu)
+        viewMenu.addItem(.separator())
         let familyItem = viewMenu.addItem(withTitle: strings.text("mac.menu.edition_family", fallback: "Family Edition"),
                                           action: #selector(TaipeiRenderer.selectFamilyEdition(_:)),
                                           keyEquivalent: "")
@@ -1922,6 +2023,7 @@ func runPreview() throws {
         window.contentMinSize = NSSize(width: 480, height: 270)
         window.backgroundColor = .black
         window.tabbingMode = .disallowed
+        window.collectionBehavior.insert(.fullScreenPrimary)
         let view = TaipeiView(frame: window.contentLayoutRect, device: renderer.pipeline.device)
         view.autoResizeDrawable = false
         view.wantsLayer = true
@@ -1934,7 +2036,6 @@ func runPreview() throws {
         view.onTogglePlayPause = { [weak renderer] in renderer?.togglePlayPause() }
         view.onScrub = { [weak renderer] delta in renderer?.scrub(by: delta) }
         view.onJumpToScene = { [weak renderer] sceneNumber in renderer?.jumpToScene(sceneNumber) }
-        view.onToggleOverlay = { [weak renderer] in renderer?.toggleOverlay() }
         view.onToggleSignalHijack = { [weak renderer] in renderer?.toggleSignalHijack() }
         view.onChangeTrack = { [weak renderer] forward in
             if forward { renderer?.nextTrack(nil) } else { renderer?.previousTrack(nil) }
@@ -1944,6 +2045,7 @@ func runPreview() throws {
         view.onFilmKey = { [weak renderer] command in _ = renderer?.perform(command, with: nil) }
         view.onNeedsRedraw = { [weak renderer] in renderer?.invalidateFrame() }
         renderer.liveView = view
+        hud.attach(to: view)
         window.contentView = view
         // Closing the film window quits, even if the Technologies panel is still open.
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification,
@@ -1951,29 +2053,27 @@ func runPreview() throws {
             MainActor.assumeIsolated { NSApplication.shared.terminate(nil) }
         }
         #if BOO_FILM_CODEC
-        if let codec = renderer.filmRenderer.codec {
-            for name in [NSWindow.didMiniaturizeNotification, NSWindow.willCloseNotification] {
-                NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak codec] _ in
-                    codec?.stop()
-                }
-            }
-            NotificationCenter.default.addObserver(forName: NSApplication.didHideNotification,
-                                                   object: nil, queue: .main) { [weak codec] _ in
-                codec?.stop()
+        // Look up the current codec. It may have been toggled after launch.
+        let stopCodec: @MainActor @Sendable () -> Void = { [weak renderer] in renderer?.filmRenderer.codec?.stop() }
+        for name in [NSWindow.didMiniaturizeNotification, NSWindow.willCloseNotification, NSApplication.didHideNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: name == NSApplication.didHideNotification ? nil : window,
+                                                   queue: .main) { _ in
+                MainActor.assumeIsolated { stopCodec() }
             }
         }
         #endif
         // The presented picture can be lost or stale after the window is hidden, shown or moved: draw once more.
+        let redraw: @MainActor @Sendable () -> Void = { [weak renderer] in renderer?.invalidateFrame() }
         for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didDeminiaturizeNotification,
                      NSWindow.didChangeScreenNotification, NSWindow.didEndLiveResizeNotification,
                      NSWindow.didChangeBackingPropertiesNotification] {
-            NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak renderer] _ in
-                renderer?.invalidateFrame()
+            NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { _ in
+                MainActor.assumeIsolated { redraw() }
             }
         }
         for name in [NSApplication.didUnhideNotification, NSApplication.didBecomeActiveNotification] {
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak renderer] _ in
-                renderer?.invalidateFrame()
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { redraw() }
             }
         }
         window.center()
@@ -2061,12 +2161,12 @@ func runPreview() throws {
                 }
             }
         }
-        withExtendedLifetime((delegate, technologyPanel, window, renderer)) { app.run() }
+        withExtendedLifetime((delegate, technologyPanel, hud, window, renderer)) { app.run() }
     }
 }
 
 do {
-    try runPreview()
+    try MainActor.assumeIsolated { try runPreview() }
 } catch {
     fputs("\(error)\n", stderr)
     exit(1)

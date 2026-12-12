@@ -1,0 +1,940 @@
+import AppKit
+import SwiftUI
+import MetalKit
+
+enum DemoRayMode: Int, Comparable {
+    case raster, rays, path, spatial
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+/// Copy scalar evidence during encoding. Publish it only after that same command
+/// completes, and only if it still belongs to the selected settings.
+struct DemoFrame {
+    let rays, paths, spatial, particles, audio, focus, scaled: Bool
+    let batches: Int
+    let resolution: (width: Int, height: Int, outputWidth: Int, outputHeight: Int)?
+    var gpuMS: Double = 0
+
+    init(mesh: FilmMeshRenderer?, live: FilmLiveControls) {
+        let report = mesh?.rayLighting?.lastReport
+        resolution = mesh?.lastFrameResolution
+        rays = report?.usedRay == true
+        batches = report?.opaqueRayBatches ?? 0
+        paths = rays && batches > 0 && report?.highPathLevel == 3
+        spatial = paths && report?.splitApplied == true
+        particles = mesh?.lastFrameDrewParticles == true || mesh?.lastFrameRotorWash == true
+        audio = live.audioLevel > 0 || live.audioBeat > 0
+        focus = mesh?.lastFrameFocus == true
+        scaled = mesh?.lastFrameScaled == true
+    }
+    func timed(_ ms: Double) -> Self {
+        var copy = self
+        copy.gpuMS = ms
+        return copy
+    }
+}
+
+enum DemoEffect: String, CaseIterable, Identifiable {
+    case rays, path, spatial, metalFX, caustics, particles, bloom, focus, grade
+    case director, reactive, hijack, codec
+    var id: Self { self }
+    var short: String {
+        switch self {
+        case .rays: return "RT"
+        case .path: return "PT"
+        case .spatial: return "16×"
+        case .metalFX: return "FX"
+        case .caustics: return "SIREN"
+        case .particles: return "PART"
+        case .bloom: return "HDR"
+        case .focus: return "DoF"
+        case .grade: return "CDL"
+        case .director: return "ML"
+        case .reactive: return "AUDIO"
+        case .hijack: return "V"
+        case .codec: return "H.264"
+        }
+    }
+}
+
+struct DemoRow: Identifiable {
+    let id: DemoEffect
+    let title, detail: String
+    let enabled, available, active: Bool
+}
+
+enum HUDLevel { case full, compact, tab }
+
+/// The player owns the switches. The view only mirrors actual player state,
+/// including changes made by V, the menu, a scene cut or a late codec result.
+@MainActor final class TechnologyHUD: NSObject, ObservableObject {
+    private let renderer: TaipeiRenderer
+    let strings: UiStringsCatalog
+    let details: () -> Void
+    private weak var view: TaipeiView?
+    private var host: NSHostingView<DemoSurface>?
+    private var ticker: Timer?
+    @Published private(set) var level: HUDLevel = .full
+    @Published var onRight = false
+    @Published private(set) var statistics = [(String, String)]()
+    @Published private(set) var hardware = [(name: String, supported: Bool, implemented: Bool)]()
+    private var scanning = false
+    @Published private(set) var sizeLine = ""
+    static let heights = [720, 900, 1080, 1440]
+    var limit: Int? { film.renderHeightLimit }
+    var deviceName: String { renderer.pipeline.device.name }
+    var playing: Bool { renderer.transportClock?.isPlaying == true }
+    var muted: Bool { renderer.isMuted }
+    var soundtrack: String {
+        let slot = renderer.soundtrack?.slot ?? 0
+        if (1...4).contains(slot) { return SoundtrackDeck.songTitles[slot - 1] }
+        return slot == 0 ? strings.text("mac.menu.film_score", fallback: "Film score") : text("audio")
+    }
+    func transport(_ command: Selector) {
+        _ = renderer.perform(command, with: nil)
+        view?.window?.makeFirstResponder(view)
+        refresh()
+    }
+    private var cachedRay: FilmRayLighting?
+    private var rayTask: Task<Void, Never>?
+    private var orchidTask: Task<Void, Never>?
+    private var resumeFilm = false
+    private var rayError = false
+    private let raySupport: Bool
+    private let initialTensor, initialMetalFX: Bool
+    @Published private(set) var rows: [DemoRow] = []
+    @Published private(set) var telemetry = ""
+    @Published private(set) var comparing = false
+    @Published private(set) var orchidDevice: OrchidDevice = .neural
+    @Published private(set) var result: OrchidResult?
+    @Published private(set) var running = false
+    @Published private(set) var failed = false
+    @Published private(set) var fault: DemoEffect?
+    private var film: FilmRenderer { renderer.filmRenderer }
+
+    init(renderer: TaipeiRenderer, strings: UiStringsCatalog, details: @escaping () -> Void) {
+        self.renderer = renderer
+        self.strings = strings
+        self.details = details
+        initialTensor = renderer.filmRenderer.neuralCausticsEnabled
+        initialMetalFX = renderer.useMetalFX
+        raySupport = renderer.pipeline.device.supportsRaytracingFromRender &&
+            FileManager.default.fileExists(atPath: renderer.resourcesURL.appendingPathComponent(
+                "ray-materials/boo-ray-materials.metallib").path)
+        super.init()
+    }
+
+    func text(_ key: String) -> String { strings.text("mac.demo." + key, fallback: key) }
+    var unavailable: String { strings.text("mac.tech.status_unavailable", fallback: "Unavailable") }
+    var active: String { strings.text("mac.tech.status_active", fallback: "Active") }
+
+    func addMenuItems(to menu: NSMenu) {
+        let toggle = menu.addItem(withTitle: text("title"), action: #selector(toggleHUD), keyEquivalent: "h")
+        toggle.keyEquivalentModifierMask = []
+        toggle.target = self
+        let stats = menu.addItem(withTitle: text("full"), action: #selector(showFullHUD), keyEquivalent: "i")
+        stats.keyEquivalentModifierMask = []
+        stats.target = self
+        let neural = menu.addItem(withTitle: text("textures"), action: #selector(toggleComparison), keyEquivalent: "n")
+        neural.keyEquivalentModifierMask = [.shift]
+        neural.target = self
+        let full = menu.addItem(withTitle: text("fullscreen"), action: #selector(fullScreen), keyEquivalent: "f")
+        full.keyEquivalentModifierMask = [.control, .command]
+        full.target = self
+    }
+
+    func attach(to view: TaipeiView) {
+        self.view = view
+        if renderer.showOverlay { renderer.hudTiming = FilmTiming() }
+        view.onToggleOverlay = { [weak self] in self?.toggleHUD() }
+        view.onCycleHUD = { [weak self] in self?.cycle() }
+        view.onCycleDashboard = { [weak self] in
+            guard let self else { return }
+            if self.level == .tab { self.resize(.full) } else { self.cycle() }
+        }
+        view.onShowStatistics = { [weak self] in self?.showFullHUD() }
+        view.onToggleNeuralTextures = { [weak self] in self?.toggleComparison() }
+        view.onDismissHUD = { [weak self] in
+            guard let self, self.comparing || self.renderer.showOverlay else { return false }
+            self.toggleHUD()
+            return true
+        }
+        renderer.onSettingsChanged = { [weak self] in self?.updateHost() }
+        renderer.onTransport = { [weak self] in
+            guard let self, self.comparing else { return }
+            self.resumeFilm = false
+            self.endComparison()
+        }
+        updateHost()
+    }
+
+    @objc func toggleHUD() {
+        if comparing { endComparison() }
+        else {
+            level = .full
+            renderer.toggleOverlay()
+        }
+    }
+
+    @objc func fullScreen() { view?.window?.toggleFullScreen(nil) }
+
+    @objc func showFullHUD() {
+        if comparing { endComparison() }
+        if !renderer.showOverlay { renderer.toggleOverlay() }
+        resize(.full)
+        refresh()
+    }
+
+    func resize(_ new: HUDLevel) {
+        level = new
+        renderer.hudMinimized = new != .full
+        renderer.invalidateFrame()
+        view?.window?.makeFirstResponder(view)
+    }
+
+    func cycle() {
+        if comparing || !renderer.showOverlay || renderer.useM1Slice { toggleHUD(); return }
+        switch level {
+        case .full: resize(.compact)
+        case .compact: resize(.tab)
+        case .tab: toggleHUD()
+        }
+    }
+
+    func setLimit(_ limit: Int?) {
+        guard limit == nil || Self.heights.contains(limit ?? 0) else { return }
+        film.renderHeightLimit = limit
+        changed()
+    }
+
+    private func requestHardware() {
+        guard hardware.isEmpty && !scanning else { return }
+        scanning = true
+        let device = renderer.pipeline.device
+        Task { [weak self] in
+            let capabilities = await Task.detached(priority: .utility) {
+                FilmHardware.capabilities(device)
+            }.value
+            guard let self else { return }
+            self.hardware = capabilities.map { row in
+                var implemented = row.implemented
+                if row.name.hasPrefix("Metal RT") && !self.raySupport { implemented = false }
+                #if !BOO_FILM_CODEC
+                if row.name.hasPrefix("VideoToolbox") { implemented = false }
+                #endif
+                return (row.name, row.supported, implemented)
+            }
+            self.scanning = false
+        }
+    }
+
+    private func updateHost() {
+        guard let view else { return }
+        ticker?.invalidate()
+        ticker = nil
+        guard comparing || (renderer.showOverlay && !renderer.useM1Slice) else {
+            host?.removeFromSuperview()
+            host = nil
+            view.window?.makeFirstResponder(view)
+            return
+        }
+        if !comparing { requestHardware() }
+        refresh()
+        if host == nil {
+            let overlay = NSHostingView(rootView: DemoSurface(hud: self))
+            overlay.sizingOptions = []
+            overlay.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(overlay)
+            NSLayoutConstraint.activate([
+                overlay.topAnchor.constraint(equalTo: view.topAnchor),
+                overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            ])
+            host = overlay
+        }
+        if !comparing {
+            let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refresh() }
+            }
+            ticker = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+        view.window?.makeFirstResponder(view)
+    }
+
+    func refresh() {
+        let state = renderer.liveSnapshot()
+        let recent = renderer.hudTiming?.snapshot()
+        let pixels = state.demo?.resolution
+        let input = pixels.map { "\($0.width)×\($0.height)" } ?? "—"
+        let output = pixels.map { "\($0.outputWidth)×\($0.outputHeight)" } ?? "—"
+        sizeLine = pixels == nil ? deviceName : "\(input) → \(output)"
+        func ms(_ x: Double?) -> String { x.map { String(format: "%.2f ms", $0) } ?? "—" }
+        func fps(_ x: Double?) -> String { x.map { String(format: "%.1f fps", $0) } ?? "— fps" }
+        let gpu = recent?.gpuMS ?? state.demo.flatMap { $0.gpuMS > 0 ? $0.gpuMS : nil }
+        telemetry = "\(fps(recent?.renderFPS))  ·  GPU \(ms(gpu))"
+        rows = DemoEffect.allCases.map { row($0, state) }
+        guard level == .full else { return }
+        let memory = processMemoryFootprintMB()
+        let backing = view.map { $0.convertToBacking($0.bounds).size } ?? .zero
+        let stats: [(String, String)] = [
+            (text("render"), input), (text("output"), output),
+            (text("display"), "\(Int(backing.width))×\(Int(backing.height)) px"),
+            (text("render") + " FPS", fps(recent?.renderFPS)),
+            (text("presented"), fps(recent?.displayFPS)),
+            ("CPU · Encode p50", ms(recent?.cpuMS)), ("GPU · p50", ms(recent?.gpuMS)),
+            ("GPU · p95", ms(recent?.gpuP95)),
+            (text("memory"), String(format: "%.0f MiB", memory.currentMB)),
+            ("Metal", "\(renderer.pipeline.device.currentAllocatedSize / 1048576) MiB"),
+            (text("canvas"), state.demo == nil ? "—" : "RGB10A2"),
+            ("Core Audio", "\(film.sampleRate / 1000) kHz"),
+            (text("motion"), "5 × .bphys")
+        ]
+        statistics = stats
+    }
+
+    private func row(_ effect: DemoEffect, _ s: TechnologySnapshot) -> DemoRow {
+        let frame = s.demo
+        var title = text(effect.rawValue)
+        var on = false, available = true, used = false
+        var detail = ""
+        switch effect {
+        case .rays, .path, .spatial:
+            let mode: DemoRayMode = effect == .rays ? .rays : effect == .path ? .path : .spatial
+            on = s.rayMode >= mode
+            available = raySupport && (effect != .spatial || cachedRay == nil || cachedRay?.splitResolve != nil)
+            used = (effect == .rays ? frame?.rays : effect == .path ? frame?.paths : frame?.spatial) == true
+            if on && s.preparingRays { detail = text("loading") }
+            else if effect == .rays && rayError { detail = unavailable }
+            else if used { detail = effect == .rays ? "Metal RT" : effect == .path ? "4×" : "16×" }
+            else if on && frame != nil { detail = effect == .rays ? "Raster" : text("idle") }
+        case .metalFX:
+            title = "MetalFX"
+            available = film.demoMesh?.supportsMetalFXSpatial == true
+            on = film.useMetalFX && available
+            used = frame?.scaled == true
+            if used { detail = "Spatial" }
+        case .caustics:
+            available = film.tensorCausticsSupported
+            on = film.usesFilmTensorCaustics
+            used = on && frame != nil
+            detail = on ? "Metal 4" : "Scalar"
+        case .particles:
+            on = film.particlesEnabled
+            used = on && frame?.particles == true
+        case .bloom:
+            title = strings.text("mac.tech.row.hdr_bloom", fallback: "HDR bloom")
+            on = film.bloomEnabled
+            used = on && frame != nil
+        case .focus:
+            on = film.depthOfFieldEnabled
+            used = frame?.focus == true
+        case .grade:
+            on = film.filmGradeEnabled
+            used = on && frame != nil
+        case .director:
+            title = "Madame N"
+            #if BOO_FILM_DIRECTOR
+            on = film.director != nil
+            used = s.director == .active
+            detail = used ? "Core ML" : s.director == .unavailable ? unavailable : "Script"
+            #else
+            available = false
+            #endif
+        case .reactive:
+            on = film.reactiveAudioEnabled
+            used = on && frame?.audio == true
+        case .hijack:
+            on = renderer.enableSignalHijack
+            used = on && frame != nil
+            detail = "V"
+        case .codec:
+            title = "VideoToolbox H.264"
+            #if BOO_FILM_CODEC
+            on = film.codec != nil
+            used = s.hardwareCodec == .hardware
+            switch s.hardwareCodec {
+            case .hardware: detail = "VideoToolbox"
+            case .unavailable: detail = unavailable
+            case .fallback: detail = "Shader"
+            case .idle: detail = text("idle") + " · V"
+            case nil: break
+            }
+            #else
+            available = false
+            #endif
+        }
+        if !available || fault == effect { detail = unavailable }
+        else if detail.isEmpty && on {
+            if used { detail = active }
+            else { detail = text("idle") }
+        }
+        if used {
+            switch effect {
+            case .rays: detail = "\(frame?.batches ?? 0) PSRay"
+            case .particles: detail = s.live?.rotorWash == true ? "Rotor" : "8,192"
+            case .caustics: detail = "Metal 4 · 64×"
+            case .director:
+                #if BOO_FILM_DIRECTOR
+                detail = "Core ML · \(film.director?.completed ?? 0)"
+                #endif
+            case .codec:
+                #if BOO_FILM_CODEC
+                if let sample = film.codec?.selected { detail = String(format: "720p · %.1f ms", sample.workerMS) }
+                #endif
+            default: break
+            }
+        }
+        return DemoRow(id: effect, title: title, detail: detail, enabled: on, available: available, active: used)
+    }
+
+    func set(_ effect: DemoEffect, _ enabled: Bool) {
+        let current = row(effect, renderer.liveSnapshot())
+        guard current.available, current.enabled != enabled, !renderer.useM1Slice else { return }
+        fault = nil
+        switch effect {
+        case .metalFX: film.useMetalFX = enabled
+        case .caustics: film.neuralCausticsEnabled = enabled
+        case .particles: film.particlesEnabled = enabled
+        case .bloom: film.bloomEnabled = enabled
+        case .grade: film.filmGradeEnabled = enabled
+        case .focus: film.depthOfFieldEnabled = enabled
+        case .reactive: film.reactiveAudioEnabled = enabled
+        case .hijack: renderer.enableSignalHijack = enabled
+        case .director:
+            #if BOO_FILM_DIRECTOR
+            film.director = enabled ? FilmDirector(url: renderer.resourcesURL.appendingPathComponent("MadameN.mlmodelc"),
+                                                   seed: film.seed) : nil
+            #endif
+        case .codec:
+            #if BOO_FILM_CODEC
+            do {
+                if enabled { try film.enableHardwareCodec() }
+                else { film.disableHardwareCodec() }
+            } catch { fault = .codec }
+            #endif
+        case .rays: requestRays(enabled ? .rays : .raster)
+        case .path: requestRays(enabled ? .path : .rays)
+        case .spatial: requestRays(enabled ? .spatial : .path)
+        }
+        changed()
+    }
+
+    func reset() {
+        requestRays(.raster)
+        film.renderHeightLimit = nil
+        film.useMetalFX = initialMetalFX
+        film.neuralCausticsEnabled = initialTensor
+        film.particlesEnabled = true
+        film.bloomEnabled = true
+        film.depthOfFieldEnabled = true
+        film.filmGradeEnabled = true
+        film.reactiveAudioEnabled = true
+        #if BOO_FILM_CODEC
+        film.disableHardwareCodec()
+        #endif
+        #if BOO_FILM_DIRECTOR
+        film.director = nil
+        #endif
+        renderer.enableSignalHijack = false
+        fault = nil
+        cachedRay = nil
+        changed()
+    }
+
+    private func changed() {
+        renderer.resetDemoEvidence()
+        refresh()
+        view?.window?.makeFirstResponder(view)
+    }
+
+    // One preparation at a time, even when the user changes modes repeatedly.
+    // Read the current request on completion. Off during warmup stays off.
+    private func requestRays(_ mode: DemoRayMode) {
+        renderer.demoRayMode = mode
+        rayError = false
+        renderer.demoRayPreparing = false
+        guard let mesh = film.demoMesh, mode != .raster else {
+            film.demoMesh?.installDemoRays(nil)
+            return
+        }
+        if let ray = cachedRay {
+            if mode == .spatial && ray.splitResolve == nil {
+                renderer.demoRayMode = .path
+                fault = .spatial
+            }
+            ray.highDiffusePath = renderer.demoRayMode >= .path
+            ray.splitGuides = renderer.demoRayMode == .spatial
+            mesh.installDemoRays(ray)
+            return
+        }
+        renderer.demoRayPreparing = true
+        guard rayTask == nil else { return }
+        let root = renderer.resourcesURL
+        let device = renderer.pipeline.device
+        rayTask = Task { [weak self] in
+            let prepared = await Task.detached(priority: .userInitiated) {
+                let ray = try mesh.makeDemoRays(
+                    libraryURL: root.appendingPathComponent("ray-materials/boo-ray-materials.metallib"),
+                    conversionURL: root.appendingPathComponent("ray-materials/conversion.json"))
+                do {
+                    try ray.enableSplitResolve(device: device, historyDirectory: root.appendingPathComponent("ray-history"),
+                                               rasterCompanion: mesh.splitRasterCompanionSource())
+                } catch { NSLog("Film spatial resolve unavailable: %@", String(describing: error)) }
+                _ = try ray.atlas.diagnosticWait(timeout: 60)
+                return ray
+            }.result
+            guard let self else { return }
+            self.rayTask = nil
+            let requested = self.renderer.demoRayMode
+            guard requested != .raster else { return }
+            switch prepared {
+            case .success(let ray):
+                self.cachedRay = ray
+                self.requestRays(requested)
+            case .failure(let error):
+                self.requestRays(.raster)
+                self.rayError = true
+                NSLog("Film ray lighting unavailable: %@", String(describing: error))
+            }
+            self.changed()
+        }
+    }
+
+    @objc func toggleComparison() {
+        if comparing { endComparison(); return }
+        resumeFilm = renderer.transportClock?.isPlaying == true
+        if resumeFilm { renderer.togglePlayPause() }
+        comparing = true
+        runComparison(.neural)
+        updateHost()
+    }
+
+    func runComparison(_ device: OrchidDevice) {
+        guard comparing, !running else { return }
+        orchidDevice = device
+        running = true
+        failed = false
+        result = nil
+        let resources = renderer.resourcesURL
+        orchidTask = Task { [weak self] in
+            do {
+                let output = try await OrchidDecoder.run(resources: resources, device: device)
+                guard !Task.isCancelled, let self else { return }
+                self.result = output
+                self.orchidDevice = output.device
+                self.renderer.textureEvidence = String(format: "%@ %@ · %.2f ms · %.2f dB",
+                                                       self.text("plan"), output.plan, output.milliseconds, output.psnr)
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.failed = true
+                self.renderer.textureEvidence = nil
+                NSLog("Glass Orchid unavailable: %@", String(describing: error))
+            }
+            self?.running = false
+            self?.orchidTask = nil
+        }
+    }
+
+    private func endComparison() {
+        comparing = false
+        orchidTask?.cancel()
+        orchidTask = nil
+        running = false
+        result = nil
+        if resumeFilm, let clock = renderer.transportClock, !clock.isPlaying, !clock.isAtEnd {
+            renderer.togglePlayPause()
+        }
+        resumeFilm = false
+        updateHost()
+    }
+}
+
+// A sibling of the captions, above the MTKView. No HUD pixel is written to
+// the graded canvas, the encode surface or a film reference capture.
+struct DemoSurface: View {
+    @ObservedObject var hud: TechnologyHUD
+    @State private var zoom: CGFloat = 1
+    private let jade = Color(red: 0.38, green: 0.95, blue: 0.79)
+    private let rose = Color(red: 1, green: 0.54, blue: 0.72)
+    private let ink = Color(red: 0.039, green: 0.047, blue: 0.094)
+
+    var body: some View {
+        GeometryReader { proxy in
+            if hud.comparing {
+                comparison(proxy.size)
+            } else {
+                let margin = min(16, max(6, proxy.size.height * 0.023))
+                let width = min(440, max(284, proxy.size.width * 0.365))
+                Group {
+                    switch hud.level {
+                    case .full:
+                        dashboard(width: width, height: proxy.size.height * 0.84 - margin)
+                    case .compact: compact.frame(width: width)
+                    case .tab:
+                        Button { hud.resize(.full) } label: {
+                            Label("HUD", systemImage: "plus").font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(jade).padding(10)
+                        }.accessibilityLabel(hud.text("expand"))
+                    }
+                }
+                .background(Color(red: 0.01, green: 0.022, blue: 0.046).opacity(0.91))
+                .overlay(Rectangle().strokeBorder(jade.opacity(0.68), lineWidth: 1))
+                .padding(margin)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hud.onRight ? .topTrailing : .topLeading)
+                if hud.level == .full {
+                    transportBar(width: proxy.size.width)
+                        .padding(.trailing, margin).padding(.bottom, proxy.size.height * 0.036)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .environment(\.layoutDirection, .leftToRight)
+                }
+            }
+        }
+        .tint(jade)
+        .foregroundStyle(.white)
+        .buttonStyle(.plain)
+        .environment(\.colorScheme, .dark)
+        .environment(\.layoutDirection, hud.strings.isRightToLeft ? .rightToLeft : .leftToRight)
+    }
+
+    private func icon(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 12, weight: .medium))
+                .frame(width: 22, height: 24).contentShape(Rectangle())
+        }
+        .help(label).accessibilityLabel(label)
+    }
+
+    private var tools: some View {
+        HStack(spacing: 2) {
+            icon(hud.onRight ? "sidebar.left" : "sidebar.right", hud.text("dock")) { hud.onRight.toggle() }
+            icon("arrow.up.left.and.arrow.down.right", hud.text("fullscreen"), hud.fullScreen)
+            icon("minus", hud.text("collapse")) { hud.resize(hud.level == .full ? .compact : .tab) }
+            icon("xmark", hud.strings.text("mac.menu.close", fallback: "Close"), hud.toggleHUD)
+        }
+    }
+
+    private var compact: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 5) {
+                icon("plus", hud.text("expand")) { hud.resize(.full) }
+                Text(hud.deviceName).font(.system(size: 13, weight: .semibold))
+                Spacer()
+                tools
+            }
+            ForEach([0..<7, 7..<DemoEffect.allCases.count], id: \.lowerBound) { group in
+                HStack(spacing: 3) {
+                    ForEach(hud.rows[group.clamped(to: hud.rows.indices)]) { row in
+                        Button { hud.set(row.id, !row.enabled) } label: {
+                            Text(row.id.short)
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .lineLimit(1).minimumScaleFactor(0.75)
+                                .foregroundStyle(row.active ? jade : row.enabled ? Color.orange : .white.opacity(0.59))
+                                .frame(maxWidth: .infinity).frame(height: 19)
+                                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+                        }
+                        .disabled(!row.available).help(row.title + " " + row.detail)
+                        .accessibilityLabel(row.title + " " + row.detail)
+                        .accessibilityAddTraits(row.enabled ? .isSelected : [])
+                    }
+                }
+            }
+            Button { hud.showFullHUD() } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(hud.sizeLine)
+                    Text(hud.telemetry).foregroundStyle(jade)
+                }.font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.padding(.horizontal, 12).padding(.vertical, 8)
+    }
+
+    private let amber = Color(red: 1, green: 0.72, blue: 0.27)
+
+    // One dashboard, in the same reading order as the Windows film. The
+    // small-window fallback scrolls the same content without hiding a section.
+    private func dashboard(width: CGFloat, height: CGFloat) -> some View {
+        let factor = min(width / 360, max(0.83, height / 468))
+        let content = VStack(spacing: 0) {
+            HStack(spacing: 7) {
+                Text(hud.text("hardware").uppercased()).foregroundStyle(jade).tracking(0.8)
+                Text(hud.deviceName).foregroundStyle(amber)
+                Spacer(minLength: 3)
+                tools
+            }.frame(height: 27)
+            engineRows([.rays, .particles, .caustics, .codec, .director])
+            HStack {
+                Text(hud.text("effects").uppercased()).tracking(0.8)
+                Spacer()
+                Text(hud.telemetry)
+            }.foregroundStyle(jade).frame(height: 20)
+            engineRows([.path, .spatial, .metalFX, .bloom, .focus, .grade, .reactive, .hijack])
+            Button(action: hud.toggleComparison) {
+                HStack {
+                    Text("⇧N").foregroundStyle(amber)
+                    Text(hud.text("textures"))
+                    Spacer()
+                    Text(orchidDevices).foregroundStyle(jade)
+                    Image(systemName: "chevron.forward")
+                }
+                .padding(.horizontal, 5).frame(height: 22)
+                .background(jade.opacity(0.08))
+                .overlay(Rectangle().strokeBorder(jade.opacity(0.5)))
+            }
+            HStack {
+                Text(hud.text("stats").uppercased()).tracking(0.8).foregroundStyle(jade)
+                Spacer()
+                Text(hud.text("timing")).foregroundStyle(.white.opacity(0.65))
+            }.frame(height: 19)
+            if hud.statistics.count >= 13 {
+                HStack(spacing: 3) {
+                    Text(hud.text("quality")).foregroundStyle(amber)
+                    Spacer(minLength: 1)
+                    Text(hud.sizeLine)
+                }.frame(height: 16)
+                HStack(spacing: 3) {
+                    ForEach([0] + TechnologyHUD.heights, id: \.self) { height in
+                        let selected = (hud.limit ?? 0) == height
+                        Button { hud.setLimit(height == 0 ? nil : height) } label: {
+                            Text(height == 0 ? hud.text("auto") : String(height) + "p")
+                                .frame(maxWidth: .infinity).frame(height: 19)
+                                .foregroundStyle(selected ? amber : .white.opacity(0.8))
+                                .background(selected ? amber.opacity(0.15) : .white.opacity(0.04))
+                                .overlay(Rectangle().strokeBorder(selected ? amber : .white.opacity(0.22)))
+                        }.accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }.frame(height: 23)
+                ForEach([3, 5, 7, 8, 10, 12], id: \.self) { i in
+                    HStack(spacing: 12) {
+                        readout(hud.statistics[i])
+                        if i == 12 {
+                            readout((hud.text("audio"), hud.soundtrack))
+                        } else {
+                            readout(hud.statistics[i == 7 ? 2 : i + 1])
+                        }
+                    }.frame(height: 15)
+                }
+            }
+            HStack(spacing: 4) {
+                Text("MetalFX").foregroundStyle(jade)
+                Text(hud.text("caps")).foregroundStyle(.white.opacity(0.78))
+                Spacer(minLength: 1)
+                Text(hud.hardware.isEmpty ? hud.text("loading") : supportedOnly)
+                    .foregroundStyle(.white.opacity(0.86)).layoutPriority(1)
+            }
+            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+            .frame(height: 18).help(capabilityList).accessibilityLabel(capabilityList)
+        }
+        .padding(.horizontal, 8)
+        .font(.system(size: 11.8, weight: .medium, design: .monospaced))
+        .lineLimit(1).minimumScaleFactor(0.67)
+        .frame(width: 360, height: 468)
+        .scaleEffect(factor)
+        .frame(width: 360 * factor, height: 468 * factor)
+        return ViewThatFits(in: .vertical) {
+            content.fixedSize()
+            ScrollView { content }
+        }.frame(width: 360 * factor, height: min(468 * factor, height))
+    }
+
+    private var orchidDevices: String {
+        let devices = hud.hardware.filter { $0.name.hasPrefix("Core ML") && $0.supported }
+        return devices.isEmpty ? "Core ML" : devices.map {
+            $0.name.hasSuffix("Neural Engine") ? "ANE" : String($0.name.split(separator: " ").last ?? "")
+        }.joined(separator: " / ")
+    }
+
+    private var supportedOnly: String {
+        let pending = hud.hardware.filter { $0.supported && !$0.implemented && $0.name.hasPrefix("MetalFX") }
+        if pending.isEmpty { return "—" }
+        return pending.map { $0.name.replacingOccurrences(of: "MetalFX · ", with: "")
+            .replacingOccurrences(of: "Temporal denoising", with: "Denoise")
+            .replacingOccurrences(of: "Frame interpolation", with: "Frame Gen") }.joined(separator: " · ")
+    }
+
+    private var capabilityList: String {
+        hud.hardware.map { row in
+            let status = !row.supported ? hud.unavailable : row.implemented ? hud.text("ready") : hud.text("unscheduled")
+            return row.name + "  " + status
+        }.joined(separator: "\n")
+    }
+
+    private func readout(_ pair: (String, String)) -> some View {
+        HStack(spacing: 3) {
+            Text(pair.0).foregroundStyle(.white.opacity(0.7))
+            Spacer(minLength: 0)
+            Text(pair.1).layoutPriority(1)
+        }.frame(maxWidth: .infinity)
+        .font(.system(size: 10.8, weight: .medium, design: .monospaced))
+        .help(pair.0 + "  " + pair.1)
+    }
+
+    private func engineRows(_ effects: [DemoEffect]) -> some View {
+        ForEach(effects) { effect in
+            if let row = hud.rows.first(where: { $0.id == effect }) {
+                let color = row.active ? jade : row.enabled ? amber : Color.white.opacity(0.62)
+                let status = !row.available ? "N/A" : row.active ? hud.strings.text("hud.state_live", fallback: "LIVE")
+                    : row.enabled ? hud.strings.text("hud.state_idle", fallback: "IDLE")
+                    : hud.strings.text("hud.state_off", fallback: "OFF")
+                Button { hud.set(effect, !row.enabled) } label: {
+                    HStack(spacing: 5) {
+                        Text(row.title).frame(width: 146, alignment: .leading)
+                        Spacer(minLength: 1)
+                        Text(row.detail == hud.active || row.detail == hud.text("idle") ? "" : row.detail)
+                            .foregroundStyle(.white.opacity(0.8))
+                        Text(status)
+                            .foregroundStyle(color).frame(width: 63, height: 15)
+                            .background(color.opacity(0.09))
+                            .overlay(Rectangle().strokeBorder(color.opacity(0.7), lineWidth: 0.7))
+                    }
+                    .padding(.horizontal, 4).frame(height: 18)
+                    .background(row.enabled ? jade.opacity(0.055) : .white.opacity(0.025))
+                    .overlay(alignment: .bottom) { Rectangle().fill(jade.opacity(0.18)).frame(height: 0.5) }
+                    .contentShape(Rectangle())
+                }
+                .disabled(!row.available)
+                .accessibilityRepresentation {
+                    Toggle(row.title + " " + row.detail, isOn: Binding(get: { row.enabled }, set: { hud.set(effect, $0) }))
+                }
+                .help(row.title + "  " + status + "  " + row.detail)
+            }
+        }
+    }
+
+    // The scene card owns the lower left. Keep the film controls on the
+    // right so they remain accessible even in the smallest player window.
+    private func transportBar(width: CGFloat) -> some View {
+        let tiny = width < 690
+        return HStack(spacing: tiny ? 3 : 6) {
+            if !tiny {
+                Text(hud.soundtrack).font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(amber).lineLimit(1)
+            }
+            icon("backward.end", hud.strings.text("mac.menu.prev_act", fallback: "Previous act")) {
+                hud.transport(#selector(TaipeiRenderer.previousAct(_:)))
+            }
+            icon(hud.playing ? "pause.fill" : "play.fill", hud.strings.text("mac.menu.play_pause", fallback: "Play / Pause")) {
+                hud.transport(#selector(TaipeiRenderer.playOrPause(_:)))
+            }.foregroundStyle(amber)
+            icon("forward.end", hud.strings.text("mac.menu.next_act", fallback: "Next act")) {
+                hud.transport(#selector(TaipeiRenderer.nextAct(_:)))
+            }
+            Divider().frame(height: 13)
+            icon(hud.muted ? "speaker.slash" : "speaker.wave.2", hud.strings.text("mac.menu.toggle_mute", fallback: "Mute")) {
+                hud.transport(#selector(TaipeiRenderer.toggleMute(_:)))
+            }
+            icon("music.note", hud.strings.text("mac.menu.next_track", fallback: "Next track")) {
+                hud.transport(#selector(TaipeiRenderer.nextTrack(_:)))
+            }
+            if !tiny {
+                Button(action: hud.reset) {
+                    Label(hud.text("reset"), systemImage: "arrow.counterclockwise")
+                        .font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.7)
+                }
+            } else { icon("arrow.counterclockwise", hud.text("reset"), hud.reset) }
+            icon("info.circle", hud.text("info") + "  ⌘T", hud.details)
+        }
+        .foregroundStyle(jade)
+        .padding(.horizontal, 7).frame(height: tiny ? 26 : 34)
+        .background(ink.opacity(0.94))
+        .overlay(Rectangle().strokeBorder(jade.opacity(0.7)))
+        .frame(maxWidth: width * 0.56, alignment: .trailing)
+    }
+    private func comparison(_ size: CGSize) -> some View {
+        let small = size.height < 430
+        let padding: CGFloat = small ? 10 : 25
+        let side = floor(min((size.width - 4 * padding) / 3, size.height - (small ? 130 : 206)))
+        return VStack(spacing: small ? 7 : 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    if !small {
+                        Text("BOO SAH SAH   /   CORE ML").font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .tracking(1.2).foregroundStyle(jade)
+                    }
+                    Text(hud.text("textures")).font(.system(size: small ? 17 : 25, weight: .semibold))
+                }
+                Spacer()
+                Button(action: hud.toggleComparison) {
+                    Label(hud.text("back"), systemImage: "chevron.backward")
+                        .padding(.horizontal, 10).frame(height: small ? 24 : 30)
+                        .background(.white.opacity(0.09), in: Capsule())
+                }
+            }
+            .padding(.bottom, small ? 0 : 3)
+            if let output = hud.result {
+                HStack(spacing: padding) {
+                    tile(output.original, "reference", .white, side)
+                    tile(output.decoded, "decoded", jade, side)
+                    tile(output.errorMap, "error", rose, side)
+                }
+                .frame(maxHeight: .infinity)
+                HStack(spacing: padding * 0.7) {
+                    metric(hud.text("plan"), output.plan)
+                    metric(hud.text("inference"), String(format: "%.2f ms", output.milliseconds))
+                    metric("PSNR", String(format: "%.2f dB", output.psnr))
+                    metric(hud.text("payload"), String(format: "%.2f×", OrchidDecoder.compressionRatio))
+                }
+                .font(.system(size: small ? 11 : 15, weight: .medium, design: .monospaced))
+                .padding(.vertical, small ? 0 : 5)
+            } else {
+                VStack(spacing: 10) {
+                    if hud.running { ProgressView().controlSize(.small) }
+                    Text(hud.text(hud.failed ? "failed" : "working"))
+                }.frame(maxHeight: .infinity)
+            }
+            HStack(spacing: 6) {
+                ForEach(OrchidDevice.allCases, id: \.self) { device in
+                    deviceButton(device, small: small)
+                }
+                Spacer(minLength: 5)
+                Button {
+                    zoom = zoom == 1 ? 2 : zoom == 2 ? 4 : 1
+                } label: {
+                    Label("\(Int(zoom))×", systemImage: "plus.magnifyingglass")
+                }.padding(.trailing, 6)
+                Button { hud.runComparison(hud.orchidDevice) } label: {
+                    Label(hud.text("run"), systemImage: "arrow.clockwise")
+                }
+            }
+            .disabled(hud.running)
+        }
+        .lineLimit(1).minimumScaleFactor(0.65)
+        .font(.system(size: small ? 11 : 13, weight: .medium))
+        .padding(padding)
+        .frame(width: size.width, height: size.height)
+        .background(LinearGradient(colors: [Color(red: 0.08, green: 0.12, blue: 0.18), ink, Color(red: 0.10, green: 0.055, blue: 0.13)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing))
+    }
+
+    private func deviceButton(_ device: OrchidDevice, small: Bool) -> some View {
+        let title = device == .gpu ? device.rawValue : hud.text(device == .cpu ? "cpu" : "automatic")
+        return Button { hud.runComparison(device) } label: {
+            Text(small ? device.rawValue : title)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .foregroundStyle(device == hud.orchidDevice ? ink : .white)
+                .background(device == hud.orchidDevice ? jade : .white.opacity(0.09), in: Capsule())
+        }.help(title).accessibilityAddTraits(device == hud.orchidDevice ? .isSelected : [])
+    }
+
+    private func metric(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.system(size: 11)).foregroundStyle(.white.opacity(0.7))
+            Text(value)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func tile(_ image: CGImage, _ key: String, _ color: Color, _ side: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Image(decorative: image, scale: 1)
+                .resizable().interpolation(zoom == 1 ? .high : .none)
+                .frame(width: side, height: side).scaleEffect(zoom).clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(color.opacity(0.5)))
+            HStack {
+                Circle().fill(color).frame(width: 6, height: 6)
+                Text(hud.text(key)).foregroundStyle(color)
+            }
+        }.frame(width: side)
+    }
+}
