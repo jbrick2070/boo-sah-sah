@@ -315,6 +315,34 @@ final class FilmRayReceiverAtlas {
 
     /// Deformed geometries whose every used vertex is inside one finite patch copied this frame and touched by no
     /// other copied patch. Empty when nothing was patched (rest/previous pose is never assumed).
+    /// Gate diagnostic: every reason `encodeScene` would decline this table row, evaluated independently (the real loop stops
+    /// at the first). Reads the table only; never changes routing.
+    struct RowAttribution {
+        let row: Int
+        let meshId: Int
+        let instanceMaterial: UInt32
+        let geometryMaterial: UInt32?
+        let geometryFlags: UInt32?
+        let reasons: [String]
+    }
+    func attribution(row id: Int, instanceTable: MTLBuffer, patches: [AppliedPatch]) -> RowAttribution {
+        let raw = instanceTable.contents().advanced(by: id * 112)
+        let world = raw.assumingMemoryBound(to: Float.self)
+        let words = raw.advanced(by: 96).assumingMemoryBound(to: UInt32.self)
+        let meshId = Int(words[0]), material = words[1]
+        var reasons: [String] = []
+        guard meshId < geometry.count, valid[meshId] else {
+            return RowAttribution(row: id, meshId: meshId, instanceMaterial: material, geometryMaterial: nil, geometryFlags: nil, reasons: ["invalidGeometry"])
+        }
+        let info = geometry[meshId]
+        if info.flags & UInt32(BOO_FILM_GEOMETRY_VERTEX_DEFORMED) != 0 && !provenDeformed(patches).contains(meshId) { reasons.append("vertexDeformedWithoutCurrentPatch") }
+        if info.flags & UInt32(BOO_FILM_GEOMETRY_RASTER_ONLY) != 0 { reasons.append("rasterOnly") }
+        if sharesDeformed[meshId] { reasons.append("sharesDeformedVertex") }
+        if Self.isCutout(material: material) != Self.isCutout(material: info.material) { reasons.append("alphaMismatch") }
+        for i in 0..<12 where !world[i].isFinite { reasons.append("nonfiniteTransform"); break }
+        return RowAttribution(row: id, meshId: meshId, instanceMaterial: material, geometryMaterial: info.material, geometryFlags: info.flags, reasons: reasons)
+    }
+
     private func provenDeformed(_ patches: [AppliedPatch]) -> Set<Int> {
         guard !patches.isEmpty else { return [] }
         var result = Set<Int>()

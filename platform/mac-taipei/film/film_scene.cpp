@@ -194,6 +194,8 @@ struct BooFilmSceneHandle {
     std::vector<uint32_t> indices;
     std::vector<uint32_t> firstIndices;
     std::vector<BooFilmGeometryInfo> geometryInfo;
+    // Diagnostic only: where each meshId came from (group, index, kit, material, firstIndex). Read by boo_film_scene_geometry_origin.
+    std::vector<std::string> geometryOrigin;
     CityPracticalLightTable cityLights;
 
     std::vector<Part> parts;
@@ -733,20 +735,29 @@ BooFilmSceneHandle* boo_film_scene_create(
         if (maxStrobeAnchors > 0u) pendingRooftopStrobe = buildRooftopStrobe();
 
         std::vector<Part*> geometriesById;
-        for (auto& part : s.parts) geometriesById.push_back(&part);
-        for (auto& species : s.birdTemplates)
-            for (auto& part : species) geometriesById.push_back(&part);
-        for (auto& part : s.marbleTemplates) geometriesById.push_back(&part);
-        for (auto& module : s.moduleParts)
-            for (auto& part : module) geometriesById.push_back(&part);
-        for (auto& part : s.shanghaiVesselParts) geometriesById.push_back(&part);
-        for (auto& part : s.shenzhenPatrolParts) geometriesById.push_back(&part);
-        for (auto& part : s.shenzhenPortBuoyParts) geometriesById.push_back(&part);
-        for (auto& part : s.shenzhenStbdBuoyParts) geometriesById.push_back(&part);
+        std::vector<std::string> geometryLabels;
+        auto addGeometry = [&](Part& part, const std::string& label) {
+            geometriesById.push_back(&part);
+            geometryLabels.push_back(label);
+        };
+        for (size_t i = 0; i < s.parts.size(); ++i) addGeometry(s.parts[i], "parts[" + std::to_string(i) + "]");
+        for (size_t sp = 0; sp < s.birdTemplates.size(); ++sp)
+            for (size_t i = 0; i < s.birdTemplates[sp].size(); ++i)
+                addGeometry(s.birdTemplates[sp][i], "birdTemplates[" + std::to_string(sp) + "][" + std::to_string(i) + "]");
+        for (size_t i = 0; i < s.marbleTemplates.size(); ++i) addGeometry(s.marbleTemplates[i], "marbleTemplates[" + std::to_string(i) + "]");
+        for (size_t m = 0; m < s.moduleParts.size(); ++m)
+            for (size_t i = 0; i < s.moduleParts[m].size(); ++i)
+                addGeometry(s.moduleParts[m][i], "moduleParts[" + std::to_string(m) + "][" + std::to_string(i) + "]");
+        for (size_t i = 0; i < s.shanghaiVesselParts.size(); ++i) addGeometry(s.shanghaiVesselParts[i], "shanghaiVesselParts[" + std::to_string(i) + "]");
+        for (size_t i = 0; i < s.shenzhenPatrolParts.size(); ++i) addGeometry(s.shenzhenPatrolParts[i], "shenzhenPatrolParts[" + std::to_string(i) + "]");
+        for (size_t i = 0; i < s.shenzhenPortBuoyParts.size(); ++i) addGeometry(s.shenzhenPortBuoyParts[i], "shenzhenPortBuoyParts[" + std::to_string(i) + "]");
+        for (size_t i = 0; i < s.shenzhenStbdBuoyParts.size(); ++i) addGeometry(s.shenzhenStbdBuoyParts[i], "shenzhenStbdBuoyParts[" + std::to_string(i) + "]");
 
         // One allocation site per mesh ID: firstIndices and geometryInfo grow together.
-        auto allocateMeshId = [&s](Part& part) {
+        auto allocateMeshId = [&s](Part& part, const std::string& label) {
             part.meshId = static_cast<uint32_t>(s.firstIndices.size());
+            s.geometryOrigin.push_back(label + " kit=" + std::to_string(part.kit) + " material=" + std::to_string(part.sub.material) +
+                                       " firstIndex=" + std::to_string(part.sub.firstIndex));
             s.firstIndices.push_back(part.sub.firstIndex);
             BooFilmGeometryInfo g{};
             g.index_count = part.sub.indexCount;
@@ -756,8 +767,9 @@ BooFilmSceneHandle* boo_film_scene_create(
         };
 
         // from src/render/trilogy_renderer.cpp:1771-1786
-        for (auto* part : geometriesById) {
-            allocateMeshId(*part);
+        for (size_t g = 0; g < geometriesById.size(); ++g) {
+            Part* part = geometriesById[g];
+            allocateMeshId(*part, geometryLabels[g]);
             if (isGlassMaterial(part->sub.material) && part->sub.indexCount > 0u) {
                 part->glassBoundsMin.fill(std::numeric_limits<float>::max());
                 part->glassBoundsMax.fill(std::numeric_limits<float>::lowest());
@@ -779,9 +791,9 @@ BooFilmSceneHandle* boo_film_scene_create(
             dst.tier = sec.tier;
             dst.seed = sec.seed;
             appendMesh(sec.mesh, sec.kit, dst.parts);
-            for (auto& part : dst.parts) {
-                part.rasterOnly = true;
-                allocateMeshId(part);
+            for (size_t i = 0; i < dst.parts.size(); ++i) {
+                dst.parts[i].rasterOnly = true;
+                allocateMeshId(dst.parts[i], "horizonSector[" + std::to_string(s.horizonSectors.size()) + "].parts[" + std::to_string(i) + "] tier=" + std::to_string(sec.tier) + " seed=" + std::to_string(sec.seed));
             }
             s.horizonSectors.push_back(std::move(dst));
         }
@@ -793,38 +805,38 @@ BooFilmSceneHandle* boo_film_scene_create(
             dst.aspectByte = mount.aspectByte;
             dst.phaseSeed = mount.phaseSeed;
             appendMesh(mount.mesh, mount.kit, dst.parts);
-            for (auto& part : dst.parts) {
-                part.rasterOnly = true;
-                allocateMeshId(part);
+            for (size_t i = 0; i < dst.parts.size(); ++i) {
+                dst.parts[i].rasterOnly = true;
+                allocateMeshId(dst.parts[i], "mediaFacade[" + std::to_string(s.mediaFacades.size()) + "].parts[" + std::to_string(i) + "]");
             }
             s.mediaFacades.push_back(std::move(dst));
         }
         if (pendingVesselWake) {
             appendMesh(*pendingVesselWake, 0u, s.vesselWakeParts);
-            for (auto& part : s.vesselWakeParts) {
-                part.rasterOnly = true;
-                allocateMeshId(part);
+            for (size_t i = 0; i < s.vesselWakeParts.size(); ++i) {
+                s.vesselWakeParts[i].rasterOnly = true;
+                allocateMeshId(s.vesselWakeParts[i], "vesselWakeParts[" + std::to_string(i) + "]");
             }
         }
         if (pendingTrafficCapsule) {
             appendMesh(*pendingTrafficCapsule, 1u, s.trafficCapsuleParts);
-            for (auto& part : s.trafficCapsuleParts) {
-                part.rasterOnly = true;
-                allocateMeshId(part);
+            for (size_t i = 0; i < s.trafficCapsuleParts.size(); ++i) {
+                s.trafficCapsuleParts[i].rasterOnly = true;
+                allocateMeshId(s.trafficCapsuleParts[i], "trafficCapsuleParts[" + std::to_string(i) + "]");
             }
         }
         if (pendingAirspacePod) {
             appendMesh(*pendingAirspacePod, 1u, s.airspacePodParts);
-            for (auto& part : s.airspacePodParts) {
-                part.rasterOnly = true;
-                allocateMeshId(part);
+            for (size_t i = 0; i < s.airspacePodParts.size(); ++i) {
+                s.airspacePodParts[i].rasterOnly = true;
+                allocateMeshId(s.airspacePodParts[i], "airspacePodParts[" + std::to_string(i) + "]");
             }
         }
         if (pendingRooftopStrobe) {
             appendMesh(*pendingRooftopStrobe, 0u, s.rooftopStrobeParts);
-            for (auto& part : s.rooftopStrobeParts) {
-                part.rasterOnly = true;
-                allocateMeshId(part);
+            for (size_t i = 0; i < s.rooftopStrobeParts.size(); ++i) {
+                s.rooftopStrobeParts[i].rasterOnly = true;
+                allocateMeshId(s.rooftopStrobeParts[i], "rooftopStrobeParts[" + std::to_string(i) + "]");
             }
         }
 
@@ -834,8 +846,10 @@ BooFilmSceneHandle* boo_film_scene_create(
 
         // Deformation flags depend on the prepared surfaces, so they are set after prepareDeforming.
         for (const auto* surf : {&s.canopy, &s.banner})
-            for (uint32_t index : surf->partIndices)
+            for (uint32_t index : surf->partIndices) {
                 s.geometryInfo[s.parts[index].meshId].flags |= BOO_FILM_GEOMETRY_VERTEX_DEFORMED;
+                s.geometryOrigin[s.parts[index].meshId] += std::string(" deformingSurface=") + surf->name;
+            }
 
         std::memset(out_buffers, 0, sizeof(*out_buffers));
         out_buffers->geometry = s.geometryInfo.data();
@@ -860,6 +874,17 @@ BooFilmSceneHandle* boo_film_scene_create(
         writeError(error_buf, error_buf_size, "Unknown C++ exception in boo_film_scene_create");
         return nullptr;
     }
+}
+
+size_t boo_film_scene_geometry_origin(const BooFilmSceneHandle* handle, uint32_t mesh_id, char* out, size_t out_size) {
+    if (!handle || !out || out_size == 0) return 0;
+    out[0] = '\0';
+    if (mesh_id >= handle->geometryOrigin.size()) return 0;
+    const std::string& label = handle->geometryOrigin[mesh_id];
+    const size_t n = std::min(label.size(), out_size - 1);
+    std::memcpy(out, label.data(), n);
+    out[n] = '\0';
+    return n;
 }
 
 void boo_film_scene_destroy(BooFilmSceneHandle* handle) {

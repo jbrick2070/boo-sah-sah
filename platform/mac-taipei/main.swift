@@ -1428,7 +1428,7 @@ func runPreview() throws {
     if let gate = raySplitGate {
         let out = URL(fileURLWithPath: explicitOutPath ?? ".build/ray-split-gate", isDirectory: true)
         try runRaySplitGate(renderer: renderer, edition: edition, libraryURL: gate.library, conversionURL: gate.conversion,
-                            historyDirectory: gate.history, seconds: explicitSeconds ?? 105.0, outDirectory: out)
+                            historyDirectory: gate.history, cues: explicitSeconds.map { [$0] } ?? [105.0, 250.0], outDirectory: out)
         return
     }
 

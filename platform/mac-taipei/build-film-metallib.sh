@@ -231,6 +231,96 @@ for stage in "${stages[@]}"; do
     air_files+=("$air")
 done
 
+# Split-raster companion of the authored raster PSMain (single-shading High split, mixed coverage). A deterministic text
+# variant of the already generated, post-sed m2-mesh-ps.metal: ONLY the entry name, the output struct and the final guide
+# stores change. The original emitted PSMain is not touched. Every anchor is asserted exactly once; any drift fails the build.
+split_msl="$build/m2-mesh-ps-split-raster.metal"
+split_air="$build/m2-mesh-ps-split-raster.air"
+if ! python3 -I - "$build/m2-mesh-ps.metal" "$split_msl" >"$tmp_log" 2>&1 <<'PYSPLIT'
+import re
+import struct
+import sys
+
+src_path, dst_path = sys.argv[1:3]
+text = open(src_path, "r", encoding="utf-8").read().rstrip() + "\n"
+far_bits = struct.unpack("<I", struct.pack("<f", 600000.0))[0]
+
+def once(needle, what):
+    n = text.count(needle)
+    if n != 1:
+        raise RuntimeError(f"split-raster anchor '{what}' found {n} times, expected exactly 1")
+
+struct_old = (
+    "struct PSMain_out\n{\n"
+    "    float4 out_var_SV_Target0 [[color(0)]];\n"
+    "    float out_var_SV_Target1 [[color(1)]];\n"
+    "    float out_var_SV_Target7 [[color(7)]];\n"
+    "};\n"
+)
+struct_new = (
+    "struct PSMainSplitRaster_out\n{\n"
+    "    float4 out_var_SV_Target0 [[color(0)]];\n"
+    "    float out_var_SV_Target1 [[color(1)]];\n"
+    "    float4 split_guide_normal_roughness [[color(2)]];\n"
+    "    float4 split_guide_diffuse_hit [[color(3)]];\n"
+    "    float4 split_guide_specular_hit [[color(4)]];\n"
+    "    uint4 split_guide_modulation_viewz [[color(5)]];\n"
+    "    float out_var_SV_Target7 [[color(7)]];\n"
+    "};\n"
+)
+once(struct_old, "output struct")
+once("fragment PSMain_out PSMain(", "entry signature")
+once("    PSMain_out out = {};\n", "output local")
+tail_old = "    return out;\n}\n"
+once(tail_old, "final return")
+if text.count("return out;") != 1 or text.count("PSMain_out") != 3:
+    raise RuntimeError("split-raster: unexpected PSMain_out / return count")
+if not text.endswith(tail_old):
+    raise RuntimeError("split-raster: the PSMain return is not the end of the translation unit")
+for target in ("out.out_var_SV_Target0 = ", "out.out_var_SV_Target1 = ", "out.out_var_SV_Target7 = "):
+    if text.count(target) != 1:
+        raise RuntimeError(f"split-raster: expected exactly one '{target}' assignment")
+
+# Signature parameter list must stay byte identical (same bindings, including the 32-byte Draw buffer).
+m = re.search(r"fragment PSMain_out PSMain\((.*)\)\n\{\n", text)
+if not m:
+    raise RuntimeError("split-raster: cannot isolate the PSMain parameter list")
+params = m.group(1)
+
+out = text.replace(struct_old, struct_new)
+out = out.replace("fragment PSMain_out PSMain(", "fragment PSMainSplitRaster_out PSMainSplitRaster(")
+out = out.replace("    PSMain_out out = {};\n", "    PSMainSplitRaster_out out = {};\n")
+tail_new = (
+    "    // Raster owns this pixel: replace every split guide, with zero lighting guides and the far view-depth sentinel asuint(600000.0).\n"
+    "    out.split_guide_normal_roughness = float4(0.0);\n"
+    "    out.split_guide_diffuse_hit = float4(0.0);\n"
+    "    out.split_guide_specular_hit = float4(0.0);\n"
+    f"    out.split_guide_modulation_viewz = uint4(0u, 0u, 0u, {far_bits}u);\n"
+    "    return out;\n"
+    "}\n"
+)
+out = out[: -len(tail_old)] + tail_new
+m2 = re.search(r"fragment PSMainSplitRaster_out PSMainSplitRaster\((.*)\)\n\{\n", out)
+if not m2 or m2.group(1) != params:
+    raise RuntimeError("split-raster: parameter list changed")
+if "PSMain_out" in out or "PSMain(" in out:
+    raise RuntimeError("split-raster: leftover original names")
+open(dst_path, "w", encoding="utf-8").write(out)
+print(f"split-raster: {len(out.splitlines())} lines, sentinel bits {far_bits}")
+PYSPLIT
+then
+    echo "m2-mesh-ps-split-raster: FAIL $(tail -n 1 "$tmp_log")"
+    ((failures++))
+elif ! timeout 300 xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c "$split_msl" -o "$split_air" >"$tmp_log" 2>&1; then
+    echo "m2-mesh-ps-split-raster: FAIL $(first_error_line "$tmp_log")"
+    ((failures++))
+else
+    if (( ! quiet )); then
+        echo "m2-mesh-ps-split-raster: OK"
+    fi
+    air_files+=("$split_air")
+fi
+
 if ! timeout 300 xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c "SirenCaustics.metal" -o "$build/film-siren.air" >"$tmp_log" 2>&1; then
     rc=$?
     if [[ $rc -eq 124 ]]; then
@@ -252,7 +342,7 @@ if (( failures > 0 )); then
 fi
 
 # Verify MSL resource indices against docs/shader-reflection/*.json and assert PSMain variant agreement.
-if ! python3 - "../../docs/shader-reflection" "$build" "$tmp_dir/shifts.txt" "$quiet" "${stages[@]}" <<'PY'
+if ! python3 - "../../docs/shader-reflection" "$build" "$tmp_dir/shifts.txt" "$quiet" "${stages[@]}" m2-mesh-ps-split-raster <<'PY'
 import json
 import os
 import re
@@ -288,11 +378,13 @@ all_stage_bindings = {}
 errors = []
 
 for stage in stages:
-    refl_path = os.path.join(refl_dir, f"{stage}.json")
+    # The split-raster companion is a text variant of m2-mesh-ps: same resources, so it is checked against m2-mesh-ps reflection.
+    refl_stage = "m2-mesh-ps" if stage == "m2-mesh-ps-split-raster" else stage
+    refl_path = os.path.join(refl_dir, f"{refl_stage}.json")
     if os.path.isfile(refl_path):
         refl = json.load(open(refl_path, "r", encoding="utf-8"))
     else:
-        spv_path = os.path.join(build_dir, f"{stage}.spv")
+        spv_path = os.path.join(build_dir, f"{refl_stage}.spv")
         refl_raw = subprocess.check_output(["spirv-cross", spv_path, "--reflect"], text=True)
         refl = json.loads(refl_raw)
     msl_name = f"film-{stage}.metal" if stage in shared_post_stages else f"{stage}.metal"
@@ -362,7 +454,9 @@ for stage_name, fn_name in (("siren-tensor", "taipeiSirenCaustics"), ("siren-sca
 
 # Hard check: m2-mesh-glass-ps and m2-mesh-cutout-ps (and sibling m2 stages) must agree with m2-mesh-ps
 base_ps = all_stage_bindings.get("m2-mesh-ps", {})
-for variant in ("m2-mesh-glass-ps", "m2-mesh-cutout-ps", "m2-depth-cutout-ps", "m2-sky-ps", "m2-facade-ps"):
+if all_stage_bindings.get("m2-mesh-ps-split-raster") != base_ps:
+    errors.append("m2-mesh-ps-split-raster bindings differ from m2-mesh-ps")
+for variant in ("m2-mesh-glass-ps", "m2-mesh-cutout-ps", "m2-depth-cutout-ps", "m2-sky-ps", "m2-facade-ps", "m2-mesh-ps-split-raster"):
     var_rec = all_stage_bindings.get(variant, {})
     for plural in ("buffers", "textures", "samplers"):
         base_map = base_ps.get(plural, {})

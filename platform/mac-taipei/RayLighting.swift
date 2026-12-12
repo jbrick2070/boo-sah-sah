@@ -36,6 +36,21 @@ final class FilmRayLighting {
         }
     }
 
+    /// One uncovered opaque batch: its position in the source order, geometry and every row of it that is not in the TLAS.
+    struct BatchAttribution {
+        struct Row {
+            let row: Int, meshId: Int
+            let origin: String
+            let instanceMaterial: UInt32
+            let geometryMaterial: UInt32?, geometryFlags: UInt32?
+            let reasons: [String]
+        }
+        let batchIndex: Int       // index in the frame's source batch array
+        let opaqueOrdinal: Int    // position among the opaque (non-cutout, non-facade) batches
+        let first: Int, count: Int, indexCount: Int, meshId: Int
+        let uncoveredRows: [Row]
+    }
+
     /// What the last encoded frame did. Written on the encoding thread; read by headless gates after completion.
     struct FrameReport {
         var serial: UInt64 = 0
@@ -63,6 +78,13 @@ final class FilmRayLighting {
         var splitApplied = false
         var splitSkipped: String?
         var splitBatches = 0
+        /// Original raster opaque batches drawn inside the split encoder by the companion raster pipeline (mixed coverage).
+        var splitRasterBatches = 0
+        /// Gate only (`captureSplitRoutes`): per opaque batch in source order, true = ray fragment, false = raster companion.
+        var splitRoute: [Bool] = []
+        /// Gate only (`captureCoverageAttribution`): the opaque batches with uncovered TLAS rows and why, taken from the live table.
+        var coverageAttribution: [BatchAttribution] = []
+        var opaqueBatchCount = 0
         var diagnosticMarkerRequested = false
         var cutoutInstances = 0
         var tlasBytes = 0, referencedBLAS = 0
@@ -100,6 +122,24 @@ final class FilmRayLighting {
     private(set) var splitOpaque: MTLRenderPipelineState?
     /// Command-local counters of the exact split draw (same layout as `verified`), cleared every ray frame.
     private(set) var splitVerified: MTLBuffer?
+    /// Companion of the authored raster `PSMain` (build-time variant `PSMainSplitRaster`) with the split encoder's attachment
+    /// layout. It draws the original raster opaque batches of a mixed-coverage frame inside the private split pass: same
+    /// HDR, distance and focus, zero guides and the far view-depth sentinel. Nil when it could not be built and verified.
+    private(set) var splitRasterCompanion: MTLRenderPipelineState?
+    /// Why the companion is unavailable (empty when it is present).
+    private(set) var splitRasterCompanionIssue = "split raster companion was never requested"
+    /// Test hook: makes the companion look unavailable so a mixed frame takes the real fail-closed preflight branch.
+    var forceMissingSplitRasterCompanion = false
+    /// Gate-only hooks, default off. `captureCoverageAttribution` records every uncovered opaque row with all its decline reasons;
+    /// `captureSplitRoutes` records the per-batch route. `splitRouteFilter` changes which routes the private split draw uses, to measure each route's own coverage and build
+    /// overlap (never set by the app).
+    var captureCoverageAttribution = false
+    var captureSplitRoutes = false
+    /// `rasterBeforeRay` / `rasterAfterRay` additionally draw the companion twin of every ray batch immediately before / after it,
+    /// and `allViaRaster` sends every opaque batch to the companion: gate-only constructions of exact equal-depth overlap in both
+    /// draw orders and of the pure raster reference.
+    enum SplitRouteFilter { case all, rayOnly, rasterOnly, allViaRaster, rasterBeforeRay, rasterAfterRay }
+    var splitRouteFilter = SplitRouteFilter.all
     private let materialLibrary: MTLLibrary
     private let vertexMain: MTLFunction
     private let shaderTree: String
@@ -255,7 +295,7 @@ final class FilmRayLighting {
 
     /// Builds everything the split path needs: the verified history stages and the opaque ray pipeline whose targets are
     /// the private base and the four guides. Optional; a failure leaves ordinary and High ray lighting untouched.
-    func enableSplitResolve(device: MTLDevice, historyDirectory: URL) throws {
+    func enableSplitResolve(device: MTLDevice, historyDirectory: URL, rasterCompanion: SplitRasterCompanionSource? = nil) throws {
         let resolve = try FilmRaySplitResolve(device: device, directory: historyDirectory, rayShaderTree: shaderTree)
         guard let ps = materialLibrary.makeFunction(name: Variant.opaque.fragmentName) else { throw PreviewError("No PSRay for split.") }
         let desc = MTLRenderPipelineDescriptor()
@@ -295,5 +335,72 @@ final class FilmRayLighting {
         splitResolve = resolve
         splitOpaque = pso
         splitVerified = counter
+        splitRasterCompanion = nil
+        splitRasterCompanionIssue = "no split raster companion was supplied"
+        if let source = rasterCompanion {
+            do {
+                splitRasterCompanion = try makeSplitRasterCompanion(device: device, source: source)
+                splitRasterCompanionIssue = ""
+            } catch {
+                splitRasterCompanionIssue = String(describing: error)
+            }
+        }
+    }
+
+    /// The film library function and binding tables a companion is built and verified from.
+    struct SplitRasterCompanionSource {
+        let function: MTLFunction
+        /// Resolved `film-bindings.json` stage tables of the companion and of the authored raster `m2-mesh-ps`.
+        let companion: Slots
+        let original: Slots
+        /// The authored raster `Draw`/`Scene` constant sizes the companion must keep.
+        let sceneBytes: Int
+        let drawBytes: Int
+    }
+
+    private func makeSplitRasterCompanion(device: MTLDevice, source: SplitRasterCompanionSource) throws -> MTLRenderPipelineState {
+        guard source.companion.buffers == source.original.buffers, source.companion.textures == source.original.textures,
+              source.companion.samplers == source.original.samplers else {
+            throw PreviewError("Split raster companion bindings differ from the authored raster PSMain.")
+        }
+        let desc = MTLRenderPipelineDescriptor()
+        desc.label = "Film raster PSMain split companion"
+        desc.vertexFunction = vertexMain
+        desc.fragmentFunction = source.function
+        desc.vertexDescriptor = nil
+        desc.rasterSampleCount = 1
+        desc.isRasterizationEnabled = true
+        for idx in 0..<8 {
+            desc.colorAttachments[idx].pixelFormat = .invalid
+            desc.colorAttachments[idx].isBlendingEnabled = false
+            desc.colorAttachments[idx].writeMask = []
+        }
+        for idx in [0, 2, 3, 4] { desc.colorAttachments[idx].pixelFormat = .rgba16Float }
+        desc.colorAttachments[5].pixelFormat = .rgba32Uint
+        for idx in [1, 7] { desc.colorAttachments[idx].pixelFormat = .r32Float }
+        for idx in [0, 1, 2, 3, 4, 5, 7] { desc.colorAttachments[idx].writeMask = .all }
+        desc.depthAttachmentPixelFormat = .depth32Float
+        var reflection: MTLRenderPipelineReflection?
+        let pso = try device.makeRenderPipelineState(descriptor: desc, options: [.bindingInfo, .bufferTypeInfo], reflection: &reflection)
+        guard let reflection else { throw PreviewError("No reflection for the split raster companion.") }
+        let active = reflection.fragmentBindings.filter(\.isUsed)
+        for binding in active {
+            let wanted: Int?
+            switch binding.type {
+            case .buffer: wanted = source.original.buffers[binding.name]
+            case .texture: wanted = source.original.textures[binding.name]
+            case .sampler: wanted = source.original.samplers[binding.name]
+            default: wanted = nil
+            }
+            guard wanted == binding.index else {
+                throw PreviewError("Split raster companion binding '\(binding.name)' is at \(binding.index); the authored raster PSMain has \(String(describing: wanted)).")
+            }
+        }
+        let constants = active.compactMap { $0 as? MTLBufferBinding }
+        guard constants.first(where: { $0.name == "Scene" })?.bufferDataSize == source.sceneBytes,
+              constants.first(where: { $0.name == "Draw" })?.bufferDataSize == source.drawBytes else {
+            throw PreviewError("Split raster companion Scene/Draw constants are not \(source.sceneBytes)/\(source.drawBytes) bytes.")
+        }
+        return pso
     }
 }

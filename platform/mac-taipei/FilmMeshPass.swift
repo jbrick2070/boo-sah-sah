@@ -1169,6 +1169,21 @@ final class FilmMeshRenderer {
 
     func disableRayLighting() { rayLighting = nil }
 
+    /// The film-library companion of the authored raster `PSMain` and the binding tables it is verified against, or nil when
+    /// the library or the manifest does not carry it (a mixed-coverage frame then fails closed to the unsplit path).
+    func splitRasterCompanionSource() -> FilmRayLighting.SplitRasterCompanionSource? {
+        guard let library = try? device.makeLibrary(URL: resourcesURL.appendingPathComponent("film.metallib")),
+              let function = library.makeFunction(name: "PSMainSplitRaster"),
+              let companion = bindings.stages["m2-mesh-ps-split-raster"], let original = bindings.stages["m2-mesh-ps"] else { return nil }
+        func slots(_ s: FilmBindingsManifest.StageBindings) -> FilmRayLighting.Slots {
+            var r = FilmRayLighting.Slots()
+            r.buffers = s.buffers; r.textures = s.textures; r.samplers = s.samplers
+            return r
+        }
+        return .init(function: function, companion: slots(companion), original: slots(original),
+                     sceneBytes: MemoryLayout<BooFilmSceneConstants>.size, drawBytes: MemoryLayout<FilmMetalDrawUniforms>.size)
+    }
+
     var receiverGeometryCount: UInt32 { sceneStatic.first_index_count }
 
     /// CPU copies of the static geometry, for oracles only.
@@ -1596,16 +1611,52 @@ final class FilmMeshRenderer {
                 guard first >= 0, end <= snap.rowCovered.count else { return false }
                 return !(first..<end).contains { !snap.rowCovered[$0] }
             }
+            func anyCoveredRow(_ batch: BooFilmDrawBatch) -> Bool {
+                guard let snap = raySnapshot else { return false }
+                let first = Int(batch.first), end = first + Int(batch.count)
+                guard first >= 0, end <= snap.rowCovered.count else { return false }
+                return (first..<end).contains { snap.rowCovered[$0] }
+            }
+            let opaqueBatches = batches.filter { !$0.cutout && !$0.media_facade }
+            let uncoveredOpaque = opaqueBatches.filter { !coveredRow($0) }
+            rayReport.opaqueBatchCount = opaqueBatches.count
+            if ray.captureCoverageAttribution, let snap = raySnapshot, !uncoveredOpaque.isEmpty {
+                // Live table and batches of this frame: every uncovered row of every uncovered opaque batch with all decline reasons.
+                var list: [FilmRayLighting.BatchAttribution] = []
+                var ordinal = 0
+                for (batchIndex, batch) in batches.enumerated() where !batch.cutout && !batch.media_facade {
+                    defer { ordinal += 1 }
+                    guard !coveredRow(batch) else { continue }
+                    var rows: [FilmRayLighting.BatchAttribution.Row] = []
+                    for row in Int(batch.first)..<(Int(batch.first) + Int(batch.count)) where row >= snap.rowCovered.count || !snap.rowCovered[row] {
+                        // Malformed batch range: never hand an out-of-table row to the pointer-based attribution read.
+                        guard row >= 0, row < snap.tableCount, (row + 1) * 112 <= activeInstanceBuffer.length else {
+                            rows.append(.init(row: row, meshId: -1, origin: "", instanceMaterial: 0, geometryMaterial: nil, geometryFlags: nil,
+                                              reasons: ["outOfTable (tableCount \(snap.tableCount), buffer rows \(activeInstanceBuffer.length / 112))"]))
+                            continue
+                        }
+                        let a = ray.atlas.attribution(row: row, instanceTable: activeInstanceBuffer, patches: rayReport.appliedPatches)
+                        var label = [CChar](repeating: 0, count: 256)
+                        _ = boo_film_scene_geometry_origin(sceneHandle, UInt32(truncatingIfNeeded: a.meshId), &label, label.count)
+                        rows.append(.init(row: row, meshId: a.meshId, origin: String(cString: label), instanceMaterial: a.instanceMaterial,
+                                          geometryMaterial: a.geometryMaterial, geometryFlags: a.geometryFlags, reasons: a.reasons))
+                    }
+                    list.append(.init(batchIndex: batchIndex, opaqueOrdinal: ordinal, first: Int(batch.first), count: Int(batch.count),
+                                      indexCount: Int(batch.index_count), meshId: Int(batch.mesh_id), uncoveredRows: rows))
+                }
+                rayReport.coverageAttribution = list
+            }
             if raySnapshot == nil { rayReport.splitSkipped = "no ready ray frame" }
             else if rayReport.highPathLevel != 3 { rayReport.splitSkipped = "High path not applied" }
             else if ray.splitResolve == nil || ray.splitOpaque == nil || ray.splitVerified == nil { rayReport.splitSkipped = "split resolve not enabled" }
             else if sceneCB.interFlags & (1 << 4) != 0 { rayReport.splitSkipped = "split bit already set" }
             else if ray.forceSplitPreflightFailure { rayReport.splitSkipped = "forced split preflight failure (test)" }
             else if !batches.contains(where: { !$0.cutout && !$0.media_facade }) { rayReport.splitSkipped = "no opaque batch" }
-            else if batches.contains(where: { !$0.cutout && !$0.media_facade && !coveredRow($0) }) {
-                // The private overlay would paint over an uncovered raster batch at equal depth if that batch were the later winner.
-                let opaque = batches.filter { !$0.cutout && !$0.media_facade }
-                rayReport.splitSkipped = "mixed opaque coverage: \(opaque.filter { !coveredRow($0) }.count) of \(opaque.count) opaque batches have uncovered TLAS rows"
+            else if !opaqueBatches.contains(where: anyCoveredRow) { rayReport.splitSkipped = "no opaque batch has a covered ray row" }
+            else if !uncoveredOpaque.isEmpty && (ray.forceMissingSplitRasterCompanion || ray.splitRasterCompanion == nil) {
+                // Without the companion the private overlay would paint over an uncovered raster batch at equal depth whenever that
+                // batch is the later winner, so the frame keeps the ordinary unsplit path.
+                rayReport.splitSkipped = "mixed opaque coverage: \(uncoveredOpaque.count) of \(opaqueBatches.count) opaque batches have uncovered TLAS rows and the split raster companion is unavailable (\(ray.forceMissingSplitRasterCompanion ? "forced missing (test)" : ray.splitRasterCompanionIssue))"
             }
             else if let t = ray.splitResolve?.prepare(width: width, height: height) {
                 splitTargets = t
@@ -1855,14 +1906,44 @@ final class FilmMeshRenderer {
                 _ = split
                 colorEnc.setDepthStencilState(meshEqualDepthState)
                 splitEncoding = true
+                // Every opaque batch is shaded exactly once, in source order: covered batches by the authored ray fragment, uncovered
+                // (intentionally raster-only or otherwise declined) batches by the raster companion that writes the same HDR,
+                // distance and focus plus zero guides and the far sentinel, so a later equal-depth raster winner replaces stale guides.
+                var companionBound = false
                 for batch in batches where !batch.cutout && !batch.media_facade {
-                    drawCB.instanceBase = batch.first
-                    colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
-                    try bindRay(.opaque, snap, ray)
-                    colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: try ray.slots[.opaque]!.buffer("Draw"))
-                    colorEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Int(batch.index_count), instanceCount: Int(batch.count))
-                    rayReport.opaqueRayBatches += 1
-                    rayReport.splitBatches += 1
+                    let covers = covered(batch)
+                    let filter = ray.splitRouteFilter
+                    if (filter == .rayOnly && !covers) || (filter == .rasterOnly && covers) { continue }
+                    // true = ray fragment, false = raster companion. Normally exactly one route per batch.
+                    let routes: [Bool]
+                    switch filter {
+                    case .allViaRaster: routes = [false]
+                    case .rasterBeforeRay where covers: routes = [false, true]
+                    case .rasterAfterRay where covers: routes = [true, false]
+                    default: routes = [covers]
+                    }
+                    for viaRay in routes {
+                        drawCB.instanceBase = batch.first
+                        colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
+                        if viaRay {
+                            try bindRay(.opaque, snap, ray)
+                            colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: try ray.slots[.opaque]!.buffer("Draw"))
+                            companionBound = false
+                            rayReport.opaqueRayBatches += 1
+                            rayReport.splitBatches += 1
+                        } else {
+                            guard let companion = ray.splitRasterCompanion, !ray.forceMissingSplitRasterCompanion else {
+                                throw PreviewError("Split raster companion vanished after preflight.")
+                            }
+                            if bound != .raster { bindRasterFragment(); bound = .raster; companionBound = false }
+                            if !companionBound { colorEnc.setRenderPipelineState(companion); companionBound = true }
+                            colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: psBufDraw)
+                            rayReport.opaqueRasterBatches += 1
+                            rayReport.splitRasterBatches += 1
+                        }
+                        if ray.captureSplitRoutes { rayReport.splitRoute.append(viaRay) }
+                        colorEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Int(batch.index_count), instanceCount: Int(batch.count))
+                    }
                 }
                 splitEncoding = false
                 colorEnc.endEncoding()

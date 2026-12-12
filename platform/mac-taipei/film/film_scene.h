@@ -137,6 +137,10 @@ BooFilmSceneHandle* boo_film_scene_create(
     char* error_buf,
     size_t error_buf_size);
 
+// Diagnostic only: a short human-readable origin of `mesh_id` (source group, index, kit, material, first index).
+// Returns the length written (0 for an unknown id). `out` is always NUL-terminated when `out_size` > 0.
+size_t boo_film_scene_geometry_origin(const BooFilmSceneHandle* handle, uint32_t mesh_id, char* out, size_t out_size);
+
 void boo_film_scene_destroy(BooFilmSceneHandle* handle);
 
 float boo_film_evaluate_mood_iris(

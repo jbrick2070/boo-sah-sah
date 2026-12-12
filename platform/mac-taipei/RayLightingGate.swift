@@ -358,7 +358,9 @@ func runRayHighPathGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryU
 /// loose threshold. Scale 1 must change eligible pixels, reach the graded output, and leave distance, focus and every uncovered or
 /// ineligible pixel exactly as U.
 func runRaySplitGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL: URL, conversionURL: URL, historyDirectory: URL,
-                     seconds: Float, outDirectory: URL) throws {
+                     cues: [Float], outDirectory: URL) throws {
+    guard !cues.isEmpty else { throw PreviewError("The split gate needs at least one cue.") }
+    var seconds = cues[0]
     guard ProcessInfo.processInfo.environment["MTL_DEBUG_LAYER"] == "1" else {
         throw PreviewError("The split gate must run with Metal API validation (MTL_DEBUG_LAYER=1).")
     }
@@ -395,23 +397,41 @@ func runRaySplitGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL:
         FilmRayLighting.Variant.allCases.reduce(0) { $0 + UInt64((c.counters[$1] ?? [0, 0, 0])[1]) }
     }
 
-    let raster = try capture()
-    check(raster.report == nil && nonFinite(raster.hdr) == 0, "raster baseline unexpectedly has a ray report or non-finite HDR")
+    // Raster baselines for every cue are taken before ray lighting is ever enabled.
+    var rasters: [Float: FilmMeshRenderer.GateCapture] = [:]
+    for cue in cues {
+        seconds = cue
+        let r = try capture()
+        check(r.report == nil && nonFinite(r.hdr) == 0, "t=\(cue): raster baseline unexpectedly has a ray report or non-finite HDR")
+        rasters[cue] = r
+    }
     let ray = try film.enableRayLighting(libraryURL: libraryURL, conversionURL: conversionURL)
     check(!ray.splitGuides && ray.splitResolve == nil, "split opt-in must default to Off")
     _ = try ray.atlas.diagnosticWait(timeout: 600)
-    ray.diagnosticFourPathMarker = true
-    let ordinary = try capture()
-    ray.highDiffusePath = true
-    let unsplit = try capture()
 
     // A bad history directory must be refused without disturbing ray or High lighting.
     var badRefused = false
     do { try ray.enableSplitResolve(device: film.device, historyDirectory: outDirectory) } catch { badRefused = true }
     check(badRefused && ray.splitResolve == nil, "an unverified history directory was accepted")
-    try ray.enableSplitResolve(device: film.device, historyDirectory: historyDirectory)
+    try ray.enableSplitResolve(device: film.device, historyDirectory: historyDirectory, rasterCompanion: film.splitRasterCompanionSource())
     guard let resolve = ray.splitResolve else { throw PreviewError("Split resolve was not enabled.") }
+    check(ray.splitRasterCompanion != nil, "split raster companion was not built: \(ray.splitRasterCompanionIssue)")
     resolve.captureForGate = true
+    ray.captureCoverageAttribution = true
+    ray.captureSplitRoutes = true
+    var cueReceipts: [[String: Any]] = []
+    var cueLines: [String] = []
+
+    for cue in cues {
+    seconds = cue
+    let raster = rasters[cue]!
+    let failuresAtCueStart = failures.count
+    func check(_ ok: Bool, _ message: @autoclosure () -> String) { if !ok { failures.append("t=\(cue): " + message()) } }
+
+    ray.diagnosticFourPathMarker = true
+    let ordinary = try capture()
+    ray.highDiffusePath = true
+    let unsplit = try capture()
 
     ray.splitGuides = true
     resolve.spatialScale = 0; resolve.centerClamp = false
@@ -430,6 +450,25 @@ func runRaySplitGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL:
     ray.forceFallback = true
     let forced = try capture()
     ray.forceFallback = false
+
+    // Mixed-coverage evidence. (a) Companion forced to look missing: a mixed frame must be refused to the exact unsplit path, a
+    // fully covered frame must be unaffected. (b) Per-route split captures (authored scale) give each route's own coverage.
+    ray.splitGuides = true; ray.highDiffusePath = true
+    let s1Repeat = try capture()  // determinism control for the split frame itself
+    ray.forceMissingSplitRasterCompanion = true
+    let missingCompanion = try capture()
+    ray.forceMissingSplitRasterCompanion = false
+    ray.splitRouteFilter = .rasterOnly
+    let rasterRoute = try capture()
+    ray.splitRouteFilter = .rayOnly
+    let rayRoute = try capture()
+    ray.splitRouteFilter = .allViaRaster
+    let allRaster = try capture()
+    ray.splitRouteFilter = .rasterAfterRay
+    let rasterAfter = try capture()
+    ray.splitRouteFilter = .rasterBeforeRay
+    let rasterBefore = try capture()
+    ray.splitRouteFilter = .all
     ray.splitGuides = false; ray.highDiffusePath = false; ray.diagnosticFourPathMarker = false
 
     let uRep = unsplit.report ?? FilmRayLighting.FrameReport()
@@ -482,7 +521,14 @@ func runRaySplitGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL:
     for (name, c) in [("S0", s0), ("S1", s1)] {
         let r = c.report ?? FilmRayLighting.FrameReport()
         check(r.usedRay && r.splitRequested && r.splitApplied && r.splitSkipped == nil && r.splitBatches > 0, "\(name): split was not applied (\(r.splitSkipped ?? "no reason"))")
-        check(r.opaqueRasterBatches == 0 && r.opaqueRayBatches == r.splitBatches, "\(name): opaque coverage is not full (raster fallback \(r.opaqueRasterBatches), ray \(r.opaqueRayBatches), split \(r.splitBatches))")
+        // Single shading with the unsplit partition: every opaque batch is drawn once, ray batches by the ray fragment and the
+        // uncovered ones by the raster companion, exactly the unsplit frame's own ray/raster partition.
+        check(r.opaqueRayBatches == r.splitBatches && r.splitRasterBatches == r.opaqueRasterBatches
+              && r.opaqueRayBatches + r.opaqueRasterBatches == r.opaqueBatchCount
+              && r.opaqueRayBatches == uRep.opaqueRayBatches && r.opaqueRasterBatches == uRep.opaqueRasterBatches,
+              "\(name): opaque partition differs from unsplit High (ray \(r.opaqueRayBatches) vs \(uRep.opaqueRayBatches), raster \(r.opaqueRasterBatches) vs \(uRep.opaqueRasterBatches), split \(r.splitBatches)+\(r.splitRasterBatches) of \(r.opaqueBatchCount))")
+        check(c.splitCounters.count == 16 && c.splitCounters[1] == opaque(unsplit).queries,
+              "\(name): split-draw ray queries \(c.splitCounters.count == 16 ? c.splitCounters[1] : 0) differ from the unsplit opaque queries \(opaque(unsplit).queries)")
         check(c.splitBase.count == width * height * 4 && c.splitModulation.count == width * height * 4, "\(name): no private target readback")
         check(c.splitCounters.count == 16 && c.splitCounters[1] > 0 && c.splitCounters[2] & 1 == 1, "\(name): exact split draw shows no ray queries or four-path marker (\(c.splitCounters.prefix(3)))")
         check(nonFinite(c.hdr) == 0, "\(name): non-finite HDR")
@@ -518,8 +564,175 @@ func runRaySplitGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL:
     let fb = forced.report ?? FilmRayLighting.FrameReport()
     check(!fb.usedRay && !fb.splitApplied && totalQueries(forced) == 0 && forced.splitCounters.isEmpty && sameAll(forced, raster), "forced fallback with High+split differs from raster or ran ray work")
 
+    // ---- Mixed opaque coverage (frames whose opaque batches include uncovered TLAS rows) ----
+    let s1Rep = s1.report ?? FilmRayLighting.FrameReport()
+    let mixed = uRep.opaqueRasterBatches > 0
+    let attribution = s1Rep.coverageAttribution
+    var mixedReceipt: [String: Any] = ["mixed": mixed]
+    check(mixed == !attribution.isEmpty, "coverage attribution (\(attribution.count) batches) disagrees with the unsplit raster batch count \(uRep.opaqueRasterBatches)")
+    let mRep = missingCompanion.report ?? FilmRayLighting.FrameReport()
+    if mixed {
+        check(attribution.count == uRep.opaqueRasterBatches && s1Rep.opaqueBatchCount > 0, "attribution batches \(attribution.count) != unsplit raster batches \(uRep.opaqueRasterBatches)")
+        check(attribution.allSatisfy { !$0.uncoveredRows.isEmpty && $0.uncoveredRows.allSatisfy { !$0.reasons.isEmpty } },
+              "an uncovered row has no decline reason")
+        // Complete source order: the route sequence is one entry per opaque batch, in source order, and its uncovered entries are
+        // exactly the attributed batches.
+        let rasterOrdinals = Set(attribution.map(\.opaqueOrdinal))
+        let expectedRoute = (0..<s1Rep.opaqueBatchCount).map { !rasterOrdinals.contains($0) }
+        check(s1Rep.splitRoute == expectedRoute, "split draw route sequence differs from the source batch order/coverage")
+        var transitions = 0
+        for k in 1..<max(1, expectedRoute.count) where expectedRoute[k] != expectedRoute[k - 1] { transitions += 1 }
+        mixedReceipt["routeTransitions"] = transitions
+        mixedReceipt["routeFirstBatches"] = Array(expectedRoute.prefix(12))
+        // Missing companion: the real preflight branch refuses and the frame is bit-identical to the unsplit High frame.
+        check(mRep.splitRequested && !mRep.splitApplied && (mRep.splitSkipped ?? "").hasPrefix("mixed opaque coverage") && (mRep.splitSkipped ?? "").contains("companion is unavailable"),
+              "missing companion was not refused by the mixed-coverage preflight (\(mRep.splitSkipped ?? "no reason"))")
+        check(sameAll(missingCompanion, unsplit), "missing-companion frame differs from unsplit High (bgra \(diff(missingCompanion.output, unsplit.output)) bytes)")
+        check(missingCompanion.splitCounters.isEmpty && opaque(missingCompanion).queries == opaque(unsplit).queries,
+              "missing-companion frame ran a split draw or changed the opaque query count")
+        mixedReceipt["missingCompanionEqualsUnsplit"] = sameAll(missingCompanion, unsplit)
+        mixedReceipt["missingCompanionReason"] = mRep.splitSkipped ?? ""
+
+        // Route coverage: the private-base alpha of the raster-only and ray-only captures is each route's own coverage. Their
+        // overlap is where raster and ray batches both pass the EQUAL depth test, in either draw order. The modulation guide is
+        // used (never the base: the spatial pass edits the base, nothing edits the guide).
+        let pxCount = width * height
+        let far = FilmRaySplitResolve.farViewDepthBits
+        var rasterOnlyPx = 0, rayOnlyPx = 0, overlapPx = 0, unionMismatch = 0
+        var rasterGuideBad = 0, rasterRouteGuideBad = 0, overlapRasterWon = 0, overlapRayWon = 0, overlapStale = 0
+        var rasterWonHDRMismatch = 0, rayWonEqualsRasterColour = 0, rayOnlyGuideMismatch = 0
+        func modulation(_ c: FilmMeshRenderer.GateCapture, _ p: Int) -> [UInt32] { Array(c.splitModulation[(4 * p)..<(4 * p + 4)]) }
+        let farGuide: [UInt32] = [0, 0, 0, far]
+        guard rasterRoute.splitBase.count == pxCount * 4, rayRoute.splitBase.count == pxCount * 4, rasterRoute.splitModulation.count == pxCount * 4, rayRoute.splitModulation.count == pxCount * 4 else {
+            throw PreviewError("Per-route split captures lack their private readback.")
+        }
+        for p in 0..<pxCount {
+            let inRaster = rasterRoute.splitBase[4 * p + 3] != 0, inRay = rayRoute.splitBase[4 * p + 3] != 0
+            let inFull = s1.splitBase[4 * p + 3] != 0
+            if inFull != (inRaster || inRay) { unionMismatch += 1 }
+            let full = modulation(s1, p)
+            if inRaster {
+                // The raster route's own guides are the exact zero + far sentinel.
+                if modulation(rasterRoute, p) != farGuide { rasterRouteGuideBad += 1 }
+            }
+            switch (inRaster, inRay) {
+            case (true, false):
+                rasterOnlyPx += 1
+                if full != farGuide { rasterGuideBad += 1 }
+            case (false, true):
+                rayOnlyPx += 1
+                if full != modulation(rayRoute, p) { rayOnlyGuideMismatch += 1 }
+            case (true, true):
+                overlapPx += 1
+                // Exactly one route's complete guide survives (no mixture, no stale lighting values behind a raster winner).
+                let rasterWon = full == farGuide
+                let rayWon = full == modulation(rayRoute, p)
+                if rasterWon && !(modulation(rayRoute, p) == farGuide) {
+                    overlapRasterWon += 1
+                    // A raster winner's HDR is the authored raster shading, exactly: it must equal the raster route's colour and
+                    // the unsplit High frame (which resolves the same overlap in the same order) before glass.
+                    let same = (0..<3).allSatisfy { unsplit.preGlassHDR[4 * p + $0] == rasterRoute.splitBase[4 * p + $0] }
+                    if !same { rasterWonHDRMismatch += 1 }
+                } else if rayWon {
+                    overlapRayWon += 1
+                    // Suspect stale guide: the guide says ray won, yet the unsplit frame (raster winner) shows the raster colour while the
+                    // ray route's own colour differs from it.
+                    let unsplitIsRaster = (0..<3).allSatisfy { unsplit.preGlassHDR[4 * p + $0] == rasterRoute.splitBase[4 * p + $0] }
+                    let routesDiffer = !(0..<3).allSatisfy { rayRoute.splitBase[4 * p + $0] == rasterRoute.splitBase[4 * p + $0] }
+                    if unsplitIsRaster && routesDiffer { rayWonEqualsRasterColour += 1 }
+                } else { overlapStale += 1 }
+            default: break
+            }
+        }
+        // Constructed exact equal-depth overlap, both orders (the natural frame may have none). Every ray batch is drawn together with
+        // a companion twin at identical geometry, so the two routes tie at every ray-covered pixel.
+        //  raster AFTER ray : the later raster winner must replace every stale ray guide and the ray base, i.e. equal the pure raster frame.
+        //  raster BEFORE ray: the later ray winner must keep its complete guides, i.e. equal the ordinary split frame.
+        var beforeSamples: [[String: Any]] = []
+        var afterGuideBad = 0, afterBaseBad = 0, beforeContaminated = 0, beforeNoisePixels = 0, beforeNoiseULP = 0, beforeDepthBad = 0, tiePixels = 0, tieEligibleRay = 0
+        guard allRaster.splitBase.count == pxCount * 4, rasterAfter.splitBase.count == pxCount * 4, rasterBefore.splitBase.count == pxCount * 4 else {
+            throw PreviewError("Constructed-overlap captures lack their private readback.")
+        }
+        for p in 0..<pxCount {
+            if rayRoute.splitBase[4 * p + 3] != 0 {
+                tiePixels += 1
+                if Float(bitPattern: rayRoute.splitModulation[4 * p + 3]) < 500 { tieEligibleRay += 1 }
+            }
+            if modulation(rasterAfter, p) != modulation(allRaster, p) { afterGuideBad += 1 }
+            // Raster BEFORE ray. The surviving winner must be the ray route's complete result. Its shading may differ from the ordinary
+            // split frame by small half-precision differences (up to six half steps were observed). Their cause is not isolated. This
+            // diagnostic distinguishes exact visibility/sentinel and raster overwrite (contamination and view-depth changes must be exactly
+            // zero) from the small observed floating-point drift, which is only measured against a diagnostic bound.
+            let m1 = modulation(s1, p), mb = modulation(rasterBefore, p)
+            let rasterMod = m1 == farGuide ? false : mb == farGuide
+            let baseSame = (0..<4).allSatisfy { rasterBefore.splitBase[4 * p + $0] == s1.splitBase[4 * p + $0] }
+            let rasterBaseTaken = !baseSame && (0..<3).allSatisfy { rasterBefore.splitBase[4 * p + $0] == allRaster.splitBase[4 * p + $0] }
+            if rasterMod || rasterBaseTaken { beforeContaminated += 1 }
+            if m1 != mb || !baseSame {
+                beforeNoisePixels += 1
+                for w in 0..<3 {
+                    for half in 0..<2 {
+                        let x = UInt16((m1[w] >> UInt32(16 * half)) & 0xFFFF), y = UInt16((mb[w] >> UInt32(16 * half)) & 0xFFFF)
+                        beforeNoiseULP = max(beforeNoiseULP, abs(key(x) - key(y)))
+                    }
+                }
+                if m1[3] != mb[3] { beforeDepthBad += 1 }
+                for k in 0..<4 { beforeNoiseULP = max(beforeNoiseULP, abs(key(rasterBefore.splitBase[4 * p + k]) - key(s1.splitBase[4 * p + k]))) }
+                if beforeSamples.count < 8 {
+                    beforeSamples.append(["x": p % width, "y": p / width, "s1Mod": m1.map { Int($0) }, "beforeMod": mb.map { Int($0) },
+                                          "s1Base": (0..<4).map { Int(s1.splitBase[4 * p + $0]) }, "beforeBase": (0..<4).map { Int(rasterBefore.splitBase[4 * p + $0]) }])
+                }
+            }
+            for k in 0..<4 {
+                if rasterAfter.splitBase[4 * p + k] != allRaster.splitBase[4 * p + k] { afterBaseBad += 1; break }
+            }
+        }
+        check(tiePixels > 0 && tieEligibleRay > 0, "constructed overlap has no live ray guide to replace (tie \(tiePixels), eligible \(tieEligibleRay))")
+        var repeatGuideBad = 0, repeatBaseBad = 0
+        for p in 0..<pxCount {
+            if modulation(s1Repeat, p) != modulation(s1, p) { repeatGuideBad += 1 }
+            for k in 0..<4 where s1Repeat.splitBase[4 * p + k] != s1.splitBase[4 * p + k] { repeatBaseBad += 1; break }
+        }
+        mixedReceipt["repeatedSplitFrameDiffers"] = ["guidePixels": repeatGuideBad, "basePixels": repeatBaseBad]
+        check(afterGuideBad == 0 && afterBaseBad == 0, "a later equal-depth raster winner left stale ray values (guides \(afterGuideBad), base \(afterBaseBad))")
+        let beforeNoiseBound = 8  // diagnostic bound only (the recombination bound above), not a derived limit; the observed drift is reported
+        check(beforeContaminated == 0 && beforeDepthBad == 0 && beforeNoiseULP <= beforeNoiseBound,
+              "an earlier raster draw disturbed the later equal-depth ray winner (raster contamination \(beforeContaminated), view-depth changes \(beforeDepthBad), max half ULP \(beforeNoiseULP) > \(beforeNoiseBound))")
+        check(nonFinite(rasterAfter.hdr) == 0 && nonFinite(rasterBefore.hdr) == 0, "constructed-overlap frames are non-finite")
+        mixedReceipt["constructedOverlap"] = ["tiedPixels": tiePixels, "tiedPixelsWithLiveRayGuide": tieEligibleRay,
+                                              "rasterAfterRay": ["guidePixelsDifferingFromPureRaster": afterGuideBad, "basePixelsDifferingFromPureRaster": afterBaseBad],
+                                              "rasterBeforeRay": ["rasterContaminatedPixels": beforeContaminated, "pixelsDifferingFromOrdinarySplit": beforeNoisePixels, "maxHalfULPOfDifference": beforeNoiseULP, "viewDepthDifferences": beforeDepthBad, "noiseBoundHalfULP": beforeNoiseBound, "samples": beforeSamples]]
+        check(unionMismatch == 0, "ray and raster route coverage union differs from the full split coverage at \(unionMismatch) pixels")
+        check(rasterRouteGuideBad == 0, "raster companion left a non-sentinel guide at \(rasterRouteGuideBad) pixels of its own route")
+        check(rasterGuideBad == 0, "raster-only pixels do not carry zero guides and the far sentinel in the full split frame (\(rasterGuideBad))")
+        check(rayOnlyGuideMismatch == 0, "ray-only pixels differ between the full split frame and the ray-only route (\(rayOnlyGuideMismatch))")
+        check(overlapStale == 0, "equal-depth overlap has a stale or mixed guide at \(overlapStale) pixels")
+        check(rayWonEqualsRasterColour == 0, "overlap pixels keep a ray guide although the unsplit raster winner shows raster colour (stale guide) at \(rayWonEqualsRasterColour) pixels")
+        check(rasterWonHDRMismatch == 0, "raster winners of the overlap differ from the authored raster/unsplit HDR (\(rasterWonHDRMismatch))")
+        check(rasterOnlyPx + overlapRasterWon > 0, "no raster-winning pixel in the mixed frame")
+        mixedReceipt["routes"] = ["rasterOnlyPixels": rasterOnlyPx, "rayOnlyPixels": rayOnlyPx, "overlapPixels": overlapPx,
+                                  "overlapRasterWon": overlapRasterWon, "overlapRayWon": overlapRayWon, "overlapStaleOrMixed": overlapStale,
+                                  "coverageUnionMismatch": unionMismatch, "rasterWinnerGuideNotSentinel": rasterGuideBad,
+                                  "rasterRouteGuideNotSentinel": rasterRouteGuideBad, "rasterWinnerHDRMismatchVsUnsplit": rasterWonHDRMismatch,
+                                  "staleGuideSuspects": rayWonEqualsRasterColour,
+                                  "overlapNote": "winner decided by equal-depth draw order; both orders occur when overlapRasterWon and overlapRayWon are nonzero"]
+        mixedReceipt["attribution"] = attribution.map { b -> [String: Any] in
+            ["batchIndex": b.batchIndex, "opaqueOrdinal": b.opaqueOrdinal, "firstRow": b.first, "rowCount": b.count, "indexCount": b.indexCount, "batchMeshId": b.meshId,
+             "uncoveredRows": b.uncoveredRows.map { r -> [String: Any] in
+                ["row": r.row, "meshId": r.meshId, "source": r.origin, "instanceMaterial": r.instanceMaterial,
+                 "geometryMaterial": r.geometryMaterial.map { Int($0) } ?? -1, "geometryFlags": r.geometryFlags.map { Int($0) } ?? -1, "reasons": r.reasons]
+             }]
+        }
+    } else {
+        // Fully covered frame: the missing companion hook must change nothing.
+        check(sameAll(missingCompanion, s1), "full-coverage frame changed when the companion was forced missing")
+        check(mRep.splitApplied && mRep.splitSkipped == nil, "full-coverage frame was refused without the companion")
+        mixedReceipt["fullCoverageIgnoresMissingCompanion"] = sameAll(missingCompanion, s1)
+    }
+
     // Fixed-cue evidence from the previous (duplicate-shading) validated run, /tmp/boo-parity-9df4354/ray-spatial-74b0f0e.json.
-    // Only this cue (105 s, 640x360) has expectations; the single-shading frame must reproduce them bit for bit.
+    // Only this cue (105 s, 640x360) has expectations. The saved strict hashes are qualified to the .family edition and this exact
+    // build/scene state; the single-shading frame must reproduce them bit for bit.
     let evidenceChecked = seconds == 105
     if evidenceChecked {
         func expect<T: Equatable>(_ got: T, _ want: T, _ what: String) { check(got == want, "evidence: \(what) is \(got), expected \(want)") }
@@ -574,16 +787,26 @@ func runRaySplitGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL:
         "forcedFallbackEqualsRaster": sameAll(forced, raster), "failures": failures,
         "singleShading": "each covered opaque batch is shaded once per split frame by the private split draw, which also writes the original distance and focus; opaquePassQueries must be 0 on split frames",
         "evidenceChecked": evidenceChecked,
-        "scope": "One cue, spatial resolve only; no held accumulation/history, no default or UI change. Depth is not read back directly: unchanged distance, focus and uncovered pixels prove it indirectly.",
+        "mixedCoverage": mixedReceipt,
+        "opaqueBatches": ["total": s1Rep.opaqueBatchCount, "ray": s1Rep.opaqueRayBatches, "rasterCompanion": s1Rep.splitRasterBatches,
+                          "unsplitRay": uRep.opaqueRayBatches, "unsplitRaster": uRep.opaqueRasterBatches],
+        "splitDrawQueriesEqualUnsplitOpaque": (s1.splitCounters.count == 16 ? s1.splitCounters[1] : 0) == opaque(unsplit).queries,
+        "cueFailures": Array(failures[failuresAtCueStart...]),
     ]
-    try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys])
-        .write(to: outDirectory.appendingPathComponent("ray-split-gate.json"))
-    print(String(format: "cue %.1fs eligible=%d covered=%d uncovered=%d | S0 vs U: max %.6f mean %.7f maxULP=%d meanULP=%.4f | S1 changed eligible=%d graded px S1vsU=%d S1vsS0=%d | split queries %u (unsplit opaque queries %u) marker=%@",
-                 seconds, z.eligible, z.covered, z.uncovered, z.maxAbs, z.meanAbs, z.maxULP, z.meanULP, n.eligibleChanged, cleanS1vsU, cleanS1vsS0,
+    cueReceipts.append(receipt)
+    cueLines.append(String(format: "cue %.1fs opaque batches ray=%d raster-companion=%d | eligible=%d covered=%d uncovered=%d | S0 vs U: max %.6f maxULP=%d | S1 changed eligible=%d graded px S1vsU=%d S1vsS0=%d | split queries %u (unsplit opaque queries %u) marker=%@",
+                 seconds, s1Rep.splitBatches, s1Rep.splitRasterBatches, z.eligible, z.covered, z.uncovered, z.maxAbs, z.maxULP, n.eligibleChanged, cleanS1vsU, cleanS1vsS0,
                  s1.splitCounters.count == 16 ? s1.splitCounters[1] : 0, opaque(s1).queries, (s1.splitCounters.count == 16 && s1.splitCounters[2] & 1 == 1) ? "yes" : "NO"))
+    print(cueLines.last!)
+    }
+
+    let combined: [String: Any] = ["cues": cueReceipts, "failures": failures, "metalAPIValidation": true,
+                                   "rasterCompanionBuilt": ray.splitRasterCompanion != nil]
+    try JSONSerialization.data(withJSONObject: combined, options: [.prettyPrinted, .sortedKeys])
+        .write(to: outDirectory.appendingPathComponent("ray-split-gate.json"))
     if !failures.isEmpty {
-        for line in failures.prefix(20) { print("FAIL \(line)") }
+        for line in failures.prefix(30) { print("FAIL \(line)") }
         throw PreviewError("Ray split gate failed (\(failures.count) problems).")
     }
-    print("Ray split gate passed at \(seconds) s. Receipt: \(outDirectory.path)/ray-split-gate.json")
+    print("Ray split gate passed at \(cues.map { String($0) }.joined(separator: ", ")) s. Receipt: \(outDirectory.path)/ray-split-gate.json")
 }
