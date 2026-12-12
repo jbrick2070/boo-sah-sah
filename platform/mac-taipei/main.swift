@@ -1331,6 +1331,14 @@ func runPreview() throws {
                                              keyEquivalent: "t")
         technologyItem.target = technologyPanel
         appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: strings.text("mac.menu.hide", fallback: "Hide BOO SAH SAH"),
+                        action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = appMenu.addItem(withTitle: strings.text("mac.menu.hide_others", fallback: "Hide Others"),
+                                         action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: strings.text("mac.menu.show_all", fallback: "Show All"),
+                        action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: strings.text("mac.menu.quit", fallback: "Quit BOO SAH SAH"),
                         action: #selector(NSApplication.terminate(_:)),
                         keyEquivalent: "q")
@@ -1353,14 +1361,31 @@ func runPreview() throws {
         viewMenuItem.submenu = viewMenu
         menuBar.addItem(viewMenuItem)
 
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: strings.text("mac.menu.window", fallback: "Window"))
+        windowMenu.addItem(withTitle: strings.text("mac.menu.minimize", fallback: "Minimize"),
+                           action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(withTitle: strings.text("mac.menu.zoom", fallback: "Zoom"),
+                           action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        windowMenu.addItem(withTitle: strings.text("mac.menu.close", fallback: "Close"),
+                           action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenuItem.submenu = windowMenu
+        menuBar.addItem(windowMenuItem)
         app.mainMenu = menuBar
+        app.windowsMenu = windowMenu
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 540),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
         window.title = strings.text("mac.window_title", fallback: "BOO SAH SAH — Mac Film Player")
         window.contentAspectRatio = NSSize(width: 16, height: 9)
+        window.contentMinSize = NSSize(width: 480, height: 270)
+        window.backgroundColor = .black
+        window.tabbingMode = .disallowed
         let view = TaipeiView(frame: window.contentLayoutRect, device: renderer.pipeline.device)
         view.autoResizeDrawable = false
+        view.wantsLayer = true
+        view.layer?.contentsGravity = .resizeAspect
+        view.layer?.backgroundColor = NSColor.black.cgColor
         view.needsLayout = true
         view.colorPixelFormat = .bgra8Unorm
         view.preferredFramesPerSecond = 60
@@ -1371,6 +1396,11 @@ func runPreview() throws {
         view.onToggleOverlay = { [weak renderer] in renderer?.toggleOverlay() }
         view.onToggleSignalHijack = { [weak renderer] in renderer?.toggleSignalHijack() }
         window.contentView = view
+        // Closing the film window quits, even if the Technologies panel is still open.
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification,
+                                               object: window, queue: .main) { _ in
+            MainActor.assumeIsolated { NSApplication.shared.terminate(nil) }
+        }
         window.center()
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)

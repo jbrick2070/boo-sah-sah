@@ -14,6 +14,13 @@
       "text": "Toggle Mute",
       "note": "App menu item to mute or unmute the film score."
     },
+    "mac.menu.hide": "Hide BOO SAH SAH",
+    "mac.menu.hide_others": "Hide Others",
+    "mac.menu.show_all": "Show All",
+    "mac.menu.window": "Window",
+    "mac.menu.minimize": "Minimize",
+    "mac.menu.zoom": "Zoom",
+    "mac.menu.close": "Close",
     "mac.menu.quit": {
       "text": "Quit BOO SAH SAH",
       "note": "App menu item to quit the macOS application."

@@ -95,6 +95,9 @@ final class FilmTransportClock {
     let durationSeconds: Double
     private var reachedEnd = false
     private var playbackDesired = false
+    // Last position seen while audibly playing, used to tell a natural end from an interruption.
+    private var lastSeenSeconds = 0.0
+    private var lastSeenUptime = 0.0
     private var playerDelegate: AudioPlayerDelegateBridge?
 
     init(playhead: AudioPlayhead, sampleRate: Int32, durationSamples: Int64) {
@@ -108,6 +111,7 @@ final class FilmTransportClock {
         let eps = 1.0 / Double(self.sampleRate)
         self.reachedEnd = !playhead.isPlaying && self.durationSeconds > 0 && playhead.currentTime >= self.durationSeconds - eps
         attachDelegateIfNeeded(for: playhead)
+        if playhead.isPlaying { notePosition() }
     }
 
     deinit {
@@ -136,10 +140,26 @@ final class FilmTransportClock {
         }
     }
 
+    private func notePosition() {
+        lastSeenSeconds = playhead.currentTime
+        lastSeenUptime = ProcessInfo.processInfo.systemUptime
+    }
+
     private func syncEndStateIfNeeded() {
-        if playbackDesired && !playhead.isPlaying {
-            playbackDesired = false
+        if playhead.isPlaying {
+            notePosition()
+            return
+        }
+        guard playbackDesired else { return }
+        playbackDesired = false
+        // AVAudioPlayer rewinds to 0 when it finishes, so also project from the last position seen.
+        let endZone = durationSeconds - 0.5
+        let projected = lastSeenSeconds + (ProcessInfo.processInfo.systemUptime - lastSeenUptime)
+        if playhead.currentTime >= endZone || projected >= endZone {
             reachedEnd = true
+        } else {
+            // Stopped by something else (output device change, interruption): stay paused where it was.
+            playhead.currentTime = lastSeenSeconds
         }
     }
 
@@ -204,6 +224,7 @@ final class FilmTransportClock {
         playhead.prepareToPlay()
         let started = playhead.play()
         playbackDesired = started
+        if started { notePosition() }
         return started
     }
 
@@ -235,6 +256,7 @@ final class FilmTransportClock {
         playhead.prepareToPlay()
         if wasPlaying {
             playbackDesired = playhead.play()
+            if playbackDesired { notePosition() }
         } else {
             playbackDesired = false
         }
@@ -290,6 +312,7 @@ final class FilmTransportClock {
             newPlayhead.prepareToPlay()
             if wasPlaying {
                 playbackDesired = newPlayhead.play()
+                if playbackDesired { notePosition() }
             } else {
                 playbackDesired = false
             }
@@ -419,6 +442,22 @@ func runTransportSelfTest() throws {
     record("pause/resume", okPauseResume, String(
         format: "held=%.2fs paused_seek=%.2fs resumed=%.2fs playing=%@",
         heldSeconds, seekWhilePaused, afterResumeSeconds, clock.isPlaying ? "true" : "false"))
+
+    // 5b. A stop the app did not ask for (device change, interruption) keeps the position.
+    let interruptedHead = SimulatedAudioPlayhead(duration: durationSeconds)
+    let interruptedClock = FilmTransportClock(playhead: interruptedHead,
+                                              sampleRate: sampleRate,
+                                              durationSamples: Int64(durationSeconds) * Int64(sampleRate))
+    _ = interruptedClock.resume()
+    interruptedHead.advance(by: 180.0)
+    _ = interruptedClock.currentSeconds
+    interruptedHead.pause()
+    let heldAt = interruptedClock.currentSeconds
+    let okInterrupted = abs(heldAt - 180.0) < 1e-6 && interruptedClock.isPaused && !interruptedClock.isAtEnd
+    let resumedOk = interruptedClock.togglePlayPause() && abs(interruptedClock.currentSeconds - 180.0) < 1e-6
+    record("interrupted playback", okInterrupted && resumedOk, String(
+        format: "held=%.2fs paused=%@ resumed=%@", heldAt,
+        okInterrupted ? "true" : "false", resumedOk ? "true" : "false"))
 
     // 6-10. Real AVAudioPlayer branch tests using a generated 2 s silent 48 kHz WAV
     let avClipSeconds = 2
