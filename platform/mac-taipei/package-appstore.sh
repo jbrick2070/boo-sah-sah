@@ -102,6 +102,8 @@ if [[ -n "${BOO_PROFILE:-}" ]]; then
         exit 1
     fi
     cp "$BOO_PROFILE" "$store_app/Contents/embedded.provisionprofile"
+    # A browser-downloaded profile carries com.apple.quarantine, which App Store processing rejects (91109).
+    xattr -cr "$store_app"
     signing_entitlements="$(mktemp)"
     cp "$entitlements" "$signing_entitlements"
     /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $profile_appid" "$signing_entitlements"
@@ -114,6 +116,10 @@ fi
 echo "==> Signing app bundle ($effective_sign_identity) with BooSahSah.entitlements..."
 codesign "${sign_flags[@]}" --entitlements "$signing_entitlements" --sign "$effective_sign_identity" "$store_app"
 codesign --verify --deep --strict --verbose=2 "$store_app"
+if xattr -lr "$store_app" | grep -q "com.apple.quarantine"; then
+    echo "ERROR: quarantine attribute present in the store bundle" >&2
+    exit 1
+fi
 
 # (d) Build Mac App Store installer package (.pkg)
 if [[ -n "$installer_identity" ]]; then
