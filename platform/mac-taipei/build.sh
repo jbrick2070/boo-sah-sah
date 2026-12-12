@@ -44,7 +44,10 @@ xcrun clang++ -std=c++20 -O2 -I../../include bphys_ref.cpp \
     "$build/baked_physics.o" "$build/city_modules.o" "$build/m1_scene.o" \
     "$build/bmesh.o" "$build/btex.o" "$build/AssetsBridge.o" "$build/BakedBridge.o" \
     -Wl,-dead_strip -o "$build/bphys_ref"
-xcrun swiftc -O -import-objc-header PreviewBridging.h main.swift Assets.swift BakedPhysics.swift FilmMeshPass.swift FilmRenderer.swift Transport.swift TaipeiPipeline.swift RayProbe.swift Technologies.swift \
+xcrun clang++ -std=c++20 -O2 -I../../include -I../../src/render birds_ref.cpp \
+    "$build/m1_scene.o" "$build/city_modules.o" \
+    -Wl,-dead_strip -o "$build/birds_ref"
+xcrun swiftc -O -import-objc-header PreviewBridging.h main.swift Assets.swift BakedPhysics.swift FilmMeshPass.swift FilmRenderer.swift Transport.swift TaipeiPipeline.swift RayProbe.swift Strings.swift Technologies.swift \
     "$build/camera.o" "$build/caustics.o" "$build/m1_scene.o" "$build/post.o" "$build/audio_engine.o" "$build/score.o" \
     "$build/json.o" "$build/timeline.o" "$build/bmesh.o" "$build/btex.o" "$build/AssetsBridge.o" \
     "$build/baked_physics.o" "$build/city_modules.o" "$build/scripted_director.o" "$build/film_core.o" "$build/film_scene.o" "$build/BakedBridge.o" \
@@ -52,10 +55,20 @@ xcrun swiftc -O -import-objc-header PreviewBridging.h main.swift Assets.swift Ba
 "$binary/TaipeiPreview" --render-score "$resources/TaipeiScore.wav"
 cp ../../assets/cues/film_360s.json "$resources/film_360s.json"
 rm -rf "$resources/assets"
-mkdir -p "$resources/assets/meshes" "$resources/assets/textures" "$resources/assets/physics" "$resources/assets/cues"
+mkdir -p "$resources/assets/meshes" "$resources/assets/textures" "$resources/assets/physics" "$resources/assets/cues" "$resources/assets/strings"
 cp ../../assets/meshes/*.bmesh "$resources/assets/meshes/"
 cp ../../assets/textures/*.btex "$resources/assets/textures/"
 cp ../../assets/physics/*.bphys "$resources/assets/physics/"
+# Mac-only strings live in platform/mac-taipei/strings (assets/strings is shared with the Windows build and its 221-key test), merged into the bundle copy:
+python3 -I - "../../assets/strings" "strings" "$resources/assets/strings" <<'PYMERGE'
+import json,sys,pathlib
+base,mac,out=map(pathlib.Path,sys.argv[1:4])
+for f in sorted(base.glob("*.json")):
+    d=json.loads(f.read_text(encoding="utf-8"))
+    m=mac/f.name
+    if m.exists(): d["strings"].update(json.loads(m.read_text(encoding="utf-8"))["strings"])
+    (out/f.name).write_text(json.dumps(d,ensure_ascii=False,indent=2),encoding="utf-8")
+PYMERGE
 cp ../../assets/cues/film_360s.json "$resources/assets/cues/film_360s.json"
 cp ../../assets/manifest.json "$resources/assets/manifest.json"
 cp Info.plist "$app/Contents/Info.plist"

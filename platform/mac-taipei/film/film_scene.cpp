@@ -1111,89 +1111,69 @@ bool boo_film_scene_prepare_frame(
         }
     }
 
-    // Authored birds + opening kettle (from src/render/trilogy_renderer.cpp:3084-3185, 3564-3678)
-    struct FlockPlan {
-        uint32_t birds = 0;
-        BirdSpecies species = BirdSpecies::GreatEgret;
-        FlockFormation formation = FlockFormation::ExtendedCluster;
-        float motion = 1.f;
-        bool trilogyRoutes = false;
-        uint32_t filmKettle = 0;
-    } flockPlan;
+    // Authored birds + opening kettle evaluated through the shared bridge helper (src/render/bird_flight.hpp)
+    const bool hasKiteTemplates = !s.birdTemplates[0].empty() && s.birdTemplates[0].size() <= kMaxBirdParts;
+    const bool hasEgretTemplates = !s.birdTemplates[1].empty() && s.birdTemplates[1].size() <= kMaxBirdParts;
+    const bool hasHeronTemplates = !s.birdTemplates[2].empty();
+    const EvaluatedBirdFrame birdFrame = evaluateFilmBirdsFrame(
+        f, opts.visualMode, kInitialRasterBirds, hasKiteTemplates, hasEgretTemplates, hasHeronTemplates);
 
-    if (!orbital && (opts.visualMode != ShowVisualMode::FullFilm360s || filmTime < 335.5f)) {
-        const bool showKites = (act == 2u);
-        const BirdSpecies filmSpecies = showKites ? BirdSpecies::BlackKite : BirdSpecies::GreatEgret;
-        const auto formation = static_cast<FlockFormation>(std::min(f.flockFormation, kFlockFormationCount - 1u));
-        const BirdSpecies joinSpecies = flockSpecies(formation, showKites);
-        const uint32_t authored = std::min(kCityBirdCount, 3u + effectiveEffectsDetail(f));
-        const float flightMotion = boo::film::cityFlightMotion(f);
-        const bool trilogyRoutes = isM2 || riverSample >= 0;
-        std::array<BirdTransforms, kCityBirdCount> flock;
-        for (uint32_t bird = 0; bird < authored; ++bird) {
-            const auto pose = birdFlightPose(act, bird, sceneTime, flightMotion, trilogyRoutes);
-            flock[bird] = articulateCityBird(pose);
+    std::vector<const EvaluatedBird*> authoredBirds;
+    const EvaluatedBird* mirrorWitness = nullptr;
+    std::vector<const EvaluatedBird*> kettleBirds;
+    std::vector<const EvaluatedBird*> dawnEgrets;
+    for (const auto& bird : birdFrame.birds) {
+        switch (bird.role) {
+        case FilmBirdRole::AuthoredCity:
+            authoredBirds.push_back(&bird);
+            break;
+        case FilmBirdRole::MirrorWitness:
+            mirrorWitness = &bird;
+            break;
+        case FilmBirdRole::FilmKettle:
+            kettleBirds.push_back(&bird);
+            break;
+        case FilmBirdRole::DawnEgret:
+            dawnEgrets.push_back(&bird);
+            break;
         }
-        {
-            const bool kites = (filmSpecies == BirdSpecies::BlackKite);
-            const auto firstPart = kites ? kKiteBody : kEgretBody;
-            for (const auto& part : s.birdTemplates[kites ? 0 : 1]) {
-                DrawConstants draw{};
-                draw.mat = part.sub.material;
-                draw.part = part.sub.part;
-                const auto joint = part.sub.part - firstPart;
-                for (uint32_t bird = 0; bird < authored; ++bird) {
-                    const auto& xf = flock[bird].at(joint);
-                    std::copy(xf.begin(), xf.end(), draw.rows);
-                    append(part, draw, 0u, true);
-                }
-            }
-        }
-        if (!s.birdTemplates[2].empty() && f.motionScale >= 1.f &&
-            opts.visualMode == ShowVisualMode::FullFilm360s && act == 2u && !trilogyRoutes &&
-            filmTime >= kMirrorWitnessStart && filmTime <= kMirrorWitnessEnd) {
-            const auto witness = articulateCityBird(mirrorWitnessPose(filmTime, flightMotion));
-            for (const auto& part : s.birdTemplates[2]) {
-                DrawConstants draw{};
-                draw.mat = part.sub.material;
-                draw.part = part.sub.part;
-                const auto& xf = witness.at(part.sub.part - kNightHeronBody);
+    }
+
+    if (!authoredBirds.empty()) {
+        const bool kites = (authoredBirds.front()->species == 0u);
+        const auto firstPart = kites ? kKiteBody : kEgretBody;
+        for (const auto& part : s.birdTemplates[kites ? 0 : 1]) {
+            DrawConstants draw{};
+            draw.mat = part.sub.material;
+            draw.part = part.sub.part;
+            const auto joint = part.sub.part - firstPart;
+            for (const auto* bird : authoredBirds) {
+                const auto& xf = bird->transforms.at(joint);
                 std::copy(xf.begin(), xf.end(), draw.rows);
                 append(part, draw, 0u, true);
             }
         }
-        flockPlan.species = joinSpecies;
-        flockPlan.formation = formation;
-        flockPlan.motion = flightMotion;
-        flockPlan.trilogyRoutes = trilogyRoutes;
-        const auto& joinTemplates = s.birdTemplates[joinSpecies == BirdSpecies::BlackKite ? 0 : 1];
-        if (!joinTemplates.empty() && joinTemplates.size() <= kMaxBirdParts) {
-            flockPlan.birds = std::min({f.workout.birds, kInitialRasterBirds, kMaxWorkoutBirds});
-        }
-        const auto& kiteTemplates = s.birdTemplates[0];
-        if (opts.visualMode == ShowVisualMode::FullFilm360s && act == 2u && !trilogyRoutes &&
-            filmTime < float(kLastLightEnd) && !kiteTemplates.empty() && kiteTemplates.size() <= kMaxBirdParts) {
-            flockPlan.filmKettle = (f.qualityPreset == QualityPresetId::Lite) ? 12u : kLastLightKites;
-            flockPlan.formation = FlockFormation::Kettle;
-            flockPlan.species = BirdSpecies::BlackKite;
-            flockPlan.birds = std::max(flockPlan.birds, flockPlan.filmKettle);
+    }
+
+    if (mirrorWitness && !s.birdTemplates[2].empty()) {
+        for (const auto& part : s.birdTemplates[2]) {
+            DrawConstants draw{};
+            draw.mat = part.sub.material;
+            draw.part = part.sub.part;
+            const auto& xf = mirrorWitness->transforms.at(part.sub.part - kNightHeronBody);
+            std::copy(xf.begin(), xf.end(), draw.rows);
+            append(part, draw, 0u, true);
         }
     }
 
-    if (!orbital && !s.birdTemplates[1].empty() && f.motionScale >= 1.f &&
-        opts.visualMode == ShowVisualMode::FullFilm360s &&
-        filmTime >= kDawnEgretStart && filmTime <= kDawnEgretEnd) {
-        std::array<BirdTransforms, kDawnEgretCount> egrets;
-        for (uint32_t bird = 0; bird < kDawnEgretCount; ++bird) {
-            egrets[bird] = articulateCityBird(dawnEgretPose(filmTime, bird, boo::film::cityFlightMotion(f)));
-        }
+    if (!dawnEgrets.empty() && !s.birdTemplates[1].empty()) {
         for (const auto& part : s.birdTemplates[1]) {
             DrawConstants draw{};
             draw.mat = part.sub.material;
             draw.part = part.sub.part;
             const auto joint = part.sub.part - kEgretBody;
-            for (uint32_t bird = 0; bird < kDawnEgretCount; ++bird) {
-                const auto& xf = egrets[bird].at(joint);
+            for (const auto* bird : dawnEgrets) {
+                const auto& xf = bird->transforms.at(joint);
                 std::copy(xf.begin(), xf.end(), draw.rows);
                 append(part, draw, 0u, true);
             }
@@ -1480,29 +1460,12 @@ bool boo_film_scene_prepare_frame(
     }
 
     // Kettle / workout flock appended after base instances (from src/render/trilogy_renderer.cpp:3564-3678)
-    if (flockPlan.birds > 0u) {
-        const auto& flockTemplates = s.birdTemplates[flockPlan.species == BirdSpecies::BlackKite ? 0 : 1];
+    if (!kettleBirds.empty()) {
+        const auto& flockTemplates = s.birdTemplates[birdFrame.flockSpecies == 0u ? 0 : 1];
         const uint32_t flockParts = static_cast<uint32_t>(flockTemplates.size());
-        const uint32_t flockBirds = flockPlan.birds;
+        const uint32_t flockBirds = static_cast<uint32_t>(kettleBirds.size());
         if (flockParts > 0u && flockParts <= kMaxBirdParts) {
-            const auto firstPart = (flockPlan.species == BirdSpecies::BlackKite) ? kKiteBody : kEgretBody;
-            auto flockFrame = workoutFlockFrame(act, sceneTime, flockPlan.motion, flockPlan.trilogyRoutes);
-            if (flockPlan.filmKettle) flockFrame.lean = kLastLightKettleLean;
-            const WorkoutFlock arrival = f.workout;
-            const float flockSize = flockPlan.filmKettle
-                ? std::max(float(flockPlan.filmKettle), arrival.size > 0.f ? std::min(arrival.size, float(flockBirds)) : float(flockBirds))
-                : (arrival.size > 0.f ? std::min(arrival.size, float(flockBirds)) : float(flockBirds));
-
-            std::vector<BirdTransforms> posed(flockBirds);
-            for (uint32_t b = 0; b < flockBirds; ++b) {
-                auto pose = workoutBirdPose(act, flockPlan.formation, b, flockBirds, flockSize, sceneTime,
-                                            flockPlan.motion, flockPlan.trilogyRoutes, flockFrame);
-                if (b >= flockPlan.filmKettle) {
-                    pose.scale *= workoutBirdArrival(b, arrival.grown, arrival.front, arrival.band);
-                }
-                posed[b] = articulateCityBird(pose);
-            }
-
+            const auto firstPart = (birdFrame.flockSpecies == 0u) ? kKiteBody : kEgretBody;
             const size_t appended = s.frameInstances.size();
             s.frameInstances.resize(appended + size_t(flockBirds) * flockParts);
             for (uint32_t p = 0; p < flockParts; ++p) {
@@ -1512,14 +1475,14 @@ bool boo_film_scene_prepare_frame(
                 draw.mat = part.sub.material;
                 draw.part = part.sub.part;
                 for (uint32_t b = 0; b < flockBirds; ++b) {
-                    auto rows = posed[b][joint];
+                    auto rows = kettleBirds[b]->transforms[joint];
                     std::copy(rows.begin(), rows.end(), draw.rows);
                     InstanceData data{};
                     if (!fillInstanceData(draw, part.meshId, 0u, data)) {
                         rows = {
-                            1e-3f, 0.f, 0.f, flockFrame.centre[0],
-                            0.f, 1e-3f, 0.f, flockFrame.centre[1],
-                            0.f, 0.f, 1e-3f, flockFrame.centre[2]
+                            1e-3f, 0.f, 0.f, birdFrame.kettleFallbackCenter[0],
+                            0.f, 1e-3f, 0.f, birdFrame.kettleFallbackCenter[1],
+                            0.f, 0.f, 1e-3f, birdFrame.kettleFallbackCenter[2]
                         };
                         std::copy(rows.begin(), rows.end(), draw.rows);
                         fillInstanceData(draw, part.meshId, 0u, data);

@@ -51,7 +51,7 @@ rows = []
 failures = 0
 
 # 1. --technologies
-tech = subprocess.run([bin_path, "--technologies"], capture_output=True, text=True)
+tech = subprocess.run([bin_path, "--lang", "en-US", "--technologies"], capture_output=True, text=True)
 tech_lines = [line.strip() for line in tech.stdout.splitlines() if line.strip()]
 if not tech_lines:
     err = (tech.stderr.strip() or f"exit {tech.returncode}").splitlines()[-1]
@@ -65,7 +65,12 @@ else:
         status = parts[1] if len(parts) > 1 else "Unknown"
         detail = parts[2] if len(parts) > 2 else ""
         rows.append((name, status, detail))
-        if "fail" in status.lower():
+        valid_status = (
+            status == "Active"
+            or status.startswith("Apple equivalent: ")
+            or status == "Windows only"
+        )
+        if "fail" in status.lower() or "awaiting port" in line.lower() or not valid_status:
             probe_failed = True
             failures += 1
     if tech.returncode != 0 and not probe_failed:

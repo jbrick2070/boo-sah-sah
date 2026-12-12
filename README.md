@@ -139,6 +139,32 @@ If a WARP device cannot retire its GPU queue safely, the application logs the de
 
 ---
 
+## Mac Version
+
+The macOS build (`platform/mac-taipei/`) is a native Metal film player for Apple Silicon — **not full feature parity** with the Windows application.
+
+- **What ships on Mac:**
+  - The full **360 s (`6`-minute) seven-scene film** (`assets/cues/film_360s.json`) in both **Family** and **Midnight** editions, with playback driven by the `48 kHz` procedural stereo score via CoreAudio.
+  - Unified Metal raster pipeline (cross-compiled from the same HLSL sources), 6-level HDR bloom, Sanctuary film compositing and orbital cutaway, **Metal 4 tensors** for the 64-layer SIREN neural caustic field on Apple GPU family 10+ (scalar Metal compute fallback on older GPUs or `--no-tensor`), **MetalFX** spatial upscaling (`1080p`/`900p` → `1440p`) to hold the `60 Hz` budget, HLSL compute particle substitute (`8,192` particles), Signal Hijack shader codec substitute, pre-baked `.bphys` physics playback (`5` tracks), deterministic `ScriptedDirector`, and bit-identical authored bird flights (`src/render/bird_flight.hpp`).
+  - Honest **Technologies** panel (`Cmd-T` / `--technologies`) localized in all 25 languages from `assets/strings/*.json`.
+- **Windows only (not in the Mac build):**
+  - DXR inline ray tracing, DXR path tracing, and NVIDIA NRD denoising.
+  - NVIDIA DLSS Super Resolution / Ray Reconstruction, Streamline frame generation (DLSS-G), and NVIDIA Reflex.
+  - Live CUDA PTX particles (`65.5K–262K`), live CUDA PhysX GPU simulation, and NvFlow smoke.
+  - Intel OpenVINO NPU director inference, D3D12 compute froxel volumetric fog, hardware H.264 MFT/NVENC codec round-trip, external media/webcam input, Spout2 clean texture sharing, Explore free-camera studio, Win32 benchmark dialog, XInput, and MSIX/Microsoft Store packaging.
+
+### Build and verify on macOS
+
+```sh
+# Fetch cross-compiled SPIR-V shaders if .build/*.spv are not present, then build the .app bundle
+bash platform/mac-taipei/build.sh
+
+# Run the automated build, technology-label, performance, and reference-frame check
+bash platform/mac-taipei/check.sh
+```
+
+---
+
 ## Documentation
 
 - [User & Stage Operator Guide](docs/USER_GUIDE.md)

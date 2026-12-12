@@ -98,6 +98,118 @@ float cityFlightMotion(const FrameContext& f) noexcept {
     return boo::cityFlightMotion(f.reducedFlash, f.motionScale);
 }
 
+// from src/render/trilogy_renderer.cpp:2728-2737, 3084-3185, 3564-3678
+EvaluatedBirdFrame evaluateFilmBirdsFrame(
+    const FrameContext& f,
+    ShowVisualMode visualMode,
+    uint32_t maxFlockBirds,
+    bool hasKiteTemplates,
+    bool hasEgretTemplates,
+    bool hasHeronTemplates) {
+    EvaluatedBirdFrame out{};
+    const bool orbital = isOrbitalCutaway(visualMode, f);
+    const bool isM2 = (visualMode == ShowVisualMode::M2Trilogy180s);
+    const int32_t sr = std::max<int32_t>(1, f.sampleRate);
+    const float filmTime = float(double(f.samplePosition) / sr);
+    const int64_t riverSample = shanghaiRiverSample(visualMode, f);
+    const float sceneTime = riverSample >= 0 ? float(double(riverSample) / sr) : filmTime;
+    const uint32_t act = riverSample >= 0 ? 0u : isM2
+        ? static_cast<uint32_t>(std::clamp<int64_t>(f.samplePosition / 2880000, 0, 2))
+        : ((visualMode == ShowVisualMode::FullFilm360s && filmTime >= 245.f && filmTime < 275.f) ? 1u : 2u);
+    const bool trilogyRoutes = isM2 || riverSample >= 0;
+    const float flightMotion = cityFlightMotion(f);
+
+    out.filmTime = filmTime;
+    out.sceneTime = sceneTime;
+    out.act = act;
+    out.orbital = orbital;
+    out.trilogyRoutes = trilogyRoutes;
+
+    auto pushPose = [&](FilmBirdRole role, uint32_t idx, uint32_t species, const boo::BirdFlightPose& pose) {
+        EvaluatedBird entry{};
+        entry.index = idx;
+        entry.role = role;
+        entry.species = species;
+        entry.center = pose.center;
+        entry.yaw = pose.yaw;
+        entry.pitch = pose.pitch;
+        entry.roll = pose.roll;
+        entry.scale = pose.scale;
+        entry.wingLift = pose.wingLift;
+        entry.wingFlex = pose.wingFlex;
+        entry.transforms = articulateCityBird(pose);
+        out.birds.push_back(entry);
+    };
+
+    if (!orbital && (visualMode != ShowVisualMode::FullFilm360s || filmTime < 335.5f)) {
+        const bool showKites = (act == 2u);
+        const BirdSpecies filmSpecies = showKites ? BirdSpecies::BlackKite : BirdSpecies::GreatEgret;
+        const auto formation = static_cast<FlockFormation>(std::min(f.flockFormation, kFlockFormationCount - 1u));
+        const BirdSpecies joinSpecies = flockSpecies(formation, showKites);
+        const uint32_t authored = std::min(kCityBirdCount, 3u + effectiveEffectsDetail(f));
+
+        for (uint32_t bird = 0; bird < authored; ++bird) {
+            const auto pose = birdFlightPose(act, bird, sceneTime, flightMotion, trilogyRoutes);
+            pushPose(FilmBirdRole::AuthoredCity, bird, filmSpecies == BirdSpecies::BlackKite ? 0u : 1u, pose);
+        }
+
+        if (hasHeronTemplates && f.motionScale >= 1.f &&
+            visualMode == ShowVisualMode::FullFilm360s && act == 2u && !trilogyRoutes &&
+            filmTime >= kMirrorWitnessStart && filmTime <= kMirrorWitnessEnd) {
+            const auto pose = mirrorWitnessPose(filmTime, flightMotion);
+            pushPose(FilmBirdRole::MirrorWitness, 0u, 2u, pose);
+        }
+
+        BirdSpecies flockSp = joinSpecies;
+        FlockFormation flockForm = formation;
+        uint32_t flockBirds = 0u;
+        uint32_t filmKettle = 0u;
+        const bool hasJoinTemplates = (joinSpecies == BirdSpecies::BlackKite) ? hasKiteTemplates : hasEgretTemplates;
+        if (hasJoinTemplates) {
+            flockBirds = std::min({f.workout.birds, maxFlockBirds, kMaxWorkoutBirds});
+        }
+        if (visualMode == ShowVisualMode::FullFilm360s && act == 2u && !trilogyRoutes &&
+            filmTime < float(kLastLightEnd) && hasKiteTemplates) {
+            filmKettle = (f.qualityPreset == QualityPresetId::Lite) ? 12u : kLastLightKites;
+            flockForm = FlockFormation::Kettle;
+            flockSp = BirdSpecies::BlackKite;
+            flockBirds = std::max(flockBirds, filmKettle);
+        }
+        out.filmKettleCount = filmKettle;
+        out.flockSpecies = (flockSp == BirdSpecies::BlackKite) ? 0u : 1u;
+
+        if (flockBirds > 0u) {
+            auto flockFrame = workoutFlockFrame(act, sceneTime, flightMotion, trilogyRoutes);
+            if (filmKettle) flockFrame.lean = kLastLightKettleLean;
+            out.kettleFallbackCenter = flockFrame.centre;
+            const WorkoutFlock arrival = f.workout;
+            const float flockSize = filmKettle
+                ? std::max(float(filmKettle), arrival.size > 0.f ? std::min(arrival.size, float(flockBirds)) : float(flockBirds))
+                : (arrival.size > 0.f ? std::min(arrival.size, float(flockBirds)) : float(flockBirds));
+
+            for (uint32_t b = 0; b < flockBirds; ++b) {
+                auto pose = workoutBirdPose(act, flockForm, b, flockBirds, flockSize, sceneTime,
+                                            flightMotion, trilogyRoutes, flockFrame);
+                if (b >= filmKettle) {
+                    pose.scale *= workoutBirdArrival(b, arrival.grown, arrival.front, arrival.band);
+                }
+                pushPose(FilmBirdRole::FilmKettle, b, out.flockSpecies, pose);
+            }
+        }
+    }
+
+    if (!orbital && hasEgretTemplates && f.motionScale >= 1.f &&
+        visualMode == ShowVisualMode::FullFilm360s &&
+        filmTime >= kDawnEgretStart && filmTime <= kDawnEgretEnd) {
+        for (uint32_t bird = 0; bird < kDawnEgretCount; ++bird) {
+            const auto pose = dawnEgretPose(filmTime, bird, flightMotion);
+            pushPose(FilmBirdRole::DawnEgret, bird, 1u, pose);
+        }
+    }
+
+    return out;
+}
+
 // from src/render/trilogy_renderer.cpp:119-152
 void poseOrchid(DrawConstants& draw, uint32_t part, float reveal, float time,
                 float movement, float phase, float rotorWash) noexcept {
@@ -1829,4 +1941,49 @@ bool boo_film_run_selftest(const char* resources_dir) {
     std::printf("FILM CORE FAIL (%d)\n", failures);
     std::fflush(stdout);
     return false;
+}
+
+bool boo_film_evaluate_birds(
+    float film_seconds,
+    uint32_t edition,
+    uint64_t seed,
+    BooFilmBirdPose* out_birds,
+    uint32_t capacity,
+    BooFilmBirdsResult* out_result) {
+    if (!std::isfinite(film_seconds) || !out_result) {
+        return false;
+    }
+
+    boo::film::FilmRasterOptions opts{};
+    opts.edition = (edition == 1u) ? boo::Edition::Midnight : boo::Edition::Family;
+    if (seed != 0ULL) opts.seed = seed;
+
+    const boo::FrameContext ctx = boo::film::makeFilmFrameContext(film_seconds, opts);
+    const boo::film::EvaluatedBirdFrame frame = boo::film::evaluateFilmBirdsFrame(ctx, opts.visualMode);
+
+    const uint32_t total = static_cast<uint32_t>(frame.birds.size());
+    const uint32_t written = out_birds ? std::min(total, capacity) : 0u;
+    for (uint32_t i = 0; i < written; ++i) {
+        const auto& src = frame.birds[i];
+        auto& dst = out_birds[i];
+        dst.role = static_cast<uint32_t>(src.role);
+        dst.index = src.index;
+        dst.species = src.species;
+        for (int a = 0; a < 3; ++a) dst.center[a] = src.center[a];
+        dst.yaw = src.yaw;
+        dst.pitch = src.pitch;
+        dst.roll = src.roll;
+        dst.scale = src.scale;
+        dst.wing_lift = src.wingLift;
+        dst.wing_flex = src.wingFlex;
+        for (int j = 0; j < 5; ++j) {
+            std::copy(src.transforms[j].begin(), src.transforms[j].end(), dst.transforms[j]);
+        }
+    }
+
+    out_result->film_time = frame.filmTime;
+    out_result->act = frame.act;
+    out_result->count = written;
+    out_result->total_count = total;
+    return true;
 }

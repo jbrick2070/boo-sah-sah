@@ -1,7 +1,23 @@
 import AppKit
 import AVFoundation
+import Darwin
 import Metal
 import MetalKit
+
+let processLaunchNanos: UInt64 = DispatchTime.now().uptimeNanoseconds
+
+func processMemoryFootprintMB() -> (currentMB: Double, peakMB: Double) {
+    var info = rusage_info_v4()
+    let rc: Int32 = withUnsafeMutablePointer(to: &info) { ptr in
+        ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { rebound in
+            proc_pid_rusage(getpid(), RUSAGE_INFO_V4, rebound)
+        }
+    }
+    guard rc == 0 else { return (0, 0) }
+    let bytesPerMB = 1024.0 * 1024.0
+    return (Double(info.ri_phys_footprint) / bytesPerMB,
+            Double(info.ri_lifetime_max_phys_footprint) / bytesPerMB)
+}
 
 struct PreviewError: Error, CustomStringConvertible {
     let description: String
@@ -92,6 +108,12 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     private let inFlightSemaphore = DispatchSemaphore(value: 3)
     private let liveTimingLock = NSLock()
     private var liveGpuMilliseconds: [Double] = []
+    private var firstLiveFrameNanos: UInt64?
+
+    var useMetalFX: Bool {
+        get { filmRenderer.useMetalFX }
+        set { filmRenderer.useMetalFX = newValue }
+    }
 
     var enableSignalHijack: Bool {
         get { filmRenderer.enableSignalHijack }
@@ -156,10 +178,10 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         enableSignalHijack.toggle()
     }
 
-    func recordedLiveGpuTimings() -> [Double] {
+    func recordedLiveGpuTimings() -> (timings: [Double], firstFrameNanos: UInt64?) {
         liveTimingLock.lock()
         defer { liveTimingLock.unlock() }
-        return liveGpuMilliseconds
+        return (liveGpuMilliseconds, firstLiveFrameNanos)
     }
 
     func draw(in view: MTKView) {
@@ -172,19 +194,29 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         }
         let sem = inFlightSemaphore
         let recordTiming = trackLiveGpuTimings
-        command.addCompletedHandler { [weak self] cmd in
-            if recordTiming, cmd.status == .completed, cmd.gpuEndTime > cmd.gpuStartTime, cmd.gpuStartTime > 0,
-               let self {
-                let ms = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
-                self.liveTimingLock.lock()
-                self.liveGpuMilliseconds.append(ms)
-                self.liveTimingLock.unlock()
-            }
-            sem.signal()
-        }
         let filmSeconds = Float(clock.currentSeconds)
         let state = filmRenderer.sceneState(at: filmSeconds)
         let useRasterThisFrame = useFilmRaster || (!disableLiveFilmRaster && state.filmSeconds >= Double(TaipeiDurationSeconds))
+        let outputHeight = pass.colorAttachments[0].texture?.height ?? Int(view.drawableSize.height)
+        command.addCompletedHandler { [weak self] cmd in
+            if cmd.status == .completed, cmd.gpuEndTime > cmd.gpuStartTime, cmd.gpuStartTime > 0,
+               let self {
+                let ms = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
+                if useRasterThisFrame {
+                    self.filmRenderer.recordFilmGpuTime(sceneID: state.id, outputHeight: outputHeight, gpuMs: ms)
+                }
+                if recordTiming {
+                    let completedNanos = DispatchTime.now().uptimeNanoseconds
+                    self.liveTimingLock.lock()
+                    if self.firstLiveFrameNanos == nil {
+                        self.firstLiveFrameNanos = completedNanos
+                    }
+                    self.liveGpuMilliseconds.append(ms)
+                    self.liveTimingLock.unlock()
+                }
+            }
+            sem.signal()
+        }
         do {
             if useRasterThisFrame {
                 try filmRenderer.encodeFilmRaster(command, to: pass, filmSeconds: filmSeconds,
@@ -255,8 +287,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             }
             let modeTag = flipFilmRaster ? "film-raster-flip" : "film-raster"
             let causticsTag = filmRenderer.usesFilmTensorCaustics ? "tensor" : "scalar"
-            lumaNote = String(format: " | %@ | caustics=%@ | hdr_nonfinite=%d | luma min=%.4f max=%.4f mean=%.4f",
-                              modeTag, causticsTag, hdrNonFinite, minLuma, maxLuma, meanLuma)
+            let resTag = (try? filmRenderer.filmResolutionModeTag(outputWidth: width, outputHeight: height, sceneID: scene.id)) ?? "\(height)p"
+            lumaNote = String(format: " | %@ | caustics=%@ | scale=%@ | hdr_nonfinite=%d | luma min=%.4f max=%.4f mean=%.4f",
+                              modeTag, causticsTag, resTag, hdrNonFinite, minLuma, maxLuma, meanLuma)
         }
 
         guard let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
@@ -333,6 +366,126 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
                          width, height, timings.count, median, p95, timings[timings.count - 1]))
         }
     }
+
+    @discardableResult
+    func profileFilmBudget(launchStartNanos: UInt64) throws -> Bool {
+        try filmRenderer.preloadFilmRaster()
+        let width = 2560
+        let height = 1440
+        let budgetMs = 16.6
+        let warmupFrames = 60
+        let measuredFrames = 240
+
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+        descriptor.storageMode = .private
+        descriptor.usage = .renderTarget
+        guard let output = pipeline.device.makeTexture(descriptor: descriptor) else {
+            throw PreviewError("Could not create the 1440p --profile-film target.")
+        }
+
+        // 3 samples per scene (7 scenes = 21 samples), avoiding scene boundaries,
+        // including each scene's heaviest moment (e.g. neural_velvet 118 s, particle_mutiny 213 s, orbital cutaway 298 s).
+        let samples: [(scene: String, seconds: Float)] = [
+            ("taipei_intro", 16),
+            ("taipei_intro", 27),
+            ("taipei_intro", 38),
+            ("mirror_intelligence", 51),
+            ("mirror_intelligence", 78),
+            ("mirror_intelligence", 86),
+            ("neural_velvet", 105),
+            ("neural_velvet", 118),
+            ("neural_velvet", 143),
+            ("madame_n", 155),
+            ("madame_n", 166),
+            ("madame_n", 188),
+            ("particle_mutiny", 200),
+            ("particle_mutiny", 213),
+            ("particle_mutiny", 225),
+            ("signal_hijack", 248),
+            ("signal_hijack", 256),
+            ("signal_hijack", 271),
+            ("silicon_rebellion", 284),
+            ("silicon_rebellion", 298),
+            ("silicon_rebellion", 347),
+        ]
+
+        // Render first frame to measure launch-to-first-frame loading cost.
+        _ = try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: samples[0].seconds)
+        let firstFrameNanos = DispatchTime.now().uptimeNanoseconds
+        let launchToFirstFrameMs = Double(firstFrameNanos &- launchStartNanos) / 1_000_000.0
+
+        let causticsMode = filmRenderer.usesFilmTensorCaustics ? "Metal 4 SIREN" : "scalar SIREN fallback"
+        let fxMode = useMetalFX ? "MetalFX spatial auto" : "MetalFX disabled"
+        print("\(pipeline.device.name) | \(width)x\(height) | \(causticsMode) | \(fxMode)")
+        print(String(format: "launch to first frame: %.1f ms | %d samples (7 scenes x 3) | %d warm-up + %d measured frames/sample | budget p95 <= %.1f ms",
+                     launchToFirstFrameMs, samples.count, warmupFrames, measuredFrames, budgetMs))
+        print("scene                |   time | median ms |   p95 ms |   max ms | mode")
+        print("---------------------+--------+-----------+----------+----------+------------------------")
+        fflush(stdout)
+
+        var overRows = 0
+        var worstP95 = 0.0
+        var allMedians: [Double] = []
+        allMedians.reserveCapacity(samples.count)
+
+        for (idx, sample) in samples.enumerated() {
+            let state = filmRenderer.sceneState(at: sample.seconds)
+            guard state.id == sample.scene else {
+                throw PreviewError("Profile sample t=\(sample.seconds)s resolved to scene '\(state.id)', expected '\(sample.scene)'.")
+            }
+            let remainingWarmup = (idx == 0) ? max(0, warmupFrames - 1) : warmupFrames
+            var switchedToMetalFX = false
+            for w in 0..<remainingWarmup {
+                let res = try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: sample.seconds)
+                // Ignore the first 5 cold-start warm-up frames before evaluating measured-cost MetalFX promotion.
+                if w >= 5 && filmRenderer.recordFilmGpuTime(sceneID: sample.scene, outputHeight: height, gpuMs: res.gpuMilliseconds) {
+                    switchedToMetalFX = true
+                }
+            }
+            if switchedToMetalFX {
+                // Re-warm the newly activated 1080p -> 1440p MetalFX spatial scaler path before measuring 240 frames.
+                for _ in 0..<warmupFrames {
+                    _ = try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: sample.seconds)
+                }
+            }
+            var timings: [Double] = []
+            timings.reserveCapacity(measuredFrames)
+            for _ in 0..<measuredFrames {
+                let res = try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: sample.seconds)
+                timings.append(res.gpuMilliseconds)
+            }
+            timings.sort()
+            let median = timings[timings.count / 2]
+            let p95 = timings[(timings.count * 95 + 99) / 100 - 1]
+            let maxMs = timings[timings.count - 1]
+            allMedians.append(median)
+            if p95 > worstP95 { worstP95 = p95 }
+            let isOver = p95 > budgetMs
+            if isOver { overRows += 1 }
+            let resTag = try filmRenderer.filmResolutionModeTag(outputWidth: width, outputHeight: height, sceneID: sample.scene)
+            let flag = isOver ? " OVER" : ""
+            let scenePadded = sample.scene.padding(toLength: 20, withPad: " ", startingAt: 0)
+            print(String(format: "%@ | %5.0fs | %9.2f | %8.2f | %8.2f | %@%@",
+                         scenePadded, Double(sample.seconds), median, p95, maxMs, resTag, flag))
+            fflush(stdout)
+        }
+
+        let mem = processMemoryFootprintMB()
+        let sortedMedians = allMedians.sorted()
+        let overallMedian = sortedMedians[sortedMedians.count / 2]
+        print(String(format: "summary | median-of-medians %.2f ms | worst p95 %.2f ms | launch-to-first-frame %.1f ms | footprint %.1f MB (peak %.1f MB)",
+                     overallMedian, worstP95, launchToFirstFrameMs, mem.currentMB, mem.peakMB))
+        if overRows == 0 {
+            print("PROFILE FILM OK")
+            fflush(stdout)
+            return true
+        } else {
+            print("PROFILE FILM OVER (\(overRows) rows)")
+            fflush(stdout)
+            return false
+        }
+    }
 }
 
 func renderHeight(_ argument: String) throws -> Int {
@@ -389,6 +542,65 @@ func sceneStartSeconds(for sceneID: String) throws -> Double {
     throw PreviewError("Unknown scene '\(sceneID)'. Available scenes: \(available.joined(separator: ", "))")
 }
 
+func runBirdsDump(seconds: Float, edition: UInt32) throws {
+    @inline(__always)
+    func fmt9g(_ value: Float) -> String {
+        let clean: Float = (value == 0.0) ? 0.0 : value
+        return String(format: "%.9g", Double(clean))
+    }
+
+    var probe = BooFilmBirdsResult()
+    guard boo_film_evaluate_birds(seconds, edition, 0, nil, 0, &probe) else {
+        throw PreviewError("Failed to evaluate film birds at \(seconds)s.")
+    }
+
+    let total = Int(probe.total_count)
+    var birds = [BooFilmBirdPose](repeating: BooFilmBirdPose(), count: max(1, total))
+    var result = BooFilmBirdsResult()
+    let ok = birds.withUnsafeMutableBufferPointer { buf in
+        boo_film_evaluate_birds(seconds, edition, 0, buf.baseAddress, UInt32(total), &result)
+    }
+    guard ok else {
+        throw PreviewError("Failed to evaluate film birds at \(seconds)s.")
+    }
+
+    print("time=\(fmt9g(result.film_time)) act=\(result.act) count=\(result.count)")
+
+    let jointNames = ["body", "wing_l_inner", "wing_r_inner", "wing_l_outer", "wing_r_outer"]
+    for i in 0..<Int(result.count) {
+        var bird = birds[i]
+        let id: String
+        switch bird.role {
+        case 0: id = "city_\(bird.index)"
+        case 1: id = "mirror_witness_\(bird.index)"
+        case 2: id = "kettle_\(bird.index)"
+        case 3: id = "dawn_egret_\(bird.index)"
+        default: id = "bird_\(bird.role)_\(bird.index)"
+        }
+        let species: String
+        switch bird.species {
+        case 0: species = "black_kite"
+        case 1: species = "great_egret"
+        case 2: species = "night_heron"
+        default: species = "unknown_\(bird.species)"
+        }
+        print("bird \(id) species=\(species) pos=\(fmt9g(bird.center.0)) \(fmt9g(bird.center.1)) \(fmt9g(bird.center.2)) orient=\(fmt9g(bird.yaw)) \(fmt9g(bird.pitch)) \(fmt9g(bird.roll)) scale=\(fmt9g(bird.scale)) wing=\(fmt9g(bird.wing_lift)) \(fmt9g(bird.wing_flex))")
+
+        withUnsafeBytes(of: &bird.transforms) { raw in
+            let floats = raw.bindMemory(to: Float.self)
+            for j in 0..<5 {
+                let base = j * 12
+                var parts: [String] = []
+                parts.reserveCapacity(12)
+                for k in 0..<12 {
+                    parts.append(fmt9g(floats[base + k]))
+                }
+                print("  \(jointNames[j])=\(parts.joined(separator: " "))")
+            }
+        }
+    }
+}
+
 func runPreview() throws {
     let rawArguments = Array(CommandLine.arguments.dropFirst())
     if rawArguments.count == 2, rawArguments[0] == "--render-score" {
@@ -397,13 +609,27 @@ func runPreview() throws {
     }
 
     var useNeuralCaustics = true
+    var useMetalFX = true
     var edition: FilmEdition = .family
+    var preferredLanguage: String?
     var arguments: [String] = []
     var argIndex = 0
     while argIndex < rawArguments.count {
         let arg = rawArguments[argIndex]
         if arg == "--scalar" || arg == "--no-tensor" {
             useNeuralCaustics = false
+            argIndex += 1
+        } else if arg == "--no-metalfx" {
+            useMetalFX = false
+            argIndex += 1
+        } else if arg == "--lang" {
+            guard argIndex + 1 < rawArguments.count else {
+                throw PreviewError("Missing language tag after --lang.")
+            }
+            preferredLanguage = rawArguments[argIndex + 1]
+            argIndex += 2
+        } else if arg.hasPrefix("--lang=") {
+            preferredLanguage = String(arg.dropFirst("--lang=".count))
             argIndex += 1
         } else if arg == "--edition" {
             guard argIndex + 1 < rawArguments.count else {
@@ -474,6 +700,15 @@ func runPreview() throws {
         try runBakedPhysicsDump(resourcesURL: resources, track: arguments[1], seconds: seconds)
         return
     }
+    if !arguments.isEmpty, arguments[0] == "--birds-dump" {
+        guard arguments.count == 2,
+              let seconds = Float(arguments[1]), seconds.isFinite else {
+            throw PreviewError("Usage: TaipeiPreview --birds-dump <seconds>")
+        }
+        let editionCode: UInt32 = (edition == .midnight) ? 1 : 0
+        try runBirdsDump(seconds: seconds, edition: editionCode)
+        return
+    }
     if arguments == ["--selftest-film-core"] {
         guard boo_film_scene_constants_size() == 160,
               boo_film_cbuffer_asserts_compiled(),
@@ -493,14 +728,15 @@ func runPreview() throws {
         }
         return
     }
+    let strings = UiStringsCatalog(resourcesURL: resources, preferredLanguage: preferredLanguage)
     let renderer = try TaipeiRenderer(libraryURL: resources.appendingPathComponent("Taipei.metallib"),
                                       resourcesURL: resources,
                                       useNeuralCaustics: useNeuralCaustics,
                                       edition: edition)
     if arguments == ["--technologies"] {
-        let report = technologies(for: renderer.pipeline, audioPlaying: false)
+        let report = technologies(for: renderer.pipeline, resourcesURL: resources, strings: strings, audioPlaying: false)
         for line in report { print("\(line.technology) | \(line.status) | \(line.evidence)") }
-        if report.contains(where: { $0.status == "Probe failed" }) {
+        if report.contains(where: { $0.failed }) {
             throw PreviewError("A Metal technology probe failed.")
         }
         return
@@ -518,6 +754,7 @@ func runPreview() throws {
     var explicitHeight: Int?
     var liveDurationSeconds: Double?
     var profileHeights: [Int]?
+    var runProfileFilm = false
     var positional: [String] = []
     var index = 0
     while index < arguments.count {
@@ -541,6 +778,9 @@ func runPreview() throws {
             index += 1
         case "--enable-signal-hijack":
             enableSignalHijack = true
+            index += 1
+        case "--profile-film":
+            runProfileFilm = true
             index += 1
         case "--duration":
             guard index + 1 < arguments.count,
@@ -619,6 +859,15 @@ func runPreview() throws {
     renderer.disableLiveFilmRaster = disableLiveFilmRaster
     renderer.flipFilmRaster = flipFilmRaster
     renderer.enableSignalHijack = enableSignalHijack
+    renderer.useMetalFX = useMetalFX
+
+    if runProfileFilm {
+        let passed = try renderer.profileFilmBudget(launchStartNanos: processLaunchNanos)
+        if !passed {
+            exit(1)
+        }
+        return
+    }
 
     if let profileHeights {
         if useFilmRaster {
@@ -637,7 +886,7 @@ func runPreview() throws {
         return
     }
 
-    let usage = "Usage: TaipeiPreview [--no-tensor|--scalar] [--edition family|midnight] [--film-raster] [--film-raster-flip] [--enable-signal-hijack] [[--muted] [--duration s] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile heights... | seconds output.png [height]]"
+    let usage = "Usage: TaipeiPreview [--no-tensor|--scalar] [--no-metalfx] [--edition family|midnight] [--film-raster] [--film-raster-flip] [--enable-signal-hijack] [[--muted] [--duration s] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile-film | --profile heights... | seconds output.png [height]]"
     let filmDuration = Float(renderer.filmRenderer.durationSeconds)
     if let outPath = explicitOutPath {
         guard positional.isEmpty, !muted, !showTechnologies else {
@@ -711,31 +960,36 @@ func runPreview() throws {
         renderer.transportClock = transportClock
         let app = NSApplication.shared
         let delegate = PreviewAppDelegate()
-        let technologyPanel = TechnologyPanel(pipeline: renderer.pipeline, score: score)
+        let technologyPanel = TechnologyPanel(pipeline: renderer.pipeline,
+                                              resourcesURL: resources,
+                                              strings: strings,
+                                              score: score)
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         let menuBar = NSMenu()
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
-        let muteItem = appMenu.addItem(withTitle: "Toggle Mute",
+        let muteItem = appMenu.addItem(withTitle: strings.text("mac.menu.toggle_mute", fallback: "Toggle Mute"),
                                        action: #selector(TaipeiRenderer.toggleMute(_:)), keyEquivalent: "m")
         muteItem.target = renderer
         muteItem.keyEquivalentModifierMask = [.command, .shift]
-        let technologyItem = appMenu.addItem(withTitle: "Technologies…", action: #selector(TechnologyPanel.show(_:)),
+        let technologyItem = appMenu.addItem(withTitle: strings.text("mac.menu.technologies", fallback: "Technologies…"),
+                                             action: #selector(TechnologyPanel.show(_:)),
                                              keyEquivalent: "t")
         technologyItem.target = technologyPanel
-        appMenu.addItem(withTitle: "Quit Taipei Preview", action: #selector(NSApplication.terminate(_:)),
+        appMenu.addItem(withTitle: strings.text("mac.menu.quit", fallback: "Quit BOO SAH SAH"),
+                        action: #selector(NSApplication.terminate(_:)),
                         keyEquivalent: "q")
         appMenuItem.submenu = appMenu
         menuBar.addItem(appMenuItem)
 
         let viewMenuItem = NSMenuItem()
-        let viewMenu = NSMenu(title: "View")
-        let familyItem = viewMenu.addItem(withTitle: "Family Edition",
+        let viewMenu = NSMenu(title: strings.text("mac.menu.view", fallback: "View"))
+        let familyItem = viewMenu.addItem(withTitle: strings.text("mac.menu.edition_family", fallback: "Family Edition"),
                                           action: #selector(TaipeiRenderer.selectFamilyEdition(_:)),
                                           keyEquivalent: "")
         familyItem.target = renderer
-        let midnightItem = viewMenu.addItem(withTitle: "Midnight Edition",
+        let midnightItem = viewMenu.addItem(withTitle: strings.text("mac.menu.edition_midnight", fallback: "Midnight Edition"),
                                             action: #selector(TaipeiRenderer.selectMidnightEdition(_:)),
                                             keyEquivalent: "")
         midnightItem.target = renderer
@@ -749,7 +1003,7 @@ func runPreview() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 540),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = "Boo Sah Sah — Taipei Metal Preview"
+        window.title = strings.text("mac.window_title", fallback: "BOO SAH SAH — Mac Film Player")
         window.contentAspectRatio = NSSize(width: 16, height: 9)
         let view = TaipeiView(frame: window.contentLayoutRect, device: renderer.pipeline.device)
         view.autoResizeDrawable = false
@@ -773,7 +1027,8 @@ func runPreview() throws {
                 view?.isPaused = true
                 renderer?.score?.stop()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    let timings = (renderer?.recordedLiveGpuTimings() ?? []).sorted()
+                    let recorded = renderer?.recordedLiveGpuTimings() ?? (timings: [], firstFrameNanos: nil)
+                    let timings = recorded.timings.sorted()
                     if timings.isEmpty {
                         fputs("Live dry-run completed with 0 rendered frames.\n", stderr)
                         exit(1)
@@ -782,8 +1037,10 @@ func runPreview() throws {
                     let p95 = timings[(timings.count * 95 + 99) / 100 - 1]
                     let maxMs = timings[timings.count - 1]
                     let drawableSize = view?.drawableSize ?? .zero
-                    print(String(format: "live dry-run | %.1fs | %dx%d | %d frames | median %.2f ms | p95 %.2f ms | max %.2f ms",
-                                 dur, Int(drawableSize.width), Int(drawableSize.height), timings.count, median, p95, maxMs))
+                    let launchMs = recorded.firstFrameNanos.map { Double($0 &- processLaunchNanos) / 1_000_000.0 } ?? 0.0
+                    let mem = processMemoryFootprintMB()
+                    print(String(format: "live dry-run | %.1fs | %dx%d | %d frames | median %.2f ms | p95 %.2f ms | max %.2f ms | launch-to-first-frame %.1f ms | footprint %.1f MB (peak %.1f MB)",
+                                 dur, Int(drawableSize.width), Int(drawableSize.height), timings.count, median, p95, maxMs, launchMs, mem.currentMB, mem.peakMB))
                     fflush(stdout)
                     NSApplication.shared.terminate(nil)
                 }

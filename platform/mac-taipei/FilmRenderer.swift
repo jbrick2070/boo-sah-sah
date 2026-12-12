@@ -121,6 +121,11 @@ final class FilmRenderer {
 
     var edition: FilmEdition
     var enableSignalHijack = false
+    var useMetalFX = true {
+        didSet {
+            filmMeshRenderer?.useMetalFX = useMetalFX
+        }
+    }
 
     var durationSeconds: Double {
         Double(durationSamples) / Double(sampleRate)
@@ -297,9 +302,20 @@ final class FilmRenderer {
         return pipeline.usesNeuralCaustics
     }
 
+    func filmResolutionModeTag(outputWidth: Int, outputHeight: Int, sceneID: String) throws -> String {
+        let meshRenderer = try ensureFilmMeshRenderer()
+        return meshRenderer.resolutionModeTag(outputWidth: outputWidth, outputHeight: outputHeight, sceneID: sceneID)
+    }
+
+    @discardableResult
+    func recordFilmGpuTime(sceneID: String, outputHeight: Int, gpuMs: Double) -> Bool {
+        filmMeshRenderer?.recordMeasuredGpuTime(sceneID: sceneID, outputHeight: outputHeight, gpuMs: gpuMs) ?? false
+    }
+
     private func ensureFilmMeshRenderer() throws -> FilmMeshRenderer {
         if let existing = filmMeshRenderer {
             existing.useTensorCaustics = pipeline.usesNeuralCaustics
+            existing.useMetalFX = useMetalFX
             return existing
         }
         let created = try FilmMeshRenderer(
@@ -307,7 +323,8 @@ final class FilmRenderer {
             queue: pipeline.queue,
             resourcesURL: resourcesURL,
             seed: seed,
-            useTensorCaustics: pipeline.usesNeuralCaustics)
+            useTensorCaustics: pipeline.usesNeuralCaustics,
+            useMetalFX: useMetalFX)
         filmMeshRenderer = created
         return created
     }
@@ -327,6 +344,7 @@ final class FilmRenderer {
             cmd,
             to: target,
             filmSeconds: Float(state.filmSeconds),
+            sceneID: state.id,
             edition: edition,
             flipVertical: flipVertical,
             showPresentOverlay: showOverlay,
@@ -378,6 +396,7 @@ final class FilmRenderer {
         let (gpuMs, nonFinite) = try meshRenderer.renderCaptureAndVerify(
             to: texture,
             filmSeconds: Float(state.filmSeconds),
+            sceneID: state.id,
             edition: edition,
             flipVertical: flipVertical,
             codecHijackActive: codecHijackActive ?? enableSignalHijack)

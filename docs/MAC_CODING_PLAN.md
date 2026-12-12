@@ -133,18 +133,18 @@ All 7 scenes run through **one** raster pipeline (`m1_taipei_slice.cpp` 6.4k LOC
 - The committed files are the source of truth: no simulation on the Mac.
 - **Check:** for each track, the transform at 3 timecodes matches the C++ reference evaluation exactly (`--bphys-dump`).
 
-### D2: Bird identity (Mac) · S
+### D2: Bird identity (Mac) · S · ✅ done 2026-12-11 (byte-identical to the unchanged C++ at 9 timecodes; reference driver instead of a Windows edit)
 - Make sure the authored birds come from `bird_flight.hpp` with no changes.
 - **Check:** `--birds-dump <t>` prints bird positions at 5 timecodes. They must be byte-identical to the same dump from the Windows build (agy on the 5080 adds the equivalent `--birds-dump` there, guarded and read-only, if it doesn't exist).
 
 ## E–G. Finish
 
-### E1: Performance budget (Mac) · M
+### E1: Performance budget (Mac) · M · ✅ done 2026-12-11 (--profile-film OK: worst p95 13.9 ms; MetalFX 1080p->1440p on heavy scenes)
 - Profile the whole film: `--profile-film` samples 3 points per scene at 1440p. Where a scene's p95 is above 16.6 ms, render at 1080p internally and upscale with MetalFX temporal (needs motion vectors) or spatial.
 - Older GPUs (below family 10): scalar caustics with a 1080p ceiling.
 - **Check:** `--profile-film` p95 ≤ 16.6 ms on every row, and `check.sh` passes.
 
-### F1: Honest labels (Mac) · S
+### F1: Honest labels (Mac) · S · ✅ done 2026-12-11 (17 honest rows; Mac strings in platform/mac-taipei/strings, merged at build, shared assets/strings untouched)
 - The Technologies panel gets a row per Windows engine, marked "Apple equivalent: …" or "Windows only". Add a Mac section in `README.md`.
 - UI strings come from `assets/strings/*.json` in all 25 languages (they already exist for the Windows rows; add only new keys).
 - **Check:** `--technologies` shows no "Awaiting port" rows. Every row is Active, Apple equivalent, or Windows only.

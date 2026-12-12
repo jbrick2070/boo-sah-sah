@@ -1,15 +1,36 @@
 import AppKit
 import AVFoundation
 import MetalFX
-import VideoToolbox
 
 struct TechnologyLine {
     let technology: String
     let status: String
     let evidence: String
+    let failed: Bool
+
+    init(technology: String, status: String, evidence: String, failed: Bool = false) {
+        self.technology = technology
+        self.status = status
+        self.evidence = evidence
+        self.failed = failed
+    }
 }
 
-func technologies(for pipeline: TaipeiPipeline, audioPlaying: Bool) -> [TechnologyLine] {
+func technologies(
+    for pipeline: TaipeiPipeline,
+    resourcesURL: URL,
+    strings: UiStringsCatalog,
+    audioPlaying: Bool
+) -> [TechnologyLine] {
+    let activeStatus = strings.text("mac.tech.status_active", fallback: "Active")
+    let windowsOnlyStatus = strings.text("mac.tech.status_windows_only", fallback: "Windows only")
+    let probeFailedStatus = strings.text("mac.tech.status_probe_failed", fallback: "Probe failed")
+
+    func appleEquiv(_ key: String, fallback: String) -> String {
+        let what = strings.text(key, fallback: fallback)
+        return strings.format("mac.tech.status_apple_equiv", fallback: "Apple equivalent: {what}", ["what": what])
+    }
+
     let frameError: String?
     do {
         try pipeline.probeRenderGraph()
@@ -17,89 +38,225 @@ func technologies(for pipeline: TaipeiPipeline, audioPlaying: Bool) -> [Technolo
     } catch {
         frameError = String(describing: error)
     }
-    let renderStatus = frameError == nil ? "Active" : "Probe failed"
-    let rayTracing: TechnologyLine
+    let renderOk = (frameError == nil)
+
+    let d3d12Line = TechnologyLine(
+        technology: strings.text("mac.tech.row.d3d12", fallback: "Direct3D 12 renderer"),
+        status: renderOk ? appleEquiv("mac.tech.equiv_metal_raster", fallback: "Metal rasterization") : probeFailedStatus,
+        evidence: frameError ?? strings.text("mac.tech.ev.d3d12", fallback: "Metal raster frame completed on GPU"),
+        failed: !renderOk
+    )
+
+    let bloomLine = TechnologyLine(
+        technology: strings.text("mac.tech.row.hdr_bloom", fallback: "HDR bloom"),
+        status: renderOk ? activeStatus : probeFailedStatus,
+        evidence: frameError ?? strings.text("mac.tech.ev.hdr_bloom", fallback: "Six-level downsample and additive upsample on Metal"),
+        failed: !renderOk
+    )
+
+    let compositingLine = TechnologyLine(
+        technology: strings.text("mac.tech.row.compositing", fallback: "Film compositing"),
+        status: renderOk ? activeStatus : probeFailedStatus,
+        evidence: frameError ?? strings.text("mac.tech.ev.compositing", fallback: "Sanctuary grade, halation, grain, and orbital cutaway"),
+        failed: !renderOk
+    )
+
+    let scoreURL = resourcesURL.appendingPathComponent("TaipeiScore.wav")
+    let audioReady = audioPlaying || FileManager.default.fileExists(atPath: scoreURL.path)
+    let audioLine = TechnologyLine(
+        technology: strings.text("mac.tech.row.audio_clock", fallback: "48 kHz procedural audio clock"),
+        status: audioReady ? activeStatus : probeFailedStatus,
+        evidence: audioReady
+            ? strings.text("mac.tech.ev.audio_clock", fallback: "Original stereo score drives the 360 s CoreAudio timeline")
+            : "Missing bundled TaipeiScore.wav",
+        failed: !audioReady
+    )
+
+    let dxrLine: TechnologyLine
     if pipeline.device.supportsRaytracing {
         do {
             let distance = try pipeline.probeRayTracing()
-            rayTracing = TechnologyLine(technology: "Metal ray tracing", status: "GPU verified",
-                                       evidence: String(format: "Triangle hit at %.2f units and separate miss", distance))
+            dxrLine = TechnologyLine(
+                technology: strings.text("mac.tech.row.dxr", fallback: "DXR ray tracing"),
+                status: windowsOnlyStatus,
+                evidence: strings.format(
+                    "mac.tech.ev.dxr_with_probe",
+                    fallback: "Film uses Metal raster fallback (standalone Metal RT probe hit at {d} u)",
+                    ["d": String(format: "%.2f", distance)]
+                )
+            )
         } catch {
-            rayTracing = TechnologyLine(technology: "Metal ray tracing", status: "Probe failed",
-                                       evidence: String(describing: error))
+            dxrLine = TechnologyLine(
+                technology: strings.text("mac.tech.row.dxr", fallback: "DXR ray tracing"),
+                status: probeFailedStatus,
+                evidence: String(describing: error),
+                failed: true
+            )
         }
     } else {
-        rayTracing = TechnologyLine(technology: "Metal ray tracing", status: "Unavailable",
-                                   evidence: "Device capability query")
+        dxrLine = TechnologyLine(
+            technology: strings.text("mac.tech.row.dxr", fallback: "DXR ray tracing"),
+            status: windowsOnlyStatus,
+            evidence: strings.text("mac.tech.ev.dxr_no_probe", fallback: "Film uses Metal raster fallback (no hardware RT on this GPU)")
+        )
     }
 
-    let caustics: TechnologyLine
+    let pathTracingLine = TechnologyLine(
+        technology: strings.text("mac.tech.row.path_tracing", fallback: "Path tracing & NRD denoising"),
+        status: windowsOnlyStatus,
+        evidence: strings.text("mac.tech.ev.path_tracing", fallback: "Windows DXR path tracer and NVIDIA NRD denoiser")
+    )
+
+    let supportsMetalFXSpatial = MTLFXSpatialScalerDescriptor.supportsDevice(pipeline.device)
+    let dlssLine = TechnologyLine(
+        technology: strings.text("mac.tech.row.dlss", fallback: "DLSS Super Resolution"),
+        status: supportsMetalFXSpatial
+            ? appleEquiv("mac.tech.equiv_metalfx_spatial", fallback: "MetalFX spatial upscaling")
+            : windowsOnlyStatus,
+        evidence: supportsMetalFXSpatial
+            ? strings.text("mac.tech.ev.dlss_metalfx", fallback: "1080p/900p to 1440p spatial scaling for 60 Hz budget (DLSS RR is Windows only)")
+            : strings.text("mac.tech.ev.dlss_unsupported", fallback: "NVIDIA NGX DLSS / Ray Reconstruction (MetalFX unavailable on this GPU)")
+    )
+
+    let frameGenLine = TechnologyLine(
+        technology: strings.text("mac.tech.row.frame_gen", fallback: "Streamline frame generation"),
+        status: windowsOnlyStatus,
+        evidence: strings.text("mac.tech.ev.frame_gen", fallback: "NVIDIA Streamline DLSS-G (Mac uses native 60 Hz Metal pacing)")
+    )
+
+    let reflexLine = TechnologyLine(
+        technology: strings.text("mac.tech.row.reflex", fallback: "NVIDIA Reflex"),
+        status: windowsOnlyStatus,
+        evidence: strings.text("mac.tech.ev.reflex", fallback: "NVIDIA Reflex Low Latency SDK")
+    )
+
+    let causticsLine: TechnologyLine
     if pipeline.usesNeuralCaustics {
         do {
             let maxError = try pipeline.probeNeuralCaustics()
-            caustics = TechnologyLine(technology: "GPU neural caustics", status: renderStatus,
-                                      evidence: String(format: "%d SIREN layers, CPU reference error ≤ %.4f",
-                                                       TaipeiSirenLayers, maxError))
+            causticsLine = TechnologyLine(
+                technology: strings.text("mac.tech.row.tensor_caustics", fallback: "Tensor Core neural caustics"),
+                status: renderOk ? appleEquiv("mac.tech.equiv_metal4_tensors", fallback: "Metal 4 tensors") : probeFailedStatus,
+                evidence: strings.format(
+                    "mac.tech.ev.siren_tensor",
+                    fallback: "{n}-layer SIREN field, CPU reference error <= {err}",
+                    ["n": String(TaipeiSirenLayers), "err": String(format: "%.4f", maxError)]
+                ),
+                failed: !renderOk
+            )
         } catch {
-            caustics = TechnologyLine(technology: "GPU neural caustics", status: "Probe failed",
-                                      evidence: String(describing: error))
+            causticsLine = TechnologyLine(
+                technology: strings.text("mac.tech.row.tensor_caustics", fallback: "Tensor Core neural caustics"),
+                status: probeFailedStatus,
+                evidence: String(describing: error),
+                failed: true
+            )
         }
     } else {
-        caustics = TechnologyLine(technology: "GPU neural caustics", status: "Scalar fallback",
-                                  evidence: "Original procedural caustic field")
+        causticsLine = TechnologyLine(
+            technology: strings.text("mac.tech.row.tensor_caustics", fallback: "Tensor Core neural caustics"),
+            status: appleEquiv("mac.tech.equiv_scalar_compute", fallback: "Scalar Metal compute"),
+            evidence: strings.text("mac.tech.ev.siren_scalar", fallback: "Scalar Metal compute caustic fallback")
+        )
     }
 
-    let metalFX = MTLFXTemporalScalerDescriptor.supportsDevice(pipeline.device)
-    let hardwareEncoder = probeH264Encoder()
+    let filmMetallibReady = FileManager.default.fileExists(
+        atPath: resourcesURL.appendingPathComponent("film.metallib").path
+    )
+    let particlesLine = TechnologyLine(
+        technology: strings.text("mac.tech.row.cuda_particles", fallback: "CUDA particles"),
+        status: filmMetallibReady
+            ? appleEquiv("mac.tech.equiv_hlsl_particles", fallback: "HLSL particle substitute")
+            : probeFailedStatus,
+        evidence: filmMetallibReady
+            ? strings.text("mac.tech.ev.cuda_particles", fallback: "8,192 Metal compute particles cross-compiled from HLSL")
+            : "Missing bundled film.metallib",
+        failed: !filmMetallibReady
+    )
+
+    let physicsDir = resourcesURL.appendingPathComponent("assets/physics", isDirectory: true)
+    let bakedTracks = ["parcel_winch", "iris_mechanism", "taipei_damper", "canopy_cloth", "wind_banner"]
+    let allBakedPresent = bakedTracks.allSatisfy {
+        FileManager.default.fileExists(atPath: physicsDir.appendingPathComponent("\($0).bphys").path)
+    }
+    let physxLine = TechnologyLine(
+        technology: strings.text("mac.tech.row.physx_flow", fallback: "CUDA PhysX & NvFlow"),
+        status: allBakedPresent
+            ? appleEquiv("mac.tech.equiv_baked_physics", fallback: "Baked physics (.bphys)")
+            : probeFailedStatus,
+        evidence: allBakedPresent
+            ? strings.text("mac.tech.ev.physx_flow", fallback: "5 pre-baked .bphys tracks; live PhysX GPU and NvFlow are Windows only")
+            : "Missing bundled .bphys tracks",
+        failed: !allBakedPresent
+    )
+
+    let npuLine = TechnologyLine(
+        technology: strings.text("mac.tech.row.openvino_npu", fallback: "OpenVINO NPU director"),
+        status: appleEquiv("mac.tech.equiv_scripted_director", fallback: "ScriptedDirector"),
+        evidence: strings.text("mac.tech.ev.openvino_npu", fallback: "Deterministic CPU stage director (OpenVINO NPU is Windows only)")
+    )
+
+    let codecLine = TechnologyLine(
+        technology: strings.text("mac.tech.row.nvenc_codec", fallback: "NVENC / H.264 codec & webcam"),
+        status: filmMetallibReady
+            ? appleEquiv("mac.tech.equiv_shader_codec", fallback: "Shader codec substitute")
+            : probeFailedStatus,
+        evidence: filmMetallibReady
+            ? strings.text("mac.tech.ev.nvenc_codec", fallback: "Signal Hijack shader pass (HW H.264 round-trip and webcam are Windows only)")
+            : "Missing bundled film.metallib",
+        failed: !filmMetallibReady
+    )
+
+    let froxelLine = TechnologyLine(
+        technology: strings.text("mac.tech.row.froxel_fog", fallback: "Froxel volumetric fog"),
+        status: windowsOnlyStatus,
+        evidence: strings.text("mac.tech.ev.froxel_fog", fallback: "D3D12 3D compute fog grid (Mac uses analytic shader fog)")
+    )
+
+    let spoutLine = TechnologyLine(
+        technology: strings.text("mac.tech.row.spout2", fallback: "Spout2 clean texture sharing"),
+        status: windowsOnlyStatus,
+        evidence: strings.text("mac.tech.ev.spout2", fallback: "Windows D3D12/D3D11 VJ texture sharing (no Syphon on Mac)")
+    )
+
+    let msixLine = TechnologyLine(
+        technology: strings.text("mac.tech.row.msix_tools", fallback: "MSIX / Store & Windows tools"),
+        status: windowsOnlyStatus,
+        evidence: strings.text("mac.tech.ev.msix_tools", fallback: "Native macOS .app player (no Explore, benchmark UI, or MSIX)")
+    )
+
     return [
-        TechnologyLine(technology: "Metal rasterization", status: renderStatus,
-                       evidence: frameError ?? "Taipei frame completed on the GPU"),
-        rayTracing,
-        TechnologyLine(technology: "Path tracing", status: "Awaiting port", evidence: "PC path-tracing renderer"),
-        caustics,
-        TechnologyLine(technology: "Particle simulation", status: "Awaiting port", evidence: "PC CUDA particle pipeline"),
-        TechnologyLine(technology: "Neural Engine inference", status: "Awaiting port", evidence: "PC NPU inference pipeline"),
-        hardwareEncoder,
-        TechnologyLine(technology: "H.264 decode and round trip", status: "Awaiting port", evidence: "PC codec pipeline"),
-        TechnologyLine(technology: "Clean texture sharing", status: "Awaiting port", evidence: "PC Spout2 clean feed"),
-        TechnologyLine(technology: "MetalFX temporal upscaling", status: metalFX ? "Available" : "Unavailable",
-                       evidence: "MetalFX capability query"),
-        TechnologyLine(technology: "HDR bloom", status: renderStatus, evidence: "Six-level downsample and additive upsample"),
-        TechnologyLine(technology: "Film compositing", status: renderStatus, evidence: "Sanctuary grade, halation and grain"),
-        TechnologyLine(technology: "48 kHz audio clock", status: audioPlaying ? "Active" : "Configured",
-                       evidence: "Original stereo score drives playback"),
+        d3d12Line,
+        bloomLine,
+        compositingLine,
+        audioLine,
+        dxrLine,
+        pathTracingLine,
+        dlssLine,
+        frameGenLine,
+        reflexLine,
+        causticsLine,
+        particlesLine,
+        physxLine,
+        npuLine,
+        codecLine,
+        froxelLine,
+        spoutLine,
+        msixLine,
     ]
-}
-
-private func probeH264Encoder() -> TechnologyLine {
-    let specification = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true] as CFDictionary
-    var session: VTCompressionSession?
-    let result = VTCompressionSessionCreate(allocator: nil, width: 320, height: 180,
-        codecType: kCMVideoCodecType_H264, encoderSpecification: specification,
-        imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil,
-        refcon: nil, compressionSessionOut: &session)
-    let name = "H.264 hardware encoding"
-    guard result == noErr, let session else {
-        return TechnologyLine(technology: name, status: "Unavailable",
-                              evidence: "Hardware-only VideoToolbox session returned \(result)")
-    }
-    defer { VTCompressionSessionInvalidate(session) }
-    let ready = VTCompressionSessionPrepareToEncodeFrames(session)
-    if ready == noErr {
-        return TechnologyLine(technology: name, status: "Available",
-                              evidence: "Hardware-only VideoToolbox encoder prepared")
-    }
-    return TechnologyLine(technology: name, status: "Probe failed",
-                          evidence: "Hardware-only VideoToolbox encoder returned \(ready)")
 }
 
 final class TechnologyPanel: NSObject {
     private let pipeline: TaipeiPipeline
+    private let resourcesURL: URL
+    private let strings: UiStringsCatalog
     private let score: AVAudioPlayer
     private var panel: NSPanel?
 
-    init(pipeline: TaipeiPipeline, score: AVAudioPlayer) {
+    init(pipeline: TaipeiPipeline, resourcesURL: URL, strings: UiStringsCatalog, score: AVAudioPlayer) {
         self.pipeline = pipeline
+        self.resourcesURL = resourcesURL
+        self.strings = strings
         self.score = score
     }
 
@@ -108,16 +265,24 @@ final class TechnologyPanel: NSObject {
             panel.makeKeyAndOrderFront(sender)
             return
         }
-        let headings = ["Technology", "Status", "Evidence"]
-        let lines = technologies(for: pipeline, audioPlaying: score.isPlaying)
+        let headings = [
+            strings.text("mac.tech.col_technology", fallback: "Technology"),
+            strings.text("mac.tech.col_status", fallback: "Status"),
+            strings.text("mac.tech.col_evidence", fallback: "Evidence"),
+        ]
+        let lines = technologies(for: pipeline, resourcesURL: resourcesURL, strings: strings, audioPlaying: score.isPlaying)
         let rows = [headings.map { label($0, heading: true) }] + lines.map { line in
             [label(line.technology), label(line.status), label(line.evidence)]
         }
         let grid = NSGridView(views: rows)
-        grid.rowSpacing = 10
-        grid.columnSpacing = 24
+        grid.rowSpacing = 8
+        grid.columnSpacing = 22
         for index in 0..<grid.numberOfColumns { grid.column(at: index).xPlacement = .leading }
         let container = NSView()
+        if strings.isRightToLeft {
+            container.userInterfaceLayoutDirection = .rightToLeft
+            grid.userInterfaceLayoutDirection = .rightToLeft
+        }
         container.addSubview(grid)
         grid.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -129,7 +294,7 @@ final class TechnologyPanel: NSObject {
         let gridSize = grid.fittingSize
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: gridSize.width + 40, height: gridSize.height + 36),
                             styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
-        panel.title = "Boo Sah Sah Technologies"
+        panel.title = strings.text("mac.tech.title", fallback: "BOO SAH SAH Technologies")
         panel.contentView = container
         panel.isReleasedWhenClosed = false
         panel.center()

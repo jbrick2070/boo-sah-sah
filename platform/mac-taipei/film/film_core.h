@@ -416,6 +416,49 @@ void composeAffine(const float* outer, const float* inner, float* result) noexce
 using BirdTransforms = std::array<std::array<float, 12>, 5>;
 BirdTransforms articulateCityBird(const boo::BirdFlightPose& pose) noexcept;
 
+enum class FilmBirdRole : uint32_t {
+    AuthoredCity = 0,
+    MirrorWitness = 1,
+    FilmKettle = 2,
+    DawnEgret = 3,
+};
+
+struct EvaluatedBird {
+    uint32_t index = 0;
+    FilmBirdRole role = FilmBirdRole::AuthoredCity;
+    uint32_t species = 0; // 0 = BlackKite, 1 = GreatEgret, 2 = NightHeron
+    std::array<float, 3> center{};
+    float yaw = 0.f;
+    float pitch = 0.f;
+    float roll = 0.f;
+    float scale = 1.f;
+    float wingLift = 0.f;
+    float wingFlex = 0.f;
+    BirdTransforms transforms{};
+};
+
+struct EvaluatedBirdFrame {
+    float filmTime = 0.f;
+    float sceneTime = 0.f;
+    uint32_t act = 2u;
+    bool orbital = false;
+    bool trilogyRoutes = false;
+    uint32_t filmKettleCount = 0u;
+    uint32_t flockSpecies = 1u; // 0 = BlackKite, 1 = GreatEgret
+    std::array<float, 3> kettleFallbackCenter{};
+    std::vector<EvaluatedBird> birds;
+};
+
+// Evaluates every active bird pose and articulated 5-joint transform from src/render/bird_flight.hpp.
+// Shared by film_scene.cpp (FilmMeshPass) and the C bridge boo_film_evaluate_birds (--birds-dump).
+EvaluatedBirdFrame evaluateFilmBirdsFrame(
+    const FrameContext& f,
+    ShowVisualMode visualMode = ShowVisualMode::FullFilm360s,
+    uint32_t maxFlockBirds = 64u,
+    bool hasKiteTemplates = true,
+    bool hasEgretTemplates = true,
+    bool hasHeronTemplates = true);
+
 // from src/render/trilogy_renderer.cpp:115-117
 float cityFlightMotion(const FrameContext& f) noexcept;
 
@@ -761,6 +804,40 @@ bool boo_film_dump_constants(
 
 // Runs the R-a film-core self-test (part windows, orbital cutaway, bmesh submesh check, cbuffer size/offset asserts).
 bool boo_film_run_selftest(const char* resources_dir);
+
+// Plain-C bird evaluation bridge backed directly by src/render/bird_flight.hpp.
+// role: 0 = authored_city, 1 = mirror_witness, 2 = film_kettle, 3 = dawn_egret
+// species: 0 = black_kite, 1 = great_egret, 2 = night_heron
+typedef struct BooFilmBirdPose {
+    uint32_t role;
+    uint32_t index;
+    uint32_t species;
+    float center[3];
+    float yaw;
+    float pitch;
+    float roll;
+    float scale;
+    float wing_lift;
+    float wing_flex;
+    float transforms[5][12];
+} BooFilmBirdPose;
+
+typedef struct BooFilmBirdsResult {
+    float film_time;
+    uint32_t act;
+    uint32_t count;
+    uint32_t total_count;
+} BooFilmBirdsResult;
+
+// Evaluates all active film birds at film_seconds via src/render/bird_flight.hpp.
+// Writes up to capacity entries into out_birds (may be NULL to query total_count).
+bool boo_film_evaluate_birds(
+    float film_seconds,
+    uint32_t edition,
+    uint64_t seed,
+    BooFilmBirdPose* out_birds,
+    uint32_t capacity,
+    BooFilmBirdsResult* out_result);
 
 #ifdef __cplusplus
 } // extern "C"
