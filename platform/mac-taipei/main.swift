@@ -71,12 +71,21 @@ final class TaipeiView: MTKView {
         resizeDrawable()
     }
 
+    /// The typed character, or the US key at that position on non-Latin layouts.
+    static func commandCharacter(typed: String?, keyCode: UInt16) -> String {
+        let typed = typed?.lowercased() ?? ""
+        if typed.first?.isASCII == true { return typed }
+        let positions: [UInt16: String] = [4: "h", 6: "z", 9: "v", 15: "r", 35: "p", 40: "k", 43: ",", 45: "n", 47: "."]
+        return positions[keyCode] ?? typed
+    }
+
     override func keyDown(with event: NSEvent) {
         let disallowed = event.modifierFlags.intersection([.command, .control, .option])
         guard disallowed.isEmpty else {
             super.keyDown(with: event)
             return
         }
+        let character = Self.commandCharacter(typed: event.charactersIgnoringModifiers, keyCode: event.keyCode)
         if event.keyCode == 49 || event.charactersIgnoringModifiers == " " {
             if !event.isARepeat {
                 onTogglePlayPause?()
@@ -99,15 +108,14 @@ final class TaipeiView: MTKView {
             onJumpToScene?(sceneNumber)
             return
         }
-        if let chars = event.charactersIgnoringModifiers,
-           chars.lowercased() == "h" {
+        if character == "h" {
             if !event.isARepeat {
                 onToggleOverlay?()
             }
             return
         }
         let command: Selector?
-        switch (event.keyCode, event.charactersIgnoringModifiers?.lowercased() ?? "") {
+        switch (event.keyCode, character) {
         case (126, _), (_, "="), (_, "+"): command = #selector(TaipeiRenderer.volumeUp(_:))
         case (125, _), (_, "-"): command = #selector(TaipeiRenderer.volumeDown(_:))
         case (115, _), (_, "r"): command = #selector(TaipeiRenderer.restartFilm(_:))
@@ -121,22 +129,19 @@ final class TaipeiView: MTKView {
             onFilmKey?(command)
             return
         }
-        if let chars = event.charactersIgnoringModifiers,
-           chars.lowercased() == "k" {
+        if character == "k" {
             if !event.isARepeat {
                 onToggleCaptions?()
             }
             return
         }
-        if let chars = event.charactersIgnoringModifiers,
-           chars.lowercased() == "z" {
+        if character == "z" {
             if !event.isARepeat {
                 onChangeTrack?(!event.modifierFlags.contains(.shift))
             }
             return
         }
-        if let chars = event.charactersIgnoringModifiers,
-           chars.lowercased() == "v" {
+        if character == "v" {
             if !event.isARepeat {
                 onToggleSignalHijack?()
             }
@@ -248,6 +253,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         guard let view = view as? TaipeiView, let captionStrings, let transportClock else { return }
         let caption = FilmCaptions.evaluate(seconds: transportClock.currentSeconds,
                                             midnight: edition == .midnight, enabled: showCaptions)
+        view.captionView.raised = showOverlay
         // The volume level briefly takes the caption's place, except over the closing card.
         if volumeNoticeUntil > Date(), caption?.key != FilmCaptions.endCardKey, let soundtrack {
             let level = Int((soundtrack.volume * 100).rounded())
@@ -261,6 +267,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     @objc func openSong(_ sender: Any?) {
         guard let soundtrack, let window = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.contentView is TaipeiView }),
               window.attachedSheet == nil else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.audio]
         panel.allowsMultipleSelection = false

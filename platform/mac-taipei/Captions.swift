@@ -40,6 +40,8 @@ enum FilmCaptions {
 final class CaptionView: NSView {
     private let label = NSTextField(wrappingLabelWithString: "")
     private var text = ""
+    /// The H info card occupies the bottom left of the picture.
+    var raised = false { didSet { if raised != oldValue { layoutCaption() } } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -79,7 +81,7 @@ final class CaptionView: NSView {
         let boxWidth = size.width + padding * 3
         let boxHeight = size.height + padding * 2
         frame = NSRect(x: ((bounds.width - boxWidth) / 2).rounded(),
-                       y: (pictureBottom + height * 0.055).rounded(),
+                       y: (pictureBottom + height * (raised ? 0.165 : 0.055)).rounded(),
                        width: boxWidth.rounded(), height: boxHeight.rounded())
         label.frame = NSRect(x: padding * 1.5, y: padding, width: size.width, height: size.height)
     }

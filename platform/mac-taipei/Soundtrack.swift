@@ -105,8 +105,14 @@ final class SoundtrackDeck: NSObject, AVAudioPlayerDelegate {
 
     // The album advances by itself and never drops into the generated score.
     func audioPlayerDidFinishPlaying(_ finished: AVAudioPlayer, successfully flag: Bool) {
-        guard finished === player, flag else { return }
-        select(slot % Self.songFiles.count + 1)
+        guard finished === player else { return }
+        select(flag ? slot % Self.songFiles.count + 1 : 0)
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ failed: AVAudioPlayer, error: Error?) {
+        guard failed === player else { return }
+        fputs("Song stopped decoding, using the film score: \(String(describing: error))\n", stderr)
+        select(0)
     }
 }
 
@@ -183,6 +189,15 @@ func runSoundtrackSelfTest(resourcesURL: URL) throws {
     deck.select(4)
     deck.audioPlayerDidFinishPlaying(deck.player!, successfully: true)
     record("album wraps", deck.slot == 1, "after song 4: \(deck.slot)")
+    deck.audioPlayerDidFinishPlaying(deck.player!, successfully: false)
+    record("failed song falls back", deck.slot == 0 && deck.player == nil, "slot \(deck.slot)")
+    deck.select(1)
+    deck.audioPlayerDecodeErrorDidOccur(deck.player!, error: nil)
+    record("decode error falls back", deck.slot == 0 && deck.player == nil, "slot \(deck.slot)")
+    let keys = [TaipeiView.commandCharacter(typed: "N", keyCode: 45),
+                TaipeiView.commandCharacter(typed: "т", keyCode: 45),
+                TaipeiView.commandCharacter(typed: "w", keyCode: 6)]
+    record("keys on other layouts", keys == ["n", "n", "w"], keys.joined(separator: " "))
 
     let missing = SoundtrackDeck(resourcesURL: URL(fileURLWithPath: "/nonexistent"))
     missing.select(3)
