@@ -24,6 +24,10 @@ enum FilmEdition: String, Equatable {
             return "Midnight"
         }
     }
+
+    var scoreFileName: String {
+        "TaipeiScore-\(rawValue).wav"
+    }
 }
 
 protocol AudioPlayhead: AnyObject {
@@ -66,14 +70,32 @@ final class SimulatedAudioPlayhead: AudioPlayhead {
     func advance(by deltaSeconds: TimeInterval) {
         guard isPlaying, deltaSeconds > 0 else { return }
         currentTime = min(duration, currentTime + deltaSeconds)
+        if currentTime >= duration {
+            isPlaying = false
+        }
+    }
+}
+
+private final class AudioPlayerDelegateBridge: NSObject, AVAudioPlayerDelegate {
+    weak var owner: FilmTransportClock?
+
+    init(owner: FilmTransportClock) {
+        self.owner = owner
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        owner?.handleAudioPlayerDidFinish(player, successfully: flag)
     }
 }
 
 final class FilmTransportClock {
-    let playhead: AudioPlayhead
+    private(set) var playhead: AudioPlayhead
     let sampleRate: Int32
     let durationSamples: Int64
     let durationSeconds: Double
+    private var reachedEnd = false
+    private var playbackDesired = false
+    private var playerDelegate: AudioPlayerDelegateBridge?
 
     init(playhead: AudioPlayhead, sampleRate: Int32, durationSamples: Int64) {
         self.playhead = playhead
@@ -82,13 +104,63 @@ final class FilmTransportClock {
             ? durationSamples
             : Int64(360) * Int64(self.sampleRate)
         self.durationSeconds = Double(self.durationSamples) / Double(self.sampleRate)
+        self.playbackDesired = playhead.isPlaying
+        let eps = 1.0 / Double(self.sampleRate)
+        self.reachedEnd = !playhead.isPlaying && self.durationSeconds > 0 && playhead.currentTime >= self.durationSeconds - eps
+        attachDelegateIfNeeded(for: playhead)
     }
 
-    var isPlaying: Bool { playhead.isPlaying }
-    var isPaused: Bool { !playhead.isPlaying }
+    deinit {
+        detachDelegateIfNeeded(from: playhead)
+    }
+
+    private func attachDelegateIfNeeded(for target: AudioPlayhead) {
+        guard let player = target as? AVAudioPlayer else { return }
+        let bridge = playerDelegate ?? AudioPlayerDelegateBridge(owner: self)
+        playerDelegate = bridge
+        player.delegate = bridge
+    }
+
+    private func detachDelegateIfNeeded(from target: AudioPlayhead) {
+        guard let player = target as? AVAudioPlayer,
+              let bridge = playerDelegate,
+              player.delegate === bridge else { return }
+        player.delegate = nil
+    }
+
+    fileprivate func handleAudioPlayerDidFinish(_ player: AVAudioPlayer, successfully flag: Bool) {
+        guard let currentPlayer = playhead as? AVAudioPlayer, currentPlayer === player else { return }
+        playbackDesired = false
+        if flag {
+            reachedEnd = true
+        }
+    }
+
+    private func syncEndStateIfNeeded() {
+        if playbackDesired && !playhead.isPlaying {
+            playbackDesired = false
+            reachedEnd = true
+        }
+    }
+
+    var isAtEnd: Bool {
+        syncEndStateIfNeeded()
+        if reachedEnd { return true }
+        let eps = 1.0 / Double(sampleRate)
+        return !playhead.isPlaying && durationSeconds > 0 && playhead.currentTime >= durationSeconds - eps
+    }
+
+    var isPlaying: Bool {
+        syncEndStateIfNeeded()
+        return playhead.isPlaying
+    }
+
+    var isPaused: Bool { !isPlaying }
 
     /// Master film time read directly from the audio playhead, clamped to 0...durationSeconds.
     var currentSeconds: Double {
+        syncEndStateIfNeeded()
+        if reachedEnd { return durationSeconds }
         let t = playhead.currentTime
         guard t.isFinite else { return 0.0 }
         return min(durationSeconds, max(0.0, t))
@@ -101,16 +173,18 @@ final class FilmTransportClock {
 
     @discardableResult
     func togglePlayPause() -> Bool {
+        syncEndStateIfNeeded()
         if playhead.isPlaying {
+            playbackDesired = false
             playhead.pause()
-        } else {
-            playhead.prepareToPlay()
-            _ = playhead.play()
+            return false
         }
-        return playhead.isPlaying
+        return resume()
     }
 
     func pause() {
+        syncEndStateIfNeeded()
+        playbackDesired = false
         if playhead.isPlaying {
             playhead.pause()
         }
@@ -118,30 +192,51 @@ final class FilmTransportClock {
 
     @discardableResult
     func resume() -> Bool {
-        if !playhead.isPlaying {
-            playhead.prepareToPlay()
-            return playhead.play()
+        syncEndStateIfNeeded()
+        if playhead.isPlaying {
+            playbackDesired = true
+            return true
         }
-        return true
+        if isAtEnd {
+            reachedEnd = false
+            playhead.currentTime = 0.0
+        }
+        playhead.prepareToPlay()
+        let started = playhead.play()
+        playbackDesired = started
+        return started
     }
 
     @discardableResult
     func seek(to targetSeconds: Double) -> Double {
+        syncEndStateIfNeeded()
         let finiteTarget = targetSeconds.isFinite ? targetSeconds : 0.0
         let clamped = min(durationSeconds, max(0.0, finiteTarget))
         let wasPlaying = playhead.isPlaying
         if wasPlaying {
+            playbackDesired = false
             playhead.pause()
         }
-        // Keep AVAudioPlayer within its valid seekable range while preserving exact 0..360 clamp.
-        if playhead is AVAudioPlayer, playhead.duration > 0, clamped >= playhead.duration {
-            playhead.currentTime = max(0.0, playhead.duration - (1.0 / Double(sampleRate)))
-        } else {
-            playhead.currentTime = clamped
+        let endThreshold = max(0.0, durationSeconds - (0.5 / Double(sampleRate)))
+        if durationSeconds > 0 && clamped >= endThreshold {
+            // Film plays once and stops at the end on its last frame (no loop wrap).
+            reachedEnd = true
+            playbackDesired = false
+            if playhead is AVAudioPlayer, playhead.duration > 0 {
+                playhead.currentTime = max(0.0, playhead.duration - (1.0 / Double(sampleRate)))
+            } else {
+                playhead.currentTime = durationSeconds
+            }
+            playhead.prepareToPlay()
+            return durationSeconds
         }
+        reachedEnd = false
+        playhead.currentTime = clamped
         playhead.prepareToPlay()
         if wasPlaying {
-            _ = playhead.play()
+            playbackDesired = playhead.play()
+        } else {
+            playbackDesired = false
         }
         return currentSeconds
     }
@@ -160,6 +255,83 @@ final class FilmTransportClock {
         let startSeconds = Double(scene.start_sample) / Double(sampleRate)
         return seek(to: startSeconds)
     }
+
+    /// Swaps the active audio playhead (e.g. Family <-> Midnight score) at the same film time,
+    /// preserving play/pause state and end-of-film stop semantics.
+    func replacePlayhead(_ newPlayhead: AudioPlayhead) {
+        syncEndStateIfNeeded()
+        let wasPlaying = playhead.isPlaying
+        let wasAtEnd = isAtEnd
+        let savedSeconds = currentSeconds
+
+        detachDelegateIfNeeded(from: playhead)
+        if let oldPlayer = playhead as? AVAudioPlayer {
+            oldPlayer.stop()
+        } else {
+            playhead.pause()
+        }
+        playbackDesired = false
+
+        playhead = newPlayhead
+        attachDelegateIfNeeded(for: newPlayhead)
+
+        if wasAtEnd {
+            reachedEnd = true
+            playbackDesired = false
+            if newPlayhead is AVAudioPlayer, newPlayhead.duration > 0 {
+                newPlayhead.currentTime = max(0.0, newPlayhead.duration - (1.0 / Double(sampleRate)))
+            } else {
+                newPlayhead.currentTime = durationSeconds
+            }
+            newPlayhead.prepareToPlay()
+        } else {
+            reachedEnd = false
+            newPlayhead.currentTime = savedSeconds
+            newPlayhead.prepareToPlay()
+            if wasPlaying {
+                playbackDesired = newPlayhead.play()
+            } else {
+                playbackDesired = false
+            }
+        }
+    }
+}
+
+private func writeSilentPcm16StereoWav(to url: URL, sampleRate: Int, durationSeconds: Int) throws {
+    let channels = 2
+    let bitsPerSample = 16
+    let bytesPerFrame = channels * (bitsPerSample / 8)
+    let frameCount = sampleRate * durationSeconds
+    let dataSize = frameCount * bytesPerFrame
+    let riffSize = 36 + dataSize
+
+    var data = Data()
+    data.reserveCapacity(44 + dataSize)
+    func appendASCII(_ s: String) { data.append(contentsOf: s.utf8) }
+    func appendU32(_ v: UInt32) {
+        var le = v.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+    func appendU16(_ v: UInt16) {
+        var le = v.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    appendASCII("RIFF")
+    appendU32(UInt32(riffSize))
+    appendASCII("WAVE")
+    appendASCII("fmt ")
+    appendU32(16)
+    appendU16(1) // PCM
+    appendU16(UInt16(channels))
+    appendU32(UInt32(sampleRate))
+    appendU32(UInt32(sampleRate * bytesPerFrame))
+    appendU16(UInt16(bytesPerFrame))
+    appendU16(UInt16(bitsPerSample))
+    appendASCII("data")
+    appendU32(UInt32(dataSize))
+    data.append(Data(count: dataSize))
+    try data.write(to: url)
 }
 
 func runTransportSelfTest() throws {
@@ -195,13 +367,26 @@ func runTransportSelfTest() throws {
     record("seek(-30 clamped)", okMinus30, String(format: "t=%.2fs playhead=%.2fs playing=%@",
                                                   afterMinus30, playhead.currentTime, clock.isPlaying ? "true" : "false"))
 
-    // 3. seek(+400 clamped) -> 360.0s upper bound
+    // 3. seek(+400 clamped) -> 360.0s upper bound and stops at end (does not wrap)
     let afterUpper = clock.seek(by: 400.0)
     let okUpper = abs(afterUpper - durationSeconds) < 1e-6
         && abs(playhead.currentTime - durationSeconds) < 1e-6
+        && clock.isPaused
+        && clock.isAtEnd
+    record("seek(+400 clamped)", okUpper, String(format: "t=%.2fs playhead=%.2fs max=%.2fs paused=%@",
+                                                 afterUpper, playhead.currentTime, durationSeconds,
+                                                 clock.isPaused ? "true" : "false"))
+
+    // 3b. Space (togglePlayPause) after end restarts from 0.0s
+    let restartedFromEnd = clock.togglePlayPause()
+    let afterRestart = clock.currentSeconds
+    let okRestartFromEnd = restartedFromEnd
         && clock.isPlaying
-    record("seek(+400 clamped)", okUpper, String(format: "t=%.2fs playhead=%.2fs max=%.2fs",
-                                                 afterUpper, playhead.currentTime, durationSeconds))
+        && abs(afterRestart - 0.0) < 1e-6
+        && abs(playhead.currentTime - 0.0) < 1e-6
+    record("space after end", okRestartFromEnd, String(format: "t=%.2fs playhead=%.2fs playing=%@",
+                                                       afterRestart, playhead.currentTime,
+                                                       clock.isPlaying ? "true" : "false"))
 
     // 4. jump(5) -> scene 5 start in film_360s.json (particle_mutiny @ 195.0s)
     let scene5 = boo_timeline_scene(4)
@@ -234,6 +419,107 @@ func runTransportSelfTest() throws {
     record("pause/resume", okPauseResume, String(
         format: "held=%.2fs paused_seek=%.2fs resumed=%.2fs playing=%@",
         heldSeconds, seekWhilePaused, afterResumeSeconds, clock.isPlaying ? "true" : "false"))
+
+    // 6-10. Real AVAudioPlayer branch tests using a generated 2 s silent 48 kHz WAV
+    let avClipSeconds = 2
+    let avClipDuration = Double(avClipSeconds)
+    let tempWavURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent("taipei-transport-selftest-\(UUID().uuidString).wav")
+    defer { try? FileManager.default.removeItem(at: tempWavURL) }
+    try writeSilentPcm16StereoWav(to: tempWavURL, sampleRate: Int(sampleRate), durationSeconds: avClipSeconds)
+
+    let avPlayer = try AVAudioPlayer(contentsOf: tempWavURL)
+    avPlayer.numberOfLoops = 0
+    avPlayer.volume = 0
+    guard abs(avPlayer.duration - avClipDuration) < 0.01, avPlayer.prepareToPlay() else {
+        throw PreviewError("Failed to prepare 2 s silent WAV for AVAudioPlayer self-test.")
+    }
+    let avClock = FilmTransportClock(
+        playhead: avPlayer,
+        sampleRate: sampleRate,
+        durationSamples: Int64(avClipSeconds) * Int64(sampleRate)
+    )
+
+    // 6. AVAudioPlayer seek past end clamps to 2.0s and stops playing (no wrap to 0)
+    let avStarted = avClock.resume()
+    let avAfterPastEnd = avClock.seek(by: 5.0)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+    let avAfterWait = avClock.currentSeconds
+    let okAvSeekPastEnd = avStarted
+        && abs(avAfterPastEnd - avClipDuration) < 1e-6
+        && abs(avAfterWait - avClipDuration) < 1e-6
+        && avClock.isPaused
+        && !avPlayer.isPlaying
+        && avClock.isAtEnd
+    record("avplayer seek past end", okAvSeekPastEnd, String(
+        format: "seek=%.2fs after_wait=%.2fs paused=%@ player_playing=%@",
+        avAfterPastEnd, avAfterWait, avClock.isPaused ? "true" : "false",
+        avPlayer.isPlaying ? "true" : "false"))
+
+    // 7. AVAudioPlayer Space after end restarts cleanly from 0.0s
+    let avRestarted = avClock.togglePlayPause()
+    let avRestartImmediate = avClock.currentSeconds
+    RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+    let avRestartAfterWait = avClock.currentSeconds
+    let okAvSpaceRestart = avRestarted
+        && avClock.isPlaying
+        && avPlayer.isPlaying
+        && avRestartImmediate < 0.25
+        && avRestartAfterWait >= 0.0
+        && avRestartAfterWait < 0.5
+    record("avplayer space after end", okAvSpaceRestart, String(
+        format: "t0=%.3fs t1=%.3fs playing=%@",
+        avRestartImmediate, avRestartAfterWait, avClock.isPlaying ? "true" : "false"))
+
+    // 8. AVAudioPlayer natural end of playback stops at 2.0s (does not wrap to 0)
+    _ = avClock.seek(to: 1.85)
+    let deadline = Date().addingTimeInterval(0.6)
+    while avClock.isPlaying && Date() < deadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    let avNaturalEndSec = avClock.currentSeconds
+    let okAvNaturalEnd = avClock.isPaused
+        && !avPlayer.isPlaying
+        && avClock.isAtEnd
+        && abs(avNaturalEndSec - avClipDuration) < 1e-3
+    record("avplayer natural end", okAvNaturalEnd, String(
+        format: "t=%.3fs paused=%@ at_end=%@",
+        avNaturalEndSec, avClock.isPaused ? "true" : "false", avClock.isAtEnd ? "true" : "false"))
+
+    // 9. AVAudioPlayer seek backwards from the end moves back cleanly and Space resumes from there
+    let avBack = avClock.seek(by: -0.5)
+    let avBackPaused = avClock.isPaused && !avPlayer.isPlaying
+    let avResumedFromBack = avClock.togglePlayPause()
+    let avMidTime = avClock.currentSeconds
+    let okAvSeekBack = abs(avBack - 1.5) < 0.02
+        && avBackPaused
+        && avResumedFromBack
+        && avClock.isPlaying
+        && avMidTime >= 1.4 && avMidTime < 1.9
+    record("avplayer seek back from end", okAvSeekBack, String(
+        format: "back=%.3fs resumed=%.3fs playing=%@",
+        avBack, avMidTime, avClock.isPlaying ? "true" : "false"))
+
+    // 10. AVAudioPlayer replacePlayhead preserves film time and playing state
+    _ = avClock.seek(to: 0.75)
+    let avPlayer2 = try AVAudioPlayer(contentsOf: tempWavURL)
+    avPlayer2.numberOfLoops = 0
+    avPlayer2.volume = 0
+    guard avPlayer2.prepareToPlay() else {
+        throw PreviewError("Failed to prepare second AVAudioPlayer for replacePlayhead self-test.")
+    }
+    avClock.replacePlayhead(avPlayer2)
+    let swappedTime = avClock.currentSeconds
+    let okAvSwap = !avPlayer.isPlaying
+        && avPlayer2.isPlaying
+        && avClock.isPlaying
+        && abs(swappedTime - 0.75) < 0.1
+    record("avplayer replacePlayhead", okAvSwap, String(
+        format: "t=%.3fs old_playing=%@ new_playing=%@",
+        swappedTime, avPlayer.isPlaying ? "true" : "false", avPlayer2.isPlaying ? "true" : "false"))
+    avClock.pause()
+    avPlayer2.stop()
 
     if allPassed {
         print("TRANSPORT OK")

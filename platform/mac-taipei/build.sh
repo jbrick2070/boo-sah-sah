@@ -52,7 +52,9 @@ xcrun swiftc -O -import-objc-header PreviewBridging.h main.swift Assets.swift Ba
     "$build/json.o" "$build/timeline.o" "$build/bmesh.o" "$build/btex.o" "$build/AssetsBridge.o" \
     "$build/baked_physics.o" "$build/city_modules.o" "$build/scripted_director.o" "$build/film_core.o" "$build/film_scene.o" "$build/BakedBridge.o" \
     -lc++ -Xlinker -dead_strip -o "$binary/TaipeiPreview"
-"$binary/TaipeiPreview" --render-score "$resources/TaipeiScore.wav"
+rm -f "$resources/TaipeiScore.wav"
+"$binary/TaipeiPreview" --render-score family "$resources/TaipeiScore-family.wav"
+"$binary/TaipeiPreview" --render-score midnight "$resources/TaipeiScore-midnight.wav"
 cp ../../assets/cues/film_360s.json "$resources/film_360s.json"
 rm -rf "$resources/assets"
 mkdir -p "$resources/assets/meshes" "$resources/assets/textures" "$resources/assets/physics" "$resources/assets/cues" "$resources/assets/strings"

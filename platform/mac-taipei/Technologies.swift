@@ -61,14 +61,21 @@ func technologies(
         failed: !renderOk
     )
 
-    let scoreURL = resourcesURL.appendingPathComponent("TaipeiScore.wav")
-    let audioReady = audioPlaying || FileManager.default.fileExists(atPath: scoreURL.path)
+    let familyScoreURL = resourcesURL.appendingPathComponent(FilmEdition.family.scoreFileName)
+    let midnightScoreURL = resourcesURL.appendingPathComponent(FilmEdition.midnight.scoreFileName)
+    let familyExists = FileManager.default.fileExists(atPath: familyScoreURL.path)
+    let midnightExists = FileManager.default.fileExists(atPath: midnightScoreURL.path)
+    let audioReady = familyExists && midnightExists
+    let missingScores = [
+        familyExists ? nil : FilmEdition.family.scoreFileName,
+        midnightExists ? nil : FilmEdition.midnight.scoreFileName,
+    ].compactMap { $0 }
     let audioLine = TechnologyLine(
         technology: strings.text("mac.tech.row.audio_clock", fallback: "48 kHz procedural audio clock"),
         status: audioReady ? activeStatus : probeFailedStatus,
         evidence: audioReady
             ? strings.text("mac.tech.ev.audio_clock", fallback: "Original stereo score drives the 360 s CoreAudio timeline")
-            : "Missing bundled TaipeiScore.wav",
+            : "Missing bundled \(missingScores.joined(separator: ", "))",
         failed: !audioReady
     )
 
@@ -250,14 +257,14 @@ final class TechnologyPanel: NSObject {
     private let pipeline: TaipeiPipeline
     private let resourcesURL: URL
     private let strings: UiStringsCatalog
-    private let score: AVAudioPlayer
+    private let isAudioPlaying: () -> Bool
     private var panel: NSPanel?
 
-    init(pipeline: TaipeiPipeline, resourcesURL: URL, strings: UiStringsCatalog, score: AVAudioPlayer) {
+    init(pipeline: TaipeiPipeline, resourcesURL: URL, strings: UiStringsCatalog, isAudioPlaying: @escaping () -> Bool) {
         self.pipeline = pipeline
         self.resourcesURL = resourcesURL
         self.strings = strings
-        self.score = score
+        self.isAudioPlaying = isAudioPlaying
     }
 
     @objc func show(_ sender: Any?) {
@@ -270,7 +277,7 @@ final class TechnologyPanel: NSObject {
             strings.text("mac.tech.col_status", fallback: "Status"),
             strings.text("mac.tech.col_evidence", fallback: "Evidence"),
         ]
-        let lines = technologies(for: pipeline, resourcesURL: resourcesURL, strings: strings, audioPlaying: score.isPlaying)
+        let lines = technologies(for: pipeline, resourcesURL: resourcesURL, strings: strings, audioPlaying: isAudioPlaying())
         let rows = [headings.map { label($0, heading: true) }] + lines.map { line in
             [label(line.technology), label(line.status), label(line.evidence)]
         }

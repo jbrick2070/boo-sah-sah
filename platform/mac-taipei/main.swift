@@ -104,6 +104,7 @@ final class TaipeiView: MTKView {
 
 final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     let filmRenderer: FilmRenderer
+    let resourcesURL: URL
     var pipeline: TaipeiPipeline { filmRenderer.pipeline }
     var score: AVAudioPlayer?
     var transportClock: FilmTransportClock?
@@ -113,10 +114,12 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var showOverlay = false
     var flipFilmRaster = false
     var trackLiveGpuTimings = false
+    var isMuted = false
     private let inFlightSemaphore = DispatchSemaphore(value: 3)
     private let liveTimingLock = NSLock()
     private var liveGpuMilliseconds: [Double] = []
     private var firstLiveFrameNanos: UInt64?
+    private var hasShownRenderErrorAlert = false
 
     var useMetalFX: Bool {
         get { filmRenderer.useMetalFX }
@@ -131,12 +134,17 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var edition: FilmEdition {
         get { filmRenderer.edition }
         set {
+            let changed = (filmRenderer.edition != newValue)
             filmRenderer.edition = newValue
             updateEditionMenuStates()
+            if changed, transportClock != nil {
+                swapScoreForEdition(newValue)
+            }
         }
     }
 
     init(libraryURL: URL, resourcesURL: URL, useNeuralCaustics: Bool, edition: FilmEdition = .family) throws {
+        self.resourcesURL = resourcesURL
         let pipeline = try TaipeiPipeline(libraryURL: libraryURL, useNeuralCaustics: useNeuralCaustics)
         filmRenderer = try FilmRenderer(pipeline: pipeline, resourcesURL: resourcesURL, edition: edition)
     }
@@ -144,8 +152,25 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     @objc func toggleMute(_ sender: Any?) {
-        guard let score else { return }
-        score.volume = score.volume == 0 ? 1 : 0
+        isMuted.toggle()
+        score?.volume = isMuted ? 0 : 1
+    }
+
+    private func swapScoreForEdition(_ newEdition: FilmEdition) {
+        guard let clock = transportClock else { return }
+        let targetVolume: Float = isMuted ? 0 : (score?.volume ?? 1)
+        do {
+            let newScore = try loadScorePlayer(
+                for: newEdition,
+                resourcesURL: resourcesURL,
+                expectedDuration: filmRenderer.durationSeconds,
+                volume: targetVolume
+            )
+            clock.replacePlayhead(newScore)
+            score = newScore
+        } catch {
+            fputs("Failed to switch score to \(newEdition.rawValue): \(error)\n", stderr)
+        }
     }
 
     @objc func selectFamilyEdition(_ sender: Any?) {
@@ -211,25 +236,6 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         let useRasterThisFrame = !useM1Slice
         let overlayThisFrame = showOverlay
         let outputHeight = pass.colorAttachments[0].texture?.height ?? Int(view.drawableSize.height)
-        command.addCompletedHandler { [weak self] cmd in
-            if cmd.status == .completed, cmd.gpuEndTime > cmd.gpuStartTime, cmd.gpuStartTime > 0,
-               let self {
-                let ms = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
-                if useRasterThisFrame {
-                    self.filmRenderer.recordFilmGpuTime(sceneID: state.id, outputHeight: outputHeight, gpuMs: ms)
-                }
-                if recordTiming {
-                    let completedNanos = DispatchTime.now().uptimeNanoseconds
-                    self.liveTimingLock.lock()
-                    if self.firstLiveFrameNanos == nil {
-                        self.firstLiveFrameNanos = completedNanos
-                    }
-                    self.liveGpuMilliseconds.append(ms)
-                    self.liveTimingLock.unlock()
-                }
-            }
-            sem.signal()
-        }
         do {
             if useRasterThisFrame {
                 try filmRenderer.encodeFilmRaster(command, to: pass, filmSeconds: filmSeconds,
@@ -237,13 +243,48 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             } else {
                 try filmRenderer.encode(command, to: pass, filmSeconds: filmSeconds, showOverlay: overlayThisFrame)
             }
+            command.addCompletedHandler { [weak self] cmd in
+                if cmd.status == .completed, cmd.gpuEndTime > cmd.gpuStartTime, cmd.gpuStartTime > 0,
+                   let self {
+                    let ms = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
+                    if useRasterThisFrame {
+                        self.filmRenderer.recordFilmGpuTime(sceneID: state.id, outputHeight: outputHeight, gpuMs: ms)
+                    }
+                    if recordTiming {
+                        let completedNanos = DispatchTime.now().uptimeNanoseconds
+                        self.liveTimingLock.lock()
+                        if self.firstLiveFrameNanos == nil {
+                            self.firstLiveFrameNanos = completedNanos
+                        }
+                        self.liveGpuMilliseconds.append(ms)
+                        self.liveTimingLock.unlock()
+                    }
+                }
+                sem.signal()
+            }
             command.present(drawable)
             command.commit()
         } catch {
+            // Command buffer was not committed; release the in-flight semaphore slot once before dropping it.
+            sem.signal()
             view.isPaused = true
+            transportClock?.pause()
+            score?.stop()
             fputs("\(error)\n", stderr)
             if trackLiveGpuTimings {
                 exit(1)
+            }
+            if !hasShownRenderErrorAlert {
+                hasShownRenderErrorAlert = true
+                let errorMessage = String(describing: error)
+                DispatchQueue.main.async {
+                    let alert = NSAlert()
+                    alert.alertStyle = .critical
+                    alert.messageText = "Rendering Error"
+                    alert.informativeText = errorMessage
+                    alert.addButton(withTitle: "OK")
+                    alert.runModal()
+                }
             }
         }
     }
@@ -509,20 +550,25 @@ func renderHeight(_ argument: String) throws -> Int {
     return height
 }
 
-func writeScore(to url: URL) throws {
+func writeScore(to url: URL, edition: FilmEdition = .family) throws {
     let sampleRate = Double(TaipeiSampleRate)
-    let frames = AVAudioFrameCount(TaipeiDurationSeconds * TaipeiSampleRate)
-    let filmLoopCount = 6 // 6 x 60 s = 360 s full film clock
+    let chunkSeconds = Int(TaipeiDurationSeconds)
+    let chunkFrames = chunkSeconds * Int(TaipeiSampleRate)
+    let filmChunkCount = 6 // 6 x 60 s = 360 s full film clock
+    let totalFrames = chunkFrames * filmChunkCount
     guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate,
                                      channels: 2, interleaved: true),
-          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else {
+          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(chunkFrames)) else {
         throw PreviewError("Could not allocate the Taipei score buffer.")
     }
-    buffer.frameLength = frames
+    var fullPcm = [Float](repeating: 0, count: totalFrames * 2)
+    let editionCode: UInt32 = (edition == .midnight) ? 1 : 0
+    fullPcm.withUnsafeMutableBufferPointer { buf in
+        taipeiRenderScoreEdition(buf.baseAddress, Int32(totalFrames), editionCode)
+    }
     guard let samples = buffer.mutableAudioBufferList.pointee.mBuffers.mData else {
         throw PreviewError("Could not access the Taipei score samples.")
     }
-    taipeiRenderScore(samples.assumingMemoryBound(to: Float.self))
     let fileSettings: [String: Any] = [
         AVFormatIDKey: kAudioFormatLinearPCM,
         AVSampleRateKey: sampleRate,
@@ -534,9 +580,34 @@ func writeScore(to url: URL) throws {
     ]
     let file = try AVAudioFile(forWriting: url, settings: fileSettings,
                                commonFormat: .pcmFormatFloat32, interleaved: true)
-    for _ in 0..<filmLoopCount {
-        try file.write(from: buffer)
+    let dst = samples.assumingMemoryBound(to: Float.self)
+    let floatsPerChunk = chunkFrames * 2
+    try fullPcm.withUnsafeBufferPointer { srcBuf in
+        guard let base = srcBuf.baseAddress else {
+            throw PreviewError("Could not read rendered Taipei score samples.")
+        }
+        for chunk in 0..<filmChunkCount {
+            dst.update(from: base.advanced(by: chunk * floatsPerChunk), count: floatsPerChunk)
+            buffer.frameLength = AVAudioFrameCount(chunkFrames)
+            try file.write(from: buffer)
+        }
     }
+}
+
+func loadScorePlayer(
+    for edition: FilmEdition,
+    resourcesURL: URL,
+    expectedDuration: Double,
+    volume: Float
+) throws -> AVAudioPlayer {
+    let url = resourcesURL.appendingPathComponent(edition.scoreFileName)
+    let player = try AVAudioPlayer(contentsOf: url)
+    guard abs(player.duration - expectedDuration) < 0.01, player.prepareToPlay() else {
+        throw PreviewError("Could not prepare the \(Int(expectedDuration))-second \(edition.rawValue) film score.")
+    }
+    player.numberOfLoops = 0
+    player.volume = volume
+    return player
 }
 
 func sceneStartSeconds(for sceneID: String) throws -> Double {
@@ -672,8 +743,49 @@ func runPreview() throws {
         printHelp()
         return
     }
-    if rawArguments.count == 2, rawArguments[0] == "--render-score" {
-        try writeScore(to: URL(fileURLWithPath: rawArguments[1]))
+    if rawArguments.contains("--render-score") {
+        var scoreEdition: FilmEdition = .family
+        var renderScoreArgs: [String] = []
+        var i = 0
+        while i < rawArguments.count {
+            let arg = rawArguments[i]
+            if arg == "--render-score" {
+                i += 1
+            } else if arg == "--edition" {
+                guard i + 1 < rawArguments.count, let parsed = FilmEdition(cliValue: rawArguments[i + 1]) else {
+                    throw PreviewError("Invalid --edition value for --render-score (expected family or midnight).")
+                }
+                scoreEdition = parsed
+                i += 2
+            } else if arg.hasPrefix("--edition=") {
+                let val = String(arg.dropFirst("--edition=".count))
+                guard let parsed = FilmEdition(cliValue: val) else {
+                    throw PreviewError("Invalid --edition value for --render-score (expected family or midnight).")
+                }
+                scoreEdition = parsed
+                i += 1
+            } else {
+                renderScoreArgs.append(arg)
+                i += 1
+            }
+        }
+        let outPath: String
+        if renderScoreArgs.count == 1 {
+            outPath = renderScoreArgs[0]
+        } else if renderScoreArgs.count == 2 {
+            if let parsed = FilmEdition(cliValue: renderScoreArgs[0]) {
+                scoreEdition = parsed
+                outPath = renderScoreArgs[1]
+            } else if let parsed = FilmEdition(cliValue: renderScoreArgs[1]) {
+                scoreEdition = parsed
+                outPath = renderScoreArgs[0]
+            } else {
+                throw PreviewError("Usage: TaipeiPreview --render-score [family|midnight] <output.wav>")
+            }
+        } else {
+            throw PreviewError("Usage: TaipeiPreview --render-score [family|midnight] <output.wav>")
+        }
+        try writeScore(to: URL(fileURLWithPath: outPath), edition: scoreEdition)
         return
     }
 
@@ -1015,19 +1127,20 @@ func runPreview() throws {
         if liveDurationSeconds != nil {
             renderer.trackLiveGpuTimings = true
         }
-        let score = try AVAudioPlayer(contentsOf: resources.appendingPathComponent("TaipeiScore.wav"))
         let expectedDuration = renderer.filmRenderer.durationSeconds
-        guard abs(score.duration - expectedDuration) < 0.01, score.prepareToPlay() else {
-            throw PreviewError("Could not prepare the \(Int(expectedDuration))-second film score.")
-        }
-        score.numberOfLoops = -1
-        score.volume = muted ? 0 : 1
+        let score = try loadScorePlayer(
+            for: edition,
+            resourcesURL: resources,
+            expectedDuration: expectedDuration,
+            volume: muted ? 0 : 1
+        )
         let transportClock = FilmTransportClock(playhead: score,
                                                 sampleRate: renderer.filmRenderer.sampleRate,
                                                 durationSamples: renderer.filmRenderer.durationSamples)
         if startSeconds > 0 {
             transportClock.seek(to: startSeconds)
         }
+        renderer.isMuted = muted
         renderer.score = score
         renderer.transportClock = transportClock
         let app = NSApplication.shared
@@ -1035,7 +1148,7 @@ func runPreview() throws {
         let technologyPanel = TechnologyPanel(pipeline: renderer.pipeline,
                                               resourcesURL: resources,
                                               strings: strings,
-                                              score: score)
+                                              isAudioPlaying: { [weak renderer] in renderer?.score?.isPlaying ?? false })
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         let menuBar = NSMenu()
@@ -1098,6 +1211,7 @@ func runPreview() throws {
         if let dur = liveDurationSeconds {
             DispatchQueue.main.asyncAfter(deadline: .now() + dur) { [weak view, weak renderer] in
                 view?.isPaused = true
+                renderer?.transportClock?.pause()
                 renderer?.score?.stop()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                     let recorded = renderer?.recordedLiveGpuTimings() ?? (timings: [], firstFrameNanos: nil)
