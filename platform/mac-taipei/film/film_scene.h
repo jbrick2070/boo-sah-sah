@@ -67,6 +67,8 @@ typedef struct BooFilmDeformPatch {
 typedef struct BooFilmFrameView {
     BooFilmSceneConstants scene_constants;
     BooFilmDrawRootConstants draw_constants;
+    float film_time;
+    float reveal_open01;
     uint32_t deterministic_seed;
     bool is_orbital;
     const void* instances; // boo::film::InstanceData[instance_count] (112 B stride)
@@ -74,7 +76,9 @@ typedef struct BooFilmFrameView {
     uint32_t instance_stride; // 112
     const BooFilmDrawBatch* batches;
     uint32_t batch_count;
-    BooFilmDeformPatch deform_patches[4];
+    const BooFilmDrawBatch* glass_batches;
+    uint32_t glass_batch_count;
+    BooFilmDeformPatch deform_patches[8];
     uint32_t deform_patch_count;
 } BooFilmFrameView;
 

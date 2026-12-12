@@ -208,6 +208,7 @@ struct BooFilmSceneHandle {
     std::vector<Part> airspacePodParts;
     std::vector<Part> rooftopStrobeParts;
     std::array<std::vector<RooftopStrobeAnchor>, 3> rooftopStrobeAnchors{};
+    std::array<bool, 3> cityHasMediaFacades{false, false, false};
     std::array<std::vector<Part>, 3> birdTemplates;
     std::array<Part, 6> marbleTemplates{};
 
@@ -221,6 +222,7 @@ struct BooFilmSceneHandle {
 
     std::vector<InstanceData> frameInstances;
     std::vector<BooFilmDrawBatch> batches;
+    std::vector<BooFilmDrawBatch> glassBatches;
 
     // from src/render/trilogy_renderer.cpp:682-698
     void configureDeformingSurfaces() {
@@ -439,7 +441,7 @@ struct BooFilmSceneHandle {
         }
         c.wasDeformed = true;
         for (uint32_t index : c.partIndices) {
-            if (outFrame.deform_patch_count >= 4u) break;
+            if (outFrame.deform_patch_count >= 8u) break;
             const auto& sub = parts[index].sub;
             outFrame.deform_patches[outFrame.deform_patch_count++] = BooFilmDeformPatch{
                 sub.firstVertex,
@@ -453,7 +455,7 @@ struct BooFilmSceneHandle {
         if (!c.ready || !c.wasDeformed) return;
         c.wasDeformed = false;
         for (uint32_t index : c.partIndices) {
-            if (outFrame.deform_patch_count >= 4u) break;
+            if (outFrame.deform_patch_count >= 8u) break;
             const auto& sub = parts[index].sub;
             outFrame.deform_patches[outFrame.deform_patch_count++] = BooFilmDeformPatch{
                 sub.firstVertex,
@@ -634,6 +636,7 @@ BooFilmSceneHandle* boo_film_scene_create(
         if (include_facade_geometry) {
             for (uint32_t k = 0; k < 3u; ++k) {
                 auto cityMounts = buildCityMediaFacades(k, lightSourceMeshes[k]);
+                s.cityHasMediaFacades[k] = !cityMounts.empty();
                 for (auto& m : cityMounts) pendingMediaFacades.push_back(std::move(m));
             }
         }
@@ -727,9 +730,22 @@ BooFilmSceneHandle* boo_film_scene_create(
         for (auto& part : s.shenzhenPortBuoyParts) geometriesById.push_back(&part);
         for (auto& part : s.shenzhenStbdBuoyParts) geometriesById.push_back(&part);
 
+        // from src/render/trilogy_renderer.cpp:1771-1786
         for (auto* part : geometriesById) {
             part->meshId = static_cast<uint32_t>(s.firstIndices.size());
             s.firstIndices.push_back(part->sub.firstIndex);
+            if (isGlassMaterial(part->sub.material) && part->sub.indexCount > 0u) {
+                part->glassBoundsMin.fill(std::numeric_limits<float>::max());
+                part->glassBoundsMax.fill(std::numeric_limits<float>::lowest());
+                for (uint32_t i = 0; i < part->sub.indexCount; ++i) {
+                    const auto& pos = s.vertices[s.indices[part->sub.firstIndex + i]].positionMaterial;
+                    for (int axis = 0; axis < 3; ++axis) {
+                        part->glassBoundsMin[axis] = std::min(part->glassBoundsMin[axis], pos[axis]);
+                        part->glassBoundsMax[axis] = std::max(part->glassBoundsMax[axis], pos[axis]);
+                    }
+                }
+                part->glassBoundsValid = true;
+            }
         }
         for (const auto& sec : pendingHorizonSectors) {
             BooFilmSceneHandle::HorizonSectorParts dst{};
@@ -860,7 +876,7 @@ bool boo_film_scene_prepare_frame(
     opts.edition = (edition == 1u) ? Edition::Midnight : Edition::Family;
     if (seed != 0ULL) opts.seed = seed;
     opts.cityLightSetCounts = s.cityLights.setCounts;
-    opts.cityHasMediaFacades = {include_facade, include_facade, include_facade};
+    opts.cityHasMediaFacades = include_facade ? s.cityHasMediaFacades : std::array<bool, 3>{false, false, false};
     opts.graphicsSwitches.noMediaFacades = !include_facade;
 
     const FrameContext f = makeFilmFrameContext(film_seconds, opts);
@@ -899,6 +915,44 @@ bool boo_film_scene_prepare_frame(
     // 2. Assemble frame instances and draw batches (from src/render/trilogy_renderer.cpp:2806-3678)
     s.frameInstances.clear();
     s.batches.clear();
+    s.glassBatches.clear();
+
+    // Glass frustum culling helper (from src/render/trilogy_renderer.cpp:2816-2818, 2870-2890)
+    float glassForward[3]{}, glassRight[3]{}, glassUp[3]{};
+    for (int axis = 0; axis < 3; ++axis) glassForward[axis] = camera.target[axis] - camera.eye[axis];
+    boo::film::normalize(glassForward);
+    boo::film::cross(camera.up, glassForward, glassRight);
+    boo::film::normalize(glassRight);
+    boo::film::cross(glassForward, glassRight, glassUp);
+    const float glassTanY = std::tan(camera.fovYRadians * 0.5f) * (1.0f + 4.0f / float(std::max(opts.height, 1u)));
+    const float glassTanX = std::tan(camera.fovYRadians * 0.5f) * (float(opts.width) / float(std::max(opts.height, 1u))) *
+                            (1.0f + 4.0f / float(std::max(opts.width, 1u)));
+    auto glassInFrustum = [&](const Part& part, const float* rows) {
+        if (!part.glassBoundsValid) return true;
+        bool outside[6] = {true, true, true, true, true, true};
+        for (unsigned corner = 0; corner < 8; ++corner) {
+            const float p[4] = {
+                (corner & 1u) ? part.glassBoundsMax[0] : part.glassBoundsMin[0],
+                (corner & 2u) ? part.glassBoundsMax[1] : part.glassBoundsMin[1],
+                (corner & 4u) ? part.glassBoundsMax[2] : part.glassBoundsMin[2],
+                1.0f
+            };
+            float d[3];
+            for (int axis = 0; axis < 3; ++axis) {
+                d[axis] = rows[axis * 4] * p[0] + rows[axis * 4 + 1] * p[1] +
+                          rows[axis * 4 + 2] * p[2] + rows[axis * 4 + 3] - camera.eye[axis];
+            }
+            auto project = [&](const float* v) { return d[0] * v[0] + d[1] * v[1] + d[2] * v[2]; };
+            const float x = project(glassRight), y = project(glassUp), z = project(glassForward);
+            outside[0] &= z < 0.1f;
+            outside[1] &= z > 3200.0f;
+            outside[2] &= x < -z * glassTanX;
+            outside[3] &= x > z * glassTanX;
+            outside[4] &= y < -z * glassTanY;
+            outside[5] &= y > z * glassTanY;
+        }
+        return !std::any_of(std::begin(outside), std::end(outside), [](bool v) { return v; });
+    };
 
     auto append = [&](const Part& part, const DrawConstants& draw, uint32_t instSeed, bool visible = true) {
         const uint32_t id = static_cast<uint32_t>(s.frameInstances.size());
@@ -908,7 +962,25 @@ bool boo_film_scene_prepare_frame(
         }
         s.frameInstances.push_back(inst);
         if (!visible) return;
-        if (isGlassMaterial(draw.mat) && !include_glass) {
+        // from src/render/trilogy_renderer.cpp:2956-2971
+        if (isGlassMaterial(draw.mat)) {
+            if (!include_glass) {
+                return;
+            }
+            if (!glassInFrustum(part, draw.rows)) {
+                return;
+            }
+            const bool twoSided = (part.kit == 0u && draw.part == 184u);
+            if (!s.glassBatches.empty()) {
+                auto& last = s.glassBatches.back();
+                if (last.mesh_id == part.meshId && last.two_sided == twoSided && last.first + last.count == id) {
+                    ++last.count;
+                    return;
+                }
+            }
+            s.glassBatches.push_back(BooFilmDrawBatch{
+                id, 1u, part.sub.indexCount, part.meshId, false, twoSided, false
+            });
             return;
         }
         const bool isMediaFacade = (draw.part == kMediaFacadeBand);
@@ -1164,6 +1236,38 @@ bool boo_film_scene_prepare_frame(
                 draw.mat = part.sub.material;
                 draw.part = part.sub.part;
                 append(part, draw, sec.seed, true);
+            }
+        }
+    }
+
+    // Story-synced media facade bands (from src/render/trilogy_renderer.cpp:3268-3298)
+    if (include_facade && !s.mediaFacades.empty()) {
+        const uint32_t mfAov = std::min<uint32_t>(f.interactive.aovMode, 7u);
+        const bool filmCameraLive = !f.interactive.exploreActive && f.interactive.blendWeight == 0.0f;
+        const MediaFacadeState mfState = evaluateMediaFacadeState(
+            opts.visualMode, act, filmTime, orbital, filmCameraLive,
+            opts.isBenchmark, f.interactive.lampsOff, mfAov,
+            f.qualityPreset, opts.graphicsSwitches);
+        if (mfState.active) {
+            Part activeKitPart{};
+            activeKitPart.kit = act;
+            const DrawConstants kitTransform = (act == 2u)
+                ? taipei
+                : boo::film::transform(activeKitPart, f, sceneTime, false, opts.visualMode, nullptr);
+            for (const auto& mount : s.mediaFacades) {
+                if (mount.kit != act) continue;
+                const uint32_t packedSeed =
+                    (uint32_t(mfState.mode) << 24u) |
+                    (uint32_t(mfState.fade01) << 16u) |
+                    (uint32_t(mount.aspectByte) << 8u) |
+                    uint32_t(mount.phaseSeed);
+                for (const auto& part : mount.parts) {
+                    DrawConstants draw = kitTransform;
+                    draw.first = part.sub.firstIndex;
+                    draw.mat = part.sub.material;
+                    draw.part = part.sub.part;
+                    append(part, draw, packedSeed, true);
+                }
             }
         }
     }
@@ -1444,6 +1548,8 @@ bool boo_film_scene_prepare_frame(
     std::memcpy(&out_frame->scene_constants, &sc, sizeof(BooFilmSceneConstants));
     std::copy_n(districtKit, 4, out_frame->draw_constants.taipei_kit);
     out_frame->draw_constants.instance_base = 0u;
+    out_frame->film_time = filmTime;
+    out_frame->reveal_open01 = camera.revealOpen01;
     out_frame->deterministic_seed = static_cast<uint32_t>(f.randomSeed);
     out_frame->is_orbital = orbital;
     out_frame->instances = s.frameInstances.data();
@@ -1451,5 +1557,7 @@ bool boo_film_scene_prepare_frame(
     out_frame->instance_stride = static_cast<uint32_t>(sizeof(InstanceData));
     out_frame->batches = s.batches.data();
     out_frame->batch_count = static_cast<uint32_t>(s.batches.size());
+    out_frame->glass_batches = s.glassBatches.data();
+    out_frame->glass_batch_count = static_cast<uint32_t>(s.glassBatches.size());
     return true;
 }

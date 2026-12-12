@@ -47,7 +47,7 @@ private struct FilmBlitUniforms {
     var pad1: UInt32 = 0
 }
 
-// Plain tonemap/blit for Card R-b (Batch P adds bloom, DoF, CDL grade, grain, codec, and dither):
+// Plain tonemap/blit for Batch R (Batch P adds bloom, DoF, CDL grade, grain, codec, and dither):
 //   - Pre-exposure 0.94 (from src/render/m1_post.hpp:75)
 //   - Asymptotic filmic curve filmicAsymp3 (from assets/shaders/m1_taipei_slice.hlsl:124-128, 1941)
 //   - Exact IEC 61966-2-1 linear-to-sRGB transfer into .bgra8Unorm
@@ -105,10 +105,12 @@ fragment float4 filmPlainTonemapPS(FilmBlitOut in [[stage_in]],
 private struct FilmRasterTargets {
     let width: Int
     let height: Int
-    let hdr: MTLTexture         // .rgba16Float (SV_Target0, trilogy_renderer.cpp:2205)
-    let distance: MTLTexture    // .r32Float    (SV_Target1, trilogy_renderer.cpp:2205)
-    let dofDistance: MTLTexture // .r32Float    (SV_Target7, trilogy_renderer.cpp:2207)
-    let depth: MTLTexture       // .depth32Float (DSVFormat, trilogy_renderer.cpp:2136, 2207)
+    let hdr: MTLTexture           // .rgba16Float (SV_Target0, trilogy_renderer.cpp:2205)
+    let distance: MTLTexture      // .r32Float    (SV_Target1, trilogy_renderer.cpp:2205)
+    let dofDistance: MTLTexture   // .r32Float    (SV_Target7, trilogy_renderer.cpp:2207)
+    let depth: MTLTexture         // .depth32Float (DSVFormat, trilogy_renderer.cpp:2136, 2207)
+    let glassColor: MTLTexture    // .rgba16Float (gSceneColorCopy t13, trilogy_renderer.cpp:2902-2910)
+    let glassDistance: MTLTexture // .r32Float    (gSceneDepthCopy t14, trilogy_renderer.cpp:2904-2911)
 
     init(device: MTLDevice, width: Int, height: Int) throws {
         self.width = width
@@ -130,6 +132,8 @@ private struct FilmRasterTargets {
         distance = try makeTex(.r32Float, usage: [.renderTarget, .shaderRead], label: "Film SceneDistance")
         dofDistance = try makeTex(.r32Float, usage: [.renderTarget], label: "Film SceneDofDistance")
         depth = try makeTex(.depth32Float, usage: [.renderTarget], label: "Film SceneDepth")
+        glassColor = try makeTex(.rgba16Float, usage: [.shaderRead], label: "Film GlassColorCopy")
+        glassDistance = try makeTex(.r32Float, usage: [.shaderRead], label: "Film GlassDistanceCopy")
     }
 }
 
@@ -181,15 +185,50 @@ final class FilmMeshRenderer {
     private let psSampEquirect: Int
     private let psSampLinearWrap: Int
 
-    // GPU buffers
+    private let cutoutPsBufScene: Int
+    private let cutoutPsBufDraw: Int
+
+    private let facadePsBufScene: Int
+
+    private let skyPsBufScene: Int
+    private let skyPsTexTensor: Int
+    private let skyPsTexEnvHdr: Int
+    private let skyPsSampLinearClamp: Int
+    private let skyPsSampEquirect: Int
+
+    private let glassPsBufScene: Int
+    private let glassPsBufDraw: Int
+    private let glassPsBufCityLights: Int
+    private let glassPsBufCityLightCells: Int
+    private let glassPsBufVerified: Int
+    private let glassPsTexTensor: Int
+    private let glassPsTexAlbedo: Int
+    private let glassPsTexNormal: Int
+    private let glassPsTexOrmt: Int
+    private let glassPsTexEnvHdr: Int
+    private let glassPsTexRoomFaces: Int
+    private let glassPsTexSceneColorCopy: Int
+    private let glassPsTexSceneDepthCopy: Int
+    private let glassPsTexMsGgxLut: Int
+    private let glassPsTexLocalProbes: Int
+    private let glassPsSampLinearClamp: Int
+    private let glassPsSampAnisoWrap: Int
+    private let glassPsSampEquirect: Int
+    private let glassPsSampLinearWrap: Int
+
+    // GPU buffers (3-slot ring for per-frame dynamic uploads so 60 Hz live playback never races in-flight GPU reads)
+    private static let frameRingSlots = 3
+    private var frameRingIndex = 0
     private let vertexBuffer: MTLBuffer
     private let indexBuffer: MTLBuffer
     private let firstIndicesBuffer: MTLBuffer
     private let cityLightsBuffer: MTLBuffer
     private let cityLightCellsBuffer: MTLBuffer
     private let verifiedBuffer: MTLBuffer
-    private var instanceBuffer: MTLBuffer
-    private var instanceBufferCapacity: Int
+    private var instanceBuffers: [MTLBuffer]
+    private var instanceBufferCapacities: [Int]
+    private var deformStagingBuffers: [MTLBuffer]
+    private var deformStagingCapacities: [Int]
 
     // GPU textures (loaded & SHA-256-verified via Assets.swift)
     private let albedoAlphaTex: MTLTexture
@@ -213,12 +252,15 @@ final class FilmMeshRenderer {
     private let depthCutoutPipeline: MTLRenderPipelineState
     private let meshOpaquePipeline: MTLRenderPipelineState
     private let meshCutoutPipeline: MTLRenderPipelineState
+    private let facadePipeline: MTLRenderPipelineState
+    private let meshGlassPipeline: MTLRenderPipelineState
     private let skyPipeline: MTLRenderPipelineState
     private let orbitalSkyPipeline: MTLRenderPipelineState
     private let plainTonemapPipeline: MTLRenderPipelineState
 
     private let depthPrepassState: MTLDepthStencilState
     private let meshEqualDepthState: MTLDepthStencilState
+    private let glassLessEqualWriteDepthState: MTLDepthStencilState
     private let skyLessEqualDepthState: MTLDepthStencilState
     private let orbitalDepthState: MTLDepthStencilState
 
@@ -285,6 +327,39 @@ final class FilmMeshRenderer {
         psSampEquirect      = try manifest.sampler("m2-mesh-ps", "equirectSampler")
         psSampLinearWrap    = try manifest.sampler("m2-mesh-ps", "linearWrap")
 
+        cutoutPsBufScene    = try manifest.buffer("m2-mesh-cutout-ps", "Scene")
+        cutoutPsBufDraw     = try manifest.buffer("m2-mesh-cutout-ps", "Draw")
+
+        // m2_facade_ps.hlsl:7, 149 is a zero-texture procedural LED louver shader reading cbuffer Scene (b0);
+        // shared PBR .btex textures loaded via Assets.swift remain bound on the color pass encoder.
+        facadePsBufScene    = try manifest.buffer("m2-facade-ps", "Scene")
+
+        skyPsBufScene        = try manifest.buffer("m2-sky-ps", "Scene")
+        skyPsTexTensor       = try manifest.texture("m2-sky-ps", "tensorField")
+        skyPsTexEnvHdr       = try manifest.texture("m2-sky-ps", "gEnvHdrTex")
+        skyPsSampLinearClamp = try manifest.sampler("m2-sky-ps", "linearClamp")
+        skyPsSampEquirect    = try manifest.sampler("m2-sky-ps", "equirectSampler")
+
+        glassPsBufScene          = try manifest.buffer("m2-mesh-glass-ps", "Scene")
+        glassPsBufDraw           = try manifest.buffer("m2-mesh-glass-ps", "Draw")
+        glassPsBufCityLights     = try manifest.buffer("m2-mesh-glass-ps", "gCityLights")
+        glassPsBufCityLightCells = try manifest.buffer("m2-mesh-glass-ps", "gCityLightCells")
+        glassPsBufVerified       = try manifest.buffer("m2-mesh-glass-ps", "verified")
+        glassPsTexTensor         = try manifest.texture("m2-mesh-glass-ps", "tensorField")
+        glassPsTexAlbedo         = try manifest.texture("m2-mesh-glass-ps", "gAlbedoAlphaTex")
+        glassPsTexNormal         = try manifest.texture("m2-mesh-glass-ps", "gNormalTex")
+        glassPsTexOrmt           = try manifest.texture("m2-mesh-glass-ps", "gOrmtTex")
+        glassPsTexEnvHdr         = try manifest.texture("m2-mesh-glass-ps", "gEnvHdrTex")
+        glassPsTexRoomFaces      = try manifest.texture("m2-mesh-glass-ps", "roomFaces")
+        glassPsTexSceneColorCopy = try manifest.texture("m2-mesh-glass-ps", "gSceneColorCopy")
+        glassPsTexSceneDepthCopy = try manifest.texture("m2-mesh-glass-ps", "gSceneDepthCopy")
+        glassPsTexMsGgxLut       = try manifest.texture("m2-mesh-glass-ps", "gMsGgxLut")
+        glassPsTexLocalProbes    = try manifest.texture("m2-mesh-glass-ps", "gLocalProbes")
+        glassPsSampLinearClamp   = try manifest.sampler("m2-mesh-glass-ps", "linearClamp")
+        glassPsSampAnisoWrap     = try manifest.sampler("m2-mesh-glass-ps", "anisoWrap")
+        glassPsSampEquirect      = try manifest.sampler("m2-mesh-glass-ps", "equirectSampler")
+        glassPsSampLinearWrap    = try manifest.sampler("m2-mesh-glass-ps", "linearWrap")
+
         // 2. Load & SHA-256-check all 7 shared .btex textures and 8 .bmesh meshes via AssetCatalog (Assets.swift).
         let catalog = try AssetCatalog(resourcesURL: resourcesURL, device: device, queue: queue)
         let evaluator = try BakedPhysicsEvaluator(catalog: catalog)
@@ -348,11 +423,11 @@ final class FilmMeshRenderer {
             bmeshViews.append(view)
         }
 
-        // Assemble unified vertex/index/meshFirstIndices/cityLights buffers (trilogy_renderer.cpp:1454-1870)
+        // Assemble unified vertex/index/meshFirstIndices/cityLights/mediaFacades buffers (trilogy_renderer.cpp:1454-1870)
         var staticBufs = BooFilmStaticBuffers()
         var sceneErr = [CChar](repeating: 0, count: 256)
         let rawScene: OpaquePointer? = bmeshViews.withUnsafeBufferPointer { viewsPtr in
-            boo_film_scene_create(viewsPtr.baseAddress, UInt32(viewsPtr.count), false, &staticBufs, &sceneErr, sceneErr.count)
+            boo_film_scene_create(viewsPtr.baseAddress, UInt32(viewsPtr.count), true, &staticBufs, &sceneErr, sceneErr.count)
         }
         guard let validScene = rawScene else {
             throw PreviewError("boo_film_scene_create failed: \(String(cString: sceneErr))")
@@ -376,18 +451,19 @@ final class FilmMeshRenderer {
         let lbBytes = max(48, Int(staticBufs.city_light_count) * Int(staticBufs.city_light_stride))
         let cbBytes = Int(staticBufs.city_light_cell_count) * MemoryLayout<UInt32>.stride
 
-        // vertexBuffer uses .storageModeShared so per-frame deforming cloth patches (wind_banner / canopy_cloth,
-        // trilogy_renderer.cpp:889-917) can update only the moving fabric submesh vertices cleanly before encoding.
-        guard let vb = device.makeBuffer(bytes: vPtr, length: vbBytes, options: .storageModeShared),
+        // All static buffers live in .storageModePrivate; per-frame deforming cloth patches (wind_banner /
+        // canopy_cloth, trilogy_renderer.cpp:889-917) stage into a 3-slot ring buffer and copy via GPU blit.
+        guard let vbStage = device.makeBuffer(bytes: vPtr, length: vbBytes, options: .storageModeShared),
               let ibStage = device.makeBuffer(bytes: iPtr, length: ibBytes, options: .storageModeShared),
               let fbStage = device.makeBuffer(bytes: fPtr, length: fbBytes, options: .storageModeShared),
               let lbStage = device.makeBuffer(bytes: lPtr, length: lbBytes, options: .storageModeShared),
               let cbStage = device.makeBuffer(bytes: cPtr, length: cbBytes, options: .storageModeShared),
+              let vb = device.makeBuffer(length: vbBytes, options: .storageModePrivate),
               let ib = device.makeBuffer(length: ibBytes, options: .storageModePrivate),
               let fb = device.makeBuffer(length: fbBytes, options: .storageModePrivate),
               let lb = device.makeBuffer(length: lbBytes, options: .storageModePrivate),
               let cb = device.makeBuffer(length: cbBytes, options: .storageModePrivate),
-              let verBuf = device.makeBuffer(length: 64, options: .storageModeShared) else {
+              let verBuf = device.makeBuffer(length: 64, options: .storageModePrivate) else {
             boo_film_scene_destroy(validScene)
             throw PreviewError("Could not allocate film static Metal buffers.")
         }
@@ -397,7 +473,6 @@ final class FilmMeshRenderer {
         lb.label = "Film gCityLights"
         cb.label = "Film gCityLightCells"
         verBuf.label = "Film verified counters"
-        memset(verBuf.contents(), 0, 64)
 
         guard let uploadCmd = queue.makeCommandBuffer(),
               let blit = uploadCmd.makeBlitCommandEncoder() else {
@@ -405,10 +480,12 @@ final class FilmMeshRenderer {
             throw PreviewError("Could not create film static buffer blit encoder.")
         }
         blit.label = "Upload film static buffers"
+        blit.copy(from: vbStage, sourceOffset: 0, to: vb, destinationOffset: 0, size: vbBytes)
         blit.copy(from: ibStage, sourceOffset: 0, to: ib, destinationOffset: 0, size: ibBytes)
         blit.copy(from: fbStage, sourceOffset: 0, to: fb, destinationOffset: 0, size: fbBytes)
         blit.copy(from: lbStage, sourceOffset: 0, to: lb, destinationOffset: 0, size: lbBytes)
         blit.copy(from: cbStage, sourceOffset: 0, to: cb, destinationOffset: 0, size: cbBytes)
+        blit.fill(buffer: verBuf, range: 0..<64, value: 0)
         blit.endEncoding()
         uploadCmd.commit()
         uploadCmd.waitUntilCompleted()
@@ -425,13 +502,24 @@ final class FilmMeshRenderer {
         self.verifiedBuffer = verBuf
 
         let initialInstCap = 4096
-        guard let instBuf = device.makeBuffer(length: initialInstCap * 112, options: .storageModeShared) else {
-            boo_film_scene_destroy(validScene)
-            throw PreviewError("Could not allocate film instance buffer.")
+        let initialDeformBytes = 131072
+        var instRing: [MTLBuffer] = []
+        var deformRing: [MTLBuffer] = []
+        for slot in 0..<Self.frameRingSlots {
+            guard let instBuf = device.makeBuffer(length: initialInstCap * 112, options: .storageModeShared),
+                  let defBuf = device.makeBuffer(length: initialDeformBytes, options: .storageModeShared) else {
+                boo_film_scene_destroy(validScene)
+                throw PreviewError("Could not allocate film per-frame ring buffers.")
+            }
+            instBuf.label = "Film sceneInstances [\(slot)]"
+            defBuf.label = "Film deformStaging [\(slot)]"
+            instRing.append(instBuf)
+            deformRing.append(defBuf)
         }
-        instBuf.label = "Film sceneInstances"
-        self.instanceBuffer = instBuf
-        self.instanceBufferCapacity = initialInstCap
+        self.instanceBuffers = instRing
+        self.instanceBufferCapacities = Array(repeating: initialInstCap, count: Self.frameRingSlots)
+        self.deformStagingBuffers = deformRing
+        self.deformStagingCapacities = Array(repeating: initialDeformBytes, count: Self.frameRingSlots)
 
         // 3. Static samplers mirrored explicitly from src/render/trilogy_renderer.cpp:2096-2127
         func makeSampler(
@@ -504,6 +592,8 @@ final class FilmMeshRenderer {
         let psDepthCutout = try filmFn("PSDepthCutout")
         let psMain = try filmFn("PSMain")
         let psMainCutout = try filmFn("PSMainCutout")
+        let psMainGlass = try filmFn("PSMainGlass")
+        let psMediaFacade = try filmFn("PSMediaFacade")
         let vsSky = try filmFn("VSSky")
         let psSky = try filmFn("PSSky")
 
@@ -567,6 +657,21 @@ final class FilmMeshRenderer {
         meshDesc.fragmentFunction = psMainCutout
         meshCutoutPipeline = try device.makeRenderPipelineState(descriptor: meshDesc)
 
+        // Media facade PSO (src/render/trilogy_renderer.cpp:2216-2222):
+        //   facadeDesc = pd; facadeDesc.PS = m2_facade_ps;
+        //   BlendEnable = FALSE, RenderTargetWriteMask = ALL, CullMode = NONE, DepthFunc = EQUAL, DepthWriteMask = ZERO
+        meshDesc.label = "Film mediaFacade"
+        meshDesc.fragmentFunction = psMediaFacade
+        facadePipeline = try device.makeRenderPipelineState(descriptor: meshDesc)
+
+        // Refractive glass PSO (src/render/trilogy_renderer.cpp:2224-2236):
+        //   pane = pd; pane.PS = m2_mesh_glass_ps;
+        //   BlendEnable = FALSE, RenderTargetWriteMask = ALL (PSMainGlass refracts gSceneColorCopy/gSceneDepthCopy in-shader),
+        //   DepthWriteMask = ALL, DepthFunc = LESS_EQUAL; CullMode = BACK (s.rasterGlass) or NONE for twoSided (s.rasterGlassTwoSided)
+        meshDesc.label = "Film rasterGlass"
+        meshDesc.fragmentFunction = psMainGlass
+        meshGlassPipeline = try device.makeRenderPipelineState(descriptor: meshDesc)
+
         let skyDesc = MTLRenderPipelineDescriptor()
         skyDesc.label = "Film sky"
         skyDesc.vertexFunction = vsSky
@@ -599,8 +704,10 @@ final class FilmMeshRenderer {
         }
         // Depth prepass: DepthEnable=TRUE, DepthWriteMask=ALL, DepthFunc=LESS_EQUAL (:2135)
         depthPrepassState = try makeDepthState(label: "Depth prepass LESS_EQUAL+WRITE", compare: .lessEqual, write: true)
-        // Mesh opaque & cutout: DepthEnable=TRUE, DepthWriteMask=ZERO, DepthFunc=EQUAL (:2204)
+        // Mesh opaque, cutout & facade: DepthEnable=TRUE, DepthWriteMask=ZERO, DepthFunc=EQUAL (:2204, :2219)
         meshEqualDepthState = try makeDepthState(label: "Mesh color EQUAL+NOWRITE", compare: .equal, write: false)
+        // Glass refraction pass: DepthEnable=TRUE, DepthWriteMask=ALL, DepthFunc=LESS_EQUAL (:2227-2228)
+        glassLessEqualWriteDepthState = try makeDepthState(label: "Glass LESS_EQUAL+WRITE", compare: .lessEqual, write: true)
         // Sky: DepthEnable=TRUE, DepthWriteMask=ZERO, DepthFunc=LESS_EQUAL (:2297)
         skyLessEqualDepthState = try makeDepthState(label: "Sky LESS_EQUAL+NOWRITE", compare: .lessEqual, write: false)
         // Orbital sky: DepthEnable=FALSE (:2300)
@@ -698,7 +805,7 @@ final class FilmMeshRenderer {
                 inputs.canopy_cloth_float_count = UInt32(canopyPtr.count)
                 inputs.canopy_cloth_active = bakedFrame.canopyClothActive
 
-                // Card R-b scope: NO glass (include_glass=false), NO facade (include_facade=false)
+                // Card R-c: full raster passes including glass (include_glass=true) and media facades (include_facade=true)
                 return boo_film_scene_prepare_frame(
                     sceneHandle,
                     filmSeconds,
@@ -706,8 +813,8 @@ final class FilmMeshRenderer {
                     UInt32(height),
                     editionCode,
                     filmSeed,
-                    false,
-                    false,
+                    true,
+                    true,
                     &inputs,
                     &frameView)
             }
@@ -716,39 +823,83 @@ final class FilmMeshRenderer {
             throw PreviewError("boo_film_scene_prepare_frame failed at \(filmSeconds)s.")
         }
 
-        // Apply any deforming cloth vertex patches (wind_banner / canopy_cloth, trilogy_renderer.cpp:913-917)
-        if frameView.deform_patch_count > 0 {
-            let vbBase = vertexBuffer.contents()
-            withUnsafePointer(to: &frameView.deform_patches) { tuplePtr in
-                let patches = UnsafeRawPointer(tuplePtr).assumingMemoryBound(to: BooFilmDeformPatch.self)
-                for i in 0..<Int(frameView.deform_patch_count) {
-                    let patch = patches[i]
-                    if let src = patch.vertices, patch.vertex_count > 0 {
-                        let byteOffset = Int(patch.first_vertex) * 64
-                        let byteSize = Int(patch.vertex_count) * 64
-                        if byteOffset + byteSize <= vertexBuffer.length {
-                            memcpy(vbBase.advanced(by: byteOffset), src, byteSize)
+        let ringSlot = frameRingIndex % Self.frameRingSlots
+        frameRingIndex &+= 1
+
+        // Stage per-frame instance buffer into this frame's ring slot (InstanceData, 112 B stride)
+        let instCount = Int(frameView.instance_count)
+        if instCount > instanceBufferCapacities[ringSlot] {
+            let newCap = max(instCount, instanceBufferCapacities[ringSlot] * 2)
+            guard let grown = device.makeBuffer(length: newCap * 112, options: .storageModeShared) else {
+                throw PreviewError("Could not grow film instance buffer to \(newCap) instances.")
+            }
+            grown.label = "Film sceneInstances [\(ringSlot)]"
+            instanceBuffers[ringSlot] = grown
+            instanceBufferCapacities[ringSlot] = newCap
+        }
+        let activeInstanceBuffer = instanceBuffers[ringSlot]
+        if instCount > 0, let instSrc = frameView.instances {
+            memcpy(activeInstanceBuffer.contents(), instSrc, instCount * 112)
+        }
+
+        // Apply any deforming cloth vertex patches (wind_banner / canopy_cloth, src/render/trilogy_renderer.cpp:913-917)
+        // and zero the verified counter buffer via GPU blit (src/render/trilogy_renderer.cpp:3797).
+        do {
+            var patchesToCopy: [(stageOffset: Int, vbOffset: Int, byteSize: Int)] = []
+            if frameView.deform_patch_count > 0 {
+                var totalPatchBytes = 0
+                withUnsafePointer(to: &frameView.deform_patches) { tuplePtr in
+                    let patches = UnsafeRawPointer(tuplePtr).assumingMemoryBound(to: BooFilmDeformPatch.self)
+                    for i in 0..<Int(frameView.deform_patch_count) {
+                        let patch = patches[i]
+                        if patch.vertices != nil, patch.vertex_count > 0 {
+                            totalPatchBytes += Int(patch.vertex_count) * 64
+                        }
+                    }
+                }
+                if totalPatchBytes > deformStagingCapacities[ringSlot] {
+                    let newBytes = max(totalPatchBytes, deformStagingCapacities[ringSlot] * 2)
+                    guard let grown = device.makeBuffer(length: newBytes, options: .storageModeShared) else {
+                        throw PreviewError("Could not grow film deform staging buffer to \(newBytes) B.")
+                    }
+                    grown.label = "Film deformStaging [\(ringSlot)]"
+                    deformStagingBuffers[ringSlot] = grown
+                    deformStagingCapacities[ringSlot] = newBytes
+                }
+                let stageBase = deformStagingBuffers[ringSlot].contents()
+                var runningOffset = 0
+                withUnsafePointer(to: &frameView.deform_patches) { tuplePtr in
+                    let patches = UnsafeRawPointer(tuplePtr).assumingMemoryBound(to: BooFilmDeformPatch.self)
+                    for i in 0..<Int(frameView.deform_patch_count) {
+                        let patch = patches[i]
+                        if let src = patch.vertices, patch.vertex_count > 0 {
+                            let vbOffset = Int(patch.first_vertex) * 64
+                            let byteSize = Int(patch.vertex_count) * 64
+                            if vbOffset + byteSize <= vertexBuffer.length {
+                                memcpy(stageBase.advanced(by: runningOffset), src, byteSize)
+                                patchesToCopy.append((runningOffset, vbOffset, byteSize))
+                                runningOffset += byteSize
+                            }
                         }
                     }
                 }
             }
-        }
-
-        // Upload frame instances (InstanceData, 112 B stride)
-        let instCount = Int(frameView.instance_count)
-        if instCount > instanceBufferCapacity {
-            let newCap = max(instCount, instanceBufferCapacity * 2)
-            guard let grown = device.makeBuffer(length: newCap * 112, options: .storageModeShared) else {
-                throw PreviewError("Could not grow film instance buffer to \(newCap) instances.")
+            guard let preBlit = command.makeBlitCommandEncoder() else {
+                throw PreviewError("Could not create film pre-frame blit encoder.")
             }
-            grown.label = "Film sceneInstances"
-            instanceBuffer = grown
-            instanceBufferCapacity = newCap
+            preBlit.label = "Film deform patches & counter clear"
+            let stageBuf = deformStagingBuffers[ringSlot]
+            for copyOp in patchesToCopy {
+                preBlit.copy(
+                    from: stageBuf,
+                    sourceOffset: copyOp.stageOffset,
+                    to: vertexBuffer,
+                    destinationOffset: copyOp.vbOffset,
+                    size: copyOp.byteSize)
+            }
+            preBlit.fill(buffer: verifiedBuffer, range: 0..<16, value: 0)
+            preBlit.endEncoding()
         }
-        if instCount > 0, let instSrc = frameView.instances {
-            memcpy(instanceBuffer.contents(), instSrc, instCount * 112)
-        }
-        memset(verifiedBuffer.contents(), 0, 16)
 
         // 1. Update 320x180 RGBA16F tensorField via CSLiveTensorSub (src/render/m1_taipei_slice.cpp:4144-4154)
         do {
@@ -758,8 +909,8 @@ final class FilmMeshRenderer {
             compute.label = "Film CSLiveTensorSub"
             compute.setComputePipelineState(tensorSubPipeline)
             var tsc = FilmTensorSubUniforms(
-                filmTime: frameView.scene_constants.time,
-                revealOpen01: frameView.scene_constants.reveal,
+                filmTime: frameView.film_time,
+                revealOpen01: frameView.reveal_open01,
                 isMidnight: editionCode,
                 deterministicSeed: frameView.deterministic_seed)
             compute.setBytes(&tsc, length: MemoryLayout<FilmTensorSubUniforms>.stride, index: 0)
@@ -791,12 +942,19 @@ final class FilmMeshRenderer {
         } else {
             batches = UnsafeBufferPointer(start: nil, count: 0)
         }
+        let glassBatches: UnsafeBufferPointer<BooFilmDrawBatch>
+        if let glassPtr = frameView.glass_batches, frameView.glass_batch_count > 0 {
+            glassBatches = UnsafeBufferPointer(start: glassPtr, count: Int(frameView.glass_batch_count))
+        } else {
+            glassBatches = UnsafeBufferPointer(start: nil, count: 0)
+        }
+        let hasFacadeBatches = batches.contains(where: { !$0.cutout && $0.media_facade })
 
         var sceneCB = frameView.scene_constants
         var drawCB = frameView.draw_constants
 
         if frameView.is_orbital {
-            // Orbital cutaway path (src/render/m1_taipei_slice.cpp:4204-4206, trilogy_renderer.cpp:2298-2302)
+            // Orbital cutaway path at 295-301 s (src/render/m1_taipei_slice.cpp:4204-4206, trilogy_renderer.cpp:2298-2302, 4426-4477)
             let orbPass = MTLRenderPassDescriptor()
             orbPass.colorAttachments[0].texture = targets.hdr
             orbPass.colorAttachments[0].loadAction = .dontCare
@@ -815,15 +973,15 @@ final class FilmMeshRenderer {
             configureRasterizer(enc)
             enc.setRenderPipelineState(orbitalSkyPipeline)
             enc.setDepthStencilState(orbitalDepthState)
-            enc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: psBufScene)
-            enc.setFragmentTexture(tensorFieldTex, index: psTexTensor)
-            enc.setFragmentTexture(envHdrTex, index: psTexEnvHdr)
-            enc.setFragmentSamplerState(linearClampSampler, index: psSampLinearClamp)
-            enc.setFragmentSamplerState(equirectSampler, index: psSampEquirect)
+            enc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: skyPsBufScene)
+            enc.setFragmentTexture(tensorFieldTex, index: skyPsTexTensor)
+            enc.setFragmentTexture(envHdrTex, index: skyPsTexEnvHdr)
+            enc.setFragmentSamplerState(linearClampSampler, index: skyPsSampLinearClamp)
+            enc.setFragmentSamplerState(equirectSampler, index: skyPsSampEquirect)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
         } else {
-            // 2. Depth prepass: clear D32F to 1.0, draw opaque then cutout (src/render/trilogy_renderer.cpp:3826, 4131-4134)
+            // 2. Depth prepass: clear D32F to 1.0, draw opaque (FacadeFilter::All) then cutout (src/render/trilogy_renderer.cpp:3826, 4131-4134)
             let depthPass = MTLRenderPassDescriptor()
             depthPass.depthAttachment.texture = targets.depth
             depthPass.depthAttachment.loadAction = .clear
@@ -840,7 +998,7 @@ final class FilmMeshRenderer {
             depthEnc.setVertexBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: vsBufScene)
             depthEnc.setVertexBuffer(vertexBuffer, offset: 0, index: vsBufVertices)
             depthEnc.setVertexBuffer(indexBuffer, offset: 0, index: vsBufIndices)
-            depthEnc.setVertexBuffer(instanceBuffer, offset: 0, index: vsBufInstances)
+            depthEnc.setVertexBuffer(activeInstanceBuffer, offset: 0, index: vsBufInstances)
             depthEnc.setVertexBuffer(firstIndicesBuffer, offset: 0, index: vsBufFirstIndices)
 
             depthEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: depthCutPsBufScene)
@@ -848,9 +1006,9 @@ final class FilmMeshRenderer {
             depthEnc.setFragmentSamplerState(anisoWrapSampler, index: depthCutPsSampAnisoWrap)
             depthEnc.setFragmentSamplerState(linearWrapSampler, index: depthCutPsSampLinearWrap)
 
-            // 2a. Depth opaque batches
+            // 2a. Depth opaque batches (FacadeFilter::All — includes mediaFacade bands so DepthFunc=EQUAL passes in color pass, trilogy_renderer.cpp:4132)
             depthEnc.setRenderPipelineState(depthOpaquePipeline)
-            for batch in batches where !batch.cutout && !batch.media_facade {
+            for batch in batches where !batch.cutout {
                 drawCB.instance_base = batch.first
                 depthEnc.setVertexBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: vsBufDraw)
                 depthEnc.drawPrimitives(
@@ -860,7 +1018,7 @@ final class FilmMeshRenderer {
                     instanceCount: Int(batch.count))
             }
 
-            // 2b. Depth cutout batches
+            // 2b. Depth cutout batches (FacadeFilter::All, trilogy_renderer.cpp:4133)
             depthEnc.setRenderPipelineState(depthCutoutPipeline)
             for batch in batches where batch.cutout {
                 drawCB.instance_base = batch.first
@@ -873,8 +1031,9 @@ final class FilmMeshRenderer {
             }
             depthEnc.endEncoding()
 
-            // 3. Color pass: opaque (DEPTH EQUAL), cutout (DEPTH EQUAL), sky last at z=1.0 (DEPTH LESS_EQUAL)
-            //    (src/render/trilogy_renderer.cpp:4135-4148)
+            // 3. Color pass: opaque NonFacade (DEPTH EQUAL), cutout All (DEPTH EQUAL), facade FacadeOnly (DEPTH EQUAL),
+            //    sky last at z=1.0 (DEPTH LESS_EQUAL) (src/render/trilogy_renderer.cpp:4135-4148)
+            let needGlassPass = !glassBatches.isEmpty
             let colorPass = MTLRenderPassDescriptor()
             colorPass.colorAttachments[0].texture = targets.hdr
             colorPass.colorAttachments[0].loadAction = .clear
@@ -887,24 +1046,26 @@ final class FilmMeshRenderer {
             colorPass.colorAttachments[1].storeAction = .store
 
             colorPass.colorAttachments[7].texture = targets.dofDistance
-            colorPass.colorAttachments[7].loadAction = .dontCare
-            colorPass.colorAttachments[7].storeAction = .dontCare
+            colorPass.colorAttachments[7].loadAction = .clear
+            colorPass.colorAttachments[7].clearColor = MTLClearColor(red: 3200.0, green: 0, blue: 0, alpha: 0)
+            colorPass.colorAttachments[7].storeAction = needGlassPass ? .store : .dontCare
 
             colorPass.depthAttachment.texture = targets.depth
             colorPass.depthAttachment.loadAction = .load
-            colorPass.depthAttachment.storeAction = .dontCare
+            // Must .store depth on Apple Silicon TBDR whenever the refractive glass pass follows the snapshot blit!
+            colorPass.depthAttachment.storeAction = needGlassPass ? .store : .dontCare
 
             guard let colorEnc = command.makeRenderCommandEncoder(descriptor: colorPass) else {
                 throw PreviewError("Could not start film mesh & sky color pass.")
             }
-            colorEnc.label = "Film mesh & sky pass"
+            colorEnc.label = "Film mesh, facade & sky pass"
             configureRasterizer(colorEnc)
 
             // Vertex resources
             colorEnc.setVertexBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: vsBufScene)
             colorEnc.setVertexBuffer(vertexBuffer, offset: 0, index: vsBufVertices)
             colorEnc.setVertexBuffer(indexBuffer, offset: 0, index: vsBufIndices)
-            colorEnc.setVertexBuffer(instanceBuffer, offset: 0, index: vsBufInstances)
+            colorEnc.setVertexBuffer(activeInstanceBuffer, offset: 0, index: vsBufInstances)
             colorEnc.setVertexBuffer(firstIndicesBuffer, offset: 0, index: vsBufFirstIndices)
 
             // Fragment buffers, textures & 4 static samplers
@@ -928,7 +1089,7 @@ final class FilmMeshRenderer {
             colorEnc.setFragmentSamplerState(equirectSampler, index: psSampEquirect)
             colorEnc.setFragmentSamplerState(linearWrapSampler, index: psSampLinearWrap)
 
-            // 3a. Opaque mesh pass (DepthFunc = EQUAL, DepthWriteMask = ZERO)
+            // 3a. Opaque non-facade mesh pass (FacadeFilter::NonFacade, DepthFunc = EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp:4137)
             colorEnc.setRenderPipelineState(meshOpaquePipeline)
             colorEnc.setDepthStencilState(meshEqualDepthState)
             for batch in batches where !batch.cutout && !batch.media_facade {
@@ -942,12 +1103,13 @@ final class FilmMeshRenderer {
                     instanceCount: Int(batch.count))
             }
 
-            // 3b. Alpha cutout mesh pass (DepthFunc = EQUAL, DepthWriteMask = ZERO)
+            // 3b. Alpha cutout mesh pass (FacadeFilter::All, DepthFunc = EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp:4138)
             colorEnc.setRenderPipelineState(meshCutoutPipeline)
+            colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: cutoutPsBufScene)
             for batch in batches where batch.cutout {
                 drawCB.instance_base = batch.first
                 colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: vsBufDraw)
-                colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: psBufDraw)
+                colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: cutoutPsBufDraw)
                 colorEnc.drawPrimitives(
                     type: .triangle,
                     vertexStart: 0,
@@ -955,11 +1117,115 @@ final class FilmMeshRenderer {
                     instanceCount: Int(batch.count))
             }
 
-            // 3c. Sky pass last at z = 1.0 (DepthFunc = LESS_EQUAL, DepthWriteMask = ZERO)
+            // 3c. Media facade pass (FacadeFilter::FacadeOnly, DepthFunc = EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp:4139-4145)
+            if hasFacadeBatches {
+                colorEnc.setRenderPipelineState(facadePipeline)
+                colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: facadePsBufScene)
+                for batch in batches where !batch.cutout && batch.media_facade {
+                    drawCB.instance_base = batch.first
+                    colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: vsBufDraw)
+                    colorEnc.drawPrimitives(
+                        type: .triangle,
+                        vertexStart: 0,
+                        vertexCount: Int(batch.index_count),
+                        instanceCount: Int(batch.count))
+                }
+            }
+
+            // 3d. Sky pass last at z = 1.0 (DepthFunc = LESS_EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp:4148)
             colorEnc.setRenderPipelineState(skyPipeline)
             colorEnc.setDepthStencilState(skyLessEqualDepthState)
+            colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: skyPsBufScene)
+            colorEnc.setFragmentTexture(tensorFieldTex, index: skyPsTexTensor)
+            colorEnc.setFragmentTexture(envHdrTex, index: skyPsTexEnvHdr)
+            colorEnc.setFragmentSamplerState(linearClampSampler, index: skyPsSampLinearClamp)
+            colorEnc.setFragmentSamplerState(equirectSampler, index: skyPsSampEquirect)
             colorEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             colorEnc.endEncoding()
+
+            // 4. Refractive glass snapshot & glass pass (src/render/trilogy_renderer.cpp:2224-2236, 4151-4191)
+            if needGlassPass {
+                guard let snapBlit = command.makeBlitCommandEncoder() else {
+                    throw PreviewError("Could not start film glass snapshot blit pass.")
+                }
+                snapBlit.label = "Film glass color/distance snapshot"
+                let fullSize = MTLSize(width: width, height: height, depth: 1)
+                let zeroOrigin = MTLOrigin(x: 0, y: 0, z: 0)
+                snapBlit.copy(
+                    from: targets.hdr, sourceSlice: 0, sourceLevel: 0, sourceOrigin: zeroOrigin, sourceSize: fullSize,
+                    to: targets.glassColor, destinationSlice: 0, destinationLevel: 0, destinationOrigin: zeroOrigin)
+                snapBlit.copy(
+                    from: targets.distance, sourceSlice: 0, sourceLevel: 0, sourceOrigin: zeroOrigin, sourceSize: fullSize,
+                    to: targets.glassDistance, destinationSlice: 0, destinationLevel: 0, destinationOrigin: zeroOrigin)
+                snapBlit.endEncoding()
+
+                let glassPass = MTLRenderPassDescriptor()
+                glassPass.colorAttachments[0].texture = targets.hdr
+                glassPass.colorAttachments[0].loadAction = .load
+                glassPass.colorAttachments[0].storeAction = .store
+
+                glassPass.colorAttachments[1].texture = targets.distance
+                glassPass.colorAttachments[1].loadAction = .load
+                glassPass.colorAttachments[1].storeAction = .store
+
+                glassPass.colorAttachments[7].texture = targets.dofDistance
+                glassPass.colorAttachments[7].loadAction = .load
+                glassPass.colorAttachments[7].storeAction = .dontCare
+
+                glassPass.depthAttachment.texture = targets.depth
+                glassPass.depthAttachment.loadAction = .load
+                glassPass.depthAttachment.storeAction = .dontCare
+
+                guard let glassEnc = command.makeRenderCommandEncoder(descriptor: glassPass) else {
+                    throw PreviewError("Could not start film refractive glass pass.")
+                }
+                glassEnc.label = "Film refractive glass pass"
+                configureRasterizer(glassEnc)
+                glassEnc.setRenderPipelineState(meshGlassPipeline)
+                glassEnc.setDepthStencilState(glassLessEqualWriteDepthState)
+
+                glassEnc.setVertexBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: vsBufScene)
+                glassEnc.setVertexBuffer(vertexBuffer, offset: 0, index: vsBufVertices)
+                glassEnc.setVertexBuffer(indexBuffer, offset: 0, index: vsBufIndices)
+                glassEnc.setVertexBuffer(activeInstanceBuffer, offset: 0, index: vsBufInstances)
+                glassEnc.setVertexBuffer(firstIndicesBuffer, offset: 0, index: vsBufFirstIndices)
+
+                glassEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: glassPsBufScene)
+                glassEnc.setFragmentBuffer(cityLightsBuffer, offset: 0, index: glassPsBufCityLights)
+                glassEnc.setFragmentBuffer(cityLightCellsBuffer, offset: 0, index: glassPsBufCityLightCells)
+                glassEnc.setFragmentBuffer(verifiedBuffer, offset: 0, index: glassPsBufVerified)
+
+                glassEnc.setFragmentTexture(tensorFieldTex, index: glassPsTexTensor)
+                glassEnc.setFragmentTexture(albedoAlphaTex, index: glassPsTexAlbedo)
+                glassEnc.setFragmentTexture(normalTex, index: glassPsTexNormal)
+                glassEnc.setFragmentTexture(ormtTex, index: glassPsTexOrmt)
+                glassEnc.setFragmentTexture(envHdrTex, index: glassPsTexEnvHdr)
+                glassEnc.setFragmentTexture(roomFacesTex, index: glassPsTexRoomFaces)
+                glassEnc.setFragmentTexture(targets.glassColor, index: glassPsTexSceneColorCopy)
+                glassEnc.setFragmentTexture(targets.glassDistance, index: glassPsTexSceneDepthCopy)
+                glassEnc.setFragmentTexture(msGgxLutTex, index: glassPsTexMsGgxLut)
+                glassEnc.setFragmentTexture(localProbesTex, index: glassPsTexLocalProbes)
+
+                glassEnc.setFragmentSamplerState(linearClampSampler, index: glassPsSampLinearClamp)
+                glassEnc.setFragmentSamplerState(anisoWrapSampler, index: glassPsSampAnisoWrap)
+                glassEnc.setFragmentSamplerState(equirectSampler, index: glassPsSampEquirect)
+                glassEnc.setFragmentSamplerState(linearWrapSampler, index: glassPsSampLinearWrap)
+
+                for batch in glassBatches {
+                    // batch.two_sided -> s.rasterGlassTwoSided (CullMode = NONE, trilogy_renderer.cpp:2230, 4188);
+                    // otherwise -> s.rasterGlass (CullMode = BACK, trilogy_renderer.cpp:2226, 4188)
+                    glassEnc.setCullMode(batch.two_sided ? .none : .back)
+                    drawCB.instance_base = batch.first
+                    glassEnc.setVertexBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: vsBufDraw)
+                    glassEnc.setFragmentBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: glassPsBufDraw)
+                    glassEnc.drawPrimitives(
+                        type: .triangle,
+                        vertexStart: 0,
+                        vertexCount: Int(batch.index_count),
+                        instanceCount: Int(batch.count))
+                }
+                glassEnc.endEncoding()
+            }
         }
 
         // 4. Plain tonemap/blit from rgba16Float HDR target into .bgra8Unorm destination

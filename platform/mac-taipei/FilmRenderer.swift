@@ -285,6 +285,10 @@ final class FilmRenderer {
         return ((command.gpuEndTime - command.gpuStartTime) * 1000, scene)
     }
 
+    func preloadFilmRaster() throws {
+        _ = try ensureFilmMeshRenderer()
+    }
+
     private func ensureFilmMeshRenderer() throws -> FilmMeshRenderer {
         if let existing = filmMeshRenderer {
             return existing

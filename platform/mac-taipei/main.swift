@@ -78,7 +78,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var familyEditionMenuItem: NSMenuItem?
     var midnightEditionMenuItem: NSMenuItem?
     var useFilmRaster = false
+    var disableLiveFilmRaster = false
     var flipFilmRaster = false
+    private let inFlightSemaphore = DispatchSemaphore(value: 3)
 
     var edition: FilmEdition {
         get { filmRenderer.edition }
@@ -136,11 +138,19 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
 
     func draw(in view: MTKView) {
         guard let clock = transportClock else { return }
+        guard inFlightSemaphore.wait(timeout: .now()) == .success else { return }
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
-              let command = pipeline.queue.makeCommandBuffer() else { return }
+              let command = pipeline.queue.makeCommandBuffer() else {
+            inFlightSemaphore.signal()
+            return
+        }
+        let sem = inFlightSemaphore
+        command.addCompletedHandler { _ in sem.signal() }
         let filmSeconds = Float(clock.currentSeconds)
+        let state = filmRenderer.sceneState(at: filmSeconds)
+        let useRasterThisFrame = useFilmRaster || (!disableLiveFilmRaster && state.filmSeconds >= Double(TaipeiDurationSeconds))
         do {
-            if useFilmRaster {
+            if useRasterThisFrame {
                 try filmRenderer.encodeFilmRaster(command, to: pass, filmSeconds: filmSeconds,
                                                   flipVertical: flipFilmRaster, showOverlay: true)
             } else {
@@ -427,6 +437,7 @@ func runPreview() throws {
     var muted = false
     var showTechnologies = false
     var useFilmRaster = false
+    var disableLiveFilmRaster = false
     var flipFilmRaster = false
     var startSceneID: String?
     var explicitSeconds: Float?
@@ -445,6 +456,9 @@ func runPreview() throws {
             index += 1
         case "--film-raster":
             useFilmRaster = true
+            index += 1
+        case "--no-film-raster":
+            disableLiveFilmRaster = true
             index += 1
         case "--film-raster-flip":
             useFilmRaster = true
@@ -499,6 +513,7 @@ func runPreview() throws {
         }
     }
     renderer.useFilmRaster = useFilmRaster
+    renderer.disableLiveFilmRaster = disableLiveFilmRaster
     renderer.flipFilmRaster = flipFilmRaster
 
     let usage = "Usage: TaipeiPreview [--scalar] [--edition family|midnight] [--film-raster] [--film-raster-flip] [[--muted] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile heights... | seconds output.png [height]]"
@@ -545,6 +560,9 @@ func runPreview() throws {
         }
     } else {
         let startSeconds = try startSceneID.map(sceneStartSeconds(for:)) ?? 0.0
+        if !disableLiveFilmRaster {
+            try renderer.filmRenderer.preloadFilmRaster()
+        }
         let score = try AVAudioPlayer(contentsOf: resources.appendingPathComponent("TaipeiScore.wav"))
         let expectedDuration = renderer.filmRenderer.durationSeconds
         guard abs(score.duration - expectedDuration) < 0.01, score.prepareToPlay() else {
