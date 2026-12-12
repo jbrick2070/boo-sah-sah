@@ -137,6 +137,7 @@
     "mac.demo.path": "Трассировка путей",
     "mac.demo.grade": "Цветокоррекция",
     "mac.demo.focus": "Глубина резкости",
+    "mac.demo.held": "Улучшать на паузе",
     "mac.demo.spatial": "Пространственный фильтр",
     "mac.demo.loading": "Подготовка…",
     "mac.demo.stats": "Статистика",

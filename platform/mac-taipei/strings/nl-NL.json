@@ -137,6 +137,7 @@
     "mac.demo.path": "Pathtracing",
     "mac.demo.grade": "Filmkleurcorrectie",
     "mac.demo.focus": "Scherptediepte",
+    "mac.demo.held": "Verfijn bij pauze",
     "mac.demo.spatial": "Ruimtelijk filter",
     "mac.demo.loading": "Voorbereiden…",
     "mac.demo.stats": "Statistieken",

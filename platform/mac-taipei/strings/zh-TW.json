@@ -137,6 +137,7 @@
     "mac.demo.path": "路徑追蹤",
     "mac.demo.grade": "影片調色",
     "mac.demo.focus": "景深",
+    "mac.demo.held": "暫停時提升畫質",
     "mac.demo.spatial": "空間濾波",
     "mac.demo.loading": "正在準備…",
     "mac.demo.stats": "統計",

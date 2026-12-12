@@ -4,8 +4,8 @@ import Metal
 
 /// Opt-in source spatial resolve for the authored High split path. Never created unless a caller hands
 /// `FilmRayLighting.enableSplitResolve` the compiled history library directory (history.metallib, bindings.json,
-/// translation.json). Only the original `VSAccum` / `PSDeterministicResolve` / `PSAccumResolve` stages are used; held
-/// accumulation and history are not part of this class.
+/// translation.json). Held High additionally uses the original `PSAccumBlend` on the full mesh HDR after glass,
+/// before particles. The renderer owns sample eligibility, continuity and command ordering.
 ///
 /// Per frame the opaque batches of the production color pass are replaced by one private split draw:
 ///   private pass  : the same opaque ray draws with source interFlags bit 4 write PRIVATE base HDR (alpha 1 where drawn,
@@ -38,11 +38,17 @@ final class FilmRaySplitResolve {
     var centerClamp = true
     var captureForGate = false
     var lastCapture: Capture?
+    private(set) var lastHistoryInput: MTLBuffer?   // RGBA16F before the luminance clamp
+    private(set) var lastHistoryOutput: MTLBuffer?  // RGBA32F after the weighted blend
 
     let libraryDigest: String
     private let device: MTLDevice
     private let spatial: MTLRenderPipelineState
     private let composite: MTLRenderPipelineState
+    private let historyPipelines: (blend: MTLRenderPipelineState, restore: MTLRenderPipelineState)?
+    var supportsHistory: Bool { historyPipelines != nil }
+    private var history: MTLTexture?
+    private var historyInitialized = false
     private var targets: Targets?
 
     init(device: MTLDevice, directory: URL, rayShaderTree: String) throws {
@@ -82,12 +88,13 @@ final class FilmRaySplitResolve {
               let copyFn = library.makeFunction(name: "PSAccumResolve") else {
             throw PreviewError("History library is missing an original stage.")
         }
-        func pipeline(_ fs: MTLFunction, label: String, blend: (MTLRenderPipelineColorAttachmentDescriptor) -> Void) throws -> MTLRenderPipelineState {
+        func pipeline(_ fs: MTLFunction, label: String, format: MTLPixelFormat = .rgba16Float,
+                      blend: (MTLRenderPipelineColorAttachmentDescriptor) -> Void) throws -> MTLRenderPipelineState {
             let d = MTLRenderPipelineDescriptor()
             d.label = label
             d.vertexFunction = vs
             d.fragmentFunction = fs
-            d.colorAttachments[0].pixelFormat = .rgba16Float
+            d.colorAttachments[0].pixelFormat = format
             blend(d.colorAttachments[0])
             var reflection: MTLRenderPipelineReflection?
             let pso = try device.makeRenderPipelineState(descriptor: d, options: [.bindingInfo], reflection: &reflection)
@@ -118,8 +125,107 @@ final class FilmRaySplitResolve {
             a.sourceRGBBlendFactor = .sourceAlpha; a.destinationRGBBlendFactor = .oneMinusSourceAlpha
             a.sourceAlphaBlendFactor = .one; a.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         }
+        // Compile only as part of opt-in split preparation. A missing blend stage or unsupported
+        // RGBA32F blend leaves both existing spatial pipelines available.
+        do {
+            guard try slot("PSAccumBlend", "accumSrc", "texture") == 0,
+                  let blendFn = library.makeFunction(name: "PSAccumBlend") else {
+                throw PreviewError("Missing source accumulation blend or unexpected texture slot.")
+            }
+            let blend = try pipeline(blendFn, label: "Held HDR average", format: .rgba32Float) { a in
+                a.isBlendingEnabled = true
+                a.rgbBlendOperation = .add
+                a.alphaBlendOperation = .add
+                a.sourceRGBBlendFactor = .blendColor
+                a.destinationRGBBlendFactor = .oneMinusBlendColor
+                a.sourceAlphaBlendFactor = .blendAlpha
+                a.destinationAlphaBlendFactor = .oneMinusBlendAlpha
+            }
+            let restore = try pipeline(copyFn, label: "Held HDR restore") { $0.isBlendingEnabled = false }
+            historyPipelines = (blend, restore)
+        } catch {
+            historyPipelines = nil
+            NSLog("Held HDR history unavailable: %@", String(describing: error))
+        }
         self.device = device
         libraryDigest = digest(binary)
+    }
+
+    func discardHistory() {
+        history = nil
+        historyInitialized = false
+        lastHistoryInput = nil
+        lastHistoryOutput = nil
+    }
+
+    /// A single tracked target in the renderer's ordered command queue. Submitted command buffers
+    /// retain any retired texture until their last read completes.
+    func prepareHistory(width: Int, height: Int) -> Bool {
+        if let history, history.width == width, history.height == height { return true }
+        discardHistory()
+        guard supportsHistory, width > 0, height > 0 else { return false }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: width,
+                                                         height: height, mipmapped: false)
+        d.storageMode = .private
+        d.usage = [.renderTarget, .shaderRead]
+        history = device.makeTexture(descriptor: d)
+        history?.label = "Held High HDR history"
+        return history != nil
+    }
+
+    /// Mirrors the portable path in trilogy_renderer.cpp. PSAccumBlend clamps each input to luminance 48
+    /// before the running average. PSAccumResolve overwrites all four channels, including silhouette edges.
+    func encodeHistory(_ command: MTLCommandBuffer, hdr: MTLTexture, prior: Int) throws {
+        lastHistoryInput = nil
+        lastHistoryOutput = nil
+        guard let history, let historyPipelines, history.width == hdr.width, history.height == hdr.height,
+              hdr.pixelFormat == .rgba16Float, prior >= 0, prior == 0 || historyInitialized else {
+            throw PreviewError("Held High history was not prepared for this frame.")
+        }
+        historyInitialized = false
+        if captureForGate { lastHistoryInput = try captureTexture(command, hdr, bytes: 8) }
+
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = history
+        pass.colorAttachments[0].loadAction = prior == 0 ? .clear : .load
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+        pass.colorAttachments[0].storeAction = .store
+        guard let blend = command.makeRenderCommandEncoder(descriptor: pass) else {
+            throw PreviewError("Could not start the held HDR blend.")
+        }
+        let weight = 1 / Float(min(prior, 4095) + 1)
+        blend.label = "Held High HDR average"
+        blend.setRenderPipelineState(historyPipelines.blend)
+        blend.setBlendColor(red: weight, green: weight, blue: weight, alpha: weight)
+        blend.setFragmentTexture(hdr, index: 0)
+        blend.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        blend.endEncoding()
+        if captureForGate { lastHistoryOutput = try captureTexture(command, history, bytes: 16) }
+
+        pass.colorAttachments[0].texture = hdr
+        pass.colorAttachments[0].loadAction = .dontCare
+        guard let restore = command.makeRenderCommandEncoder(descriptor: pass) else {
+            throw PreviewError("Could not start the held HDR restore.")
+        }
+        restore.label = "Held High HDR restore"
+        restore.setRenderPipelineState(historyPipelines.restore)
+        restore.setFragmentTexture(history, index: 0)
+        restore.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        restore.endEncoding()
+        historyInitialized = true
+    }
+
+    private func captureTexture(_ command: MTLCommandBuffer, _ texture: MTLTexture, bytes: Int) throws -> MTLBuffer {
+        let row = texture.width * bytes
+        guard let buffer = device.makeBuffer(length: row * texture.height, options: .storageModeShared),
+              let blit = command.makeBlitCommandEncoder() else {
+            throw PreviewError("Could not capture the held HDR target.")
+        }
+        blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                  sourceSize: MTLSize(width: texture.width, height: texture.height, depth: 1), to: buffer,
+                  destinationOffset: 0, destinationBytesPerRow: row, destinationBytesPerImage: row * texture.height)
+        blit.endEncoding()
+        return buffer
     }
 
     /// Allocates (or reuses) the private targets. Called during preflight, before any write to the graph HDR.
@@ -165,8 +271,11 @@ final class FilmRaySplitResolve {
     }
 
     /// Spatial add into the private base, then covered copy into the graph HDR.
-    func encodeResolve(_ command: MTLCommandBuffer, into hdr: MTLTexture, clearGraphHDR: Bool = false) throws {
+    func encodeResolve(_ command: MTLCommandBuffer, into hdr: MTLTexture, clearGraphHDR: Bool = false,
+                       heldPrior: Int? = nil) throws {
         guard let t = targets, t.width == hdr.width, t.height == hdr.height else { throw PreviewError("Split targets missing at resolve.") }
+        lastHistoryInput = nil
+        lastHistoryOutput = nil
         let spatialPass = MTLRenderPassDescriptor()
         spatialPass.colorAttachments[0].texture = t.base
         spatialPass.colorAttachments[0].loadAction = .load
@@ -174,7 +283,10 @@ final class FilmRaySplitResolve {
         guard let e = command.makeRenderCommandEncoder(descriptor: spatialPass) else { throw PreviewError("No split spatial encoder.") }
         e.label = "Source spatial resolve (private base)"
         e.setRenderPipelineState(spatial)
-        var words = SIMD4<UInt32>(UInt32(t.width), UInt32(t.height), spatialScale.bitPattern, centerClamp ? 1 : 0)
+        // The moving frame's centre clamp biases a converging average. Use the source's shrinking radius.
+        let scale = heldPrior.map { 1 / (1 + 0.35 * Float(min(max(0, $0), 4095))) } ?? spatialScale
+        let clampCenter = heldPrior == nil && centerClamp
+        var words = SIMD4<UInt32>(UInt32(t.width), UInt32(t.height), scale.bitPattern, clampCenter ? 1 : 0)
         e.setFragmentBytes(&words, length: 16, index: 0)
         for (i, tex) in [t.normalRoughness, t.diffuse, t.specular, t.modulationDepth].enumerated() { e.setFragmentTexture(tex, index: i) }
         e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)

@@ -156,6 +156,7 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     #endif
     try key(48, "\t")
     try verifyDemo(hud.level == .compact && renderer.hudMinimized, "compact HUD")
+    _ = try frame(105)
     try captureDemo(hud, "compact", film: reference)
     #if BOO_FILM_CLEAN
     hud.set(.clean, true)
@@ -281,6 +282,26 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
             if measure { try measureDemoRoute(film, name: effect.rawValue) }
             previous = pixels
         }
+        if ray.splitResolve?.supportsHistory == true {
+            hud.set(.held, true)
+            try verifyDemo(mesh.heldEnabled && ray.highDiffusePath && ray.splitGuides, "held dependencies")
+            let moving = try frame(105)
+            try verifyDemo(moving == previous && !mesh.canRefine, "paused mode changed moving samples")
+            let saved = controls
+            controls = FilmLiveControls(held: true)
+            let firstHeld = try frame(105)
+            try verifyDemo(try frame(105) != firstHeld && mesh.canRefine, "missing held refinement")
+            try verifyDemo(hud.rows.contains { $0.id == .held && $0.active && $0.detail == "2 SPP" },
+                           "held sample badge")
+            if measure { try measureDemoRoute(film, name: "held", held: true) }
+            renderer.resetDemoEvidence()
+            try verifyDemo(mesh.historySamples == 0 && !mesh.canRefine, "seek survived")
+            try verifyDemo(try frame(105) == firstHeld, "held restart")
+            hud.set(.held, false)
+            controls = saved
+            try verifyDemo(try frame(105) == moving && !mesh.heldEnabled && mesh.historySamples == 0, "held exit")
+            print("PASS: held switch, 2 SPP, seek restart, exact moving restore")
+        }
         _ = try frame(298)
         try verifyDemo(renderer.demoFrame?.rays == false && renderer.demoFrame?.particles == false,
                        "stale badges on orbital cutaway")
@@ -301,7 +322,7 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     print("Technology HUD passed | \(hud.rows.count) controls | \(strings.languageTag) | no window presented")
 }
 
-private func measureDemoRoute(_ film: FilmRenderer, name: String) throws {
+private func measureDemoRoute(_ film: FilmRenderer, name: String, held: Bool = false) throws {
     let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 2560, height: 1440, mipmapped: false)
     desc.usage = .renderTarget
     desc.storageMode = .private
@@ -310,10 +331,12 @@ private func measureDemoRoute(_ film: FilmRenderer, name: String) throws {
     let mode = try film.filmResolutionModeTag(outputWidth: 2560, outputHeight: 1440, sceneID: film.sceneState(at: 105).id)
     for i in -3..<21 {
         let time = try autoreleasepool {
-            try film.renderFilmRasterAndWait(to: target, filmSeconds: 105 + Float(i) / 60).gpuMilliseconds
+            try film.renderFilmRasterAndWait(to: target, filmSeconds: held ? 105 : 105 + Float(i) / 60,
+                                             live: held ? FilmLiveControls(held: true) : nil).gpuMilliseconds
         }
         guard let mesh = film.demoMesh else { throw PreviewError("Missing mesh") }
         if let ray = mesh.rayLighting {
+            if held { try verifyDemo(mesh.historySamples == i + 4, "held sample count at 1440p") }
             let report = ray.lastReport
             try verifyDemo(report.usedRay && (report.highPathLevel == 3) == ray.highDiffusePath
                            && report.splitApplied == ray.splitGuides && report.opaqueRayBatches > 0, "profile route changed")

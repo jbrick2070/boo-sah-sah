@@ -792,6 +792,8 @@ void boo_film_build_present_constants(
     BooFilmPresentConstants* out_present);
 
 size_t boo_film_scene_constants_size(void);
+// Apply only after the Metal ray and split passes have admitted a held sample.
+void boo_film_set_held_sample(BooFilmSceneConstants* scene, uint32_t prior);
 bool boo_film_cbuffer_asserts_compiled(void);
 
 // Evaluates SceneConstants at film_seconds with Showcase raster defaults (edition: 0 = Family, 1 = Midnight).

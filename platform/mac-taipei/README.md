@@ -60,6 +60,7 @@ Click a row to switch an effect, including while paused. Clicking an IDLE row di
 | Ray tracing | Builds the acceleration structures in the background, then lights covered batches with Metal rays. The player keeps raster lighting during preparation, on unsupported shots and on failure. First-time Metal pipeline compilation can take over a minute. |
 | Path tracing | Enables rays and four diffuse paths in eligible opaque draws. |
 | Spatial resolve | Enables both dependencies and applies the authored 16-tap spatial filter. Disabling a dependency disables the stages that require it. |
+| Refine on pause | Enables the full High ray path. Press **Space** on a shot to accumulate samples. The row shows the number of samples per pixel (SPP). Resume to return to the moving spatial filter. |
 | MetalFX | Enables spatial upscaling when the internal resolution is lower than the output. Native shots show Idle. |
 | Neural caustics | Switches the same 64-layer SIREN between Metal 4 tensors and the scalar GPU implementation. |
 | GPU particles | Toggles simulation and drawing, including rotor wash. Some shots have no particle draw. |
@@ -105,20 +106,35 @@ xcrun xctrace record --template 'Core ML' --instrument 'Neural Engine' --instrum
 
 Use the [Core ML and Neural Engine timelines](https://developer.apple.com/videos/play/wwdc2022/10027/) together. The HUD labels Core ML's preferred placement as a **compute plan**. For runtime attribution inspect the process's Core ML model-layer events and the hardware intervals contained in the `Orchid Auto`, `Orchid GPU` and `Orchid CPU` signposts. On the M6 with Xcode 27.2, the parity app reported `ANE_RUNTIME`, `MPS` and `BNNS` respectively for all three Glass Orchid layers in the Neural Engine, GPU and CPU runs. Each of 101 Neural Engine predictions contained a hardware interval. None of 101 CPU or 101 GPU predictions overlapped one. The ad-hoc App Sandbox run measured warm medians of 1.72 ms, 2.24 ms and 4.52 ms respectively. RGB PSNR was 32.35, 32.34 and 32.35 dB. These results apply to Glass Orchid only.
 
-### M6 moving shot at 105 s
+### Refine on pause
 
-Each row measures 21 consecutive 2560×1440 offscreen GPU frames after three warmups. The four routes produced distinct images. The 540p comparison at 105 s drew 233 opaque ray batches in each ray-enabled mode. Only the raster measurement meets the 16.67 ms budget in this specific shot. The ray modes remain opt-in.
+This optional control uses the original portable Windows accumulation shaders. While paused, the player jitters the projection using the 64-position Halton sequence, changes the path seed and narrows the spatial filter. It averages the HDR picture after glass and before particles, grading or the HUD. A persistent RGBA32F target holds the weighted mean of samples clamped to luminance 48. The blend weight is 1/N. Automatic refinement stops at 4,096 samples. Moving playback, the end card after playback stops, the orbital cutaway and a missing ray scene do not keep refining.
+
+Seeks, resume, changed scene inputs, a changed canvas and rejected ray or spatial passes invalidate the history. Each sample uses the previous completed command on the film queue. Ordinary paused playback stays idle. The accumulation uses the Mac graph’s existing spatial pass before refractive glass. Windows adds its spatial term later. This test does not establish matching refraction, NVIDIA NRD or live temporal denoising.
+
+```sh
+bin=".build/Taipei Parity Preview.app/Contents/MacOS/TaipeiPreview"
+MTL_DEBUG_LAYER=1 "$bin" --selftest-held-history
+BOO_HUD_PROFILE=1 "$bin" --selftest-tech-hud
+```
+
+The M6 gate checked every RGBA component of eight 640×360 samples against a double-precision sum at 105 and 250 s. The maximum error divided by max(1, absolute reference) was below 0.0000002 in both editions. The RMS change between consecutive graded 10-bit samples fell from 19.32 to 6.43 levels at 105 s and 18.60 to 6.52 at 250 s in Family. These figures compare the first two and last two changes. They measure settling on a paused image. They cannot establish motion stability. The first sample after reset reproduced the same HDR, distance, focus, clean canvas and final output at a cue in each of the seven acts.
+
+### M6 shot at 105 s
+
+Each row measures 21 consecutive 2560×1440 offscreen GPU frames after three warmups. The first four routes use moving frames. The last holds the film at 105 s. The 540p comparison at 105 s drew 233 opaque ray batches in each ray-enabled mode. Only the raster measurement meets the 16.67 ms budget in this specific shot. The ray modes remain opt-in.
 
 | Route | Median | p95 |
 | --- | ---: | ---: |
-| Raster | 11.79 ms | 12.48 ms |
-| Scene rays | 67.97 ms | 68.77 ms |
-| Four diffuse paths | 125.07 ms | 126.82 ms |
-| Four diffuse paths and 16-tap spatial resolve | 135.80 ms | 138.90 ms |
+| Raster | 11.80 ms | 12.52 ms |
+| Scene rays | 67.81 ms | 68.41 ms |
+| Four diffuse paths | 125.18 ms | 128.42 ms |
+| Four diffuse paths and 16-tap spatial resolve | 137.05 ms | 138.88 ms |
+| Refine on pause, samples 4–24 | 130.54 ms | 132.25 ms |
 
 ### Remaining Windows comparisons
 
-Track [Windows controls and comparisons](../../docs/USER_GUIDE.md) feature by feature. MetalFX temporal scaling, temporal denoising and frame interpolation have capability checks only. Other gaps include neural shading, the trainable radiance cache, full scene split comparisons, held history, froxel fog and external clean texture sharing in the sandbox. The local clean RGB10A2 stage precedes the HUD. NVIDIA Reflex, DLSS, CUDA and NVENC are specific to Windows builds.
+Track [Windows controls and comparisons](../../docs/USER_GUIDE.md) feature by feature. MetalFX temporal scaling, temporal denoising and frame interpolation have capability checks only. Other gaps include neural shading, the trainable radiance cache, full scene split comparisons, froxel fog and external clean texture sharing in the sandbox. The local clean RGB10A2 stage precedes the HUD. NVIDIA Reflex, DLSS, CUDA and NVENC are specific to Windows builds.
 
 ## Shader provenance and ray diagnostics
 

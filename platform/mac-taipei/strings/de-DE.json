@@ -137,6 +137,7 @@
     "mac.demo.path": "Pathtracing",
     "mac.demo.grade": "Filmfarbgebung",
     "mac.demo.focus": "Schärfentiefe",
+    "mac.demo.held": "Bei Pause verfeinern",
     "mac.demo.spatial": "Räumlicher Filter",
     "mac.demo.loading": "Vorbereitung…",
     "mac.demo.stats": "Statistik",

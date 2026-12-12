@@ -137,6 +137,7 @@
     "mac.demo.path": "パストレーシング",
     "mac.demo.grade": "カラーグレーディング",
     "mac.demo.focus": "被写界深度",
+    "mac.demo.held": "一時停止中に高画質化",
     "mac.demo.spatial": "空間フィルタ",
     "mac.demo.loading": "準備中…",
     "mac.demo.stats": "統計",

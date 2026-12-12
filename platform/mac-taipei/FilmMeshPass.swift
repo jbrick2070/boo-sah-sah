@@ -119,6 +119,7 @@ struct FilmCaptureStats {
 /// Live-playback-only presentation controls: reduced flash / motion and the measured audio drive.
 /// nil everywhere in captures, profiling and the ray gates, which keep the reference defaults.
 struct FilmLiveControls: Equatable {
+    var held = false
     static let reducedMotionScale: Float = 0.35 // as settings.cpp on Windows
     var reducedFlash = false
     var reducedMotion = false
@@ -414,6 +415,18 @@ final class FilmMeshRenderer {
     private var targets: FilmRasterTargets?
     /// Non-nil only after an explicit `enableRayLighting`.
     private(set) var rayLighting: FilmRayLighting?
+    private var history = FilmHeldHistory()
+    var heldEnabled = false {
+        didSet { if !heldEnabled && oldValue { resetHistory() } }
+    }
+    var historySamples: Int { history.samples }
+    var canRefine: Bool { heldEnabled && history.canAdvance }
+    var refining: Bool { history.pending }
+
+    func resetHistory() {
+        history = FilmHeldHistory()
+        rayLighting?.splitResolve?.discardHistory()
+    }
     /// Gate-only diagnostic (default off, set by `gateCapture(capturePreGlass:)` for one call): record the graph HDR after sky and
     /// before glass/particles into `targets.glassColor` even when the frame has no glass draws. `gatePreGlassRecorded` reports
     /// whether this frame's graph actually wrote that snapshot (the orbital path never does).
@@ -1262,7 +1275,10 @@ final class FilmMeshRenderer {
     }
 
     /// Publish the configured pipelines only on the draw thread, between frames.
-    func installDemoRays(_ ray: FilmRayLighting?) { rayLighting = ray }
+    func installDemoRays(_ ray: FilmRayLighting?) {
+        resetHistory()
+        rayLighting = ray
+    }
 
     func disableRayLighting() { installDemoRays(nil) }
 
@@ -1447,6 +1463,7 @@ final class FilmMeshRenderer {
         // Opt-in ray path only: acquire the published immutable catalogue once for this frame. The same value is used at
         // TLAS encoding, so the table is expanded with offscreen city rows only when the ray path can actually use them.
         // Nothing here runs unless `enableRayLighting` was called.
+        let wantsHistory = heldEnabled && live?.held == true
         let frameCatalogue = rayLighting?.atlas.acquire()
         let expandOffscreen = frameCatalogue != nil && rayLighting?.offscreenCityRows == true
         var frameView = try prepareFrameView(filmSeconds: filmSeconds, width: width, height: height, edition: edition,
@@ -1688,8 +1705,8 @@ final class FilmMeshRenderer {
         var sceneCB = frameView.scene_constants
         // Ray-only Scene constants for the authored opaque ray fragment. The raster, depth, cutout, sky and glass stages keep
         // `sceneCB` untouched. High diffuse (source level 3 in interFlags bits 15-16) needs the same exact frame/TLAS readiness
-        // as every other ray batch, a non-orbital beauty frame, and a non-Lite quality preset. Bit 17 (history seed) stays clear,
-        // so the authored fixed per-pixel seed is used. Bit 19 is the source benchmark marker bit, set only by a headless gate.
+        // as every other ray batch, a non-orbital beauty frame, and a non-Lite quality preset. Bit 17 stays clear.
+        // A held sample gets bit 1 after split preflight below. Bit 19 is a headless benchmark marker.
         var rayOpaqueCB = sceneCB
         if let ray = rayLighting, raySnapshot != nil {
             let flags = sceneCB.interFlags
@@ -1767,6 +1784,26 @@ final class FilmMeshRenderer {
                 splitTargets = t
                 splitCB.interFlags |= 1 << 4
             } else { rayReport.splitSkipped = "private split targets unavailable" }
+        }
+        // The depth, raster companion, ray and glass stages must agree on
+        // the projection. No jitter at all on a rejected publication.
+        var heldKey: FilmHeldHistory.Key?
+        var heldPrior: Int?
+        if wantsHistory, splitTargets != nil, let ray = rayLighting, let snapshot = raySnapshot,
+           ray.splitRouteFilter == .all, !ray.diagnosticFourPathMarker,
+           let resolve = ray.splitResolve, resolve.prepareHistory(width: width, height: height) {
+            let key = FilmHeldHistory.Key(frame: frameView, scene: sceneID, seconds: filmSeconds, edition: edition,
+                                          outputWidth: destWidth, outputHeight: destHeight, tensor: usesMetal4TensorCaustics,
+                                          scaled: activeSpatialFX != nil, snapshot: snapshot, patches: appliedPatches,
+                                          staged: deformStagingBuffers[ringSlot], rest: sceneStatic.vertices!)
+            let prior = history.prior(for: key, command: command)
+            heldKey = key
+            heldPrior = prior
+            boo_film_set_held_sample(&sceneCB, UInt32(prior))
+            boo_film_set_held_sample(&rayOpaqueCB, UInt32(prior))
+            boo_film_set_held_sample(&splitCB, UInt32(prior))
+        } else if history.samples > 0 {
+            resetHistory()
         }
         var drawCB = FilmMetalDrawUniforms(frameView.draw_constants)
 
@@ -2052,7 +2089,7 @@ final class FilmMeshRenderer {
                 }
                 splitEncoding = false
                 colorEnc.endEncoding()
-                try resolve.encodeResolve(command, into: targets.hdr, clearGraphHDR: true)
+                try resolve.encodeResolve(command, into: targets.hdr, clearGraphHDR: true, heldPrior: heldPrior)
                 rayReport.splitApplied = true
 
                 let resumePass = MTLRenderPassDescriptor()
@@ -2224,6 +2261,13 @@ final class FilmMeshRenderer {
                 }
                 glassEnc.endEncoding()
             }
+        }
+
+        // Include refractive glass and cutouts in the average. The particle,
+        // lens, codec and interface passes are downstream of this history.
+        if let heldKey, let heldPrior, let resolve = rayLighting?.splitResolve {
+            try resolve.encodeHistory(command, hdr: targets.hdr, prior: heldPrior)
+            history.record(heldKey, prior: heldPrior, command: command)
         }
 
         // 4.5. Pass 1.5: Live 3D Particle Simulation (CSLiveParticlesSub, 8192 GpuLiveParticle x 32 B)
@@ -2542,7 +2586,7 @@ final class FilmMeshRenderer {
 
     func gateCapture(width outW: Int, height outH: Int, filmSeconds: Float, sceneID: String, edition: FilmEdition,
                      capturePreGlass: Bool = false, showPresentOverlay: Bool = false,
-                     codecHijackActive: Bool = false, captureScaledClean: Bool = false) throws -> GateCapture {
+                     codecHijackActive: Bool = false, captureScaledClean: Bool = false, held: Bool = false) throws -> GateCapture {
         gatePreGlassRequested = capturePreGlass
         gatePreGlassRecorded = false
         defer { gatePreGlassRequested = false; gatePreGlassRecorded = false }
@@ -2557,7 +2601,8 @@ final class FilmMeshRenderer {
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
         let hdr = try encode(command, to: pass, filmSeconds: filmSeconds, sceneID: sceneID, edition: edition,
-                             showPresentOverlay: showPresentOverlay, codecHijackActive: codecHijackActive)
+                             showPresentOverlay: showPresentOverlay, codecHijackActive: codecHijackActive,
+                             live: held ? FilmLiveControls(held: true) : nil)
         if capturePreGlass && !gatePreGlassRecorded {
             throw PreviewError("Gate pre-glass capture requested but this frame recorded no pre-glass snapshot (orbital or non-graph path).")
         }

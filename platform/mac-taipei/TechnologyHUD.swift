@@ -3,7 +3,7 @@ import SwiftUI
 import MetalKit
 
 enum DemoRayMode: Int, Comparable {
-    case raster, rays, path, spatial
+    case raster, rays, path, spatial, held
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
@@ -11,7 +11,7 @@ enum DemoRayMode: Int, Comparable {
 /// completes, and only if it still belongs to the selected settings.
 struct DemoFrame {
     let rays, paths, spatial, particles, audio, focus, scaled: Bool
-    let batches: Int
+    let batches, historySamples: Int
     let resolution: (width: Int, height: Int, outputWidth: Int, outputHeight: Int)?
     var gpuMS: Double = 0
 
@@ -22,6 +22,7 @@ struct DemoFrame {
         batches = report?.opaqueRayBatches ?? 0
         paths = rays && batches > 0 && report?.highPathLevel == 3
         spatial = paths && report?.splitApplied == true
+        historySamples = spatial ? mesh?.historySamples ?? 0 : 0
         particles = mesh?.lastFrameDrewParticles == true || mesh?.lastFrameRotorWash == true
         audio = live.audioLevel > 0 || live.audioBeat > 0
         focus = mesh?.lastFrameFocus == true
@@ -35,7 +36,7 @@ struct DemoFrame {
 }
 
 enum DemoEffect: String, CaseIterable, Identifiable {
-    case rays, path, spatial, metalFX, caustics, particles, bloom, focus, grade
+    case rays, path, spatial, held, metalFX, caustics, particles, bloom, focus, grade
     case director, reactive, hijack, codec
     #if BOO_FILM_CLEAN
     case clean
@@ -46,6 +47,7 @@ enum DemoEffect: String, CaseIterable, Identifiable {
         case .rays: return "RT"
         case .path: return "PT"
         case .spatial: return "16×"
+        case .held: return "SPP"
         case .metalFX: return "FX"
         case .caustics: return "SIREN"
         case .particles: return "PART"
@@ -327,6 +329,13 @@ enum HUDLevel { case full, compact, tab }
             on = film.useMetalFX && available
             used = frame?.scaled == true
             if used { detail = "Spatial" }
+        case .held:
+            on = s.rayMode == .held
+            available = raySupport && (cachedRay == nil || cachedRay?.splitResolve?.supportsHistory == true)
+            let count = frame?.historySamples ?? 0
+            used = on && count > 0 && !s.filmPlaying
+            if used { detail = "\(count) SPP" }
+            else if on && s.preparingRays { detail = text("loading") }
         case .caustics:
             available = film.tensorCausticsSupported
             on = film.usesFilmTensorCaustics
@@ -444,6 +453,7 @@ enum HUDLevel { case full, compact, tab }
         case .rays: requestRays(enabled ? .rays : .raster)
         case .path: requestRays(enabled ? .path : .rays)
         case .spatial: requestRays(enabled ? .spatial : .path)
+        case .held: requestRays(enabled ? .held : .spatial)
         }
         changed()
     }
@@ -486,16 +496,21 @@ enum HUDLevel { case full, compact, tab }
         rayError = false
         renderer.demoRayPreparing = false
         guard let mesh = film.demoMesh, mode != .raster else {
+            film.demoMesh?.heldEnabled = false
             film.demoMesh?.installDemoRays(nil)
             return
         }
         if let ray = cachedRay {
-            if mode == .spatial && ray.splitResolve == nil {
+            if mode >= .spatial && ray.splitResolve == nil {
                 renderer.demoRayMode = .path
                 fault = .spatial
+            } else if mode == .held && ray.splitResolve?.supportsHistory != true {
+                renderer.demoRayMode = .spatial
+                fault = .held
             }
             ray.highDiffusePath = renderer.demoRayMode >= .path
-            ray.splitGuides = renderer.demoRayMode == .spatial
+            ray.splitGuides = renderer.demoRayMode >= .spatial
+            mesh.heldEnabled = renderer.demoRayMode == .held
             mesh.installDemoRays(ray)
             return
         }
@@ -537,6 +552,7 @@ enum HUDLevel { case full, compact, tab }
         resumeFilm = renderer.transportClock?.isPlaying == true
         if resumeFilm { renderer.togglePlayPause() }
         comparing = true
+        renderer.comparingTextures = true
         runComparison(.neural)
         updateHost()
     }
@@ -569,6 +585,7 @@ enum HUDLevel { case full, compact, tab }
 
     private func endComparison() {
         comparing = false
+        renderer.comparingTextures = false
         orchidTask?.cancel()
         orchidTask = nil
         running = false
@@ -653,7 +670,8 @@ struct DemoSurface: View {
                 Spacer()
                 tools
             }
-            ForEach([0..<7, 7..<DemoEffect.allCases.count], id: \.lowerBound) { group in
+            let mid = (DemoEffect.allCases.count + 1) / 2
+            ForEach([0..<mid, mid..<DemoEffect.allCases.count], id: \.lowerBound) { group in
                 HStack(spacing: 3) {
                     ForEach(hud.rows[group.clamped(to: hud.rows.indices)]) { row in
                         Button { hud.set(row.id, !row.enabled) } label: {
@@ -703,7 +721,7 @@ struct DemoSurface: View {
                 Spacer()
                 Text(hud.telemetry)
             }.foregroundStyle(jade).frame(height: 20)
-            engineRows([.path, .spatial, .metalFX, .bloom, .focus, .grade, .reactive, .hijack])
+            engineRows([.path, .spatial, .held, .metalFX, .bloom, .focus, .grade, .reactive, .hijack])
             Button(action: hud.toggleComparison) {
                 HStack {
                     Text("⇧N").foregroundStyle(amber)

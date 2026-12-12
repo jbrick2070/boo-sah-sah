@@ -6,7 +6,7 @@ build=".build"
 macos_min="26.0"
 target_triple="arm64-apple-macos${macos_min}"
 app="$build/Taipei Preview.app"
-swift_sources=(main.swift TechnologyHUD.swift TechnologyHUDGate.swift FilmTiming.swift FilmHardware.swift OrchidDecoder.swift)
+swift_sources=(main.swift TechnologyHUD.swift TechnologyHUDGate.swift FilmTiming.swift FilmHardware.swift OrchidDecoder.swift FilmHeldHistory.swift)
 film_objects="$build"
 codec=0
 director=0
@@ -23,6 +23,7 @@ if (( director )); then
     film_objects="$build/parity"
     mkdir -p "$film_objects"
     swift_sources+=(-D BOO_FILM_DIRECTOR -Xcc -DBOO_FILM_DIRECTOR=1 FilmDirector.swift FilmDirectorGate.swift)
+    swift_sources+=(FilmHistoryGate.swift)
     swift_sources+=(-D BOO_FILM_CLEAN -Xcc -DBOO_FILM_CLEAN=1 FilmCleanFeed.swift FilmCleanGate.swift
                     "$film_objects/FilmCleanOutput.o" -framework IOSurface)
 fi

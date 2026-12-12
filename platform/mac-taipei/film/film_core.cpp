@@ -365,6 +365,15 @@ float halton(uint32_t i, uint32_t b) noexcept {
     return r;
 }
 
+template <typename Scene>
+static void setHeldSample(Scene& c, uint32_t prior) noexcept {
+    c.interFlags |= 2u;
+    c.accumFrame = prior;
+    const uint32_t k = (prior % 64u) + 1u;
+    c.jitter[0] = (halton(k, 2) - 0.5f) * 2.0f / float(c.width);
+    c.jitter[1] = (halton(k, 3) - 0.5f) * 2.0f / float(c.height);
+}
+
 void normalize(float v[3]) noexcept {
     float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
     for (int c = 0; c < 3; ++c) v[c] /= std::max(l, 1e-6f);
@@ -1212,11 +1221,7 @@ SceneConstants buildSceneConstants(
     c.interFlags |= (curAov << 8u);
 
     if (accumulate) {
-        c.interFlags |= 2u;
-        c.accumFrame = iv.accumFrame;
-        const uint32_t k = (iv.accumFrame % 64u) + 1u;
-        c.jitter[0] = (halton(k, 2) - 0.5f) * 2.0f / float(width);
-        c.jitter[1] = (halton(k, 3) - 0.5f) * 2.0f / float(height);
+        setHeldSample(c, iv.accumFrame);
     }
 
     if (options.dlssJitterPixels && (writeMotion || (options.temporalSuperResolution && options.compareDirectorLighting))) {
@@ -1602,6 +1607,10 @@ GpuM1PresentConstants buildFilmPresentConstants(
 
 size_t boo_film_scene_constants_size(void) {
     return sizeof(boo::film::SceneConstants);
+}
+
+void boo_film_set_held_sample(BooFilmSceneConstants* scene, uint32_t prior) {
+    if (scene && scene->width && scene->height) boo::film::setHeldSample(*scene, prior);
 }
 
 bool boo_film_cbuffer_asserts_compiled(void) {

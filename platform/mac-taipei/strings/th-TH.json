@@ -137,6 +137,7 @@
     "mac.demo.path": "การติดตามเส้นทาง",
     "mac.demo.grade": "การเกรดสีภาพยนตร์",
     "mac.demo.focus": "ระยะชัดลึก",
+    "mac.demo.held": "ปรับภาพเมื่อหยุดชั่วคราว",
     "mac.demo.spatial": "ตัวกรองเชิงพื้นที่",
     "mac.demo.loading": "กำลังเตรียม…",
     "mac.demo.stats": "สถิติ",

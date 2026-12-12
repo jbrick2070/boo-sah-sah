@@ -470,7 +470,8 @@ final class FilmRenderer {
     func renderFilmRasterAndWait(
         to texture: MTLTexture,
         filmSeconds: Float,
-        codecHijackActive: Bool? = nil
+        codecHijackActive: Bool? = nil,
+        live: FilmLiveControls? = nil
     ) throws -> (gpuMilliseconds: Double, scene: FilmSceneState) {
         guard let command = pipeline.queue.makeCommandBuffer() else {
             throw PreviewError("Could not create the film raster Metal command buffer.")
@@ -485,7 +486,8 @@ final class FilmRenderer {
             filmSeconds: filmSeconds,
             flipVertical: false,
             showOverlay: false,
-            codecHijackActive: codecHijackActive)
+            codecHijackActive: codecHijackActive,
+            live: live)
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else {

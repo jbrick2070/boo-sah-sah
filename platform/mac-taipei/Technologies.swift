@@ -524,7 +524,10 @@ func technologies(
         status: !textureReady ? unavailableStatus : snapshot.textureEvidence != nil ? probeOnlyStatus : supportedStatus,
         evidence: "⇧N · Core ML · 512²" + (snapshot.textureEvidence.map { " · " + $0 } ?? "")))
     if rayBundle {
-        result.append(filmSwitch("spatial", snapshot.rayMode == .spatial, snapshot.demo?.spatial == true, "Metal · 16×"))
+        result.append(filmSwitch("spatial", snapshot.rayMode >= .spatial, snapshot.demo?.spatial == true, "Metal · 16×"))
+        let samples = snapshot.demo?.historySamples ?? 0
+        result.append(filmSwitch("held", snapshot.rayMode == .held, samples > 0 && !snapshot.filmPlaying,
+                                 "Metal · RGBA32F · \(samples) SPP"))
     }
     if snapshot.liveFilm && !snapshot.m1Slice {
         result.append(filmSwitch("grade", snapshot.gradeEnabled, snapshot.demo != nil, "Metal · CDL / OkLab"))

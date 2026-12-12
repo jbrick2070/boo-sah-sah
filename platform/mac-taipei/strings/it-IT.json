@@ -137,6 +137,7 @@
     "mac.demo.path": "Path tracing",
     "mac.demo.grade": "Color grading",
     "mac.demo.focus": "Profondità di campo",
+    "mac.demo.held": "Affina in pausa",
     "mac.demo.spatial": "Filtro spaziale",
     "mac.demo.loading": "Preparazione…",
     "mac.demo.stats": "Statistiche",

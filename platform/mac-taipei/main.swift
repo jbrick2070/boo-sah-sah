@@ -232,6 +232,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var demoFrame: DemoFrame?
     var textureEvidence: String?
     var demoRayMode = DemoRayMode.raster
+    var comparingTextures = false
     var demoRayPreparing = false
     var onTransport: (() -> Void)?
     var onSettingsChanged: (() -> Void)?
@@ -244,8 +245,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     private var liveCommandFailure: String?
     private var hasShownRenderErrorAlert = false
 
-    /// Everything that changes the picture. While it is unchanged (paused, finished, nothing resized) the
-    /// last presented frame is already correct, so the GPU is left alone.
+    /// Unchanged frames need no draw except during requested refinement
+    /// or a deferred submission to the clean receiver.
     private struct FrameKey: Equatable {
         let sample: Int64
         let width: Int
@@ -372,7 +373,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         guard let clock = transportClock else { return }
         onTransport?()
         action(clock)
-        if seeking { resetDemoEvidence() }
+        if seeking || demoRayMode == .held { resetDemoEvidence() }
         #if BOO_FILM_DIRECTOR
         if seeking, let director = filmRenderer.director {
             director.reset()
@@ -525,6 +526,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     func resetDemoEvidence() {
         demoRevision &+= 1
         demoFrame = nil
+        filmRenderer.demoMesh?.resetHistory()
         #if BOO_FILM_CLEAN
         filmRenderer.demoMesh?.cleanFeed?.invalidate()
         #endif
@@ -555,11 +557,14 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         var controls = FilmLiveControls()
         controls.reducedFlash = reducedFlash
         controls.reducedMotion = reducedMotion
-        controls.audioLow = audio.low
-        controls.audioMid = audio.mid
-        controls.audioHigh = audio.high
-        controls.audioBeat = audio.beat
-        controls.audioLevel = audio.level
+        controls.held = demoRayMode == .held && !clock.isPlaying && !clock.isAtEnd && !comparingTextures
+        if !controls.held {
+            controls.audioLow = audio.low
+            controls.audioMid = audio.mid
+            controls.audioHigh = audio.high
+            controls.audioBeat = audio.beat
+            controls.audioLevel = audio.level
+        }
         #if BOO_FILM_DIRECTOR
         if filmRenderer.director != nil {
             controls.directorPlaying = clock.isPlaying
@@ -573,6 +578,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     /// film score and the song, report once, and make a timed run fail.
     private func handleRenderFailure(_ error: Error, view: MTKView?) {
         lastFrameKey = nil
+        filmRenderer.demoMesh?.resetHistory()
         #if BOO_FILM_CLEAN
         filmRenderer.demoMesh?.cleanFeed?.stop()
         #endif
@@ -603,12 +609,14 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     func draw(in view: MTKView) {
         updateCaption(in: view)
         guard let clock = transportClock else { return }
+        // Keep the held picture and its clean output intact under the comparison.
+        if comparingTextures && demoRayMode == .held { return }
         let seconds = clock.currentSeconds
         let live = liveControls(clock: clock, seconds: seconds)
         #if BOO_FILM_CODEC
         if let codec = filmRenderer.codec, codec.playing != clock.isPlaying {
             codec.playing = clock.isPlaying
-            invalidateFrame() // One shader frame while held. No repeated submissions at pause or end.
+            invalidateFrame() // Paused draws use the shader, with no new codec submission.
         }
         #endif
         let key = FrameKey(
@@ -628,7 +636,11 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             if feed.needsHeldFrame { lastFrameKey = nil }
         }
         #endif
-        if key == lastFrameKey { return }
+        if live.held && filmRenderer.demoMesh?.refining == true { return }
+        if key == lastFrameKey {
+            guard live.held, filmRenderer.demoMesh?.canRefine == true, !view.inLiveResize,
+                  view.window?.occlusionState.contains(.visible) == true else { return }
+        }
         guard inFlightSemaphore.wait(timeout: .now()) == .success else { return }
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let command = pipeline.queue.makeCommandBuffer() else {
@@ -1321,6 +1333,7 @@ func printHelp() {
     print("  --trace-orchid               Profile Glass Orchid and the CPU control in Instruments")
     #if BOO_FILM_DIRECTOR
     print("  --coreml-director           Enable the Madame N director for live playback")
+    print("  --selftest-held-history     Check paused High HDR accumulation and invalidation")
     print("  --selftest-film-director    Check model fidelity and scene modulation offscreen")
     #endif
     #if BOO_FILM_CODEC
@@ -1547,6 +1560,10 @@ func printHelp() {
     var hardwareCodec = false
     #endif
     #if BOO_FILM_DIRECTOR
+    if arguments == ["--selftest-held-history"] {
+        try runFilmHistoryGate(renderer.filmRenderer)
+        return
+    }
     if arguments == ["--selftest-film-director"] {
         try runDirectorGate(renderer.filmRenderer)
         return

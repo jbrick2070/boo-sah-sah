@@ -317,6 +317,7 @@
     "mac.demo.path": "Path tracing",
     "mac.demo.grade": "Film grade",
     "mac.demo.focus": "Depth of field",
+    "mac.demo.held": "Refine on pause",
     "mac.demo.spatial": "Spatial resolve",
     "mac.demo.loading": "Preparing…",
     "mac.demo.stats": "Statistics",

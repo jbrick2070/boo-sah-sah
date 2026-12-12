@@ -137,6 +137,7 @@
     "mac.demo.path": "Trazado de trayectorias",
     "mac.demo.grade": "Etalonaje",
     "mac.demo.focus": "Profundidad de campo",
+    "mac.demo.held": "Refinar en pausa",
     "mac.demo.spatial": "Filtro espacial",
     "mac.demo.loading": "Preparando…",
     "mac.demo.stats": "Estadísticas",

@@ -137,6 +137,7 @@
     "mac.demo.path": "Path tracing",
     "mac.demo.grade": "Fargegradering",
     "mac.demo.focus": "Dybdeskarphet",
+    "mac.demo.held": "Forbedre ved pause",
     "mac.demo.spatial": "Romlig filter",
     "mac.demo.loading": "Forbereder…",
     "mac.demo.stats": "Statistikk",
