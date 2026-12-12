@@ -254,8 +254,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
                 throw PreviewError(String(format: "Film raster output is uniform (luma min=%.4f max=%.4f).", minLuma, maxLuma))
             }
             let modeTag = flipFilmRaster ? "film-raster-flip" : "film-raster"
-            lumaNote = String(format: " | %@ | hdr_nonfinite=%d | luma min=%.4f max=%.4f mean=%.4f",
-                              modeTag, hdrNonFinite, minLuma, maxLuma, meanLuma)
+            let causticsTag = filmRenderer.usesFilmTensorCaustics ? "tensor" : "scalar"
+            lumaNote = String(format: " | %@ | caustics=%@ | hdr_nonfinite=%d | luma min=%.4f max=%.4f mean=%.4f",
+                              modeTag, causticsTag, hdrNonFinite, minLuma, maxLuma, meanLuma)
         }
 
         guard let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
@@ -309,7 +310,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             labelNote = "9 film moments"
         }
         let passes = explicitSeconds != nil ? 30 : 4
-        print("\(pipeline.device.name) | film-raster (\(labelNote))")
+        let causticsMode = filmRenderer.usesFilmTensorCaustics ? "Metal 4 SIREN" : "scalar SIREN fallback"
+        print("\(pipeline.device.name) | film-raster (\(labelNote)) | \(causticsMode)")
         for height in heights {
             let width = height * 16 / 9
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(
@@ -400,7 +402,7 @@ func runPreview() throws {
     var argIndex = 0
     while argIndex < rawArguments.count {
         let arg = rawArguments[argIndex]
-        if arg == "--scalar" {
+        if arg == "--scalar" || arg == "--no-tensor" {
             useNeuralCaustics = false
             argIndex += 1
         } else if arg == "--edition" {
@@ -635,7 +637,7 @@ func runPreview() throws {
         return
     }
 
-    let usage = "Usage: TaipeiPreview [--scalar] [--edition family|midnight] [--film-raster] [--film-raster-flip] [--enable-signal-hijack] [[--muted] [--duration s] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile heights... | seconds output.png [height]]"
+    let usage = "Usage: TaipeiPreview [--no-tensor|--scalar] [--edition family|midnight] [--film-raster] [--film-raster-flip] [--enable-signal-hijack] [[--muted] [--duration s] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile heights... | seconds output.png [height]]"
     let filmDuration = Float(renderer.filmRenderer.durationSeconds)
     if let outPath = explicitOutPath {
         guard positional.isEmpty, !muted, !showTechnologies else {

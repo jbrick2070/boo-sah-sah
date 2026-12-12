@@ -7,7 +7,7 @@
     "mode": "structural",
     "ssim": 0.942,
     "full": {
-      "psnr": 44.78,
+      "psnr": 50.43,
       "ssim": 0.976
     }
   },
@@ -15,95 +15,95 @@
     "mode": "structural",
     "ssim": 0.946,
     "full": {
-      "psnr": 45.41,
+      "psnr": 51.97,
       "ssim": 0.977
     }
   },
   "film/taipei_intro-27": {
     "mode": "structural",
-    "ssim": 0.942,
+    "ssim": 0.973,
     "full": {
-      "psnr": 41.62,
-      "ssim": 0.972
+      "psnr": 43.19,
+      "ssim": 0.973
     }
   },
   "film/taipei_intro-38": {
     "mode": "structural",
-    "ssim": 0.875,
+    "ssim": 0.921,
     "full": {
-      "psnr": 33.03,
-      "ssim": 0.938
+      "psnr": 40.54,
+      "ssim": 0.947
     }
   },
   "film/mirror_intelligence-51": {
     "mode": "structural",
-    "ssim": 0.928,
+    "ssim": 0.966,
     "full": {
-      "psnr": 35.61,
-      "ssim": 0.967
+      "psnr": 46.61,
+      "ssim": 0.972
     }
   },
   "film/mirror_intelligence-64": {
     "mode": "structural",
-    "ssim": 0.941,
+    "ssim": 0.972,
     "full": {
-      "psnr": 46.18,
-      "ssim": 0.976
+      "psnr": 50.45,
+      "ssim": 0.977
     }
   },
   "film/mirror_intelligence-78": {
     "mode": "structural",
-    "ssim": 0.928,
+    "ssim": 0.967,
     "full": {
-      "psnr": 35.0,
-      "ssim": 0.964
+      "psnr": 46.29,
+      "ssim": 0.971
     }
   },
   "film/mirror_intelligence-92": {
     "mode": "structural",
-    "ssim": 0.929,
+    "ssim": 0.967,
     "full": {
-      "psnr": 34.98,
-      "ssim": 0.961
+      "psnr": 45.95,
+      "ssim": 0.97
     }
   },
   "film/neural_velvet-105": {
     "mode": "structural",
-    "ssim": 0.654,
+    "ssim": 0.967,
     "full": {
-      "psnr": 12.51,
-      "ssim": 0.771
+      "psnr": 41.45,
+      "ssim": 0.967
     }
   },
   "film/neural_velvet-118": {
     "mode": "structural",
-    "ssim": 0.68,
+    "ssim": 0.967,
     "full": {
-      "psnr": 13.65,
-      "ssim": 0.785
+      "psnr": 38.74,
+      "ssim": 0.957
     }
   },
   "film/neural_velvet-130": {
     "mode": "structural",
-    "ssim": 0.76,
+    "ssim": 0.972,
     "full": {
-      "psnr": 17.18,
-      "ssim": 0.837
+      "psnr": 51.27,
+      "ssim": 0.978
     }
   },
   "film/neural_velvet-143": {
     "mode": "structural",
-    "ssim": 0.758,
+    "ssim": 0.968,
     "full": {
-      "psnr": 16.23,
-      "ssim": 0.835
+      "psnr": 46.86,
+      "ssim": 0.975
     }
   },
   "film/madame_n-155": {
     "mode": "structural",
     "ssim": 0.939,
     "full": {
-      "psnr": 46.04,
+      "psnr": 47.18,
       "ssim": 0.975
     }
   },
@@ -111,50 +111,50 @@
     "mode": "structural",
     "ssim": 0.939,
     "full": {
-      "psnr": 46.32,
+      "psnr": 47.29,
       "ssim": 0.975
     }
   },
   "film/madame_n-177": {
     "mode": "structural",
-    "ssim": 0.939,
+    "ssim": 0.973,
     "full": {
-      "psnr": 41.49,
-      "ssim": 0.973
+      "psnr": 48.99,
+      "ssim": 0.975
     }
   },
   "film/madame_n-188": {
     "mode": "structural",
-    "ssim": 0.932,
+    "ssim": 0.97,
     "full": {
-      "psnr": 37.46,
-      "ssim": 0.967
+      "psnr": 44.8,
+      "ssim": 0.971
     }
   },
   "film/particle_mutiny-200": {
     "mode": "structural",
     "note": "reference includes CUDA/codec, Batch X/P",
-    "ssim": 0.905,
+    "ssim": 0.949,
     "full": {
-      "psnr": 31.06,
+      "psnr": 32.45,
       "ssim": 0.942
     }
   },
   "film/particle_mutiny-213": {
     "mode": "structural",
     "note": "reference includes CUDA/codec, Batch X/P",
-    "ssim": 0.879,
+    "ssim": 0.925,
     "full": {
-      "psnr": 28.99,
+      "psnr": 30.02,
       "ssim": 0.941
     }
   },
   "film/particle_mutiny-225": {
     "mode": "structural",
     "note": "reference includes CUDA/codec, Batch X/P",
-    "ssim": 0.901,
+    "ssim": 0.944,
     "full": {
-      "psnr": 31.77,
+      "psnr": 34.44,
       "ssim": 0.93
     }
   },
@@ -163,26 +163,26 @@
     "note": "reference includes CUDA/codec, Batch X/P",
     "ssim": 0.942,
     "full": {
-      "psnr": 50.01,
+      "psnr": 52.14,
       "ssim": 0.978
     }
   },
   "film/signal_hijack-248": {
     "mode": "structural",
     "note": "reference includes CUDA/codec, Batch X/P",
-    "ssim": 0.883,
+    "ssim": 0.936,
     "full": {
-      "psnr": 34.29,
-      "ssim": 0.958
+      "psnr": 38.15,
+      "ssim": 0.972
     }
   },
   "film/signal_hijack-256": {
     "mode": "structural",
     "note": "reference includes CUDA/codec, Batch X/P",
-    "ssim": 0.901,
+    "ssim": 0.959,
     "full": {
-      "psnr": 34.26,
-      "ssim": 0.954
+      "psnr": 37.85,
+      "ssim": 0.969
     }
   },
   "film/signal_hijack-263": {
@@ -190,40 +190,40 @@
     "note": "reference includes CUDA/codec, Batch X/P",
     "ssim": 0.916,
     "full": {
-      "psnr": 46.53,
+      "psnr": 48.16,
       "ssim": 0.978
     }
   },
   "film/signal_hijack-271": {
     "mode": "structural",
     "note": "reference includes CUDA/codec, Batch X/P",
-    "ssim": 0.909,
+    "ssim": 0.95,
     "full": {
-      "psnr": 34.29,
-      "ssim": 0.95
+      "psnr": 36.97,
+      "ssim": 0.964
     }
   },
   "film/silicon_rebellion-284": {
     "mode": "structural",
-    "ssim": 0.761,
+    "ssim": 0.964,
     "full": {
-      "psnr": 18.73,
-      "ssim": 0.853
+      "psnr": 43.43,
+      "ssim": 0.969
     }
   },
   "film/silicon_rebellion-305": {
     "mode": "structural",
     "ssim": 0.928,
     "full": {
-      "psnr": 47.46,
+      "psnr": 48.62,
       "ssim": 0.978
     }
   },
   "film/silicon_rebellion-326": {
     "mode": "structural",
-    "ssim": 0.937,
+    "ssim": 0.968,
     "full": {
-      "psnr": 48.17,
+      "psnr": 50.16,
       "ssim": 0.978
     }
   },

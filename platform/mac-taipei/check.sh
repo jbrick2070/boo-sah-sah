@@ -83,6 +83,51 @@ if prof.returncode != 0 or not med_m or not p95_m:
 else:
     rows.append(("Profile 1440p", "OK", f"median {med_m.group(1)} ms, p95 {p95_m.group(1)} ms"))
 
+# 2b. SIREN64 Metal 4 tensor vs --no-tensor scalar fallback check (neural_velvet-118)
+siren_t_png = os.path.join(tmp_dir, "siren_tensor_118.png")
+siren_s_png = os.path.join(tmp_dir, "siren_scalar_118.png")
+rt_run = subprocess.run(
+    [bin_path, "--film-raster", "--scene", "neural_velvet", "--seconds", "118", "--out", siren_t_png],
+    capture_output=True,
+    text=True,
+)
+rs_run = subprocess.run(
+    [bin_path, "--no-tensor", "--film-raster", "--scene", "neural_velvet", "--seconds", "118", "--out", siren_s_png],
+    capture_output=True,
+    text=True,
+)
+if (
+    rt_run.returncode != 0
+    or rs_run.returncode != 0
+    or not os.path.isfile(siren_t_png)
+    or not os.path.isfile(siren_s_png)
+    or "hdr_nonfinite=0" not in rt_run.stdout
+    or "hdr_nonfinite=0" not in rs_run.stdout
+    or "caustics=scalar" not in rs_run.stdout
+):
+    rows.append(("SIREN64 --no-tensor", "FAIL", "tensor or scalar fallback render failed"))
+    failures += 1
+else:
+    raw_t = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", siren_t_png, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        capture_output=True,
+    )
+    raw_s = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", siren_s_png, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        capture_output=True,
+    )
+    if raw_t.returncode != 0 or raw_s.returncode != 0 or len(raw_t.stdout) == 0 or len(raw_t.stdout) != len(raw_s.stdout):
+        rows.append(("SIREN64 --no-tensor", "FAIL", "ffmpeg rawvideo decode failed"))
+        failures += 1
+    else:
+        max_abs = max(abs(a - b) for a, b in zip(raw_t.stdout, raw_s.stdout))
+        mode_tag = "tensor vs scalar" if "caustics=tensor" in rt_run.stdout else "scalar vs scalar"
+        if max_abs <= 10:
+            rows.append(("SIREN64 --no-tensor", "PASS", f"t=118s  {mode_tag} max_abs_diff {max_abs}/255 ({max_abs / 255.0:.4f}) <= 10/255"))
+        else:
+            rows.append(("SIREN64 --no-tensor", "FAIL", f"t=118s  {mode_tag} max_abs_diff {max_abs}/255 > 10/255"))
+            failures += 1
+
 # 3. Reference frame checks
 thresholds = {}
 thresholds_err = None

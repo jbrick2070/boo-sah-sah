@@ -219,6 +219,21 @@ for stage in "${stages[@]}"; do
     air_files+=("$air")
 done
 
+if ! timeout 300 xcrun metal -std=metal4.0 -c "SirenCaustics.metal" -o "$build/film-siren.air" >"$tmp_log" 2>&1; then
+    rc=$?
+    if [[ $rc -eq 124 ]]; then
+        echo "siren: FAIL metal compile timed out (300s)"
+    else
+        echo "siren: FAIL $(first_error_line "$tmp_log")"
+    fi
+    ((failures++))
+else
+    if (( ! quiet )); then
+        echo "siren: OK"
+    fi
+    air_files+=("$build/film-siren.air")
+fi
+
 if (( failures > 0 )); then
     echo "METALLIB FAILED"
     exit 1
@@ -309,6 +324,29 @@ for stage in stages:
     if not quiet:
         summary = ", ".join(f"{n} -> {k}({i})" for n, k, i in printable) if printable else "(no resources)"
         print(f"  [{stage}] {summary}")
+
+# Parse native MSL SIREN64 kernels (Metal 4 tensor + scalar fallback) from SirenCaustics.metal so
+# FilmMeshPass.swift binds them by reflected parameter name from film-bindings.json too.
+siren_text = open("SirenCaustics.metal", "r", encoding="utf-8").read()
+for stage_name, fn_name in (("siren-tensor", "taipeiSirenCaustics"), ("siren-scalar", "taipeiSirenCausticsScalar")):
+    m_fn = re.search(r"\bkernel\s+void\s+" + re.escape(fn_name) + r"\s*\((.*?)\)\s*\{", siren_text, re.S)
+    if not m_fn:
+        errors.append(f"{stage_name}: could not find kernel {fn_name} in SirenCaustics.metal")
+        continue
+    stage_record = {"buffers": {}, "textures": {}, "samplers": {}}
+    printable = []
+    for var_name, kind, idx_s in attr_re.findall(m_fn.group(1)):
+        plural = kind + "s"
+        idx = int(idx_s)
+        stage_record[plural][var_name] = idx
+        printable.append((var_name, kind, idx))
+    for req_kind, req_name in (("buffers", "parameters"), ("buffers", "weights"), ("textures", "field")):
+        if req_name not in stage_record[req_kind]:
+            errors.append(f"{stage_name}: missing {req_kind[:-1]} '{req_name}' in {fn_name}")
+    all_stage_bindings[stage_name] = stage_record
+    if not quiet:
+        summary = ", ".join(f"{n} -> {k}({i})" for n, k, i in printable)
+        print(f"  [{stage_name}] {summary}")
 
 # Hard check: m2-mesh-glass-ps and m2-mesh-cutout-ps (and sibling m2 stages) must agree with m2-mesh-ps
 base_ps = all_stage_bindings.get("m2-mesh-ps", {})

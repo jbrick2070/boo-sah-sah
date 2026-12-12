@@ -89,6 +89,13 @@ typedef struct BooFilmFrameView {
     BooFilmPostConstants bloom_down_constants[6];
     BooFilmPostConstants bloom_up_constants[6];
     BooFilmPostConstants composite_constants;
+    // SIREN64 tensor caustics & HLSL live particles constants (from live_accelerators.cpp:2301-2308; m1_taipei_slice.cpp:3829-3917, 4388-4489)
+    float siren_params[4];
+    BooFilmM1SceneConstants particle_scene_constants;
+    BooFilmRotorWashConstants rotor_wash_constants;
+    uint32_t particle_dispatch_count;
+    uint32_t particle_draw_instances;
+    bool particle_draw_active;
 } BooFilmFrameView;
 
 // Expected mesh order (8 committed .bmesh assets verified by AssetCatalog in Assets.swift):

@@ -92,3 +92,59 @@ kernel void taipeiSirenCaustics(constant float4& parameters [[buffer(0)]],
     channels.a *= channels.a;
     field.write(half4(channels), pixel);
 }
+
+kernel void taipeiSirenCausticsScalar(constant float4& parameters [[buffer(0)]],
+                                      const device half* weights [[buffer(1)]],
+                                      texture2d<half, access::write> field [[texture(0)]],
+                                      uint2 pixel [[thread_position_in_grid]])
+{
+    if (pixel.x >= 320u || pixel.y >= 180u) {
+        return;
+    }
+    const float u = fma(float(pixel.x), 2.0f / 320.0f, -1.0f);
+    const float v = fma(float(pixel.y), 2.0f / 180.0f, -1.0f);
+    const float4 frequencies = float4(1, 2, 3, 4) * 2.7182817f;
+    const float4 phaseX = fma(u, frequencies, fma(parameters.x, 0.65f, parameters.z));
+    const float4 phaseY = fma(v, frequencies, parameters.y);
+    const float4 axesX = sin(phaseX);
+    const float4 axesY = cos(phaseY);
+    const float4 sumPhase = sin(phaseX + phaseY);
+    const float4 diffPhase = cos(phaseX - phaseY);
+
+    float state[kState];
+    for (uint i = 0; i < 4; ++i) {
+        state[i * 2] = axesX[i];
+        state[i * 2 + 1] = axesY[i];
+        state[8 + i * 2] = sumPhase[i];
+        state[9 + i * 2] = diffPhase[i];
+    }
+
+    for (int layer = 0; layer < kLayers; ++layer) {
+        const device half* layerWeights = weights + layer * 1024;
+        half stateHalf[kState];
+        for (int inIdx = 0; inIdx < kState; ++inIdx) {
+            stateHalf[inIdx] = half(state[inIdx]);
+        }
+        half activation[kExpansion];
+        for (int outIdx = 0; outIdx < kExpansion; ++outIdx) {
+            float sum = 0.0f;
+            for (int inIdx = 0; inIdx < kState; ++inIdx) {
+                sum = fma(float(stateHalf[inIdx]), float(layerWeights[inIdx * kExpansion + outIdx]), sum);
+            }
+            activation[outIdx] = half(sin(sum));
+        }
+        const device half* projWeights = layerWeights + kState * kExpansion;
+        for (int outIdx = 0; outIdx < kState; ++outIdx) {
+            float sum = state[outIdx];
+            for (int inIdx = 0; inIdx < kExpansion; ++inIdx) {
+                sum = fma(float(activation[inIdx]), float(projWeights[inIdx * kState + outIdx]), sum);
+            }
+            state[outIdx] = sum;
+        }
+    }
+
+    float4 channels(state[0], state[1], state[8], state[9]);
+    channels = fma(sin(channels), 0.5f, 0.5f);
+    channels.a *= channels.a;
+    field.write(half4(channels), pixel);
+}

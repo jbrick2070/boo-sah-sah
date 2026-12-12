@@ -548,6 +548,24 @@ FilmPostChainConstants buildFilmPostChainConstants(
     uint32_t canvasH,
     const FilmRasterOptions& options = {}) noexcept;
 
+// from src/render/m1_taipei_slice.cpp:393-404, 3886-3917, 4401-4403, 4461-4480
+// and src/render/live_accelerators.cpp:2301-2308
+struct FilmLiveParticlesFrame {
+    GpuM1SceneConstants scene{};
+    GpuRotorWashConstants rotorWash{};
+    uint32_t dispatchCount = 0u;
+    uint32_t drawInstances = 0u;
+    bool drawActive = false;
+    std::array<float, 4> sirenParams{};
+};
+
+FilmLiveParticlesFrame buildFilmLiveParticlesFrame(
+    const FrameContext& ctx,
+    const M1CameraState& cam,
+    uint32_t canvasW,
+    uint32_t canvasH,
+    const FilmRasterOptions& options = {}) noexcept;
+
 // from src/render/m1_taipei_slice.cpp:4732-4816, 4925-4932
 GpuM1PresentConstants buildFilmPresentConstants(
     const FrameContext& ctx,
@@ -628,6 +646,37 @@ typedef struct BooFilmPostConstants {
 } BooFilmPostConstants;
 
 _Static_assert(sizeof(BooFilmPostConstants) == 112, "BooFilmPostConstants must be 112 bytes (28 dwords)");
+
+// Plain-C mirror of boo::film::GpuM1SceneConstants (src/render/m1_taipei_slice.cpp:112-131, 112 B = 28 dwords)
+typedef struct BooFilmM1SceneConstants {
+    float cam_eye[3];
+    float fov_y;
+    float cam_right[3];
+    float aspect;
+    float cam_up[3];
+    float film_time;
+    float cam_forward[3];
+    float reveal_open01;
+    uint32_t canvas_width;
+    uint32_t canvas_height;
+    uint32_t expect_seq;
+    uint32_t scene_flags;
+    float emissive_pulse;
+    float mood_intensity;
+    uint32_t shot_index;
+    uint32_t deterministic_seed;
+    uint32_t mesh_base_indices[4];
+} BooFilmM1SceneConstants;
+
+_Static_assert(sizeof(BooFilmM1SceneConstants) == 112, "BooFilmM1SceneConstants must be 112 bytes (28 dwords)");
+
+// Plain-C mirror of boo::film::GpuRotorWashConstants (src/render/m1_taipei_slice.cpp:133-137, 112 B = 28 dwords)
+typedef struct BooFilmRotorWashConstants {
+    float hubs[6][4];
+    float axis_and_motion[4];
+} BooFilmRotorWashConstants;
+
+_Static_assert(sizeof(BooFilmRotorWashConstants) == 112, "BooFilmRotorWashConstants must be 112 bytes (28 dwords)");
 
 // Plain-C mirror of boo::film::GpuM1PresentConstants (src/render/m1_taipei_slice.cpp:288-334, 512 B = 128 dwords)
 typedef struct BooFilmPresentConstants {

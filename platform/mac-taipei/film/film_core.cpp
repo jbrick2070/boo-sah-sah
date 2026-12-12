@@ -1316,6 +1316,93 @@ FilmPostChainConstants buildFilmPostChainConstants(
     return out;
 }
 
+// from src/render/m1_taipei_slice.cpp:393-404, 3886-3917, 4401-4403, 4461-4480
+// and src/render/live_accelerators.cpp:2301-2308
+FilmLiveParticlesFrame buildFilmLiveParticlesFrame(
+    const FrameContext& ctx,
+    const M1CameraState& cam,
+    uint32_t canvasW,
+    uint32_t canvasH,
+    const FilmRasterOptions& options) noexcept {
+    canvasW = std::max(1u, canvasW);
+    canvasH = std::max(1u, canvasH);
+    const ShowVisualMode visualMode = options.visualMode;
+    const double sr = static_cast<double>(std::max<int32_t>(1, ctx.sampleRate));
+    const float exactTimeSec = static_cast<float>(static_cast<double>(ctx.samplePosition) / sr);
+
+    uint32_t flags = (ctx.edition == Edition::Midnight) ? 1u : 0u;
+    if (visualMode == ShowVisualMode::M2Trilogy180s) {
+        flags |= 2u | (std::min(2u, static_cast<uint32_t>(ctx.samplePosition / 2880000)) << 2u);
+    } else if (visualMode == ShowVisualMode::SoloCUDA ||
+               (visualMode == ShowVisualMode::FullFilm360s && exactTimeSec >= 195.0f && exactTimeSec < 245.0f)) {
+        flags |= 16u;
+    } else if (visualMode != ShowVisualMode::M1Slice60s && visualMode != ShowVisualMode::LegacyM0) {
+        flags |= 32u;
+    }
+
+    // Left-handed camera basis matching m1_taipei_slice.cpp:393-404 (buildCameraBasis)
+    auto norm3 = [](float v[3]) noexcept {
+        const float len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (len > 1e-6f) {
+            v[0] /= len;
+            v[1] /= len;
+            v[2] /= len;
+        }
+    };
+    auto cr3 = [](const float a[3], const float b[3], float out[3]) noexcept {
+        out[0] = a[1] * b[2] - a[2] * b[1];
+        out[1] = a[2] * b[0] - a[0] * b[2];
+        out[2] = a[0] * b[1] - a[1] * b[0];
+    };
+
+    FilmLiveParticlesFrame out{};
+    std::memcpy(out.scene.camEye, cam.eye, sizeof(out.scene.camEye));
+    out.scene.fovY = cam.fovYRadians;
+    out.scene.aspect = 16.0f / 9.0f;
+    out.scene.camForward[0] = cam.target[0] - cam.eye[0];
+    out.scene.camForward[1] = cam.target[1] - cam.eye[1];
+    out.scene.camForward[2] = cam.target[2] - cam.eye[2];
+    norm3(out.scene.camForward);
+    cr3(cam.up, out.scene.camForward, out.scene.camRight);
+    norm3(out.scene.camRight);
+    cr3(out.scene.camForward, out.scene.camRight, out.scene.camUp);
+    norm3(out.scene.camUp);
+    out.scene.filmTime = exactTimeSec;
+    out.scene.revealOpen01 = cam.revealOpen01;
+    out.scene.canvasWidth = canvasW;
+    out.scene.canvasHeight = canvasH;
+    // Bit 10 (1024u) marks particleBufferIsSubstitute (m1_taipei_slice.cpp:4443, 4461)
+    out.scene.sceneFlags = flags | (effectiveEffectsDetail(ctx) << 8u) | 1024u;
+    out.scene.emissivePulse = cam.emissivePulse;
+    out.scene.moodIntensity = ctx.moodIntensity;
+    out.scene.shotIndex = (cam.shotIndex & 0xFFu);
+    out.scene.deterministicSeed = static_cast<uint32_t>(ctx.randomSeed & 0xFFFFFFFFULL);
+
+    // Substitute particle count (m1_taipei_slice.cpp:4401-4402; kSubParticleCount = 8192u)
+    const uint32_t subParticleCount = (ctx.qualityPreset == QualityPresetId::Lite) ? 2048u : 8192u;
+    out.dispatchCount = subParticleCount;
+    out.rotorWash = rotorWashConstants(visualMode, ctx, out.scene.filmTime);
+
+    const bool orbital = isOrbitalCutaway(visualMode, ctx);
+    const int64_t riverSample = shanghaiRiverSample(visualMode, ctx);
+    out.drawActive = !ctx.interactive.renderTileEnabled &&
+                     (ctx.interactive.aovMode == 0u) &&
+                     !orbital &&
+                     (riverSample < 0);
+    out.drawInstances = out.drawActive
+        ? ((out.rotorWash.axisAndMotion[3] > 0.0f) ? (2u * 6u * 3u * 40u) : subParticleCount)
+        : 0u;
+
+    // Exact SIREN64 caustic inputs from src/render/live_accelerators.cpp:2301-2308
+    const float exactSirenTime = static_cast<float>(
+        std::fmod(std::max(0.0, static_cast<double>(ctx.samplePosition) / sr), 360.0));
+    const float revealArg = std::clamp(cam.revealOpen01, 0.0f, 1.0f);
+    const float editionShiftArg = ((ctx.edition == Edition::Midnight) ? 1.5707963f : 0.0f) +
+                                  static_cast<float>(out.scene.deterministicSeed & 0xFFu) * 0.0125f;
+    out.sirenParams = {exactSirenTime, revealArg, editionShiftArg, 0.0f};
+    return out;
+}
+
 // from src/render/m1_taipei_slice.cpp:4732-4816, 4925-4932
 GpuM1PresentConstants buildFilmPresentConstants(
     const FrameContext& ctx,
@@ -1394,7 +1481,9 @@ bool boo_film_cbuffer_asserts_compiled(void) {
            sizeof(boo::film::CityLightSetHeader) == 16u &&
            boo::kCityLightCellBufferUints == 3084u &&
            sizeof(boo::film::GpuM1SceneConstants) == 112u &&
+           sizeof(BooFilmM1SceneConstants) == 112u &&
            sizeof(boo::film::GpuRotorWashConstants) == 112u &&
+           sizeof(BooFilmRotorWashConstants) == 112u &&
            sizeof(boo::film::GpuLiveParticle) == 32u &&
            sizeof(boo::film::GpuM1TensorSubConstants) == 16u &&
            sizeof(boo::GpuM1PostConstants) == 112u &&

@@ -1572,5 +1572,14 @@ bool boo_film_scene_prepare_frame(
     out_frame->halo_a_mip = post.haloAMip;
     out_frame->halo_b_mip = post.haloBMip;
     std::memcpy(&out_frame->composite_constants, &post.composite, sizeof(BooFilmPostConstants));
+
+    // Populate SIREN64 tensor inputs & live particle simulation/draw constants (live_accelerators.cpp:2301-2308; m1_taipei_slice.cpp:3829-3917, 4388-4489)
+    const FilmLiveParticlesFrame liveParticles = buildFilmLiveParticlesFrame(f, camera, opts.width, opts.height, opts);
+    std::copy_n(liveParticles.sirenParams.data(), 4, out_frame->siren_params);
+    std::memcpy(&out_frame->particle_scene_constants, &liveParticles.scene, sizeof(BooFilmM1SceneConstants));
+    std::memcpy(&out_frame->rotor_wash_constants, &liveParticles.rotorWash, sizeof(BooFilmRotorWashConstants));
+    out_frame->particle_dispatch_count = liveParticles.dispatchCount;
+    out_frame->particle_draw_instances = liveParticles.drawInstances;
+    out_frame->particle_draw_active = liveParticles.drawActive;
     return true;
 }

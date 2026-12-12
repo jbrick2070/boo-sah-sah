@@ -290,15 +290,24 @@ final class FilmRenderer {
         _ = try ensureFilmMeshRenderer()
     }
 
+    var usesFilmTensorCaustics: Bool {
+        if let existing = filmMeshRenderer {
+            return existing.usesMetal4TensorCaustics
+        }
+        return pipeline.usesNeuralCaustics
+    }
+
     private func ensureFilmMeshRenderer() throws -> FilmMeshRenderer {
         if let existing = filmMeshRenderer {
+            existing.useTensorCaustics = pipeline.usesNeuralCaustics
             return existing
         }
         let created = try FilmMeshRenderer(
             device: pipeline.device,
             queue: pipeline.queue,
             resourcesURL: resourcesURL,
-            seed: seed)
+            seed: seed,
+            useTensorCaustics: pipeline.usesNeuralCaustics)
         filmMeshRenderer = created
         return created
     }
