@@ -7,14 +7,23 @@ macos_min="26.0"
 target_triple="arm64-apple-macos${macos_min}"
 app="$build/Taipei Preview.app"
 swift_sources=(main.swift)
+film_objects="$build"
+codec=0
+director=0
 case "${1:-}" in
-    --codec-preview)
-        app="$build/Taipei Codec Preview.app"
-        swift_sources+=(-D BOO_FILM_CODEC FilmCodec.swift FilmVideoSession.swift FilmCodecGate.swift)
-        ;;
+    --codec-preview) codec=1; app="$build/Taipei Codec Preview.app" ;;
+    --parity-preview) codec=1; director=1; app="$build/Taipei Parity Preview.app" ;;
     "") ;;
-    *) echo "Usage: bash build.sh [--codec-preview]" >&2; exit 2 ;;
+    *) echo "Usage: bash build.sh [--codec-preview|--parity-preview]" >&2; exit 2 ;;
 esac
+if (( codec )); then
+    swift_sources+=(-D BOO_FILM_CODEC FilmCodec.swift FilmVideoSession.swift FilmCodecGate.swift)
+fi
+if (( director )); then
+    film_objects="$build/parity"
+    mkdir -p "$film_objects"
+    swift_sources+=(-D BOO_FILM_DIRECTOR -Xcc -DBOO_FILM_DIRECTOR=1 FilmDirector.swift FilmDirectorGate.swift)
+fi
 binary="$app/Contents/MacOS"
 resources="$app/Contents/Resources"
 mkdir -p "$binary" "$resources"
@@ -22,7 +31,7 @@ mkdir -p "$binary" "$resources"
 python3 -I shader-cache.py || exit 1
 stages=(fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment)
 metal_objects=()
-if [[ "${1:-}" == --codec-preview ]]; then
+if (( codec )); then
     xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c FilmCodec.metal -o "$build/codec.air"
     metal_objects+=("$build/codec.air")
 fi
@@ -41,6 +50,17 @@ cp "$build/film.metallib" "$resources/film.metallib"
 cp "$build/film-bindings.json" "$resources/film-bindings.json"
 
 cxx=(xcrun clang++ -target "$target_triple" -std=c++20 -O2)
+if (( director )); then
+    # Bind the converted model to the source IR used by the numerical test.
+    shasum -a 256 --check --status <<'CHECKSUMS'
+f919bc523849191bde20812297e40c0735a7685f57525f7d03ed4c3fd8f90aaf  ../../assets/models/madame_n_director.xml
+72f7826cf0c8feaffb5b1f462f4b329cfe9be64b522c2025e44d0639c007ccf1  ../../assets/models/madame_n_director.bin
+c7a5594099c4e801e69dcbcaf3583d9e2ca7390b1ccb7322dac5aa5bf37acecb  MadameN.mlmodel
+CHECKSUMS
+    xcrun coremlcompiler compile MadameN.mlmodel "$resources" >/dev/null
+    cp ../../assets/models/madame_n_director.bin "$resources/"
+    cxx+=(-DBOO_FILM_DIRECTOR=1)
+fi
 "${cxx[@]}" -I../../include -c camera.cpp -o "$build/camera.o"
 "${cxx[@]}" -I../../src/render -c caustics.cpp -o "$build/caustics.o"
 "${cxx[@]}" -I../../include -c ../../src/render/m1_scene.cpp -o "$build/m1_scene.o"
@@ -55,8 +75,8 @@ cxx=(xcrun clang++ -target "$target_triple" -std=c++20 -O2)
 "${cxx[@]}" -I../../include -c ../../src/core/baked_physics.cpp -o "$build/baked_physics.o"
 "${cxx[@]}" -I../../include -c ../../src/render/city_modules.cpp -o "$build/city_modules.o"
 "${cxx[@]}" -I../../include -c ../../src/inference/scripted_director.cpp -o "$build/scripted_director.o"
-"${cxx[@]}" -I../../include -I../../src/render -I. -c film/film_core.cpp -o "$build/film_core.o"
-"${cxx[@]}" -I../../include -I../../src/render -I. -c film/film_scene.cpp -o "$build/film_scene.o"
+"${cxx[@]}" -I../../include -I../../src/render -I. -c film/film_core.cpp -o "$film_objects/film_core.o"
+"${cxx[@]}" -I../../include -I../../src/render -I. -c film/film_scene.cpp -o "$film_objects/film_scene.o"
 "${cxx[@]}" -I../../include -c BakedBridge.cpp -o "$build/BakedBridge.o"
 "${cxx[@]}" -I../../include bphys_ref.cpp \
     "$build/baked_physics.o" "$build/city_modules.o" "$build/m1_scene.o" \
@@ -68,7 +88,7 @@ cxx=(xcrun clang++ -target "$target_triple" -std=c++20 -O2)
 xcrun swiftc -target "$target_triple" -O -import-objc-header PreviewBridging.h "${swift_sources[@]}" Assets.swift BakedPhysics.swift FilmMeshPass.swift FilmRenderer.swift Transport.swift Soundtrack.swift Captions.swift TaipeiPipeline.swift RayProbe.swift RayReceiverAtlas.swift RayReceiverCheck.swift RayLighting.swift RayLightingGate.swift RayDeformGate.swift RayCityGate.swift RayResolve.swift Strings.swift Technologies.swift \
     "$build/camera.o" "$build/caustics.o" "$build/m1_scene.o" "$build/post.o" "$build/audio_engine.o" "$build/score.o" \
     "$build/json.o" "$build/timeline.o" "$build/bmesh.o" "$build/btex.o" "$build/AssetsBridge.o" \
-    "$build/baked_physics.o" "$build/city_modules.o" "$build/scripted_director.o" "$build/film_core.o" "$build/film_scene.o" "$build/BakedBridge.o" \
+    "$build/baked_physics.o" "$build/city_modules.o" "$build/scripted_director.o" "$film_objects/film_core.o" "$film_objects/film_scene.o" "$build/BakedBridge.o" \
     -lc++ -Xlinker -dead_strip -o "$binary/TaipeiPreview"
 rm -f "$resources/TaipeiScore.wav"
 "$binary/TaipeiPreview" --render-score family "$resources/TaipeiScore-family.wav"
@@ -97,7 +117,10 @@ xcrun actool AppIcon.icon --compile "$resources" --app-icon AppIcon --platform m
     --target-device mac --minimum-deployment-target 26.0 --errors --warnings \
     --output-partial-info-plist "$build/AppIcon-partial.plist" >/dev/null
 cp Info.plist "$app/Contents/Info.plist"
-if [[ "${1:-}" == --codec-preview ]]; then
+if (( director )); then
+    plutil -replace CFBundleIdentifier -string com.boosahsah.taipei-preview.parity "$app/Contents/Info.plist"
+    plutil -replace CFBundleDisplayName -string "BOO SAH SAH Parity Preview" "$app/Contents/Info.plist"
+elif (( codec )); then
     plutil -replace CFBundleIdentifier -string com.boosahsah.taipei-preview.codec "$app/Contents/Info.plist"
     plutil -replace CFBundleDisplayName -string "BOO SAH SAH Codec Preview" "$app/Contents/Info.plist"
 fi

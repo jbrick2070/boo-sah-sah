@@ -127,13 +127,31 @@ struct FilmLiveControls: Equatable {
     var audioHigh: Float = 0
     var audioBeat: Float = 0
     var audioLevel: Float = 0
+    #if BOO_FILM_DIRECTOR
+    var directorEnvelope: Float?
+    var directorPlaying = true
+    var mood: FilmDirector.Mood?
+    #endif
 
     var motionScale: Float { reducedMotion ? Self.reducedMotionScale : 1 }
     /// boo::cityFlightMotion(reducedFlash, motionScale)
     var bakedMotion: Float { min(motionScale, reducedFlash ? 0.45 : 1) }
     var cStruct: BooFilmLiveControls {
-        BooFilmLiveControls(reduced_flash: reducedFlash, motion_scale: motionScale, audio_low: audioLow,
-                            audio_mid: audioMid, audio_high: audioHigh, audio_beat: audioBeat, audio_level: audioLevel)
+        var value = BooFilmLiveControls()
+        value.reduced_flash = reducedFlash
+        value.motion_scale = motionScale
+        value.audio_low = audioLow
+        value.audio_mid = audioMid
+        value.audio_high = audioHigh
+        value.audio_beat = audioBeat
+        value.audio_level = audioLevel
+        #if BOO_FILM_DIRECTOR
+        if let mood {
+            value.use_director = true
+            value.director = (mood.bloom, mood.iris, mood.tension, mood.spectral, mood.cut)
+        }
+        #endif
+        return value
     }
 }
 

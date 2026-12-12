@@ -132,6 +132,9 @@ final class FilmRenderer {
 
     var edition: FilmEdition
     var enableSignalHijack = false
+    #if BOO_FILM_DIRECTOR
+    var director: FilmDirector?
+    #endif
     var useMetalFX = true {
         didSet {
             filmMeshRenderer?.useMetalFX = useMetalFX
@@ -389,6 +392,17 @@ final class FilmRenderer {
     ) throws -> FilmSceneState {
         let state = sceneState(at: filmSeconds)
         let meshRenderer = try ensureFilmMeshRenderer()
+        #if BOO_FILM_DIRECTOR
+        var controls = live
+        if let director, let live {
+            let mood = director.evaluate(seconds: Float(state.filmSeconds), edition: edition,
+                                         envelope: live.directorEnvelope, playing: live.directorPlaying)
+            controls?.mood = mood
+            director.observe(cmd, applied: mood?.inferred == true)
+        }
+        #else
+        let controls = live
+        #endif
         _ = try meshRenderer.encode(
             cmd,
             to: target,
@@ -398,7 +412,7 @@ final class FilmRenderer {
             flipVertical: flipVertical,
             showPresentOverlay: showOverlay,
             codecHijackActive: codecHijackActive ?? enableSignalHijack,
-            live: live)
+            live: controls)
         if showOverlay {
             guard let destination = target.colorAttachments[0].texture else {
                 throw PreviewError("The film overlay needs an output texture.")

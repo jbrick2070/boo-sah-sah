@@ -74,3 +74,30 @@ The sandboxed preview at 250 s measured 31.44 dB RGB PSNR between the clean 720p
 The 60 moving samples after warmup all used MetalFX for 1440p output. The sandbox run sampled verified hardware on all 60, with 59 distinct decoded images, a maximum film-time delay of 33.34 ms, 9.27 ms worker p95 and 15.46 ms GPU p95. With Metal API Validation enabled, a separate run sampled hardware on all 60 with 58 distinct images and 19.59 ms GPU p95. The GPU and asynchronous worker timings overlap. These are short offscreen tests. Continuous 60 Hz presentation and visible playback still require an unlocked display.
 
 A build without codec support passed the film-core test and reproduced the original `e9531eb` 720p PNGs byte for byte at 250 s with `--overlay` and with `--enable-signal-hijack` separately.
+
+## Optional Madame N director
+
+The parity preview adds the film's original Madame N model to the hardware codec preview. Each feature has its own launch flag. Both the normal build and the parity preview without `--coreml-director` retain the scripted director.
+
+```sh
+bash build.sh --parity-preview
+preview=".build/Taipei Parity Preview.app/Contents/MacOS/TaipeiPreview"
+"$preview" --selftest-film-director
+"$preview" --coreml-director --seconds 154
+```
+
+The build pins the SHA-256 of the XML, BIN and converted Core ML asset. `MadameN.mlmodel` is the original 14,495-byte converted model from `archive/mac-native-port-ae984f5` at `platform/mac-director-probe/madame_n_director.mlmodel`. Xcode compiles it locally. The numerical check independently evaluates the four dense layers, ReLU, softmax and sigmoid against the FP32 weights in [the Windows model](../../assets/models/madame_n_metadata.json).
+
+The shared scripted director advances once before producing the 16 input features. The Mac takes the measured mono RMS of the current song or score before playback volume and follower smoothing, applies the Windows 2.2 gain, and uses the analytical envelope while analysis is unavailable. The Windows mixer combines the song and synth, so the live envelopes can differ.
+
+A serial worker admits one prediction at a time, at most five per second. A seek or edition change retires the previous result. The worker drops obsolete predictions. The player holds the current pose on pause and eases back toward scripted controls if an active sample expires after one second. One snapshot drives baked iris transforms, camera, stage lighting and bloom. Signal Hijack keeps its authored lock from 245 s until 275 s. The opening before the Last Light handoff, the Shanghai river and orbital cutaways, and the completed Dawn move also keep the scripted path.
+
+Command-T reports Core ML activity after a Metal frame using predicted controls completes. Apple's [CPU and Neural Engine setting](https://developer.apple.com/documentation/coreml/mlcomputeunits/cpuandneuralengine) allows either device. The [compute plan](https://developer.apple.com/documentation/coreml/mlcomputeplan) reports preferred devices. Runtime Neural Engine attribution requires separate evidence.
+
+### Apple M6 director checks, 12 December 2026
+
+Family with Metal API Validation and Midnight under an ad-hoc App Sandbox signature both passed 1,024 numerical comparisons with zero category differences and maximum absolute error `1.073e-6`. The 640×360 live graph changed pixels at 38, 75, 105, 154, 175, 197 and 275 s. Every pixel matched scripted output at 20, 82, 245, 250, 274.9, 295 and 350 s. The missing-model error in this check is deliberate. Cold startup, seek during a prediction, holding, expiry, edition, invalid output and the locked cut all passed. The normal build passed the film-core checks and reproduced the original 154 s and 250 s 720p PNGs byte for byte.
+
+In a moving shot beginning at 154 s, each run completed eight predictions over 90 frames. After 30 warmup frames, all 60 measured frames used the inferred controls and MetalFX at 1440p output. GPU p95 was 14.92 ms with validation and 15.06 ms in the sandbox. The sandbox model-call p95 on the separate numerical test was 0.014 ms. These tests used an offscreen target and a synthetic envelope for the moving shot. Visible presentation and live music still need a separate playback check.
+
+The compute plan preferred CPU on all seven layers. A targeted Instruments run recorded zero Neural Engine hardware intervals and zero Core ML signpost rows, leaving execution-device attribution unresolved. The preview makes no Neural Engine claim.

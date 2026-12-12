@@ -59,6 +59,9 @@ struct TechnologySnapshot {
     #if BOO_FILM_CODEC
     var hardwareCodec: FilmCodec.Status?
     #endif
+    #if BOO_FILM_DIRECTOR
+    var director: FilmDirector.Status?
+    #endif
     var tensorCaustics = false
     var reducedFlash = false
     var reducedMotion = false
@@ -372,11 +375,24 @@ func technologies(
         failed: !allBakedPresent
     )
 
-    let npuLine = TechnologyLine(
-        technology: strings.text("mac.tech.row.openvino_npu", fallback: "OpenVINO NPU director"),
-        status: appleEquiv("mac.tech.equiv_scripted_director", fallback: "ScriptedDirector"),
-        evidence: strings.text("mac.tech.ev.openvino_npu", fallback: "Deterministic CPU stage director (OpenVINO NPU is Windows only)")
-    )
+    let npuLine: TechnologyLine = {
+        #if BOO_FILM_DIRECTOR
+        if let director = snapshot.director {
+            if director == .active {
+                return TechnologyLine(technology: "Madame N · Core ML", status: activeStatus,
+                                      evidence: "16 → 64 → 32 → 10 · Core ML → Metal")
+            }
+            return TechnologyLine(technology: "Madame N · Core ML",
+                status: fallbackStatus("mac.tech.equiv_scripted_director", fallback: "ScriptedDirector"),
+                evidence: director == .unavailable ? "Core ML · " + unavailableStatus : "ScriptedDirector → Metal")
+        }
+        #endif
+        return TechnologyLine(
+            technology: strings.text("mac.tech.row.openvino_npu", fallback: "OpenVINO NPU director"),
+            status: appleEquiv("mac.tech.equiv_scripted_director", fallback: "ScriptedDirector"),
+            evidence: strings.text("mac.tech.ev.openvino_npu", fallback: "Deterministic CPU stage director (OpenVINO NPU is Windows only)")
+        )
+    }()
 
     let codecLine: TechnologyLine = {
         #if BOO_FILM_CODEC

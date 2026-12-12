@@ -891,6 +891,52 @@ void boo_film_scene_destroy(BooFilmSceneHandle* handle) {
     delete handle;
 }
 
+#ifdef BOO_FILM_DIRECTOR
+struct BooDirector {
+    ScriptedDirector scripted;
+};
+
+BooDirector* boo_director_create(void) { return new (std::nothrow) BooDirector{}; }
+void boo_director_destroy(BooDirector* handle) { delete handle; }
+
+bool boo_director_eligible(float seconds) {
+    if (!std::isfinite(seconds) || seconds < 0 || seconds > 360) return false;
+    FrameContext ctx{};
+    ctx.sampleRate = kDefaultSampleRate;
+    ctx.samplePosition = std::llround(double(seconds) * ctx.sampleRate);
+    const auto mode = ShowVisualMode::FullFilm360s;
+    const auto& cue = film360Acts()[findFilmActIndexAtSample(ctx.samplePosition)];
+    // Last Light before the handoff, the river and space cutaways, and the
+    // completed Dawn move have no director-controlled camera or stage.
+    return cue.allowDirectorModulation && seconds >= kLastLightKeys.back().t && seconds < 341.8f &&
+           shanghaiRiverSample(mode, ctx) < 0 && !isOrbitalCutaway(mode, ctx);
+}
+
+bool boo_director_input(BooDirector* handle, float seconds, uint32_t edition, uint64_t seed,
+                        bool reset, double dt, float envelope, float features[16], uint32_t* category) {
+    if (!handle || !features || !category || !std::isfinite(seconds) || !std::isfinite(dt)) return false;
+    try {
+        FilmRasterOptions opts{};
+        if (seed) opts.seed = seed;
+        opts.edition = edition == 1 ? Edition::Midnight : Edition::Family;
+        opts.directorDelta = std::clamp(dt, 0.0, 0.1);
+        if (std::isfinite(envelope) && envelope >= 0) opts.directorAudio = std::min(envelope, 1.0f);
+        if (reset) handle->scripted.reset(opts.seed);
+        // makeFilmFrameContext advances the scripted director exactly once.
+        // Features 10–14 are the updated baseline, never the previous prediction.
+        const auto ctx = makeFilmFrameContext(seconds, opts, &handle->scripted);
+        const auto cue = makeFilmSceneCue(ctx.actIndex, opts.seed, opts.sampleRate);
+        if (!cue.allowDirectorModulation) return false;
+        *category = static_cast<uint32_t>(handle->scripted.currentState().category);
+        const auto fv = handle->scripted.buildFeatures(ctx, &cue);
+        std::copy(fv.values.begin(), fv.values.end(), features);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+#endif
+
 namespace {
 void applyLiveControls(FilmRasterOptions& opts, const BooFilmLiveControls* live) {
     if (!live) return;
@@ -902,6 +948,12 @@ void applyLiveControls(FilmRasterOptions& opts, const BooFilmLiveControls* live)
     opts.audioReactive.high = finite01(live->audio_high);
     opts.audioReactive.beat = finite01(live->audio_beat);
     opts.audioReactive.level = finite01(live->audio_level);
+#ifdef BOO_FILM_DIRECTOR
+    if (live->use_director && std::all_of(std::begin(live->director), std::end(live->director),
+            [](float value) { return std::isfinite(value) && value >= 0 && value <= 1; })) {
+        opts.directorControls = live->director;
+    }
+#endif
 }
 } // namespace
 

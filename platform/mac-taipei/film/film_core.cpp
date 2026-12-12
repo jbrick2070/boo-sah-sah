@@ -898,6 +898,21 @@ FrameContext makeFilmFrameContext(
     if (!persistentDirector) {
         director.reset(options.seed);
     }
+#ifdef BOO_FILM_DIRECTOR
+    if (persistentDirector) {
+        if (options.directorAudio >= 0.0f) ctx.audioEnvelope = options.directorAudio;
+        ctx.dtSeconds = options.directorDelta;
+    }
+    if (options.directorControls && cue.allowDirectorModulation) {
+        const auto* values = options.directorControls;
+        ctx.moodBloomStrength = values[0];
+        ctx.moodIrisAngle = values[1];
+        ctx.moodIntensity = values[2];
+        ctx.moodPaletteAccent = values[3];
+        ctx.moodCutAccent = values[4];
+        return ctx;
+    }
+#endif
     const DirectorMoodState mood = director.evaluate(ctx, &cue);
     ctx.moodIrisAngle = mood.irisAngle;
     ctx.moodIntensity = mood.lightTension;

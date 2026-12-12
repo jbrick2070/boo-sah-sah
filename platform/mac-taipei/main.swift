@@ -248,6 +248,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         #if BOO_FILM_CODEC
         snapshot.hardwareCodec = filmRenderer.codec?.status
         #endif
+        #if BOO_FILM_DIRECTOR
+        snapshot.director = filmRenderer.director?.status
+        #endif
         snapshot.tensorCaustics = filmRenderer.usesFilmTensorCaustics
         snapshot.reducedFlash = reducedFlash
         snapshot.reducedMotion = reducedMotion
@@ -310,9 +313,15 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     }
 
     /// Every transport action reaches the song at once; the deck's timer is only a backup and the fade.
-    private func transport(_ action: (FilmTransportClock) -> Void) {
+    private func transport(seeking: Bool = true, _ action: (FilmTransportClock) -> Void) {
         guard let clock = transportClock else { return }
         action(clock)
+        #if BOO_FILM_DIRECTOR
+        if seeking, let director = filmRenderer.director {
+            director.reset()
+            invalidateFrame()
+        }
+        #endif
         #if BOO_FILM_CODEC
         if filmRenderer.codec != nil { invalidateFrame() }
         #endif
@@ -432,7 +441,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     }
 
     func togglePlayPause() {
-        transport { $0.togglePlayPause() }
+        transport(seeking: false) { $0.togglePlayPause() }
     }
 
     func scrub(by deltaSeconds: Double) {
@@ -479,6 +488,12 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         controls.audioHigh = audio.high
         controls.audioBeat = audio.beat
         controls.audioLevel = audio.level
+        #if BOO_FILM_DIRECTOR
+        if filmRenderer.director != nil {
+            controls.directorPlaying = clock.isPlaying
+            controls.directorEnvelope = controls.directorPlaying ? audioDrive.directorEnvelope : nil
+        }
+        #endif
         return controls
     }
 
@@ -1192,6 +1207,10 @@ func printHelp() {
       Film menu                    Reduce Flashing / Reduce Motion (both off by default)
     """
     print(text)
+    #if BOO_FILM_DIRECTOR
+    print("  --coreml-director           Enable the Madame N director for live playback")
+    print("  --selftest-film-director    Check model fidelity and scene modulation offscreen")
+    #endif
     #if BOO_FILM_CODEC
     print("  --hardware-codec             Try hardware H.264 during live Signal Hijack")
     print("  --selftest-film-codec        Check clean canvas and hardware delivery offscreen")
@@ -1400,6 +1419,13 @@ func runPreview() throws {
     }
     var hardwareCodec = false
     #endif
+    #if BOO_FILM_DIRECTOR
+    if arguments == ["--selftest-film-director"] {
+        try runDirectorGate(renderer.filmRenderer)
+        return
+    }
+    var coreMLDirector = false
+    #endif
     if arguments == ["--technologies"] {
         var snapshot = TechnologySnapshot()
         snapshot.metalFXEnabled = useMetalFX
@@ -1461,6 +1487,11 @@ func runPreview() throws {
         #if BOO_FILM_CODEC
         case "--hardware-codec":
             hardwareCodec = true
+            index += 1
+        #endif
+        #if BOO_FILM_DIRECTOR
+        case "--coreml-director":
+            coreMLDirector = true
             index += 1
         #endif
         case "--enable-signal-hijack":
@@ -1711,6 +1742,12 @@ func runPreview() throws {
             try renderer.filmRenderer.preloadFilmRaster()
             #if BOO_FILM_CODEC
             if hardwareCodec { try renderer.filmRenderer.enableHardwareCodec() }
+            #endif
+            #if BOO_FILM_DIRECTOR
+            if coreMLDirector {
+                renderer.filmRenderer.director = FilmDirector(url: resources.appendingPathComponent("MadameN.mlmodelc"),
+                                                             seed: renderer.filmRenderer.seed)
+            }
             #endif
         }
         if liveDurationSeconds != nil {

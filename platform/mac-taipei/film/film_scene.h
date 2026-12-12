@@ -138,7 +138,21 @@ typedef struct BooFilmLiveControls {
     float audio_high;
     float audio_beat;
     float audio_level;
+#ifdef BOO_FILM_DIRECTOR
+    bool use_director;
+    float director[5];
+#endif
 } BooFilmLiveControls;
+
+#ifdef BOO_FILM_DIRECTOR
+typedef struct BooDirector BooDirector;
+BooDirector* boo_director_create(void);
+bool boo_director_eligible(float seconds);
+void boo_director_destroy(BooDirector* handle);
+// Uses the same feature builder and persistent baseline as Windows.
+bool boo_director_input(BooDirector* handle, float seconds, uint32_t edition, uint64_t seed,
+                        bool reset, double dt, float envelope, float features[16], uint32_t* category);
+#endif
 
 BooFilmSceneHandle* boo_film_scene_create(
     const BooBmeshView* meshes,

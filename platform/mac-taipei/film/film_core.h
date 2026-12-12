@@ -396,6 +396,12 @@ struct FilmRasterOptions {
     float motionScale = 1.0f;
     // Live playback only (measured audio bands); zero for every reference / headless path.
     AudioReactiveState audioReactive{};
+#ifdef BOO_FILM_DIRECTOR
+    // The draw thread supplies one immutable snapshot to both rig and scene.
+    const float* directorControls = nullptr;
+    float directorAudio = -1.0f;
+    double directorDelta = 1.0 / 60.0;
+#endif
     bool compareDirectorLighting = false;
     const float* dlssJitterPixels = nullptr;
     bool rayReconstruction = false;

@@ -462,6 +462,10 @@ struct AudioReactiveFollower {
 /// Turns the measured bands of the audible file into the follower's drive signals once per drawn frame.
 /// Held at rest while paused, muted, seeking, or before the file's analysis is ready.
 final class LiveAudioDrive {
+    #if BOO_FILM_DIRECTOR
+    // Gain independent, before follower smoothing and quantization.
+    private(set) var directorEnvelope: Float?
+    #endif
     private let analyzer = AudioBandAnalyzer()
     private var follower = AudioReactiveFollower()
     private var lastTime: Double?
@@ -476,8 +480,14 @@ final class LiveAudioDrive {
         lastUptime = now
         var hold = !playing || muted
         var bands: (low: Float, mid: Float, high: Float, level: Float) = (0, 0, 0, 0)
+        #if BOO_FILM_DIRECTOR
+        directorEnvelope = nil
+        #endif
         if let track = analyzer.track(for: source.url, maxSeconds: customMaxSeconds), let measured = track.sample(at: source.time) {
             bands = measured
+            #if BOO_FILM_DIRECTOR
+            directorEnvelope = min(1, measured.level * 2.2)
+            #endif
             if let last = lastTime, abs(source.time - last - dt) > 0.35 { hold = true } // a seek or loop jump
         } else {
             hold = true
