@@ -137,6 +137,8 @@
     "mac.demo.glass": "Glass med ray tracing",
     "mac.demo.path": "Path tracing",
     "mac.demo.grade": "Fargegradering",
+    "mac.demo.shading": "Nevral shading",
+    "mac.demo.shadingSplit": "Sammenlign shading",
     "mac.demo.focus": "Dybdeskarphet",
     "mac.demo.held": "Forbedre ved pause",
     "mac.demo.spatial": "Romlig filter",

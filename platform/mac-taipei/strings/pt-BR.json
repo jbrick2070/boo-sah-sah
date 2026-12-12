@@ -137,6 +137,8 @@
     "mac.demo.glass": "Vidro com ray tracing",
     "mac.demo.path": "Traçado de caminhos",
     "mac.demo.grade": "Gradação de cores",
+    "mac.demo.shading": "Sombreamento neural",
+    "mac.demo.shadingSplit": "Comparar sombreamento",
     "mac.demo.focus": "Profundidade de campo",
     "mac.demo.held": "Refinar na pausa",
     "mac.demo.spatial": "Filtro espacial",

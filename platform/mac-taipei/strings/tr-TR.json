@@ -137,6 +137,8 @@
     "mac.demo.glass": "Işın izlemeli cam",
     "mac.demo.path": "Yol izleme",
     "mac.demo.grade": "Film renk ayarı",
+    "mac.demo.shading": "Sinir ağıyla gölgeleme",
+    "mac.demo.shadingSplit": "Gölgelemeyi karşılaştır",
     "mac.demo.focus": "Alan derinliği",
     "mac.demo.held": "Duraklatınca iyileştir",
     "mac.demo.spatial": "Uzamsal filtre",

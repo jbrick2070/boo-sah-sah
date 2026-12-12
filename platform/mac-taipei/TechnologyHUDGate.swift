@@ -65,6 +65,13 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
 @MainActor func checkTechnologyHUD(renderer: TaipeiRenderer, strings: UiStringsCatalog) throws {
     _ = NSApplication.shared
     try CaptionView.verifyHUDLayout(resourcesURL: renderer.resourcesURL)
+    for size in [CGSize(width: 960, height: 540), CGSize(width: 1280, height: 720), CGSize(width: 1920, height: 1080)] {
+        let panel = DashboardLayout(in: size)
+        let bottom = panel.margin + panel.panelSize.height
+        try verifyDemo(panel.contentHeight * panel.scale <= panel.panelSize.height &&
+                       bottom + 8 <= size.height - DashboardLayout.barHeight(size.width) - DashboardLayout.barInset(size.height),
+                       "dashboard needs scrolling or overlaps the transport at \(size)")
+    }
     try FilmMeshRenderer.verifyAutomaticResolutionBudget()
     try verifyDemo(FilmTiming.selfTest(), "frame timing, expiry or missing display timestamps")
     try verifyDemo(FilmPresentationAudit.selfTest(), "timed presentation accounting")
@@ -254,6 +261,48 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     try verifyDemo(mesh.lastFrameResolution?.height == 540, "manual limit exceeded drawable")
     hud.reset()
     try verifyDemo(film.renderHeightLimit == nil, "Auto resolution")
+    #if BOO_FILM_SHADING
+    func shadingLine() -> TechnologyLine? {
+        let lines = technologies(for: renderer.pipeline, resourcesURL: renderer.resourcesURL, strings: strings,
+                                 snapshot: renderer.liveSnapshot(), runProbes: false)
+        return lines.first { $0.technology == hud.text("shading") }
+    }
+    hud.set(.shading, true)
+    try verifyDemo(shadingLine()?.status != hud.active && renderer.demoFrame == nil, "premature neural grade")
+    let graded = try frame(105)
+    try verifyDemo(graded != reference && shadingLine()?.status == hud.active &&
+                   shadingLine()?.evidence.contains("PSNR") == true, "neural shading in Technologies")
+    try verifyDemo(hud.rows.contains { $0.id == .shading && $0.active && $0.detail.contains("dB") },
+                   "missing neural shading score")
+    try captureDemo(hud, "neural-grade", film: graded)
+    hud.set(.shadingSplit, true)
+    let compared = try frame(105)
+    try verifyDemo(compared != graded && compared != reference && shadingLine()?.evidence.contains("A/B") == true &&
+                   hud.rows.contains { $0.id == .shadingSplit && $0.active }, "neural shading comparison")
+    try captureDemo(hud, "neural-split", film: compared)
+    _ = try frame(298)
+    try verifyDemo(shadingLine()?.status != hud.active && renderer.demoFrame?.shading == nil &&
+                   !hud.rows.contains { ($0.id == .shading || $0.id == .shadingSplit) && $0.active },
+                   "stale orbital grade")
+    hud.set(.shadingSplit, false)
+    try verifyDemo(try frame(105) == graded, "comparison lost underlying neural grade")
+    hud.set(.shading, false)
+    try verifyDemo(try frame(105) == reference && shadingLine()?.status != hud.active, "neural grade disable")
+    hud.set(.shadingSplit, true)
+    try verifyDemo(try frame(105) == compared, "standalone comparison")
+    try verifyDemo(hud.rows.contains { $0.id == .shading && $0.active && $0.enabled } &&
+                   renderer.demoFrame?.shading?.tensor == renderer.pipeline.usesNeuralCaustics,
+                   "incorrect comparison route or inactive neural network")
+    hud.set(.shadingSplit, false)
+    try verifyDemo(try frame(105) == reference, "standalone comparison restore")
+    hud.set(.shading, true)
+    hud.setLimit(1080)
+    try resolutionFrame(1080)
+    try verifyDemo(renderer.demoFrame?.shading?.pixels == 1920 * 1080, "grade did not precede scaling")
+    hud.reset()
+    try verifyDemo(try frame(105) == reference && !mesh.shadingRequest.requested, "neural grade reset")
+    print("PASS: completed neural grade and comparison, pre-scale PSNR, Technologies, orbital idle and exact restores")
+    #endif
     try key(45, "N", .shift)
     try verifyDemo(hud.comparing && !playhead.isPlaying && playhead.currentTime == 105, "Shift-N changed act")
     for device in OrchidDevice.allCases {
@@ -386,6 +435,16 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
         hud.set(.glass, true)
         try verifyDemo(try frame(105) != previous && renderer.demoFrame?.spatial == true &&
                        (renderer.demoFrame?.glassBatches ?? 0) > 0, "spatial glass")
+        #if BOO_FILM_SHADING
+        let beforeGrade = try frame(105)
+        hud.set(.shading, true)
+        try verifyDemo(try frame(105) != beforeGrade && renderer.demoFrame?.shading != nil &&
+                       renderer.demoFrame?.spatial == true && (renderer.demoFrame?.glassBatches ?? 0) > 0,
+                       "neural shading with spatial resolve and ray glass")
+        hud.set(.shading, false)
+        try verifyDemo(try frame(105) == beforeGrade, "neural shading changed ray glass after disable")
+        print("PASS: neural shading after ray glass and spatial High with exact restore")
+        #endif
         if measure { try measureDemoRoute(film, name: "spatial + glass") }
         _ = try frame(298)
         try verifyDemo(renderer.demoFrame?.rays == false && renderer.demoFrame?.particles == false &&

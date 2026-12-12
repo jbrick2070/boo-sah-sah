@@ -137,6 +137,8 @@
     "mac.demo.glass": "Glas mit Raytracing",
     "mac.demo.path": "Pathtracing",
     "mac.demo.grade": "Filmfarbgebung",
+    "mac.demo.shading": "Neuronales Shading",
+    "mac.demo.shadingSplit": "Shading vergleichen",
     "mac.demo.focus": "Schärfentiefe",
     "mac.demo.held": "Bei Pause verfeinern",
     "mac.demo.spatial": "Räumlicher Filter",

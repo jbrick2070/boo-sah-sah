@@ -137,6 +137,8 @@
     "mac.demo.glass": "光線追蹤玻璃",
     "mac.demo.path": "路徑追蹤",
     "mac.demo.grade": "影片調色",
+    "mac.demo.shading": "神經著色",
+    "mac.demo.shadingSplit": "比較著色效果",
     "mac.demo.focus": "景深",
     "mac.demo.held": "暫停時提升畫質",
     "mac.demo.spatial": "空間濾波",

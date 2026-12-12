@@ -137,6 +137,8 @@
     "mac.demo.glass": "Kaca dengan ray tracing",
     "mac.demo.path": "Pelacakan jalur",
     "mac.demo.grade": "Gradasi warna film",
+    "mac.demo.shading": "Shading neural",
+    "mac.demo.shadingSplit": "Bandingkan shading",
     "mac.demo.focus": "Kedalaman bidang",
     "mac.demo.held": "Perhalus saat jeda",
     "mac.demo.spatial": "Filter spasial",

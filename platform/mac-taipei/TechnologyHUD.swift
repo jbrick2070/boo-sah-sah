@@ -7,13 +7,18 @@ enum DemoRayMode: Int, Comparable {
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 
-/// Copy scalar evidence during encoding. Publish it only after that same command
+/// Capture evidence during encoding. Publish it only after that same command
 /// completes, and only if it still belongs to the selected settings.
 struct DemoFrame {
     let rays, paths, spatial, particles, rotorWash, audio, focus, scaled: Bool
     let batches, glassBatches, rasterPanes, historySamples: Int
     let resolution: (width: Int, height: Int, outputWidth: Int, outputHeight: Int)?
     var gpuMS: Double = 0
+    #if BOO_FILM_SHADING
+    private var shadingSample: FilmShading.Sample?
+    private(set) var shading: FilmShading.Result?
+    private(set) var shadingFailed: Bool
+    #endif
 
     init(mesh: FilmMeshRenderer?, live: FilmLiveControls) {
         let report = mesh?.rayLighting?.lastReport
@@ -30,16 +35,30 @@ struct DemoFrame {
         audio = live.audioLevel > 0 || live.audioBeat > 0
         focus = mesh?.lastFrameFocus == true
         scaled = mesh?.lastFrameScaled == true
+        #if BOO_FILM_SHADING
+        shadingSample = mesh?.lastShading
+        shadingFailed = mesh?.shadingFailed == true
+        #endif
     }
     func timed(_ ms: Double) -> Self {
         var copy = self
         copy.gpuMS = ms
+        #if BOO_FILM_SHADING
+        if let sample = shadingSample {
+            copy.shading = sample.afterCompletion()
+            copy.shadingFailed = copy.shading == nil
+            copy.shadingSample = nil
+        }
+        #endif
         return copy
     }
 }
 
 enum DemoEffect: String, CaseIterable, Identifiable {
     case rays, glass, path, spatial, held, metalFX, caustics, particles, bloom, focus, grade
+    #if BOO_FILM_SHADING
+    case shading, shadingSplit
+    #endif
     case director, reactive, hijack, codec
     #if BOO_FILM_CLEAN
     case clean
@@ -58,6 +77,10 @@ enum DemoEffect: String, CaseIterable, Identifiable {
         case .bloom: return "HDR"
         case .focus: return "DoF"
         case .grade: return "CDL"
+        #if BOO_FILM_SHADING
+        case .shading: return "MLP"
+        case .shadingSplit: return "A/B"
+        #endif
         case .director: return "ML"
         case .reactive: return "AUDIO"
         case .hijack: return "V"
@@ -82,12 +105,18 @@ enum HUDLevel { case full, compact, tab }
 struct DashboardLayout {
     let margin, width, scale, contentHeight: CGFloat
     let panelSize: CGSize
+    static func barHeight(_ width: CGFloat) -> CGFloat { width < 690 ? 26 : 34 }
+    static func barInset(_ height: CGFloat) -> CGFloat { height * 0.036 }
 
     init(in size: CGSize) {
         margin = min(16, max(6, size.height * 0.023))
         width = min(440, max(284, size.width * 0.365))
-        let height = max(0, size.height * 0.84 - margin)
         contentHeight = 235 + 18 * CGFloat(DemoEffect.allCases.count)
+        // Keep the complete panel visible at 960×540. Borrow empty space
+        // above the transport before scrolling, including on the right.
+        let clearance = Self.barHeight(size.width) + Self.barInset(size.height) + 8
+        let available = size.height - clearance - margin
+        let height = max(0, min(available, max(size.height * 0.84 - margin, contentHeight * 0.83)))
         scale = min(width / 360, max(0.83, height / contentHeight))
         panelSize = CGSize(width: 360 * scale, height: min(contentHeight * scale, height))
     }
@@ -178,6 +207,11 @@ struct DashboardLayout {
 
     func attach(to view: TaipeiView) {
         self.view = view
+        #if BOO_FILM_SHADING
+        // Prepare the small immutable model and pipeline before the transport
+        // starts. Toggling the grade during playback never recompiles them.
+        film.demoMesh?.prepareShading(allowTensor: initialTensor)
+        #endif
         if renderer.showOverlay { renderer.hudTiming = FilmTiming() }
         view.onToggleOverlay = { [weak self] in self?.toggleHUD() }
         view.onCycleHUD = { [weak self] in self?.cycle() }
@@ -395,6 +429,16 @@ struct DashboardLayout {
         case .grade:
             on = film.filmGradeEnabled
             used = on && frame != nil
+        #if BOO_FILM_SHADING
+        case .shading, .shadingSplit:
+            let split = effect == .shadingSplit
+            on = split ? s.shadingRequest.split : s.shadingRequest.requested
+            available = film.demoMesh != nil
+            used = on && frame?.shading != nil && (!split || frame?.shading?.split == true)
+            if used, let result = frame?.shading {
+                detail = split ? "A/B · 50/50" : (result.tensor ? "FP16 " : "FP32 ") + result.quality
+            } else if on && frame?.shadingFailed == true { detail = unavailable }
+        #endif
         case .director:
             title = "Madame N"
             #if BOO_FILM_DIRECTOR
@@ -473,6 +517,15 @@ struct DashboardLayout {
         case .particles: film.particlesEnabled = enabled
         case .bloom: film.bloomEnabled = enabled
         case .grade: film.filmGradeEnabled = enabled
+        #if BOO_FILM_SHADING
+        case .shading, .shadingSplit:
+            if let mesh = film.demoMesh {
+                var request = mesh.shadingRequest
+                if effect == .shadingSplit { request.split = enabled }
+                else { request.enabled = enabled; request.split = false }
+                mesh.configureShading(request, allowTensor: initialTensor)
+            }
+        #endif
         case .focus: film.depthOfFieldEnabled = enabled
         case .reactive: film.reactiveAudioEnabled = enabled
         case .hijack: renderer.enableSignalHijack = enabled
@@ -511,6 +564,9 @@ struct DashboardLayout {
         film.bloomEnabled = true
         film.depthOfFieldEnabled = true
         film.filmGradeEnabled = true
+        #if BOO_FILM_SHADING
+        film.demoMesh?.configureShading(.init())
+        #endif
         film.reactiveAudioEnabled = true
         #if BOO_FILM_CLEAN
         film.demoMesh?.cleanFeed = nil
@@ -677,7 +733,7 @@ struct DemoSurface: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hud.onRight ? .topTrailing : .topLeading)
                 if hud.level == .full {
                     transportBar(width: proxy.size.width)
-                        .padding(.trailing, layout.margin).padding(.bottom, proxy.size.height * 0.036)
+                        .padding(.trailing, layout.margin).padding(.bottom, DashboardLayout.barInset(proxy.size.height))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                         .environment(\.layoutDirection, .leftToRight)
                 }
@@ -756,6 +812,9 @@ struct DemoSurface: View {
                 tools
             }.frame(height: 27)
             engineRows([.rays, .glass, .particles, .caustics, .codec, .director])
+            #if BOO_FILM_SHADING
+            engineRows([.shading, .shadingSplit])
+            #endif
             #if BOO_FILM_CLEAN
             engineRows([.clean])
             #endif
@@ -931,7 +990,7 @@ struct DemoSurface: View {
             icon("info.circle", hud.text("info") + "  ⌘T", hud.details)
         }
         .foregroundStyle(jade)
-        .padding(.horizontal, 7).frame(height: tiny ? 26 : 34)
+        .padding(.horizontal, 7).frame(height: DashboardLayout.barHeight(width))
         .background(ink.opacity(0.94))
         .overlay(Rectangle().strokeBorder(jade.opacity(0.7)))
         .frame(maxWidth: width * 0.56, alignment: .trailing)

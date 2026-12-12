@@ -137,6 +137,8 @@
     "mac.demo.glass": "Szkło z ray tracingiem",
     "mac.demo.path": "Śledzenie ścieżek",
     "mac.demo.grade": "Kolorystyka filmu",
+    "mac.demo.shading": "Cieniowanie neuronowe",
+    "mac.demo.shadingSplit": "Porównaj cieniowanie",
     "mac.demo.focus": "Głębia ostrości",
     "mac.demo.held": "Popraw przy pauzie",
     "mac.demo.spatial": "Filtr przestrzenny",

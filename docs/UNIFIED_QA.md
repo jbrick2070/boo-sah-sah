@@ -76,6 +76,25 @@ The [live presentation audit](../platform/mac-taipei/README.md#live-presentation
 - The English Metal validation and sandboxed Arabic Midnight HUD tests exercised all 16 controls. AppKit measured all 23 caption strings in 25 languages, four window sizes and both panel positions. The tests also checked restored centering, delayed presentation accounting, native resolution, MetalFX, Catmull-Rom fallback, and the fixed 1440p timed drawable. The sandbox test exercised all four songs, a jump and a scrub. The 154 s diagnostic flip matched the vertically reversed reference exactly. CLI capture at 360 s stayed in the last scene.
 - The 11-cue glass test, held-frame restarts across all acts, transport checks, score and song checks and both director routes passed. Sixty moving 1440p frames used director predictions with 14.81 ms GPU p95. The director's Neural Engine status remains unverified.
 
+## Neural shading in the parity preview
+
+The [two dashboard controls](../platform/mac-taipei/README.md#neural-shading) run the original 16→32→32→3 model and its HDR comparison. The M6 ran Family with Metal API Validation and Midnight with an ad-hoc App Sandbox signature. The full dashboard fits the initial 960×540 window. The offscreen English and Arabic checks exercised 18 controls, including active and idle badges, completed-frame PSNR and restoring the underlying setting after comparison. All 25 Mac catalogs have 166 keys.
+
+- An independent FP32 evaluation used the pinned Windows weights and the actual ungraded scene and linear distance at 8, 65, 95, 105, 154, 197, 213, 228, 250 and 333 s. The checks covered all pixels on 176×99 and 171×96 canvases and 640×360 at 250 s. Across both editions the largest tone-mapped RGB component error was 0.000387 with Metal 4 tensors. The forced FP32 route stayed below 0.000121 including the separate Family `--no-tensor` run.
+- The live quality calculation compares the predicted RGB with the analytic grade before the split. GPU scores ranged from 54.48 to 63.46 dB. Recomputing from the stored half-float image on CPU agreed within 0.06 dB. The archived Windows film captures cover the default path. Matched Windows images with neural shading enabled remain open.
+- Both halves, the centre stripe, alpha and both depth attachments passed. The orbital cutaway bypassed inference. Resizes and seeks preserved earlier submission counters. Disabling the grade restored the original HDR, clean canvas and output exactly. Combining the grade with ray glass and High spatial resolve changed the picture and restored the previous output exactly on disable.
+- Each edition passed 18 independent receiver hashes. The neural grade appeared in the clean texture and the broadcast monitor stayed out of it. The hardware H.264 and receiver fallback tests passed. With grading off, the sandbox receiver read 60 of 60 moving frames at 14.39 ms producer p95.
+- The default parity route passed 32 image checks before the final pipeline caching and expanded test changes. The final standard and parity builds passed the film core checks and reproduced the old 154 and 250 s PNGs byte for byte. The standard app still has 15 controls and omits the neural shading library and receiver. No Windows or shared assets changed.
+
+The table reports whole-frame GPU p95 for 60 moving Family frames per cell after five warmups, with a 2560×1440 offscreen target. The two native tensor samples fit the 16.67 ms GPU budget. The FP32 fallback exceeded it. Neural shading remains opt-in, and Auto learns its resolution independently.
+
+| Route | Starting at 105 s | Starting at 250 s |
+| --- | ---: | ---: |
+| Raster baseline | 12.500 ms | 12.803 ms |
+| Metal 4 tensor grade, native | 13.812 ms | 14.059 ms |
+| Metal 4 tensor grade, 1080p with MetalFX | 9.726 ms | 9.395 ms |
+| FP32 grade, native | 19.588 ms | 19.801 ms |
+
 ## Remaining release checks
 
-The display was locked for this revision. Verify actual continuous presentation, the song change near 228 s, the opening and closing frames, the reported walls and texture flicker, audible transitions, visible multilingual UI and user-selected files on an unlocked display. Exercise the full, compact and docked HUD, full screen, hardware video, clean output, paused refinement, glass and director in live playback. High ray rendering remains opt-in and exceeds the 60 fps budget. External texture sharing and matched Windows and Mac image comparisons around refractive glass remain open. The Store package and publishing state were left untouched.
+The display was locked for this revision. Verify actual continuous presentation, the song change near 228 s, the opening and closing frames, the reported walls and texture flicker, audible transitions, visible multilingual UI and user-selected files on an unlocked display. Exercise the full, compact and docked HUD, full screen, hardware video, clean output, paused refinement, glass, neural shading, its split and the director in live playback. High ray rendering remains opt-in and exceeds the 60 fps budget. The trainable radiance cache, external texture sharing and matched Windows and Mac image comparisons around refractive glass remain open. The Store package and publishing state were left untouched.

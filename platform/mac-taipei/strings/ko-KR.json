@@ -137,6 +137,8 @@
     "mac.demo.glass": "유리 레이 트레이싱",
     "mac.demo.path": "패스 트레이싱",
     "mac.demo.grade": "색 보정",
+    "mac.demo.shading": "뉴럴 셰이딩",
+    "mac.demo.shadingSplit": "셰이딩 비교",
     "mac.demo.focus": "피사계 심도",
     "mac.demo.held": "일시 정지 시 화질 개선",
     "mac.demo.spatial": "공간 필터",

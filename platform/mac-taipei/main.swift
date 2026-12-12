@@ -310,6 +310,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         snapshot.particlesEnabled = filmRenderer.particlesEnabled
         snapshot.bloomEnabled = filmRenderer.bloomEnabled
         snapshot.gradeEnabled = filmRenderer.filmGradeEnabled
+        #if BOO_FILM_SHADING
+        snapshot.shadingRequest = filmRenderer.demoMesh?.shadingRequest ?? .init()
+        #endif
         snapshot.focusEnabled = filmRenderer.depthOfFieldEnabled
         snapshot.audioResponse = filmRenderer.reactiveAudioEnabled
         #if BOO_FILM_CLEAN
@@ -1368,6 +1371,9 @@ func printHelp() {
     print("  --selftest-ray-glass        Check primary glass queries, split shading and raster fallback")
     print("  --selftest-film-director    Check model fidelity and scene modulation offscreen")
     #endif
+    #if BOO_FILM_SHADING
+    print("  --selftest-neural-shading   Check neural HDR grading, PSNR, split and scalar fallback")
+    #endif
     #if BOO_FILM_CODEC
     print("  --hardware-codec             Try hardware H.264 during live Signal Hijack")
     print("  --selftest-film-codec        Check clean canvas and hardware delivery offscreen")
@@ -1588,6 +1594,12 @@ func printHelp() {
         return
     }
     var cleanOutput = false
+    #endif
+    #if BOO_FILM_SHADING
+    if arguments == ["--selftest-neural-shading"] {
+        try runFilmShadingGate(renderer.filmRenderer)
+        return
+    }
     #endif
     if arguments == ["--selftest-tech-hud"] {
         try checkTechnologyHUD(renderer: renderer, strings: strings)

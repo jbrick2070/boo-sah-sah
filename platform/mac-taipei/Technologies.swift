@@ -74,6 +74,9 @@ struct TechnologySnapshot {
     var particlesEnabled = true
     var bloomEnabled = true
     var gradeEnabled = true
+    #if BOO_FILM_SHADING
+    var shadingRequest = FilmShading.Request()
+    #endif
     var focusEnabled = true
     var audioResponse = true
     var reducedFlash = false
@@ -536,6 +539,20 @@ func technologies(
     result.append(TechnologyLine(technology: strings.text("mac.demo.textures", fallback: "Neural textures"),
         status: !textureReady ? unavailableStatus : snapshot.textureEvidence != nil ? probeOnlyStatus : supportedStatus,
         evidence: "⇧N · Core ML · 512²" + (snapshot.textureEvidence.map { " · " + $0 } ?? "")))
+    #if BOO_FILM_SHADING
+    let shading = snapshot.demo?.shading
+    let requested = snapshot.shadingRequest.requested
+    let failed = snapshot.demo?.shadingFailed == true
+    let gradeStatus = !requested ? disabledStatus : failed ? unavailableStatus :
+        shading != nil ? activeStatus : strings.text("mac.demo.idle", fallback: "Idle")
+    var gradeEvidence = "16→32→32→3 · HDR"
+    if let shading, requested {
+        gradeEvidence += " · \(shading.route) · PSNR \(shading.quality)"
+        if shading.split { gradeEvidence += " · A/B" }
+    }
+    result.append(TechnologyLine(technology: strings.text("mac.demo.shading", fallback: "Neural shading"),
+                                 status: gradeStatus, evidence: gradeEvidence, failed: failed))
+    #endif
     if rayBundle {
         let panes = snapshot.demo?.glassBatches ?? 0
         let fallback = snapshot.rayGlass && (snapshot.demo?.rasterPanes ?? 0) > 0

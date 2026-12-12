@@ -137,6 +137,8 @@
     "mac.demo.glass": "Скло з трасуванням променів",
     "mac.demo.path": "Трасування шляхів",
     "mac.demo.grade": "Кольорокорекція",
+    "mac.demo.shading": "Нейронний шейдинг",
+    "mac.demo.shadingSplit": "Порівняти шейдинг",
     "mac.demo.focus": "Глибина різкості",
     "mac.demo.held": "Покращувати на паузі",
     "mac.demo.spatial": "Просторовий фільтр",

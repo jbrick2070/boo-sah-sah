@@ -67,6 +67,21 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
     try compare(baseline, cue)
     try checkClean(plain.output == baseline.output && plain.canvasClean == baseline.canvasClean, "enabled vs disabled")
     let expected = digest(plain)
+    #if BOO_FILM_SHADING
+    mesh.configureShading(.init(enabled: true), allowTensor: film.pipeline.usesNeuralCaustics)
+    let neural = try capture(cue)
+    try compare(neural, cue)
+    try checkClean(mesh.lastShading?.afterCompletion() != nil && peer.lastDigest != expected,
+                   "neural grade missing from clean output")
+    let gradedMonitor = try capture(cue, monitor: true)
+    try compare(gradedMonitor, cue)
+    try checkClean(peer.lastDigest == digest(neural) && gradedMonitor.output != neural.output,
+                   "monitor contaminated neural grade")
+    mesh.configureShading(.init())
+    try compare(capture(cue), cue)
+    try checkClean(peer.lastDigest == expected, "clean output did not recover after neural shading")
+    print("PASS: neural grade reaches receiver before monitor with exact restore")
+    #endif
     let target = try cleanTarget(mesh, 1280)
     func encode(_ seconds: Float, hud: Bool = false) throws -> MTLCommandBuffer {
         guard let cmd = mesh.queue.makeCommandBuffer() else { throw PreviewError("No clean command") }

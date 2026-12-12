@@ -214,6 +214,29 @@ final class FilmMeshRenderer {
     var particlesEnabled = true
     var bloomEnabled = true
     var filmGradeEnabled = true
+    #if BOO_FILM_SHADING
+    private(set) var shadingRequest = FilmShading.Request()
+    private var cachedShading: FilmShading?
+    private var shadingPass: FilmShading? { shadingRequest.requested ? cachedShading : nil }
+    private(set) var lastShading: FilmShading.Sample?
+    private(set) var shadingFailed = false
+    func prepareShading(allowTensor: Bool) {
+        guard cachedShading?.allowTensor != allowTensor else { return }
+        do {
+            cachedShading = try FilmShading(device: device, resources: resourcesURL, allowTensor: allowTensor)
+        } catch {
+            cachedShading = nil
+            NSLog("Neural shading unavailable: %@", String(describing: error))
+        }
+    }
+    func configureShading(_ request: FilmShading.Request, allowTensor: Bool = true) {
+        shadingRequest = request
+        lastShading = nil
+        if request.requested { prepareShading(allowTensor: allowTensor) }
+        else { cachedShading?.releaseTarget() }
+        shadingFailed = request.requested && shadingPass == nil
+    }
+    #endif
     var depthOfFieldEnabled = true
     let supportsMetalFXSpatial: Bool
     /// What the last encoded frame did with the live particles (main thread; for the Technologies panel).
@@ -222,12 +245,21 @@ final class FilmMeshRenderer {
     private(set) var lastFrameFocus = false
     private(set) var lastFrameScaled = false
     private(set) var lastFrameResolution: (width: Int, height: Int, outputWidth: Int, outputHeight: Int)?
-    // Resizing or toggling caustics changes the cost of the same scene. Keep
+    // Resizing or toggling caustics or neural shading changes scene cost. Keep
     // both the measurement window and the learned cap local to that workload.
     private struct BudgetKey: Hashable {
         let sceneID: String
         let tensor: Bool
         let outputHeight: Int
+        var shading = false
+    }
+    private func budgetKey(_ sceneID: String, _ height: Int) -> BudgetKey {
+        #if BOO_FILM_SHADING
+        let shading = shadingPass != nil
+        #else
+        let shading = false
+        #endif
+        return BudgetKey(sceneID: sceneID, tensor: usesMetal4TensorCaustics, outputHeight: height, shading: shading)
     }
     private struct AutomaticResolutionBudget {
         private struct Window {
@@ -1142,14 +1174,14 @@ final class FilmMeshRenderer {
     @discardableResult
     func recordMeasuredGpuTime(sceneID: String, outputHeight: Int, gpuMs: Double) -> Bool {
         guard renderHeightLimit == nil, useMetalFX, supportsMetalFXSpatial else { return false }
-        let key = BudgetKey(sceneID: sceneID, tensor: usesMetal4TensorCaustics, outputHeight: outputHeight)
+        let key = budgetKey(sceneID, outputHeight)
         budgetLock.lock()
         defer { budgetLock.unlock() }
         return automaticBudget.record(gpuMs, for: key)
     }
 
     private func internalHeightCap(for sceneID: String, outputHeight: Int) -> Int {
-        let key = BudgetKey(sceneID: sceneID, tensor: usesMetal4TensorCaustics, outputHeight: outputHeight)
+        let key = budgetKey(sceneID, outputHeight)
         budgetLock.lock()
         defer { budgetLock.unlock() }
         return automaticBudget.heightCap(for: key)
@@ -1161,6 +1193,7 @@ final class FilmMeshRenderer {
         let tensor = BudgetKey(sceneID: "test", tensor: true, outputHeight: 1440)
         let smaller = BudgetKey(sceneID: "test", tensor: true, outputHeight: 1200)
         let scalar = BudgetKey(sceneID: "test", tensor: false, outputHeight: 1440)
+        let shaded = BudgetKey(sceneID: "test", tensor: true, outputHeight: 1440, shading: true)
         let other = BudgetKey(sceneID: "other", tensor: true, outputHeight: 1440)
 
         // Five cold frames, then at most one spike in any 30-frame window.
@@ -1170,22 +1203,22 @@ final class FilmMeshRenderer {
         }
         // A fresh height and caustics path must each warm up and measure independently.
         for i in 1...30 {
-            for key in [smaller, scalar] {
+            for key in [smaller, scalar, shaded] {
                 guard budget.record(19, for: key) == (i == 25) else {
                     throw PreviewError("Auto scaled at the wrong sample for \(key)")
                 }
             }
         }
         guard budget.heightCap(for: smaller) == 1080, budget.heightCap(for: scalar) == 900,
-              budget.heightCap(for: tensor) == 1440 else {
-            throw PreviewError("Auto leaked a cap across output heights or caustics paths")
+              budget.heightCap(for: shaded) == 1080, budget.heightCap(for: tensor) == 1440 else {
+            throw PreviewError("Auto leaked a cap across output heights, shading or caustics paths")
         }
         // The spike at 35 just aged out. Two new slow frames should now move p95 above 14 ms.
         guard !budget.record(19, for: tensor), budget.record(19, for: tensor),
               budget.heightCap(for: tensor) == 1080, budget.heightCap(for: other) == 1440 else {
             throw PreviewError("Auto rolling p95 or scene isolation failed")
         }
-        print("PASS: Auto resolution warmup, single spike, sustained load, scene, tensor and output height isolation")
+        print("PASS: Auto resolution warmup, single spike, sustained load, scene, shading, tensor and output height isolation")
     }
 
     func resolutionPlan(outputWidth: Int, outputHeight: Int, sceneID: String) -> InternalResolutionPlan {
@@ -2381,13 +2414,32 @@ final class FilmMeshRenderer {
             }
         }
 
+        // Windows CSNeuralComposite consumes the HDR scene after particles.
+        // History, glass snapshots and linear depth are never re-graded in place.
+        #if BOO_FILM_SHADING
+        var postHDR = targets.hdr
+        lastShading = nil
+        shadingFailed = shadingRequest.requested && shadingPass == nil
+        if let shadingPass, !frameView.is_orbital, (sceneCB.interFlags >> 8) & 0xF == 0 {
+            if let (image, sample) = shadingPass.encode(command, source: targets.hdr, depth: targets.distance,
+                                                        split: shadingRequest.split) {
+                postHDR = image
+                lastShading = sample
+            } else {
+                shadingFailed = true
+            }
+        }
+        #else
+        let postHDR = targets.hdr
+        #endif
+
         // 5. Pass 2A & 2B: Six-Level Karis 13-Tap Downsample + Weighted 9-Tap Tent Additive HDR Bloom
         //    (from src/render/m1_taipei_slice.cpp:3931-3974; src/render/m1_post.hpp:9-64; assets/shaders/m1_taipei_slice.hlsl:1637-1728)
         let bloomCount = bloomEnabled ? max(1, min(FilmRasterTargets.maxBloomMips, Int(frameView.bloom_count))) : 0
         try withUnsafePointer(to: &frameView.bloom_down_constants) { tuplePtr in
             let downCBs = UnsafeRawPointer(tuplePtr).assumingMemoryBound(to: BooFilmPostConstants.self)
             for m in 0..<bloomCount {
-                let srcTex = (m == 0) ? targets.hdr : targets.bloom[m - 1]
+                let srcTex = (m == 0) ? postHDR : targets.bloom[m - 1]
                 let dstTex = targets.bloom[m]
                 let pass = MTLRenderPassDescriptor()
                 pass.colorAttachments[0].texture = dstTex
@@ -2476,7 +2528,7 @@ final class FilmMeshRenderer {
                 guard bloomCount > 0 else { return blackTexture }
                 return targets.bloom[max(0, min(bloomCount - 1, mip))]
             }
-            compEnc.setFragmentTexture(targets.hdr, index: compPsTexHdr)
+            compEnc.setFragmentTexture(postHDR, index: compPsTexHdr)
             compEnc.setFragmentTexture(bloomTexture(0), index: compPsTexBloom0)
             compEnc.setFragmentTexture(targets.dofDistance, index: compPsTexDofDist)
             compEnc.setFragmentTexture(bloomTexture(Int(frameView.halo_a_mip)), index: compPsTexHaloA)
@@ -2607,7 +2659,7 @@ final class FilmMeshRenderer {
 
         lastFrameScaled = activeSpatialFX != nil
         lastFrameResolution = (width, height, outputCanvasWidth, outputCanvasHeight)
-        return targets.hdr
+        return postHDR
     }
 
     /// Gate-only copy of a deform patch's source vertices (the frame view's pointers die at the next prepare).

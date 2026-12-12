@@ -137,6 +137,8 @@
     "mac.demo.glass": "Vidrio con trazado de rayos",
     "mac.demo.path": "Trazado de trayectorias",
     "mac.demo.grade": "Etalonaje",
+    "mac.demo.shading": "Sombreado neuronal",
+    "mac.demo.shadingSplit": "Comparar sombreado",
     "mac.demo.focus": "Profundidad de campo",
     "mac.demo.held": "Refinar en pausa",
     "mac.demo.spatial": "Filtro espacial",

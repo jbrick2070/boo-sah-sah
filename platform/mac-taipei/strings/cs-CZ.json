@@ -137,6 +137,8 @@
     "mac.demo.glass": "Sklo s ray tracingem",
     "mac.demo.path": "Trasování cest",
     "mac.demo.grade": "Barevné ladění filmu",
+    "mac.demo.shading": "Neuronové stínování",
+    "mac.demo.shadingSplit": "Porovnat stínování",
     "mac.demo.focus": "Hloubka ostrosti",
     "mac.demo.held": "Zpřesnit při pauze",
     "mac.demo.spatial": "Prostorový filtr",

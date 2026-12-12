@@ -137,6 +137,8 @@
     "mac.demo.glass": "Verre avec ray tracing",
     "mac.demo.path": "Traçage de chemins",
     "mac.demo.grade": "Étalonnage du film",
+    "mac.demo.shading": "Ombrage neuronal",
+    "mac.demo.shadingSplit": "Comparer l’ombrage",
     "mac.demo.focus": "Profondeur de champ",
     "mac.demo.held": "Affiner en pause",
     "mac.demo.spatial": "Filtrage spatial",

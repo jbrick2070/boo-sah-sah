@@ -317,6 +317,8 @@
     "mac.demo.glass": "Ray-traced glass",
     "mac.demo.path": "Path tracing",
     "mac.demo.grade": "Film grade",
+    "mac.demo.shading": "Neural shading",
+    "mac.demo.shadingSplit": "Compare shading",
     "mac.demo.focus": "Depth of field",
     "mac.demo.held": "Refine on pause",
     "mac.demo.spatial": "Spatial resolve",

@@ -137,6 +137,8 @@
     "mac.demo.glass": "रे ट्रेसिंग वाला काँच",
     "mac.demo.path": "पाथ ट्रेसिंग",
     "mac.demo.grade": "फ़िल्म कलर ग्रेडिंग",
+    "mac.demo.shading": "न्यूरल शेडिंग",
+    "mac.demo.shadingSplit": "शेडिंग की तुलना करें",
     "mac.demo.focus": "डेप्थ ऑफ़ फ़ील्ड",
     "mac.demo.held": "विराम पर चित्र सुधारें",
     "mac.demo.spatial": "स्थानिक फ़िल्टर",

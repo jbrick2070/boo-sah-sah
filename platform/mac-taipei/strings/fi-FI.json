@@ -137,6 +137,8 @@
     "mac.demo.glass": "Lasin säteenseuranta",
     "mac.demo.path": "Polunseuranta",
     "mac.demo.grade": "Elokuvan värimäärittely",
+    "mac.demo.shading": "Neuraalinen sävytys",
+    "mac.demo.shadingSplit": "Vertaa sävytyksiä",
     "mac.demo.focus": "Syväterävyys",
     "mac.demo.held": "Tarkenna tauolla",
     "mac.demo.spatial": "Paikkasuodatus",
