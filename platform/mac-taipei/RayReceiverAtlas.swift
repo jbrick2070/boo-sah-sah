@@ -366,7 +366,7 @@ final class FilmRayReceiverAtlas {
     /// buffer (pass `[]` when none, or when the live buffer is not being patched by this command). Deformed geometry
     /// proven current by them is rebuilt here into command-local BLAS before the TLAS build.
     func encodeScene(catalogue: Catalogue, instanceTable: MTLBuffer, count: Int, ringSlot: Int = 0, serial: UInt64 = 0,
-                     patches: [AppliedPatch] = [], command: MTLCommandBuffer) throws -> Snapshot {
+                     patches: [AppliedPatch] = [], gateRasterRow: Int? = nil, command: MTLCommandBuffer) throws -> Snapshot {
         guard count > 0, count <= 0xFF_FFFF, instanceTable.storageMode == .shared, instanceTable.length >= count * 112 else {
             throw Unavailable("Receiver instance table must be shared storage with 1...16777215 rows.")
         }
@@ -391,7 +391,10 @@ final class FilmRayReceiverAtlas {
             let info = geometry[meshId]
             let isDeformed = info.flags & UInt32(BOO_FILM_GEOMETRY_VERTEX_DEFORMED) != 0
             if isDeformed && !proven.contains(meshId) { declined.vertexDeformed += 1; continue }
-            if info.flags & UInt32(BOO_FILM_GEOMETRY_RASTER_ONLY) != 0 { declined.rasterOnly += 1; continue }
+            if info.flags & UInt32(BOO_FILM_GEOMETRY_RASTER_ONLY) != 0 || id == gateRasterRow {
+                declined.rasterOnly += 1
+                continue
+            }
             if sharesDeformed[meshId] { declined.sharesDeformedVertex += 1; continue }
             // Instances may override the submesh material (the raster path reads it from this same row), which only
             // changes the ray mask. The BLAS opacity flag is per geometry, so cutout-ness must agree.

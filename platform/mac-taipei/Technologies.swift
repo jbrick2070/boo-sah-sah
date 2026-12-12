@@ -68,6 +68,7 @@ struct TechnologySnapshot {
     var tensorCaustics = false
     var demo: DemoFrame?
     var rayMode = DemoRayMode.raster
+    var rayGlass = false
     var preparingRays = false
     var textureEvidence: String?
     var particlesEnabled = true
@@ -524,6 +525,10 @@ func technologies(
         status: !textureReady ? unavailableStatus : snapshot.textureEvidence != nil ? probeOnlyStatus : supportedStatus,
         evidence: "⇧N · Core ML · 512²" + (snapshot.textureEvidence.map { " · " + $0 } ?? "")))
     if rayBundle {
+        let panes = snapshot.demo?.glassBatches ?? 0
+        let fallback = snapshot.rayGlass && (snapshot.demo?.rasterPanes ?? 0) > 0
+        result.append(filmSwitch("glass", snapshot.rayGlass, panes > 0,
+                                 fallback ? "Raster" : "Metal · \(panes) PSRay"))
         result.append(filmSwitch("spatial", snapshot.rayMode >= .spatial, snapshot.demo?.spatial == true, "Metal · 16×"))
         let samples = snapshot.demo?.historySamples ?? 0
         result.append(filmSwitch("held", snapshot.rayMode == .held, samples > 0 && !snapshot.filmPlaying,

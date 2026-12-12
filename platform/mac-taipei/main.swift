@@ -232,6 +232,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var demoFrame: DemoFrame?
     var textureEvidence: String?
     var demoRayMode = DemoRayMode.raster
+    var demoRayGlass = false
     var comparingTextures = false
     var demoRayPreparing = false
     var onTransport: (() -> Void)?
@@ -291,6 +292,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         snapshot.signalHijack = enableSignalHijack
         snapshot.demo = demoFrame
         snapshot.rayMode = demoRayMode
+        snapshot.rayGlass = demoRayGlass
         snapshot.preparingRays = demoRayPreparing
         snapshot.textureEvidence = textureEvidence
         snapshot.particlesEnabled = filmRenderer.particlesEnabled
@@ -1334,6 +1336,7 @@ func printHelp() {
     #if BOO_FILM_DIRECTOR
     print("  --coreml-director           Enable the Madame N director for live playback")
     print("  --selftest-held-history     Check paused High HDR accumulation and invalidation")
+    print("  --selftest-ray-glass        Check primary glass queries, split shading and raster fallback")
     print("  --selftest-film-director    Check model fidelity and scene modulation offscreen")
     #endif
     #if BOO_FILM_CODEC
@@ -1562,6 +1565,10 @@ func printHelp() {
     #if BOO_FILM_DIRECTOR
     if arguments == ["--selftest-held-history"] {
         try runFilmHistoryGate(renderer.filmRenderer)
+        return
+    }
+    if arguments == ["--selftest-ray-glass"] {
+        try runFilmGlassGate(renderer.filmRenderer)
         return
     }
     if arguments == ["--selftest-film-director"] {

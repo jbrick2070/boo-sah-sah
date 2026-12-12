@@ -47,7 +47,7 @@ struct FilmHeldHistory {
                 for b in UnsafeBufferPointer(start: first, count: Int(count)) {
                     add(SIMD4(b.first, b.count, b.index_count, b.mesh_id))
                     let flags: UInt8 = (b.cutout ? 1 : 0) | (b.two_sided ? 2 : 0) | (b.media_facade ? 4 : 0)
-                    add(flags)
+                    add(flags | (b.primary_glass ? 8 : 0))
                 }
             }
             addBatches(frame.batches, frame.batch_count)

@@ -57,6 +57,7 @@ final class FilmRayLighting {
         var usedRay = false
         var fallbackReason: String?
         var opaqueRayBatches = 0, cutoutRayBatches = 0, skyRay = false
+        var glassRayBatches = 0, glassRasterBatches = 0
         var opaqueRasterBatches = 0, cutoutRasterBatches = 0
         var tableRows = 0, includedRows = 0
         /// Offscreen city rows (opt-in): whether this frame's table was expanded, the rows written without a draw batch
@@ -108,6 +109,12 @@ final class FilmRayLighting {
     /// The authored High four-sample diffuse path in the opaque ray fragment.
     /// Enabled only by the demo HUD or a gate, on frames that already use the ray scene.
     var highDiffusePath = false
+    /// Route primary glass through PSRay only on a fully covered frame.
+    var traceGlass = false
+    /// The glass gate isolates the authored query counters from other opaque draws.
+    var gateGlassVerified: MTLBuffer?
+    /// Gate only. Omit one actual receiver from the TLAS, preserving every draw and instance index.
+    var gateRasterRow: Int?
     /// Gate-only: sets the original benchmark bit 19 in the opaque ray Scene constants so `verified[2]` bit 0 reports the
     /// source four-path execution. Changes no shading.
     var diagnosticFourPathMarker = false

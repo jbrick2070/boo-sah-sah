@@ -226,6 +226,7 @@ struct BooFilmSceneHandle {
     std::vector<InstanceData> frameInstances;
     std::vector<BooFilmDrawBatch> batches;
     std::vector<BooFilmDrawBatch> glassBatches;
+    std::vector<BooFilmDrawBatch> primaryGlass, primaryBatches;
     // Opt-in offscreen city rows: table row IDs written without a draw batch, and the placement each came from.
     std::vector<uint32_t> rayOnlyRows;
     std::vector<uint32_t> rayOnlyPlacements;
@@ -1005,7 +1006,7 @@ bool boo_film_scene_prepare_frame_rays(
     const BooFilmBakedFrameInputs* baked_inputs,
     BooFilmFrameView* out_frame) {
     return boo_film_scene_prepare_frame_live(handle, film_seconds, width, height, edition, seed, include_glass,
-                                             include_facade, include_ray_only, baked_inputs, nullptr, out_frame);
+                                             include_facade, include_ray_only, baked_inputs, nullptr, false, out_frame);
 }
 
 bool boo_film_scene_prepare_frame_live(
@@ -1020,6 +1021,7 @@ bool boo_film_scene_prepare_frame_live(
     bool include_ray_only,
     const BooFilmBakedFrameInputs* baked_inputs,
     const BooFilmLiveControls* live,
+    bool request_primary_glass,
     BooFilmFrameView* out_frame) {
     if (!handle || !out_frame || !std::isfinite(film_seconds)) return false;
 
@@ -1074,6 +1076,7 @@ bool boo_film_scene_prepare_frame_live(
     s.frameInstances.clear();
     s.batches.clear();
     s.glassBatches.clear();
+    s.primaryGlass.clear();
     s.rayOnlyRows.clear();
     s.rayOnlyPlacements.clear();
     s.citySelection = {};
@@ -1128,20 +1131,21 @@ bool boo_film_scene_prepare_frame_live(
             if (!include_glass) {
                 return;
             }
-            if (!glassInFrustum(part, draw.rows)) {
-                return;
-            }
-            const bool twoSided = (part.kit == 0u && draw.part == 184u);
-            if (!s.glassBatches.empty()) {
-                auto& last = s.glassBatches.back();
-                if (last.mesh_id == part.meshId && last.two_sided == twoSided && last.first + last.count == id) {
-                    ++last.count;
-                    return;
+            auto appendPane = [&](std::vector<BooFilmDrawBatch>& list, bool primary) {
+                const bool twoSided = !primary && part.kit == 0u && draw.part == 184u;
+                if (!list.empty()) {
+                    auto& last = list.back();
+                    if (last.mesh_id == part.meshId && last.two_sided == twoSided && last.first + last.count == id) {
+                        ++last.count;
+                        return;
+                    }
                 }
-            }
-            s.glassBatches.push_back(BooFilmDrawBatch{
-                id, 1u, part.sub.indexCount, part.meshId, false, twoSided, false
-            });
+                list.push_back({id, 1u, part.sub.indexCount, part.meshId, false, twoSided, false, primary});
+            };
+            // Windows culls snapshot panes only. PSRay shades the original
+            // visible instances, without promoting any offscreen receiver.
+            if (request_primary_glass) appendPane(s.primaryGlass, true);
+            if (glassInFrustum(part, draw.rows)) appendPane(s.glassBatches, false);
             return;
         }
         const bool isMediaFacade = (draw.part == kMediaFacadeBand);
@@ -1158,7 +1162,7 @@ bool boo_film_scene_prepare_frame_live(
             }
         }
         s.batches.push_back(BooFilmDrawBatch{
-            id, 1u, part.sub.indexCount, part.meshId, cutout, false, isMediaFacade
+            id, 1u, part.sub.indexCount, part.meshId, cutout, false, isMediaFacade, false
         });
     };
 
@@ -1666,6 +1670,7 @@ bool boo_film_scene_prepare_frame_live(
                         part.meshId,
                         isCutoutMaterial(part.sub.material),
                         false,
+                        false,
                         false
                     });
                 }
@@ -1691,6 +1696,13 @@ bool boo_film_scene_prepare_frame_live(
     out_frame->batch_count = static_cast<uint32_t>(s.batches.size());
     out_frame->glass_batches = s.glassBatches.data();
     out_frame->glass_batch_count = static_cast<uint32_t>(s.glassBatches.size());
+    if (!s.primaryGlass.empty()) {
+        s.primaryBatches.resize(s.batches.size() + s.primaryGlass.size());
+        std::merge(s.batches.begin(), s.batches.end(), s.primaryGlass.begin(), s.primaryGlass.end(),
+                   s.primaryBatches.begin(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        out_frame->primary_batches = s.primaryBatches.data();
+        out_frame->primary_batch_count = static_cast<uint32_t>(s.primaryBatches.size());
+    }
     out_frame->ray_only_row_count = static_cast<uint32_t>(s.rayOnlyRows.size());
     out_frame->ray_only_rows = s.rayOnlyRows.data();
     out_frame->ray_only_placements = s.rayOnlyPlacements.data();

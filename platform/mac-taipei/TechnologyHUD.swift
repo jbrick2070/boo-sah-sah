@@ -11,7 +11,7 @@ enum DemoRayMode: Int, Comparable {
 /// completes, and only if it still belongs to the selected settings.
 struct DemoFrame {
     let rays, paths, spatial, particles, audio, focus, scaled: Bool
-    let batches, historySamples: Int
+    let batches, glassBatches, rasterPanes, historySamples: Int
     let resolution: (width: Int, height: Int, outputWidth: Int, outputHeight: Int)?
     var gpuMS: Double = 0
 
@@ -20,6 +20,8 @@ struct DemoFrame {
         resolution = mesh?.lastFrameResolution
         rays = report?.usedRay == true
         batches = report?.opaqueRayBatches ?? 0
+        glassBatches = report?.glassRayBatches ?? 0
+        rasterPanes = report?.glassRasterBatches ?? 0
         paths = rays && batches > 0 && report?.highPathLevel == 3
         spatial = paths && report?.splitApplied == true
         historySamples = spatial ? mesh?.historySamples ?? 0 : 0
@@ -36,7 +38,7 @@ struct DemoFrame {
 }
 
 enum DemoEffect: String, CaseIterable, Identifiable {
-    case rays, path, spatial, held, metalFX, caustics, particles, bloom, focus, grade
+    case rays, glass, path, spatial, held, metalFX, caustics, particles, bloom, focus, grade
     case director, reactive, hijack, codec
     #if BOO_FILM_CLEAN
     case clean
@@ -45,6 +47,7 @@ enum DemoEffect: String, CaseIterable, Identifiable {
     var short: String {
         switch self {
         case .rays: return "RT"
+        case .glass: return "GLASS"
         case .path: return "PT"
         case .spatial: return "16×"
         case .held: return "SPP"
@@ -323,6 +326,14 @@ enum HUDLevel { case full, compact, tab }
             else if effect == .rays && rayError { detail = unavailable }
             else if used { detail = effect == .rays ? "Metal RT" : effect == .path ? "4×" : "16×" }
             else if on && frame != nil { detail = effect == .rays ? "Raster" : text("idle") }
+        case .glass:
+            available = raySupport
+            on = s.rayGlass
+            let count = frame?.glassBatches ?? 0
+            used = on && count > 0
+            if used { detail = "\(count) PSRay" }
+            else if on && s.preparingRays { detail = text("loading") }
+            else if on && (frame?.rasterPanes ?? 0) > 0 { detail = "Raster" }
         case .metalFX:
             title = "MetalFX"
             available = film.demoMesh?.supportsMetalFXSpatial == true
@@ -451,6 +462,9 @@ enum HUDLevel { case full, compact, tab }
             } catch { fault = .codec }
             #endif
         case .rays: requestRays(enabled ? .rays : .raster)
+        case .glass:
+            renderer.demoRayGlass = enabled
+            requestRays(max(.rays, renderer.demoRayMode))
         case .path: requestRays(enabled ? .path : .rays)
         case .spatial: requestRays(enabled ? .spatial : .path)
         case .held: requestRays(enabled ? .held : .spatial)
@@ -496,6 +510,7 @@ enum HUDLevel { case full, compact, tab }
         rayError = false
         renderer.demoRayPreparing = false
         guard let mesh = film.demoMesh, mode != .raster else {
+            renderer.demoRayGlass = false
             film.demoMesh?.heldEnabled = false
             film.demoMesh?.installDemoRays(nil)
             return
@@ -509,6 +524,7 @@ enum HUDLevel { case full, compact, tab }
                 fault = .held
             }
             ray.highDiffusePath = renderer.demoRayMode >= .path
+            ray.traceGlass = renderer.demoRayGlass
             ray.splitGuides = renderer.demoRayMode >= .spatial
             mesh.heldEnabled = renderer.demoRayMode == .held
             mesh.installDemoRays(ray)
@@ -712,7 +728,7 @@ struct DemoSurface: View {
                 Spacer(minLength: 3)
                 tools
             }.frame(height: 27)
-            engineRows([.rays, .particles, .caustics, .codec, .director])
+            engineRows([.rays, .glass, .particles, .caustics, .codec, .director])
             #if BOO_FILM_CLEAN
             engineRows([.clean])
             #endif

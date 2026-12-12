@@ -134,6 +134,7 @@
     "mac.demo.idle": "Inaktiv",
     "mac.demo.probe": "Maskinvaretest",
     "mac.demo.rays": "Ray tracing",
+    "mac.demo.glass": "Glass med ray tracing",
     "mac.demo.path": "Path tracing",
     "mac.demo.grade": "Fargegradering",
     "mac.demo.focus": "Dybdeskarphet",

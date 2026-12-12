@@ -134,6 +134,7 @@
     "mac.demo.idle": "Inactief",
     "mac.demo.probe": "Hardwaretest",
     "mac.demo.rays": "Raytracing",
+    "mac.demo.glass": "Glas met raytracing",
     "mac.demo.path": "Pathtracing",
     "mac.demo.grade": "Filmkleurcorrectie",
     "mac.demo.focus": "Scherptediepte",

@@ -134,6 +134,7 @@
     "mac.demo.idle": "Inactivo",
     "mac.demo.probe": "Prueba de hardware",
     "mac.demo.rays": "Trazado de rayos",
+    "mac.demo.glass": "Vidrio con trazado de rayos",
     "mac.demo.path": "Trazado de trayectorias",
     "mac.demo.grade": "Etalonaje",
     "mac.demo.focus": "Profundidad de campo",

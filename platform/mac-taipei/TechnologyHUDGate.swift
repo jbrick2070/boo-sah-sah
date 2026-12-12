@@ -265,11 +265,31 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     #endif
     if hud.rows.contains(where: { $0.id == .rays && $0.available }) {
         hud.set(.spatial, true)
+        hud.set(.glass, true)
+        try verifyDemo(renderer.demoRayMode == .spatial && renderer.demoRayGlass, "glass dropped spatial request")
         hud.set(.rays, false)
-        try verifyDemo(renderer.demoRayMode == .raster && mesh.rayLighting == nil, "warmup cancellation")
-        hud.set(.rays, true)
+        try verifyDemo(renderer.demoRayMode == .raster && !renderer.demoRayGlass && mesh.rayLighting == nil,
+                       "warmup cancellation")
+        hud.set(.glass, true)
         try settleDemo { !renderer.demoRayPreparing }
         guard let ray = mesh.rayLighting else { throw PreviewError("Ray preparation failed") }
+        try verifyDemo(ray.traceGlass && renderer.demoRayMode == .rays, "glass dependency")
+        func glassLine() -> TechnologyLine? {
+            let lines = technologies(for: renderer.pipeline, resourcesURL: renderer.resourcesURL, strings: strings,
+                                     snapshot: renderer.liveSnapshot(), runProbes: false)
+            return lines.first { $0.technology == hud.text("glass") }
+        }
+        try verifyDemo(glassLine()?.status != hud.active, "premature glass badge")
+        let glass = try frame(105)
+        try verifyDemo(hud.rows.contains { $0.id == .glass && $0.active && $0.detail.contains("PSRay") },
+                       "glass missing from HUD")
+        try verifyDemo(glassLine()?.status == hud.active && glassLine()?.evidence.contains("PSRay") == true,
+                       "glass missing from Technologies")
+        try captureDemo(hud, "ray-glass", film: glass)
+        if measure { try measureDemoRoute(film, name: "rays + glass") }
+        hud.set(.glass, false)
+        try verifyDemo(!ray.traceGlass && renderer.demoRayMode == .rays && (try frame(105)) != glass,
+                       "glass disable")
         var previous = reference
         for effect in [DemoEffect.rays, .path, .spatial] {
             hud.set(effect, true)
@@ -302,18 +322,28 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
             try verifyDemo(try frame(105) == moving && !mesh.heldEnabled && mesh.historySamples == 0, "held exit")
             print("PASS: held switch, 2 SPP, seek restart, exact moving restore")
         }
+        hud.set(.glass, true)
+        try verifyDemo(try frame(105) != previous && renderer.demoFrame?.spatial == true &&
+                       (renderer.demoFrame?.glassBatches ?? 0) > 0, "spatial glass")
+        if measure { try measureDemoRoute(film, name: "spatial + glass") }
         _ = try frame(298)
-        try verifyDemo(renderer.demoFrame?.rays == false && renderer.demoFrame?.particles == false,
+        try verifyDemo(renderer.demoFrame?.rays == false && renderer.demoFrame?.particles == false &&
+                       renderer.demoFrame?.glassBatches == 0,
                        "stale badges on orbital cutaway")
         _ = try frame(250)
         try verifyDemo(renderer.demoFrame?.spatial == true, "split did not resume after orbital cutaway")
         ray.forceFallback = true
-        _ = try frame(105)
+        try verifyDemo(try frame(105) == reference, "glass fallback changed raster")
+        try verifyDemo(hud.rows.contains { $0.id == .glass && $0.enabled && !$0.active && $0.detail == "Raster" },
+                       "glass fallback badge")
+        try verifyDemo(glassLine()?.status != hud.active && glassLine()?.evidence == "Raster", "glass fallback details")
+        print("PASS: primary glass, spatial compatibility, Technologies and exact raster fallback")
         try verifyDemo(renderer.demoFrame?.rays == false && renderer.demoFrame?.spatial == false, "ray fallback badge")
         ray.forceFallback = false
         hud.set(.path, false)
-        try verifyDemo(!ray.highDiffusePath && !ray.splitGuides, "path dependencies")
+        try verifyDemo(!ray.highDiffusePath && !ray.splitGuides && ray.traceGlass, "path dependencies")
         hud.set(.rays, false)
+        try verifyDemo(!renderer.demoRayGlass, "orphaned glass switch")
     }
     hud.reset()
     try verifyDemo(try frame(105) == reference, "default restoration")
@@ -339,7 +369,8 @@ private func measureDemoRoute(_ film: FilmRenderer, name: String, held: Bool = f
             if held { try verifyDemo(mesh.historySamples == i + 4, "held sample count at 1440p") }
             let report = ray.lastReport
             try verifyDemo(report.usedRay && (report.highPathLevel == 3) == ray.highDiffusePath
-                           && report.splitApplied == ray.splitGuides && report.opaqueRayBatches > 0, "profile route changed")
+                           && report.splitApplied == ray.splitGuides && report.opaqueRayBatches > 0
+                           && (report.glassRayBatches > 0) == ray.traceGlass, "profile route changed")
         } else { try verifyDemo(name == "raster", "missing ray route") }
         if i >= 0 { samples.append(time) }
     }

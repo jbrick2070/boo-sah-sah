@@ -134,6 +134,7 @@
     "mac.demo.idle": "空闲",
     "mac.demo.probe": "硬件测试",
     "mac.demo.rays": "光线追踪",
+    "mac.demo.glass": "光线追踪玻璃",
     "mac.demo.path": "路径追踪",
     "mac.demo.grade": "电影调色",
     "mac.demo.focus": "景深",

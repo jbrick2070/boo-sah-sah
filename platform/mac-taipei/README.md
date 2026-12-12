@@ -58,6 +58,7 @@ Click a row to switch an effect, including while paused. Clicking an IDLE row di
 | Switch | What changes |
 | --- | --- |
 | Ray tracing | Builds the acceleration structures in the background, then lights covered batches with Metal rays. The player keeps raster lighting during preparation, on unsupported shots and on failure. First-time Metal pipeline compilation can take over a minute. |
+| Ray-traced glass | Enables scene rays and traces refraction through the original glass materials. Switching just the glass off restores snapshot refraction and keeps the selected ray quality. Disabling ray tracing clears this switch too. |
 | Path tracing | Enables rays and four diffuse paths in eligible opaque draws. |
 | Spatial resolve | Enables both dependencies and applies the authored 16-tap spatial filter. Disabling a dependency disables the stages that require it. |
 | Refine on pause | Enables the full High ray path. Press **Space** on a shot to accumulate samples. The row shows the number of samples per pixel (SPP). Resume to return to the moving spatial filter. |
@@ -106,11 +107,24 @@ xcrun xctrace record --template 'Core ML' --instrument 'Neural Engine' --instrum
 
 Use the [Core ML and Neural Engine timelines](https://developer.apple.com/videos/play/wwdc2022/10027/) together. The HUD labels Core ML's preferred placement as a **compute plan**. For runtime attribution inspect the process's Core ML model-layer events and the hardware intervals contained in the `Orchid Auto`, `Orchid GPU` and `Orchid CPU` signposts. On the M6 with Xcode 27.2, the parity app reported `ANE_RUNTIME`, `MPS` and `BNNS` respectively for all three Glass Orchid layers in the Neural Engine, GPU and CPU runs. Each of 101 Neural Engine predictions contained a hardware interval. None of 101 CPU or 101 GPU predictions overlapped one. The ad-hoc App Sandbox run measured warm medians of 1.72 ms, 2.24 ms and 4.52 ms respectively. RGB PSNR was 32.35, 32.34 and 32.35 dB. These results apply to Glass Orchid only.
 
+### Ray-traced glass
+
+The Windows renderer draws primary glass with the opaque depth and ray passes when DXR is active. Only the raster path takes a later refraction snapshot. The matching Mac switch includes materials 3, 4, 18, 35 and 40 in the depth prepass and the original `PSRay` fragment in instance order. Material 21 shares the glass ray mask but keeps its original draw classification. The HUD reports the number of glass batches submitted on the last completed frame. The count includes panes that may be hidden by other geometry.
+
+The Mac keeps a separate, frustum-culled snapshot list until it validates the frame’s acceleration structure and every primary pane. A missing or stale structure keeps the raster picture. Incomplete pane coverage keeps snapshot refraction. This option starts off and is independent of the four-path and spatial settings.
+
+```sh
+bin=".build/Taipei Parity Preview.app/Contents/MacOS/TaipeiPreview"
+MTL_DEBUG_LAYER=1 "$bin" --selftest-ray-glass
+```
+
+The test counts queries from glass draws separately, compares the clean canvas with snapshot refraction, repeats the frame, and checks exact restoration after switching off. At 105 and 250 s it also compares unsplit High against the 16-tap resolve. Glass sets a far-depth sentinel to exclude its pixels from the spatial filter. The test compares every excluded RGB value before particles and checks physical and focus depth. This comparison uses two Mac routes. A matched Windows image comparison remains open.
+
 ### Refine on pause
 
 This optional control uses the original portable Windows accumulation shaders. While paused, the player jitters the projection using the 64-position Halton sequence, changes the path seed and narrows the spatial filter. It averages the HDR picture after glass and before particles, grading or the HUD. A persistent RGBA32F target holds the weighted mean of samples clamped to luminance 48. The blend weight is 1/N. Automatic refinement stops at 4,096 samples. Moving playback, the end card after playback stops, the orbital cutaway and a missing ray scene do not keep refining.
 
-Seeks, resume, changed scene inputs, a changed canvas and rejected ray or spatial passes invalidate the history. Each sample uses the previous completed command on the film queue. Ordinary paused playback stays idle. The accumulation uses the Mac graph’s existing spatial pass before refractive glass. Windows adds its spatial term later. This test does not establish matching refraction, NVIDIA NRD or live temporal denoising.
+Seeks, resume, changed scene inputs, a changed canvas and rejected ray or spatial passes invalidate the history. Each sample uses the previous completed command on the film queue. Ordinary paused playback stays idle. With snapshot refraction, the Mac resolves spatial lighting before the glass pass. With ray-traced glass, the primary glass is already shaded when the resolve runs. Both paths accumulate the completed HDR picture. Live temporal denoising remains separate.
 
 ```sh
 bin=".build/Taipei Parity Preview.app/Contents/MacOS/TaipeiPreview"
@@ -122,15 +136,17 @@ The M6 gate checked every RGBA component of eight 640×360 samples against a dou
 
 ### M6 shot at 105 s
 
-Each row measures 21 consecutive 2560×1440 offscreen GPU frames after three warmups. The first four routes use moving frames. The last holds the film at 105 s. The 540p comparison at 105 s drew 233 opaque ray batches in each ray-enabled mode. Only the raster measurement meets the 16.67 ms budget in this specific shot. The ray modes remain opt-in.
+Each row measures 21 consecutive 2560×1440 offscreen GPU frames after three warmups. Only the last row holds the film at 105 s. The others advance at 1/60 s per sample. The 540p comparison at 105 s drew 233 opaque ray batches with snapshot refraction and 244 with primary glass. Only the raster measurement meets the 16.67 ms budget in this specific shot. The ray modes remain opt-in.
 
 | Route | Median | p95 |
 | --- | ---: | ---: |
-| Raster | 11.80 ms | 12.52 ms |
-| Scene rays | 67.81 ms | 68.41 ms |
-| Four diffuse paths | 125.18 ms | 128.42 ms |
-| Four diffuse paths and 16-tap spatial resolve | 137.05 ms | 138.88 ms |
-| Refine on pause, samples 4–24 | 130.54 ms | 132.25 ms |
+| Raster | 11.79 ms | 12.51 ms |
+| Scene rays | 68.02 ms | 68.53 ms |
+| Scene rays with ray-traced glass | 74.09 ms | 75.39 ms |
+| Four diffuse paths | 125.54 ms | 128.66 ms |
+| Four diffuse paths and 16-tap spatial resolve | 137.15 ms | 139.55 ms |
+| Four diffuse paths, spatial resolve and ray-traced glass | 138.66 ms | 140.62 ms |
+| Refine on pause, samples 4–24 | 129.72 ms | 131.73 ms |
 
 ### Remaining Windows comparisons
 

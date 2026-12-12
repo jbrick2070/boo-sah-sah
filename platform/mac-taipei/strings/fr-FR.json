@@ -134,6 +134,7 @@
     "mac.demo.idle": "Inactif",
     "mac.demo.probe": "Test matériel",
     "mac.demo.rays": "Ray tracing",
+    "mac.demo.glass": "Verre avec ray tracing",
     "mac.demo.path": "Traçage de chemins",
     "mac.demo.grade": "Étalonnage du film",
     "mac.demo.focus": "Profondeur de champ",

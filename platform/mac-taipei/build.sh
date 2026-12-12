@@ -23,7 +23,7 @@ if (( director )); then
     film_objects="$build/parity"
     mkdir -p "$film_objects"
     swift_sources+=(-D BOO_FILM_DIRECTOR -Xcc -DBOO_FILM_DIRECTOR=1 FilmDirector.swift FilmDirectorGate.swift)
-    swift_sources+=(FilmHistoryGate.swift)
+    swift_sources+=(FilmHistoryGate.swift FilmGlassGate.swift)
     swift_sources+=(-D BOO_FILM_CLEAN -Xcc -DBOO_FILM_CLEAN=1 FilmCleanFeed.swift FilmCleanGate.swift
                     "$film_objects/FilmCleanOutput.o" -framework IOSurface)
 fi

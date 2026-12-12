@@ -134,6 +134,7 @@
     "mac.demo.idle": "待機中",
     "mac.demo.probe": "ハードウェアテスト",
     "mac.demo.rays": "レイトレーシング",
+    "mac.demo.glass": "ガラスのレイトレーシング",
     "mac.demo.path": "パストレーシング",
     "mac.demo.grade": "カラーグレーディング",
     "mac.demo.focus": "被写界深度",

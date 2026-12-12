@@ -28,6 +28,7 @@ typedef struct BooFilmDrawBatch {
     bool cutout;
     bool two_sided;
     bool media_facade;
+    bool primary_glass;
 } BooFilmDrawBatch;
 
 // Per-geometry (meshId) facts needed to build one immutable BLAS per submesh.
@@ -118,6 +119,10 @@ typedef struct BooFilmFrameView {
     uint32_t city_placement_count;       // placements in the active kit (before any culling)
     uint32_t city_visible_placement_count;
     uint32_t city_ray_only_placement_count;
+    // Optional original-order depth + color list including primary glass.
+    // The ordinary and snapshot lists above remain valid until TLAS preflight.
+    const BooFilmDrawBatch* primary_batches;
+    uint32_t primary_batch_count;
 } BooFilmFrameView;
 
 // Expected mesh order (8 committed .bmesh assets verified by AssetCatalog in Assets.swift):
@@ -213,6 +218,7 @@ bool boo_film_scene_prepare_frame_live(
     bool include_ray_only,
     const BooFilmBakedFrameInputs* baked_inputs,
     const BooFilmLiveControls* live,
+    bool request_primary_glass,
     BooFilmFrameView* out_frame);
 
 float boo_film_evaluate_mood_iris_live(

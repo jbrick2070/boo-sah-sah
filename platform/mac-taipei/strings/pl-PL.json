@@ -134,6 +134,7 @@
     "mac.demo.idle": "Bezczynny",
     "mac.demo.probe": "Test sprzętu",
     "mac.demo.rays": "Ray tracing",
+    "mac.demo.glass": "Szkło z ray tracingiem",
     "mac.demo.path": "Śledzenie ścieżek",
     "mac.demo.grade": "Kolorystyka filmu",
     "mac.demo.focus": "Głębia ostrości",

@@ -1388,6 +1388,7 @@ final class FilmMeshRenderer {
                         rayOnly,
                         &inputs,
                         livePtr,
+                        rayLighting?.traceGlass == true,
                         &frameView)
                 }
             }
@@ -1593,7 +1594,8 @@ final class FilmMeshRenderer {
                     } else {
                         candidate = try ray.atlas.encodeScene(
                             catalogue: catalogue, instanceTable: activeInstanceBuffer, count: instCount,
-                            ringSlot: ringSlot, serial: rayReport.serial, patches: appliedPatches, command: command)
+                            ringSlot: ringSlot, serial: rayReport.serial, patches: appliedPatches,
+                            gateRasterRow: ray.gateRasterRow, command: command)
                     }
                     // A TLAS is valid only for the exact frame, ring slot and table it was built for.
                     if candidate.matches(serial: rayReport.serial, ringSlot: ringSlot, table: activeInstanceBuffer, rows: instCount) {
@@ -1617,6 +1619,7 @@ final class FilmMeshRenderer {
                 clear.label = "Film ray counters clear"
                 for buffer in ray.verified.values { clear.fill(buffer: buffer, range: 0..<64, value: 0) }
                 if let split = ray.splitVerified { clear.fill(buffer: split, range: 0..<64, value: 0) }
+                if let glass = ray.gateGlassVerified { clear.fill(buffer: glass, range: 0..<64, value: 0) }
                 clear.endEncoding()
             }
             if let snap = raySnapshot {
@@ -1681,6 +1684,24 @@ final class FilmMeshRenderer {
             encoder.setScissorRect(MTLScissorRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
         }
 
+        func covered(_ batch: BooFilmDrawBatch) -> Bool {
+            guard let snap = raySnapshot else { return false }
+            let first = Int(batch.first), end = first + Int(batch.count)
+            guard end <= snap.rowCovered.count else { return false }
+            return !(first..<end).contains { !snap.rowCovered[$0] }
+        }
+        // Windows performs its glass snapshot only on the raster path. Switch
+        // both depth and color together, before history and split preflight.
+        // Never feed a declined pane to the opaque raster companion.
+        if raySnapshot != nil, let primary = frameView.primary_batches {
+            let draws = UnsafeBufferPointer(start: primary, count: Int(frameView.primary_batch_count))
+            if draws.allSatisfy({ !$0.primary_glass || covered($0) }) {
+                frameView.batches = primary
+                frameView.batch_count = frameView.primary_batch_count
+                frameView.glass_batches = nil
+                frameView.glass_batch_count = 0
+            }
+        }
         let batches: UnsafeBufferPointer<BooFilmDrawBatch>
         if let batchPtr = frameView.batches, frameView.batch_count > 0 {
             batches = UnsafeBufferPointer(start: batchPtr, count: Int(frameView.batch_count))
@@ -1733,14 +1754,8 @@ final class FilmMeshRenderer {
         if let ray = rayLighting, ray.splitGuides {
             rayReport.splitRequested = true
             ray.splitResolve?.lastCapture = nil
-            func coveredRow(_ batch: BooFilmDrawBatch) -> Bool {
-                guard let snap = raySnapshot else { return false }
-                let first = Int(batch.first), end = first + Int(batch.count)
-                guard first >= 0, end <= snap.rowCovered.count else { return false }
-                return !(first..<end).contains { !snap.rowCovered[$0] }
-            }
             let opaqueBatches = batches.filter { !$0.cutout && !$0.media_facade }
-            let uncoveredOpaque = opaqueBatches.filter { !coveredRow($0) }
+            let uncoveredOpaque = opaqueBatches.filter { !covered($0) }
             rayReport.opaqueBatchCount = opaqueBatches.count
             if ray.captureCoverageAttribution, let snap = raySnapshot, !uncoveredOpaque.isEmpty {
                 // Live table and batches of this frame: every uncovered row of every uncovered opaque batch with all decline reasons.
@@ -1748,7 +1763,7 @@ final class FilmMeshRenderer {
                 var ordinal = 0
                 for (batchIndex, batch) in batches.enumerated() where !batch.cutout && !batch.media_facade {
                     defer { ordinal += 1 }
-                    guard !coveredRow(batch) else { continue }
+                    guard !covered(batch) else { continue }
                     var rows: [FilmRayLighting.BatchAttribution.Row] = []
                     for row in Int(batch.first)..<(Int(batch.first) + Int(batch.count)) where row >= snap.rowCovered.count || !snap.rowCovered[row] {
                         // Malformed batch range: never hand an out-of-table row to the pointer-based attribution read.
@@ -1963,7 +1978,7 @@ final class FilmMeshRenderer {
 
             // Opt-in ray fragments: bound from the manifest slots (checked against pipeline reflection at enable time).
             // `bound` tracks which fragment table is live so raster/ray batches can interleave in source order.
-            enum FragmentTable: Equatable { case raster, ray(FilmRayLighting.Variant) }
+            enum FragmentTable: Equatable { case raster, ray(FilmRayLighting.Variant), glassCounter }
             var bound = FragmentTable.raster
             // True only while the private split draw is encoding: the opaque ray fragment then uses the bit-4 constants,
             // its own counters and the split-target pipeline.
@@ -1971,8 +1986,12 @@ final class FilmMeshRenderer {
             if let snap = raySnapshot {
                 snap.declareResidency(colorEnc)
             }
-            func bindRay(_ variant: FilmRayLighting.Variant, _ snap: FilmRayReceiverAtlas.Snapshot, _ ray: FilmRayLighting) throws {
-                guard bound != .ray(variant) else { return }
+            func bindRay(_ variant: FilmRayLighting.Variant, _ snap: FilmRayReceiverAtlas.Snapshot,
+                         _ ray: FilmRayLighting, primaryGlass: Bool = false) throws {
+                if primaryGlass { rayReport.glassRayBatches += 1 }
+                let glassCounter = primaryGlass ? ray.gateGlassVerified : nil
+                let next: FragmentTable = glassCounter == nil ? .ray(variant) : .glassCounter
+                guard bound != next else { return }
                 let t = ray.slots[variant]!
                 if variant == .opaque && splitEncoding {
                     colorEnc.setFragmentBytes(&splitCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: try t.buffer("Scene"))
@@ -1985,7 +2004,8 @@ final class FilmMeshRenderer {
                 colorEnc.setFragmentBuffer(firstIndicesBuffer, offset: 0, index: try t.buffer("meshFirstIndices"))
                 colorEnc.setFragmentBuffer(vertexBuffer, offset: 0, index: try t.buffer("vertices"))
                 colorEnc.setFragmentBuffer(indexBuffer, offset: 0, index: try t.buffer("indices"))
-                colorEnc.setFragmentBuffer((variant == .opaque && splitEncoding) ? ray.splitVerified : ray.verified[variant], offset: 0, index: try t.buffer("verified"))
+                let counters = (variant == .opaque && splitEncoding) ? ray.splitVerified : ray.verified[variant]
+                colorEnc.setFragmentBuffer(glassCounter ?? counters, offset: 0, index: try t.buffer("verified"))
                 colorEnc.setFragmentAccelerationStructure(snap.scene, bufferIndex: try t.buffer("scene"))
                 colorEnc.setFragmentTexture(tensorFieldTex, index: try t.texture("tensorField"))
                 colorEnc.setFragmentTexture(albedoAlphaTex, index: try t.texture("gAlbedoAlphaTex"))
@@ -2004,15 +2024,7 @@ final class FilmMeshRenderer {
                     colorEnc.setFragmentSamplerState(linearWrapSampler, index: try t.sampler("linearWrap"))
                 }
                 colorEnc.setRenderPipelineState((variant == .opaque && splitEncoding) ? ray.splitOpaque! : ray.pipelines[variant]!)
-                bound = .ray(variant)
-            }
-            /// A batch may use the ray fragments only if every table row it draws is in this frame's TLAS.
-            func covered(_ batch: BooFilmDrawBatch) -> Bool {
-                guard let snap = raySnapshot else { return false }
-                let first = Int(batch.first), end = first + Int(batch.count)
-                guard first >= 0, end <= snap.rowCovered.count else { return false }
-                for row in first..<end where !snap.rowCovered[row] { return false }
-                return true
+                bound = next
             }
 
             // 3a. Opaque non-facade mesh pass (FacadeFilter::NonFacade, DepthFunc = EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp:4137)
@@ -2024,7 +2036,7 @@ final class FilmMeshRenderer {
                 drawCB.instanceBase = batch.first
                 colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
                 if let snap = raySnapshot, let ray = rayLighting, covered(batch) {
-                    try bindRay(.opaque, snap, ray)
+                    try bindRay(.opaque, snap, ray, primaryGlass: batch.primary_glass)
                     colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: try ray.slots[.opaque]!.buffer("Draw"))
                     rayReport.opaqueRayBatches += 1
                 } else {
@@ -2068,7 +2080,7 @@ final class FilmMeshRenderer {
                         drawCB.instanceBase = batch.first
                         colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
                         if viaRay {
-                            try bindRay(.opaque, snap, ray)
+                            try bindRay(.opaque, snap, ray, primaryGlass: batch.primary_glass)
                             colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: try ray.slots[.opaque]!.buffer("Draw"))
                             companionBound = false
                             rayReport.opaqueRayBatches += 1
@@ -2247,6 +2259,7 @@ final class FilmMeshRenderer {
                 glassEnc.setFragmentSamplerState(linearWrapSampler, index: glassPsSampLinearWrap)
 
                 for batch in glassBatches {
+                    rayReport.glassRasterBatches += 1
                     // batch.two_sided -> s.rasterGlassTwoSided (CullMode = NONE, trilogy_renderer.cpp:2230, 4188);
                     // otherwise -> s.rasterGlass (CullMode = BACK, trilogy_renderer.cpp:2226, 4188)
                     glassEnc.setCullMode(batch.two_sided ? .none : .back)
@@ -2580,7 +2593,7 @@ final class FilmMeshRenderer {
         var splitCounters: [UInt32] = []
         var splitBase: [UInt16] = []
         var splitModulation: [UInt32] = []
-        /// RGBA16F of `targets.glassColor`: the graph HDR right after opaque, cutout, facade and sky and before glass/particles.
+        /// RGBA16F after opaque (including primary ray glass), cutout, facade and sky, before snapshot glass and particles.
         var preGlassHDR: [UInt16] = []
     }
 
