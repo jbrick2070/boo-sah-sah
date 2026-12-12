@@ -191,6 +191,17 @@
       "sha256": "eb34d51a382f9513ae43e8b37eea00f0bee68da0ac554cbc6c19e656aaa812f7"
     },
     {
+      "id": "shader_m2_facade_ps",
+      "path": "assets/shaders/m2_facade_ps.hlsl",
+      "kind": "shader",
+      "provenance": "Project-authored M2 media facade pixel shader",
+      "source_url": "https://github.com/jbrick2070/boo-sah-sah/blob/main/assets/shaders/m2_facade_ps.hlsl",
+      "author": "Jeffrey A Brick",
+      "license": "MIT",
+      "attribution_required": true,
+      "sha256": "f574f561f573d88ab33367def53502b6b981854b1c5aa53051f73f630d11bdad"
+    },
+    {
       "id": "shader_m2_mesh",
       "path": "assets/shaders/m2_mesh.hlsl",
       "kind": "shader",
