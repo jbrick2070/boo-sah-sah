@@ -17,6 +17,8 @@ final class SoundtrackDeck: NSObject, AVAudioPlayerDelegate {
     private var timer: Timer?
 
     var muted = false { didSet { apply() } }
+    /// App volume only; the Mac's own volume is never changed.
+    var volume: Float = 1 { didSet { apply() } }
     var filmState: () -> (playing: Bool, remaining: Double) = { (false, 0) }
     var scorePlayer: () -> AVAudioPlayer? = { nil }
 
@@ -66,9 +68,9 @@ final class SoundtrackDeck: NSObject, AVAudioPlayerDelegate {
     func apply() {
         let state = filmState()
         let fade = Float(max(0, min(1, state.remaining / Self.fadeSeconds)))
-        scorePlayer()?.volume = (muted || slot != 0) ? 0 : 1
+        scorePlayer()?.volume = (muted || slot != 0) ? 0 : volume
         guard let player else { return }
-        player.volume = muted ? 0 : fade
+        player.volume = muted ? 0 : fade * volume
         if state.playing {
             if needsStart { needsStart = !player.play() }
         } else if !needsStart {
@@ -143,6 +145,16 @@ func runSoundtrackSelfTest(resourcesURL: URL) throws {
     record("score slot", deck.player == nil && score.volume == 1, "score volume \(score.volume)")
     deck.muted = true
     record("mute covers score", score.volume == 0, "score volume \(score.volume)")
+
+    deck.muted = false
+    deck.volume = 0.4
+    let scoreLevel = score.volume
+    deck.select(1)
+    remaining = 300
+    deck.apply()
+    record("app volume", abs(scoreLevel - 0.4) < 0.001 && abs((deck.player?.volume ?? -1) - 0.4) < 0.001,
+           String(format: "score %.2f, song %.2f", scoreLevel, deck.player?.volume ?? -1))
+    deck.muted = true
 
     deck.select(4)
     deck.audioPlayerDidFinishPlaying(deck.player!, successfully: true)

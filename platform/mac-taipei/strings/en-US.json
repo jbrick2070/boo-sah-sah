@@ -26,6 +26,15 @@
     "mac.menu.prev_track": "Previous Track",
     "mac.menu.film_score": "Film Score",
     "mac.menu.captions": "Captions",
+    "mac.menu.film": "Film",
+    "mac.menu.play_pause": "Play / Pause",
+    "mac.menu.restart": "Restart",
+    "mac.menu.next_act": "Next Act",
+    "mac.menu.prev_act": "Previous Act",
+    "mac.menu.step_back": "Step Back One Frame",
+    "mac.menu.step_forward": "Step Forward One Frame",
+    "mac.menu.volume_up": "Volume Up",
+    "mac.menu.volume_down": "Volume Down",
     "mac.menu.quit": {
       "text": "Quit BOO SAH SAH",
       "note": "App menu item to quit the macOS application."

@@ -54,6 +54,7 @@ final class TaipeiView: MTKView {
     var onToggleSignalHijack: (() -> Void)?
     var onChangeTrack: ((Bool) -> Void)?
     var onToggleCaptions: (() -> Void)?
+    var onFilmKey: ((Selector) -> Void)?
     let captionView = CaptionView(frame: .zero)
 
     override var acceptsFirstResponder: Bool { true }
@@ -104,6 +105,21 @@ final class TaipeiView: MTKView {
             }
             return
         }
+        let command: Selector?
+        switch (event.keyCode, event.charactersIgnoringModifiers?.lowercased() ?? "") {
+        case (126, _), (_, "="), (_, "+"): command = #selector(TaipeiRenderer.volumeUp(_:))
+        case (125, _), (_, "-"): command = #selector(TaipeiRenderer.volumeDown(_:))
+        case (115, _), (_, "r"): command = #selector(TaipeiRenderer.restartFilm(_:))
+        case (_, "n"): command = #selector(TaipeiRenderer.nextAct(_:))
+        case (_, "p"): command = #selector(TaipeiRenderer.previousAct(_:))
+        case (_, ","): command = #selector(TaipeiRenderer.stepBack(_:))
+        case (_, "."): command = #selector(TaipeiRenderer.stepForward(_:))
+        default: command = nil
+        }
+        if let command {
+            onFilmKey?(command)
+            return
+        }
         if let chars = event.charactersIgnoringModifiers,
            chars.lowercased() == "k" {
             if !event.isARepeat {
@@ -146,6 +162,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var soundtrack: SoundtrackDeck?
     var captionStrings: UiStringsCatalog?
     var showCaptions = true
+    private var volumeNoticeUntil = Date.distantPast
     var transportClock: FilmTransportClock?
     var familyEditionMenuItem: NSMenuItem?
     var midnightEditionMenuItem: NSMenuItem?
@@ -206,6 +223,21 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         change(soundtrack)
     }
 
+    @objc func playOrPause(_ sender: Any?) { togglePlayPause() }
+    @objc func nextAct(_ sender: Any?) { transportClock?.jumpAct(1) }
+    @objc func previousAct(_ sender: Any?) { transportClock?.jumpAct(-1) }
+    @objc func restartFilm(_ sender: Any?) { transportClock?.restart() }
+    @objc func stepBack(_ sender: Any?) { transportClock?.stepFrame(-1) }
+    @objc func stepForward(_ sender: Any?) { transportClock?.stepFrame(1) }
+    @objc func volumeUp(_ sender: Any?) { changeVolume(0.05) }
+    @objc func volumeDown(_ sender: Any?) { changeVolume(-0.05) }
+
+    private func changeVolume(_ delta: Float) {
+        guard let soundtrack else { return }
+        soundtrack.volume = max(0, min(1, ((soundtrack.volume + delta) * 20).rounded() / 20))
+        volumeNoticeUntil = Date(timeIntervalSinceNow: 1.5)
+    }
+
     @objc func toggleCaptions(_ sender: Any?) {
         showCaptions.toggle()
     }
@@ -214,6 +246,12 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         guard let view = view as? TaipeiView, let captionStrings, let transportClock else { return }
         let caption = FilmCaptions.evaluate(seconds: transportClock.currentSeconds,
                                             midnight: edition == .midnight, enabled: showCaptions)
+        // The volume level briefly takes the caption's place, except over the closing card.
+        if volumeNoticeUntil > Date(), caption?.key != FilmCaptions.endCardKey, let soundtrack {
+            let level = Int((soundtrack.volume * 100).rounded())
+            view.captionView.show(isMuted ? "🔇 \(level)%" : "🔊 \(level)%", alpha: 1)
+            return
+        }
         view.captionView.show(caption.map { captionStrings.text($0.key, fallback: "") } ?? "",
                               alpha: caption?.alpha ?? 0)
     }
@@ -859,6 +897,20 @@ func runSandboxSelfTest(renderer: TaipeiRenderer, resourcesURL: URL, edition: Fi
     let finalTime = clock.currentSeconds
     let stillPlaying = score.isPlaying
 
+    clock.pause()
+    clock.restart()
+    var actsReached = 0
+    for act in 1..<7 where abs((clock.jumpAct(1) ?? -1) - clock.currentSeconds) < 0.02 {
+        if Int(boo_timeline_scene_at(clock.currentSample + 480)) == act { actsReached += 1 }
+    }
+    let beforeStep = clock.currentSeconds
+    clock.stepFrame(1)
+    let steppedBy = clock.currentSeconds - beforeStep
+    guard actsReached == 6, abs(steppedBy - 1.0 / 60.0) < 0.002 else {
+        throw PreviewError("Sandbox self-test acts/step failed (acts \(actsReached), step \(steppedBy)).")
+    }
+    clock.resume()
+
     // The bundled songs must open from inside the app and follow the real clock (muted).
     let deck = SoundtrackDeck(resourcesURL: resourcesURL)
     deck.muted = true
@@ -1459,6 +1511,27 @@ func runPreview() throws {
         viewMenuItem.submenu = viewMenu
         menuBar.addItem(viewMenuItem)
 
+        let filmMenuItem = NSMenuItem()
+        let filmMenu = NSMenu(title: strings.text("mac.menu.film", fallback: "Film"))
+        let filmCommands: [(String, String, Selector, String)] = [
+            ("mac.menu.play_pause", "Play / Pause", #selector(TaipeiRenderer.playOrPause(_:)), " "),
+            ("mac.menu.restart", "Restart", #selector(TaipeiRenderer.restartFilm(_:)), "r"),
+            ("mac.menu.next_act", "Next Act", #selector(TaipeiRenderer.nextAct(_:)), "n"),
+            ("mac.menu.prev_act", "Previous Act", #selector(TaipeiRenderer.previousAct(_:)), "p"),
+            ("mac.menu.step_back", "Step Back One Frame", #selector(TaipeiRenderer.stepBack(_:)), ","),
+            ("mac.menu.step_forward", "Step Forward One Frame", #selector(TaipeiRenderer.stepForward(_:)), "."),
+            ("mac.menu.volume_up", "Volume Up", #selector(TaipeiRenderer.volumeUp(_:)), "="),
+            ("mac.menu.volume_down", "Volume Down", #selector(TaipeiRenderer.volumeDown(_:)), "-")
+        ]
+        for (key, fallback, action, equivalent) in filmCommands {
+            let item = filmMenu.addItem(withTitle: strings.text(key, fallback: fallback),
+                                        action: action, keyEquivalent: equivalent)
+            item.keyEquivalentModifierMask = []
+            item.target = renderer
+        }
+        filmMenuItem.submenu = filmMenu
+        menuBar.addItem(filmMenuItem)
+
         let soundtrackMenuItem = NSMenuItem()
         let soundtrackMenu = NSMenu(title: strings.text("mac.menu.soundtrack", fallback: "Soundtrack"))
         let nextItem = soundtrackMenu.addItem(withTitle: strings.text("mac.menu.next_track", fallback: "Next Track"),
@@ -1520,6 +1593,7 @@ func runPreview() throws {
         }
         view.addSubview(view.captionView)
         view.onToggleCaptions = { [weak renderer] in renderer?.toggleCaptions(nil) }
+        view.onFilmKey = { [weak renderer] command in _ = renderer?.perform(command, with: nil) }
         window.contentView = view
         // Closing the film window quits, even if the Technologies panel is still open.
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification,

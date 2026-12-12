@@ -284,6 +284,34 @@ final class FilmTransportClock {
         return seek(to: startSeconds)
     }
 
+    /// Start of the next (+1) or previous (-1) act, wrapping at both ends.
+    @discardableResult
+    func jumpAct(_ direction: Int) -> Double? {
+        let count = Int(boo_timeline_scene_count())
+        guard count > 0 else { return nil }
+        // A player can report a hair before the boundary it was just sent to.
+        let found = Int(boo_timeline_scene_at(min(durationSamples - 1, currentSample + Int64(sampleRate) / 100)))
+        let current = found < 0 ? count - 1 : min(found, count - 1)
+        let target = (current + (direction < 0 ? count - 1 : 1)) % count
+        return jumpToScene(target + 1)
+    }
+
+    /// Back to the start; a finished film plays again.
+    func restart() {
+        let wasAtEnd = isAtEnd
+        seek(to: 0)
+        if wasAtEnd { resume() }
+    }
+
+    /// One 60 Hz frame while paused, never onto the very end.
+    @discardableResult
+    func stepFrame(_ direction: Int) -> Bool {
+        guard !isPlaying else { return false }
+        let target = currentSeconds + (direction < 0 ? -1.0 : 1.0) / 60.0
+        seek(to: min(target, durationSeconds - 0.01))
+        return true
+    }
+
     /// Swaps the active audio playhead (e.g. Family <-> Midnight score) at the same film time,
     /// preserving play/pause state and end-of-film stop semantics.
     func replacePlayhead(_ newPlayhead: AudioPlayhead) {
@@ -464,6 +492,36 @@ func runTransportSelfTest() throws {
     record("interrupted playback", okInterrupted && resumedOk, String(
         format: "held=%.2fs paused=%@ resumed=%@", heldAt,
         okInterrupted ? "true" : "false", resumedOk ? "true" : "false"))
+
+    // 5c. Acts wrap in both directions, restart and paused frame steps.
+    let actHead = SimulatedAudioPlayhead(duration: durationSeconds, initialTime: 10.0)
+    let actClock = FilmTransportClock(playhead: actHead, sampleRate: sampleRate, durationSamples: durationSamples)
+    let sceneCount = Int(boo_timeline_scene_count())
+    let starts = (0..<sceneCount).map { Double(boo_timeline_scene(Int32($0)).start_sample) / Double(sampleRate) }
+    var forward: [Double] = []
+    for _ in 0..<sceneCount { forward.append(actClock.jumpAct(1) ?? -1) }
+    let back = actClock.jumpAct(-1) ?? -1
+    record("next/previous act", forward == Array(starts.dropFirst()) + [starts[0]] && back == starts[sceneCount - 1],
+           String(format: "%d acts, previous from act 1 = %.0fs", sceneCount, back))
+    let stepWhilePlaying = actClock.stepFrame(1)
+    actClock.pause()
+    let before = actClock.currentSeconds
+    let stepped = actClock.stepFrame(1)
+    let afterStep = actClock.currentSeconds
+    actClock.stepFrame(-1)
+    record("frame step", !stepWhilePlaying && stepped && abs(afterStep - before - 1.0 / 60.0) < 1e-6
+        && abs(actClock.currentSeconds - before) < 1e-6 && actClock.isPaused,
+           String(format: "%.4f > %.4f > %.4f", before, afterStep, actClock.currentSeconds))
+    actClock.seek(to: durationSeconds - 0.001)
+    actClock.stepFrame(1)
+    record("frame step near end", !actClock.isAtEnd && actClock.currentSeconds < durationSeconds,
+           String(format: "%.4fs", actClock.currentSeconds))
+    actClock.restart()
+    let restartPaused = actClock.isPaused && actClock.currentSeconds == 0
+    actClock.seek(to: durationSeconds)
+    actClock.restart()
+    record("restart", restartPaused && actClock.isPlaying && actClock.currentSeconds == 0,
+           "paused stays paused; finished film plays again")
 
     // 6-10. Real AVAudioPlayer branch tests using a generated 2 s silent 48 kHz WAV
     let avClipSeconds = 2
