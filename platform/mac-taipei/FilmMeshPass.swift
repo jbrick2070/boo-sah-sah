@@ -1611,12 +1611,6 @@ final class FilmMeshRenderer {
                 guard first >= 0, end <= snap.rowCovered.count else { return false }
                 return !(first..<end).contains { !snap.rowCovered[$0] }
             }
-            func anyCoveredRow(_ batch: BooFilmDrawBatch) -> Bool {
-                guard let snap = raySnapshot else { return false }
-                let first = Int(batch.first), end = first + Int(batch.count)
-                guard first >= 0, end <= snap.rowCovered.count else { return false }
-                return (first..<end).contains { snap.rowCovered[$0] }
-            }
             let opaqueBatches = batches.filter { !$0.cutout && !$0.media_facade }
             let uncoveredOpaque = opaqueBatches.filter { !coveredRow($0) }
             rayReport.opaqueBatchCount = opaqueBatches.count
@@ -1652,7 +1646,7 @@ final class FilmMeshRenderer {
             else if sceneCB.interFlags & (1 << 4) != 0 { rayReport.splitSkipped = "split bit already set" }
             else if ray.forceSplitPreflightFailure { rayReport.splitSkipped = "forced split preflight failure (test)" }
             else if !batches.contains(where: { !$0.cutout && !$0.media_facade }) { rayReport.splitSkipped = "no opaque batch" }
-            else if !opaqueBatches.contains(where: anyCoveredRow) { rayReport.splitSkipped = "no opaque batch has a covered ray row" }
+            else if uncoveredOpaque.count >= opaqueBatches.count { rayReport.splitSkipped = "no opaque batch is fully ray-covered" }
             else if !uncoveredOpaque.isEmpty && (ray.forceMissingSplitRasterCompanion || ray.splitRasterCompanion == nil) {
                 // Without the companion the private overlay would paint over an uncovered raster batch at equal depth whenever that
                 // batch is the later winner, so the frame keeps the ordinary unsplit path.

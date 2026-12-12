@@ -733,7 +733,7 @@ func runRaySplitGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL:
     // Fixed-cue evidence from the previous (duplicate-shading) validated run, /tmp/boo-parity-9df4354/ray-spatial-74b0f0e.json.
     // Only this cue (105 s, 640x360) has expectations. The saved strict hashes are qualified to the .family edition and this exact
     // build/scene state; the single-shading frame must reproduce them bit for bit.
-    let evidenceChecked = seconds == 105
+    let evidenceChecked = seconds == 105 && edition == .family
     if evidenceChecked {
         func expect<T: Equatable>(_ got: T, _ want: T, _ what: String) { check(got == want, "evidence: \(what) is \(got), expected \(want)") }
         for (name, c) in [("S0", s0), ("S1", s1)] {
