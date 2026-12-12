@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "Кадр вперёд",
     "mac.menu.volume_up": "Громче",
     "mac.menu.volume_down": "Тише",
+    "mac.alert.song_failed": "Не удалось воспроизвести этот файл.",
+    "mac.menu.open_song": "Открыть песню…",
     "mac.menu.quit": "Завершить BOO SAH SAH",
     "mac.menu.view": "Вид",
     "mac.menu.edition_family": "Семейная версия",

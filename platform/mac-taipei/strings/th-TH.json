@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "เดินหน้าหนึ่งเฟรม",
     "mac.menu.volume_up": "เพิ่มเสียง",
     "mac.menu.volume_down": "ลดเสียง",
+    "mac.alert.song_failed": "ไม่สามารถเล่นไฟล์นั้นได้",
+    "mac.menu.open_song": "เปิดเพลง…",
     "mac.menu.quit": "ออกจาก BOO SAH SAH",
     "mac.menu.view": "มุมมอง",
     "mac.menu.edition_family": "ฉบับครอบครัว",

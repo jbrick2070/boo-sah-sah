@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "Maju Satu Bingkai",
     "mac.menu.volume_up": "Keraskan Volume",
     "mac.menu.volume_down": "Kecilkan Volume",
+    "mac.alert.song_failed": "File tersebut tidak dapat diputar.",
+    "mac.menu.open_song": "Buka Lagu…",
     "mac.menu.quit": "Keluar dari BOO SAH SAH",
     "mac.menu.view": "Tampilan",
     "mac.menu.edition_family": "Edisi Keluarga",

@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "前進一格",
     "mac.menu.volume_up": "調高音量",
     "mac.menu.volume_down": "調低音量",
+    "mac.alert.song_failed": "無法播放該檔案。",
+    "mac.menu.open_song": "開啟歌曲…",
     "mac.menu.quit": "結束 BOO SAH SAH",
     "mac.menu.view": "檢視",
     "mac.menu.edition_family": "家庭版",

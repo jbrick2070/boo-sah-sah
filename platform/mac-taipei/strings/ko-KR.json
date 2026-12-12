@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "한 프레임 앞으로",
     "mac.menu.volume_up": "음량 높이기",
     "mac.menu.volume_down": "음량 낮추기",
+    "mac.alert.song_failed": "해당 파일을 재생할 수 없습니다.",
+    "mac.menu.open_song": "노래 열기…",
     "mac.menu.quit": "BOO SAH SAH 종료",
     "mac.menu.view": "보기",
     "mac.menu.edition_family": "패밀리 에디션",

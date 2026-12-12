@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "Yksi ruutu eteen",
     "mac.menu.volume_up": "Lisää äänenvoimakkuutta",
     "mac.menu.volume_down": "Vähennä äänenvoimakkuutta",
+    "mac.alert.song_failed": "Tiedostoa ei voitu toistaa.",
+    "mac.menu.open_song": "Avaa kappale…",
     "mac.menu.quit": "Lopeta BOO SAH SAH",
     "mac.menu.view": "Näytä",
     "mac.menu.edition_family": "Perheversio",

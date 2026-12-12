@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "Avanti di un fotogramma",
     "mac.menu.volume_up": "Alza volume",
     "mac.menu.volume_down": "Abbassa volume",
+    "mac.alert.song_failed": "Impossibile riprodurre il file.",
+    "mac.menu.open_song": "Apri brano…",
     "mac.menu.quit": "Esci da BOO SAH SAH",
     "mac.menu.view": "Vista",
     "mac.menu.edition_family": "Edizione Famiglia",

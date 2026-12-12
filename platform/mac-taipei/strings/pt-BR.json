@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "Avançar um Quadro",
     "mac.menu.volume_up": "Aumentar Volume",
     "mac.menu.volume_down": "Diminuir Volume",
+    "mac.alert.song_failed": "Não foi possível reproduzir esse arquivo.",
+    "mac.menu.open_song": "Abrir Música…",
     "mac.menu.quit": "Encerrar BOO SAH SAH",
     "mac.menu.view": "Visualizar",
     "mac.menu.edition_family": "Edição Família",

@@ -1,16 +1,20 @@
 import AVFoundation
 import Foundation
 
-/// The four bundled songs (slots 1...4) and the generated film score (slot 0).
+/// The four bundled songs (slots 1...4), the generated film score (slot 0) and one
+/// song of the viewer's own (slot 5).
 /// The score player is always the film clock and is silent while a song plays; this deck
 /// follows the clock's play state, so songs run on through seeks and edition switches.
 final class SoundtrackDeck: NSObject, AVAudioPlayerDelegate {
     static let songFiles = ["01_neon_orchid", "02_acid_lotus", "03_velvet_cipher", "04_glass_dragon"]
     static let songTitles = ["Neon Orchid", "Acid Lotus", "Velvet Cipher", "Glass Dragon"]
     static let fadeSeconds = 8.0
+    static let customSlot = 5
 
     private let audioDirectory: URL
     private(set) var slot = 0
+    // Read access lasts until the app quits; the file is not copied or remembered.
+    private(set) var customURL: URL?
     private(set) var player: AVAudioPlayer?
     // Set whenever the song must be (re)started once the film is playing.
     private var needsStart = true
@@ -38,18 +42,32 @@ final class SoundtrackDeck: NSObject, AVAudioPlayerDelegate {
         self.timer = timer
     }
 
+    /// Cycle order: the four songs, the film score, then the viewer's song if there is one.
+    private var order: [Int] { [1, 2, 3, 4, 0] + (customURL == nil ? [] : [Self.customSlot]) }
+
+    /// Plays the chosen file, looping. A file that cannot be played leaves the current track alone.
+    func loadCustom(_ url: URL) throws {
+        let song = try AVAudioPlayer(contentsOf: url)
+        guard song.duration > 0.1, song.prepareToPlay() else {
+            throw PreviewError("\(url.lastPathComponent) is not playable audio.")
+        }
+        customURL = url
+        select(Self.customSlot)
+    }
+
     func select(_ newSlot: Int) {
-        let count = Self.songFiles.count + 1
-        let wrapped = ((newSlot % count) + count) % count
+        let wrapped = order.contains(newSlot) ? newSlot : 0
         player?.delegate = nil
         player?.stop()
         player = nil
         slot = wrapped
-        if wrapped > 0 {
-            let url = audioDirectory.appendingPathComponent(Self.songFiles[wrapped - 1] + ".flac")
+        let file = wrapped == Self.customSlot ? customURL
+            : wrapped > 0 ? audioDirectory.appendingPathComponent(Self.songFiles[wrapped - 1] + ".flac") : nil
+        if let url = file {
             do {
                 let song = try AVAudioPlayer(contentsOf: url)
                 song.delegate = self
+                if wrapped == Self.customSlot { song.numberOfLoops = -1 }
                 song.volume = 0
                 song.prepareToPlay()
                 player = song
@@ -62,8 +80,14 @@ final class SoundtrackDeck: NSObject, AVAudioPlayerDelegate {
         apply()
     }
 
-    func next() { select(slot + 1) }
-    func previous() { select(slot - 1) }
+    func next() { step(1) }
+    func previous() { step(-1) }
+
+    private func step(_ direction: Int) {
+        let slots = order
+        let here = slots.firstIndex(of: slot) ?? 0
+        select(slots[(here + direction + slots.count) % slots.count])
+    }
 
     func apply() {
         let state = filmState()
@@ -163,6 +187,24 @@ func runSoundtrackSelfTest(resourcesURL: URL) throws {
     let missing = SoundtrackDeck(resourcesURL: URL(fileURLWithPath: "/nonexistent"))
     missing.select(3)
     record("missing file falls back", missing.slot == 0 && missing.player == nil, "slot \(missing.slot)")
+
+    let mine = resourcesURL.appendingPathComponent("assets/audio/02_acid_lotus.flac")
+    let broken = FileManager.default.temporaryDirectory.appendingPathComponent("boo-not-audio-\(UUID().uuidString).mp3")
+    try Data("not audio".utf8).write(to: broken)
+    defer { try? FileManager.default.removeItem(at: broken) }
+    deck.select(3)
+    let rejected = (try? deck.loadCustom(broken)) == nil
+    record("bad file rejected", rejected && deck.slot == 3 && deck.customURL == nil, "still slot \(deck.slot)")
+    try deck.loadCustom(mine)
+    record("own song loads and loops", deck.slot == SoundtrackDeck.customSlot && deck.player?.numberOfLoops == -1,
+           "slot \(deck.slot)")
+    deck.next()
+    let afterMine = deck.slot
+    deck.previous()
+    let backToMine = deck.slot
+    deck.previous()
+    record("own song in the cycle", afterMine == 1 && backToMine == 5 && deck.slot == 0,
+           "5>\(afterMine), back to \(backToMine), then \(deck.slot)")
 
     if failures > 0 { throw PreviewError("SOUNDTRACK FAIL (\(failures))") }
     print("SOUNDTRACK OK")

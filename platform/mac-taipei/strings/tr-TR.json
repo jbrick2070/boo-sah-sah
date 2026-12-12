@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "Bir Kare İleri",
     "mac.menu.volume_up": "Sesi Aç",
     "mac.menu.volume_down": "Sesi Kıs",
+    "mac.alert.song_failed": "Bu dosya oynatılamadı.",
+    "mac.menu.open_song": "Şarkı Aç…",
     "mac.menu.quit": "BOO SAH SAH’tan Çık",
     "mac.menu.view": "Görünüm",
     "mac.menu.edition_family": "Aile Sürümü",

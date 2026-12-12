@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import AVFoundation
 import Darwin
 import Metal
@@ -161,6 +162,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var score: AVAudioPlayer?
     var soundtrack: SoundtrackDeck?
     var captionStrings: UiStringsCatalog?
+    var customSongMenuItem: NSMenuItem?
     var showCaptions = true
     private var volumeNoticeUntil = Date.distantPast
     var transportClock: FilmTransportClock?
@@ -254,6 +256,31 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         }
         view.captionView.show(caption.map { captionStrings.text($0.key, fallback: "") } ?? "",
                               alpha: caption?.alpha ?? 0)
+    }
+
+    @objc func openSong(_ sender: Any?) {
+        guard let soundtrack, let window = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.contentView is TaipeiView }),
+              window.attachedSheet == nil else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.beginSheetModal(for: window) { [weak self, weak soundtrack] response in
+            guard response == .OK, let url = panel.url, let self, let soundtrack else { return }
+            do {
+                try soundtrack.loadCustom(url)
+                if self.isMuted { self.toggleMute(nil) }
+                self.customSongMenuItem?.title = url.deletingPathExtension().lastPathComponent
+                self.customSongMenuItem?.isHidden = false
+            } catch {
+                fputs("Could not play \(url.lastPathComponent): \(error)\n", stderr)
+                let alert = NSAlert()
+                alert.messageText = self.captionStrings?.text("mac.alert.song_failed",
+                                                              fallback: "That file could not be played.") ?? ""
+                alert.informativeText = url.lastPathComponent
+                DispatchQueue.main.async { alert.beginSheetModal(for: window) }
+            }
+        }
     }
 
     @objc func nextTrack(_ sender: Any?) { changeTrack { $0.next() } }
@@ -1551,6 +1578,16 @@ func runPreview() throws {
             item.tag = slot
             item.target = renderer
         }
+        let customItem = soundtrackMenu.addItem(withTitle: "", action: #selector(TaipeiRenderer.selectTrack(_:)),
+                                                keyEquivalent: "")
+        customItem.tag = SoundtrackDeck.customSlot
+        customItem.target = renderer
+        customItem.isHidden = true
+        renderer.customSongMenuItem = customItem
+        soundtrackMenu.addItem(.separator())
+        let openItem = soundtrackMenu.addItem(withTitle: strings.text("mac.menu.open_song", fallback: "Open Song…"),
+                                              action: #selector(TaipeiRenderer.openSong(_:)), keyEquivalent: "o")
+        openItem.target = renderer
         soundtrackMenuItem.submenu = soundtrackMenu
         menuBar.addItem(soundtrackMenuItem)
 

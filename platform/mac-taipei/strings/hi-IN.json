@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "एक फ़्रेम आगे",
     "mac.menu.volume_up": "आवाज़ बढ़ाएँ",
     "mac.menu.volume_down": "आवाज़ घटाएँ",
+    "mac.alert.song_failed": "वह फ़ाइल चलाई नहीं जा सकी।",
+    "mac.menu.open_song": "गाना खोलें…",
     "mac.menu.quit": "BOO SAH SAH बंद करें",
     "mac.menu.view": "दृश्य",
     "mac.menu.edition_family": "पारिवारिक संस्करण",

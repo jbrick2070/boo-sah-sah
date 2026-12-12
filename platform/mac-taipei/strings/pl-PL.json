@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "Klatka naprzód",
     "mac.menu.volume_up": "Głośniej",
     "mac.menu.volume_down": "Ciszej",
+    "mac.alert.song_failed": "Nie można odtworzyć tego pliku.",
+    "mac.menu.open_song": "Otwórz utwór…",
     "mac.menu.quit": "Zakończ BOO SAH SAH",
     "mac.menu.view": "Widok",
     "mac.menu.edition_family": "Edycja rodzinna",

@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "En bildruta framåt",
     "mac.menu.volume_up": "Höj volymen",
     "mac.menu.volume_down": "Sänk volymen",
+    "mac.alert.song_failed": "Det gick inte att spela upp filen.",
+    "mac.menu.open_song": "Öppna låt…",
     "mac.menu.quit": "Avsluta BOO SAH SAH",
     "mac.menu.view": "Visa",
     "mac.menu.edition_family": "Familjeutgåva",

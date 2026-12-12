@@ -35,6 +35,8 @@
     "mac.menu.step_forward": "Step Forward One Frame",
     "mac.menu.volume_up": "Volume Up",
     "mac.menu.volume_down": "Volume Down",
+    "mac.alert.song_failed": "That file could not be played.",
+    "mac.menu.open_song": "Open Song…",
     "mac.menu.quit": {
       "text": "Quit BOO SAH SAH",
       "note": "App menu item to quit the macOS application."

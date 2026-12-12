@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "1フレーム進む",
     "mac.menu.volume_up": "音量を上げる",
     "mac.menu.volume_down": "音量を下げる",
+    "mac.alert.song_failed": "そのファイルは再生できませんでした。",
+    "mac.menu.open_song": "曲を開く…",
     "mac.menu.quit": "BOO SAH SAH を終了",
     "mac.menu.view": "表示",
     "mac.menu.edition_family": "ファミリー版",

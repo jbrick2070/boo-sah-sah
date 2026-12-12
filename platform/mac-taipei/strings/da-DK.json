@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "Ét billede frem",
     "mac.menu.volume_up": "Skru op",
     "mac.menu.volume_down": "Skru ned",
+    "mac.alert.song_failed": "Filen kunne ikke afspilles.",
+    "mac.menu.open_song": "Åbn sang…",
     "mac.menu.quit": "Afslut BOO SAH SAH",
     "mac.menu.view": "Vis",
     "mac.menu.edition_family": "Familieudgave",

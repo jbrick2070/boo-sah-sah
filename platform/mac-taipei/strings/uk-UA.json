@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "Кадр уперед",
     "mac.menu.volume_up": "Гучніше",
     "mac.menu.volume_down": "Тихіше",
+    "mac.alert.song_failed": "Не вдалося відтворити цей файл.",
+    "mac.menu.open_song": "Відкрити пісню…",
     "mac.menu.quit": "Завершити BOO SAH SAH",
     "mac.menu.view": "Вигляд",
     "mac.menu.edition_family": "Сімейна версія",

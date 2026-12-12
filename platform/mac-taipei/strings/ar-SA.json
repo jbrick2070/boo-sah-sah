@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "التقدم إطارًا واحدًا",
     "mac.menu.volume_up": "رفع مستوى الصوت",
     "mac.menu.volume_down": "خفض مستوى الصوت",
+    "mac.alert.song_failed": "تعذّر تشغيل هذا الملف.",
+    "mac.menu.open_song": "فتح أغنية…",
     "mac.menu.quit": "إنهاء BOO SAH SAH",
     "mac.menu.view": "عرض",
     "mac.menu.edition_family": "الإصدار العائلي",

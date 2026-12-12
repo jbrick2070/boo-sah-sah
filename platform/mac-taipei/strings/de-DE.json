@@ -26,6 +26,8 @@
     "mac.menu.step_forward": "Ein Bild vor",
     "mac.menu.volume_up": "Lauter",
     "mac.menu.volume_down": "Leiser",
+    "mac.alert.song_failed": "Diese Datei konnte nicht abgespielt werden.",
+    "mac.menu.open_song": "Titel öffnen…",
     "mac.menu.quit": "BOO SAH SAH beenden",
     "mac.menu.view": "Darstellung",
     "mac.menu.edition_family": "Familienfassung",
