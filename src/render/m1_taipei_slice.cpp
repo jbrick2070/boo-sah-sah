@@ -1408,12 +1408,29 @@ struct M1TaipeiSliceEffect::Impl {
     // Static 4-pillar GPU buffers & textures
     ComPtr<ID3D12Resource> tensorFieldTex;
     bool tensorFieldIsSubstitute = false;
+    struct SimulationKey {
+        int64_t sample;
+        int32_t rate;
+        uint32_t seed;
+        Edition edition;
+        float reveal, seconds;
+        bool hardware;
+        uint32_t count = 0, mode = 0;
+        bool operator==(const SimulationKey&) const = default;
+    };
+    SimulationKey tensorKey{}, particleKey{};
+    bool particleDrawIdle = false;
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT tensorFootprint{};
     uint64_t tensorUploadBytes = 0;
     std::array<ComPtr<ID3D12Resource>, kTotalUploadSlots> tensorUploadBuf;
 
     ComPtr<ID3D12Resource> particleGpuBuf;
     uint32_t particleCapacity = 0;
+    uint32_t substituteParticleCount() const noexcept {
+        // The fallback shader uses whole groups of 64, up to 8192 entries.
+        return (std::min)(particleCapacity & ~63u,
+            canvasPreset == QualityPresetId::Lite ? 2048u : LiveAcceleratorOrchestra::kSubParticleCount);
+    }
     uint32_t particleBufferCount = LiveAcceleratorOrchestra::kSubParticleCount;
     bool particleBufferIsSubstitute = true;
     std::array<ComPtr<ID3D12Resource>, kTotalUploadSlots> particleUploadBuf;
@@ -1498,6 +1515,30 @@ struct M1TaipeiSliceEffect::Impl {
     uint64_t externalNv12Seq = 0;
     uint64_t uploadedExternalSeq = 0;
     std::vector<uint8_t> externalNv12Buf;
+    bool codecViewWasActive = false;
+    Edition codecEdition = Edition::Family;
+    uint64_t codecCanvasGeneration = 0;
+
+    void invalidateCodecFrames() noexcept {
+        liveAccel.invalidateCodecFrames();
+        nv12SlotReady.fill(false);
+        codecHwTexValid = false;
+        externalTexUploaded = false;
+        uploadedExternalSeq = 0;
+        livePillars[3] = {};
+        liveCodecStatus = {};
+        liveCodecStatus.engine = EngineKind::Codec;
+        codecViewWasActive = false;
+    }
+
+    void prepareCodecFrame(bool active, Edition edition) noexcept {
+        if (codecViewWasActive && (!active || edition != codecEdition || codecCanvasGeneration != canvasGeneration))
+            invalidateCodecFrames();
+        codecViewWasActive = active;
+        codecEdition = edition;
+        codecCanvasGeneration = canvasGeneration;
+    }
+
     void convertExternalNv12ToRgba8(std::vector<uint8_t>& outRgba) const noexcept;
 
     D3D12_CPU_DESCRIPTOR_HANDLE rtvAt(uint32_t idx) const noexcept {
@@ -1594,7 +1635,7 @@ struct M1TaipeiSliceEffect::Impl {
         ID3D12GraphicsCommandList* cmd,
         uint32_t readbackSlot);
 
-    void uploadCodecRgbaToGpu(
+    bool uploadCodecRgbaToGpu(
         ID3D12GraphicsCommandList* cmd,
         uint32_t uploadSlot,
         const std::vector<uint8_t>& rgbaBytes,
@@ -2725,7 +2766,14 @@ void M1TaipeiSliceEffect::Impl::updateLiveAuxiliaryStatuses(
         c.engine = EngineKind::CUDA;
         c.requestedBackend = "CUDA_Driver_PTX_Particles";
         c.capabilityDetected = !isWarp && liveAccel.cudaHardwareAvailable();
-        if (!isWarp && !disableCUDA && presetAllowsCuda && livePillars[1].hardwareVerified) {
+        if (particleDrawIdle) {
+            c.status = c.capabilityDetected ? BackendStatus::Substituted : BackendStatus::Unavailable;
+            c.health = c.capabilityDetected ? HealthState::Ready : HealthState::Unavailable;
+            c.activeBackend = "None";
+            c.diagnosticCode = "PARTICLES_IDLE";
+            c.humanReadableReason = "The current shot does not use the particle buffer.";
+            livePillars[1] = {};
+        } else if (!isWarp && !disableCUDA && presetAllowsCuda && livePillars[1].hardwareVerified) {
             c.status = BackendStatus::Accelerated;
             c.health = HealthState::ActiveAccelerated;
             c.activeBackend = liveAccel.cudaBackendName();
@@ -2739,18 +2787,15 @@ void M1TaipeiSliceEffect::Impl::updateLiveAuxiliaryStatuses(
         } else {
             c.status = BackendStatus::Substituted;
             c.health = HealthState::ActiveSubstitute;
-            c.activeBackend = "D3D12_HLSL_LinearParticles_8K";
-            c.successfullyExecutedTestWork = false;
+            const uint32_t count = substituteParticleCount();
+            c.activeBackend = count == 2048u ? "D3D12_HLSL_LinearParticles_2K" : "D3D12_HLSL_LinearParticles_8K";
             c.diagnosticCode = disableCUDA ? "DISABLED_BY_FLAG" : (!presetAllowsCuda ? "PRESET_SUBSTITUTE" : "CUDA_SUBSTITUTE_ACTIVE");
-            c.humanReadableReason = "Rendering 8,192-particle 2-step linear HLSL compute substitute.";
-            if (!livePillars[1].hardwareVerified) {
-                livePillars[1].status = BackendStatus::Substituted;
-                livePillars[1].activeInScene = true;
-                livePillars[1].workloadItems = LiveAcceleratorOrchestra::kSubParticleCount;
-                livePillars[1].workloadSteps = LiveAcceleratorOrchestra::kSubSubsteps;
-                if (livePillars[1].executionMs <= 0.0f) livePillars[1].executionMs = 0.08f;
-                livePillars[1].throughput = (8192.0f * 2.0f) / (std::max(0.02f, livePillars[1].executionMs) * 1000.0f);
-            }
+            c.humanReadableReason = "Rendering " + std::to_string(count) + "-particle 2-step linear HLSL compute substitute.";
+            livePillars[1] = {};
+            livePillars[1].status = BackendStatus::Substituted;
+            livePillars[1].activeInScene = true;
+            livePillars[1].workloadItems = count;
+            livePillars[1].workloadSteps = LiveAcceleratorOrchestra::kSubSubsteps;
         }
         liveCudaStatus = std::move(c);
     }
@@ -2775,14 +2820,11 @@ void M1TaipeiSliceEffect::Impl::updateLiveAuxiliaryStatuses(
             t.successfullyExecutedTestWork = false;
             t.diagnosticCode = disableTensor ? "DISABLED_BY_FLAG" : (!presetAllowsTensor ? "PRESET_SUBSTITUTE" : "TENSOR_SUBSTITUTE_ACTIVE");
             t.humanReadableReason = "Rendering scalar HLSL baseline caustic field substitute.";
-            if (!livePillars[2].hardwareVerified) {
-                livePillars[2].status = BackendStatus::Substituted;
-                livePillars[2].activeInScene = true;
-                livePillars[2].workloadItems = LiveAcceleratorOrchestra::kTensorWidth * LiveAcceleratorOrchestra::kTensorHeight;
-                livePillars[2].workloadSteps = 1u;
-                if (livePillars[2].executionMs <= 0.0f) livePillars[2].executionMs = 0.05f;
-                livePillars[2].throughput = 0.04f;
-            }
+            livePillars[2] = {};
+            livePillars[2].status = BackendStatus::Substituted;
+            livePillars[2].activeInScene = true;
+            livePillars[2].workloadItems = LiveAcceleratorOrchestra::kTensorWidth * LiveAcceleratorOrchestra::kTensorHeight;
+            livePillars[2].workloadSteps = 1u;
         }
         liveTensorStatus = std::move(t);
     }
@@ -2800,9 +2842,8 @@ void M1TaipeiSliceEffect::Impl::updateLiveAuxiliaryStatuses(
             v.successfullyExecutedTestWork = false;
             v.diagnosticCode = "CODEC_BYPASS_CLEAN_ACTIVE";
             v.humanReadableReason = "Codec round-trip on standby (press V or cycle A/B to CODEC to inspect live H.264 encode+decode).";
+            livePillars[3] = {};
             livePillars[3].status = v.status;
-            livePillars[3].activeInScene = false;
-            livePillars[3].hardwareVerified = false;
         } else if (!isWarp && !disableCodec && livePillars[3].hardwareVerified && codecHwTexValid) {
             v.status = BackendStatus::Accelerated;
             v.health = HealthState::ActiveAccelerated;
@@ -2817,15 +2858,9 @@ void M1TaipeiSliceEffect::Impl::updateLiveAuxiliaryStatuses(
             v.successfullyExecutedTestWork = false;
             v.diagnosticCode = disableCodec ? "DISABLED_BY_FLAG" : "CODEC_SHADER_QUANT_SUBSTITUTE";
             v.humanReadableReason = "Displaying shader 8x8 macroblock quantization substitute.";
+            livePillars[3] = {};
             livePillars[3].status = BackendStatus::Substituted;
             livePillars[3].activeInScene = true;
-            livePillars[3].hardwareVerified = false;
-            livePillars[3].workloadItems = LiveAcceleratorOrchestra::kCodecWidth * LiveAcceleratorOrchestra::kCodecHeight;
-            livePillars[3].workloadSteps = 950u;
-            livePillars[3].executionMs = 0.09f;
-            livePillars[3].throughput = 60.0f;
-            livePillars[3].qualityOrBitrate = 27.5f;
-            livePillars[3].auxMetric = 0.95f;
         }
         liveCodecStatus = std::move(v);
     }
@@ -3494,7 +3529,7 @@ void M1TaipeiSliceEffect::resetTo(double /*filmTime*/) {
     if (impl_->trilogyMesh) impl_->trilogyMesh->resetTemporalHistory();
     impl_->dxrQuarantined = false;
     impl_->slotPending = {};
-    impl_->nv12SlotReady = {false, false, false};
+    impl_->invalidateCodecFrames();
     impl_->lastFroxelFogActive = false;
     ++impl_->dxrGeneration;
 }
@@ -3630,9 +3665,8 @@ void M1TaipeiSliceEffect::setDisableCodec(bool disable) noexcept {
     if (disableCodec_ == disable) return;
     disableCodec_ = disable;
     if (!impl_) return;
-    if (disableCodec_) {
-        impl_->livePillars[3].hardwareVerified = false;
-    } else {
+    impl_->invalidateCodecFrames();
+    if (!disableCodec_) {
         impl_->ensureLiveAccelerators(d3d_, false, false, true);
     }
     impl_->updateLiveAuxiliaryStatuses(
@@ -3643,11 +3677,11 @@ void M1TaipeiSliceEffect::setDisableCodec(bool disable) noexcept {
 }
 
 void M1TaipeiSliceEffect::setCodecSignalHijackActive(bool active) noexcept {
+    if (codecHijackActive_ == active) return;
     codecHijackActive_ = active;
     if (!impl_) return;
-    if (!active) {
-        impl_->nv12SlotReady = {false, false, false};
-    } else if (!disableCodec_) {
+    impl_->invalidateCodecFrames();
+    if (active && !disableCodec_) {
         impl_->ensureLiveAccelerators(d3d_, false, false, true);
     }
     impl_->updateLiveAuxiliaryStatuses(
@@ -3689,6 +3723,8 @@ void M1TaipeiSliceEffect::setExternalNv12Frame(const uint8_t* nv12Bytes, size_t 
         clearExternalNv12Frame();
         return;
     }
+    if (!impl_->externalNv12Active || (frameSeq != 0 && frameSeq < impl_->externalNv12Seq))
+        impl_->invalidateCodecFrames();
     if (!impl_->externalNv12Active || impl_->externalNv12Seq != frameSeq || impl_->externalNv12Buf.size() != kNv12Bytes) {
         impl_->externalNv12Buf.assign(nv12Bytes, nv12Bytes + kNv12Bytes);
         impl_->externalNv12Seq = (frameSeq == 0ULL) ? (impl_->externalNv12Seq + 1ULL) : frameSeq;
@@ -3698,9 +3734,10 @@ void M1TaipeiSliceEffect::setExternalNv12Frame(const uint8_t* nv12Bytes, size_t 
 
 void M1TaipeiSliceEffect::clearExternalNv12Frame() noexcept {
     if (!impl_) return;
+    if (impl_->externalNv12Active) impl_->invalidateCodecFrames();
     impl_->externalNv12Active = false;
-    impl_->externalTexUploaded = false;
-    impl_->uploadedExternalSeq = 0ULL;
+    impl_->externalNv12Seq = 0;
+    impl_->externalNv12Buf.clear();
 }
 
 bool M1TaipeiSliceEffect::hasExternalMediaFrame() const noexcept {
@@ -4085,19 +4122,19 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
     ID3D12DescriptorHeap* heaps[] = {srvUavHeap.Get()};
     cmd->SetDescriptorHeaps(1, heaps);
 
-    // During stationary Explore NRD convergence (accumFrame > 0), samplePosition is paused:
-    // reuse frame 0's GPU-resident Tensor caustic texture & CUDA particle buffer without CPU/CUDA sync stalls.
-    if (isCanonicalPass && ctx.interactive.accumulate && ctx.interactive.accumFrame > 0u) {
-        skipSharedTensorUpdate = true;
-        // A CUDA comparison may have replaced the shared buffer with SUB after
-        // the previous canonical draw. Restore CUDA before reusing it.
-        skipSharedCudaUpdate = !(useCuda && livePillars[1].hardwareVerified && particleBufferIsSubstitute);
-    }
+    // The A/B draw can overwrite either shared resource after canonical rendering.
+    // A held sample is reusable only when its inputs and actual producer still match.
+    const bool held = isCanonicalPass && ctx.interactive.accumulate && ctx.interactive.accumFrame > 0u;
+    const SimulationKey tensorInput{ctx.samplePosition, ctx.sampleRate, sc.deterministicSeed, ctx.edition,
+        cam.revealOpen01, sc.filmTime, useTensor && !d3d.isWarp() && liveAccel.tensorHardwareAvailable()};
+    if (held)
+        skipSharedTensorUpdate = tensorKey == tensorInput && livePillars[2].activeInScene &&
+            livePillars[2].hardwareVerified == tensorInput.hardware;
 
     // 1. Update 320x180 RGBA16F Tensor Core neural caustic / spectral field (or scalar HLSL substitute)
     if (!skipSharedTensorUpdate) {
         bool uploadedHwTensor = false;
-        if (useTensor && !d3d.isWarp() && liveAccel.tensorHardwareAvailable()) {
+        if (tensorInput.hardware) {
             LivePillarTelemetry tTel{};
             const uint16_t* tPixels = liveAccel.evaluateTensorCausticField(
                 ctx.samplePosition, ctx.sampleRate, sc.deterministicSeed, ctx.edition, cam.revealOpen01, tTel);
@@ -4159,11 +4196,11 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
                 livePillars[2].hardwareVerified = false;
                 livePillars[2].workloadItems = LiveAcceleratorOrchestra::kTensorWidth * LiveAcceleratorOrchestra::kTensorHeight;
                 livePillars[2].workloadSteps = 1u;
-                livePillars[2].executionMs = 0.05f;
-                livePillars[2].throughput = 0.04f;
             }
         }
         tensorFieldIsSubstitute = !uploadedHwTensor;
+        tensorKey = tensorInput;
+        tensorKey.hardware = uploadedHwTensor;
     }
 
     // 2. Pass 1: Primary 112-instance DXR 1.1 RayQuery scene OR SM 6.0 SDF/Analytic Raster substitute
@@ -4396,14 +4433,26 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
     }
 
     reqCudaParticles = (std::min)(reqCudaParticles, particleCapacity);
-    // The substitute shader dispatches whole 64-thread groups and has a fixed
-    // 8192-element limit. Never round a reduced allocation up past its end.
-    const uint32_t subParticleCount = (std::min)(particleCapacity & ~63u,
-        ctx.qualityPreset == QualityPresetId::Lite ? 2048u : LiveAcceleratorOrchestra::kSubParticleCount);
+    const uint32_t subParticleCount = substituteParticleCount();
+    const bool drawParticles = !ctx.interactive.renderTileEnabled && ctx.interactive.aovMode == 0u &&
+        !orbital && shanghaiRiverSample(visualMode, ctx) < 0;
+    // Rotor wash reads a particle velocity per strand. Keep its simulation, and
+    // preserve the fixed benchmark workload even on frames without a draw.
+    const bool simulateParticles = drawParticles || d3d.benchmark();
+    if (isCanonicalPass) {
+        particleDrawIdle = !simulateParticles;
+        if (particleDrawIdle) livePillars[1] = {};
+    }
+    const bool hardwareParticles = useCuda && !d3d.isWarp() && liveAccel.cudaHardwareAvailable();
+    const SimulationKey particleInput{ctx.samplePosition, ctx.sampleRate, sc.deterministicSeed, ctx.edition,
+        cam.revealOpen01, sc.filmTime, hardwareParticles, hardwareParticles ? reqCudaParticles : subParticleCount, reqCudaMode};
+    if (held)
+        skipSharedCudaUpdate = particleKey == particleInput && livePillars[1].activeInScene &&
+            livePillars[1].hardwareVerified == particleInput.hardware;
     uint32_t activeParticleCount = subParticleCount;
-    if (!skipSharedCudaUpdate) {
+    if (simulateParticles && !skipSharedCudaUpdate) {
         bool uploadedHwParticles = false;
-        if (useCuda && !d3d.isWarp() && liveAccel.cudaHardwareAvailable()) {
+        if (hardwareParticles) {
             LivePillarTelemetry cTel{};
             const LiveParticleState* pStates = liveAccel.simulateCudaParticles(
                 ctx.samplePosition, ctx.sampleRate, sc.deterministicSeed, ctx.edition, cam.revealOpen01, cTel,
@@ -4448,11 +4497,12 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
                 livePillars[1].hardwareVerified = false;
                 livePillars[1].workloadItems = subParticleCount;
                 livePillars[1].workloadSteps = LiveAcceleratorOrchestra::kSubSubsteps;
-                livePillars[1].executionMs = 0.08f;
-                livePillars[1].throughput = (static_cast<float>(subParticleCount) * 2.0f) / (0.08f * 1000.0f);
             }
         }
         particleBufferCount = activeParticleCount;
+        particleKey = particleInput;
+        particleKey.hardware = uploadedHwParticles;
+        particleKey.count = activeParticleCount;
     } else {
         activeParticleCount = particleBufferCount;
     }
@@ -4460,7 +4510,7 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
     // the non-canonical CUDA comparison pass (whose telemetry stays canonical).
     if (particleBufferIsSubstitute) sc.sceneFlags |= 1024u;
 
-    if (!ctx.interactive.renderTileEnabled && ctx.interactive.aovMode == 0u && !orbital && shanghaiRiverSample(visualMode, ctx) < 0) {
+    if (drawParticles) {
         transitionResource(cmd, sceneHdr.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
         D3D12_CPU_DESCRIPTOR_HANDLE rtvHdr = rtvAt(0u);
         D3D12_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(canvasW), static_cast<float>(canvasH), 0.0f, 1.0f};
@@ -4590,14 +4640,14 @@ void M1TaipeiSliceEffect::Impl::recordNv12PackAndReadback(
     transitionResource(cmd, nv12PackBuf.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 }
 
-void M1TaipeiSliceEffect::Impl::uploadCodecRgbaToGpu(
+bool M1TaipeiSliceEffect::Impl::uploadCodecRgbaToGpu(
     ID3D12GraphicsCommandList* cmd,
     uint32_t uploadSlot,
     const std::vector<uint8_t>& rgbaBytes,
     bool markHwVerified) {
     const size_t expected = static_cast<size_t>(LiveAcceleratorOrchestra::kCodecWidth) *
                             static_cast<size_t>(LiveAcceleratorOrchestra::kCodecHeight) * 4u;
-    if (rgbaBytes.size() < expected) return;
+    if (rgbaBytes.size() < expected) return false;
 
     uint8_t* dstMapped = nullptr;
     D3D12_RANGE emptyRead{0, 0};
@@ -4606,7 +4656,7 @@ void M1TaipeiSliceEffect::Impl::uploadCodecRgbaToGpu(
         static_cast<size_t>(LiveAcceleratorOrchestra::kCodecHeight - 1u) * codecFootprint.Footprint.RowPitch;
     if (!BOO_MAPPED_WRITE_OK(codecRgbaUploadBuf[uploadSlot].Get(), "M1 codec upload", codecLastRow, srcRowBytes) ||
         FAILED(codecRgbaUploadBuf[uploadSlot]->Map(0, &emptyRead, reinterpret_cast<void**>(&dstMapped))) || !dstMapped) {
-        return;
+        return false;
     }
     for (uint32_t y = 0; y < LiveAcceleratorOrchestra::kCodecHeight; ++y) {
         std::memcpy(
@@ -4631,6 +4681,7 @@ void M1TaipeiSliceEffect::Impl::uploadCodecRgbaToGpu(
     cmd->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
     transitionResource(cmd, codecDecodedTex.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     codecHwTexValid = markHwVerified;
+    return true;
 }
 
 bool M1TaipeiSliceEffect::Impl::ensureUiTextResources(ID3D12Device* dev) {
@@ -4840,7 +4891,7 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
 
     pc.livePillarMetrics[2][0] = livePillars[2].executionMs;
     pc.livePillarMetrics[2][1] = livePillars[2].throughput;
-    pc.livePillarMetrics[2][2] = livePillars[2].hardwareVerified ? 7.55f : 0.06f;
+    pc.livePillarMetrics[2][2] = livePillars[2].hardwareVerified ? 7.55f : 0.0f;
     pc.livePillarMetrics[2][3] = static_cast<float>(livePillars[2].workloadSteps);
 
     pc.livePillarMetrics[3][0] = codecViewActive ? livePillars[3].executionMs : 0.0f;
@@ -4851,7 +4902,7 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
     uint32_t modePacked = 0u;
     for (uint32_t p = 0; p < 4u; ++p) {
         uint32_t nib = 2u; // OFF / STANDBY
-        if (p == 3u && !codecViewActive) {
+        if ((p == 1u && particleDrawIdle) || (p == 3u && !codecViewActive)) {
             nib = 4u; // IDLE: no codec work was requested for this frame.
         } else if (livePillars[p].status == BackendStatus::Faulted) {
             nib = 3u;
@@ -4869,7 +4920,7 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
                          | (static_cast<uint32_t>(upscaleState) << 4u) | (static_cast<uint32_t>(ctx.dlssMode) << 6u)
                          | (static_cast<uint32_t>(reconstructionState) << 8u) | (uint32_t(ctx.rayReconstruction) << 10u)
                          | (static_cast<uint32_t>(hud.frameGenerationState) << 12u) | (static_cast<uint32_t>(ctx.frameGeneration) << 14u)
-                         | (static_cast<uint32_t>(hud.reflexState) << 17u) | (static_cast<uint32_t>(ctx.reflex) << 19u)
+                         | (static_cast<uint32_t>(hud.reflexState) << 17u) | (static_cast<uint32_t>(hud.reflexMode) << 19u)
                          | (static_cast<uint32_t>(availableFrameGenerationMode(ctx.frameGeneration,hud.maxGeneratedFrames)) << 21u)
                          | (std::min(hud.framesActuallyPresented,7u) << 24u);
     pc.volumeAndPadding[3] = hud.renderedFps;
@@ -4953,6 +5004,8 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
     pc.interactiveMeta[1] = (hud.qualityStabilized ? 1u : 0u) |
                             (hud.qualityLocked ? 2u : 0u) |
                             ((qualPulse8 & 0xFFu) << 8u);
+    if (hud.reflexLatencyMs > 0.0 && hud.reflexLatencyMs <= 655.35)
+        pc.interactiveMeta[1] |= static_cast<uint32_t>(hud.reflexLatencyMs * 100.0 + 0.5) << 16u;
     const uint32_t trkSlot = std::min<uint32_t>(ctx.interactive.audioTrackSlot, 5u);
     const uint32_t toastA8 = static_cast<uint32_t>(std::clamp(ctx.interactive.audioToastAlpha, 0.0f, 1.0f) * 255.0f + 0.5f);
     const uint32_t presetBits = static_cast<uint32_t>(hud.preset) & 0x7u;
@@ -5083,6 +5136,7 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
             std::memcmp(pc.interactiveState, old.interactiveState, 3 * sizeof(float)) != 0 ||
             pc.interactiveMeta[0] != old.interactiveMeta[0] ||
             (pc.interactiveMeta[1] & 0x3u) != (old.interactiveMeta[1] & 0x3u) ||
+            ((pc.interactiveMeta[1] >> 16u) == 0u) != ((old.interactiveMeta[1] >> 16u) == 0u) ||
             pc.swapchainAndCanvas[2] != old.swapchainAndCanvas[2] || pc.swapchainAndCanvas[3] != old.swapchainAndCanvas[3] ||
             (pc.interactiveMeta[2] & 255u) != (old.interactiveMeta[2] & 255u) ||
             (((pc.interactiveMeta[2] >> 8u) & 255u) == 0u) != (((old.interactiveMeta[2] >> 8u) & 255u) == 0u) ||
@@ -5251,7 +5305,11 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
                     } else if (mode < 2u && panel == 1u) panelRect(90.0f, 19.0f, 196.0f, 32.0f);
                     break;
                 case 1: // Hardware SIZE / MS / RATE and director counters.
-                    if (mode < 2u && panel == 0u && !compact) panelRect(116.0f, 21.0f, 305.0f, 119.0f);
+                    if (mode < 2u && panel == 0u && !compact) {
+                        panelRect(116.0f, 21.0f, 305.0f, 119.0f);
+                        if (pc.interactiveMeta[1] >> 16u)
+                            panelRect(56.0f, 139.0f + 4.0f * row, 119.0f, neuralTop);
+                    }
                     break;
                 case 2: // Sensors, CPU, bird count and PhysX timings.
                     if (mode < 2u && panel == 0u) {
@@ -5383,6 +5441,7 @@ void M1TaipeiSliceEffect::render(const FrameContext& frame) {
     const bool abSplitActive = ctx.interactive.soloWipeActive || (ctx.showOverlay && ctx.hudMode == 2u);
     const bool effectiveCodecHijack = codecHijackActive_ || impl_->isCueSignalHijackAt(ctx.filmTimeSeconds);
     const bool codecViewActive = effectiveCodecHijack || (abSplitActive && abEngine == AbCompareEngine::Codec);
+    impl_->prepareCodecFrame(codecViewActive, ctx.edition);
 
     if (codecViewActive && !disableCodec_) {
         impl_->ensureLiveAccelerators(d3d_, false, false, true);
@@ -5408,23 +5467,21 @@ void M1TaipeiSliceEffect::render(const FrameContext& frame) {
     //    Uses opt-in external 1280x720 NV12 media/camera frame when active, otherwise CanvasClean NV12 readback.
     if (codecViewActive) {
         constexpr size_t kNv12Bytes = 1280u * 720u * 3u / 2u;
+        const bool wasHardware = impl_->codecHwTexValid;
+        impl_->codecHwTexValid = false;
+        impl_->livePillars[3] = {};
         if (impl_->externalNv12Active && impl_->externalNv12Buf.size() == kNv12Bytes) {
-            if (liveCodecReady) {
-                LivePillarTelemetry vTel{};
-                if (impl_->liveAccel.processCodecRoundTrip(
-                        impl_->externalNv12Buf.data(), kNv12Bytes, false, impl_->codecStagingRgba, vTel)) {
-                    impl_->livePillars[3] = vTel;
-                    impl_->uploadCodecRgbaToGpu(cmd, slot, impl_->codecStagingRgba, true);
-                    impl_->externalTexUploaded = true;
-                    impl_->uploadedExternalSeq = impl_->externalNv12Seq;
-                }
-            } else {
-                if (!impl_->externalTexUploaded || impl_->uploadedExternalSeq != impl_->externalNv12Seq || impl_->codecHwTexValid) {
-                    impl_->convertExternalNv12ToRgba8(impl_->codecStagingRgba);
-                    impl_->uploadCodecRgbaToGpu(cmd, slot, impl_->codecStagingRgba, false);
-                    impl_->externalTexUploaded = true;
-                    impl_->uploadedExternalSeq = impl_->externalNv12Seq;
-                }
+            LivePillarTelemetry vTel{};
+            if (liveCodecReady && impl_->liveAccel.processCodecRoundTrip(
+                    impl_->externalNv12Buf.data(), kNv12Bytes, false, impl_->codecStagingRgba, vTel) &&
+                impl_->uploadCodecRgbaToGpu(cmd, slot, impl_->codecStagingRgba, true)) {
+                impl_->livePillars[3] = vTel;
+                impl_->externalTexUploaded = true;
+            } else if (wasHardware || !impl_->externalTexUploaded || impl_->uploadedExternalSeq != impl_->externalNv12Seq) {
+                // A delayed decode cannot serve as the current uncompressed substitute.
+                impl_->convertExternalNv12ToRgba8(impl_->codecStagingRgba);
+                impl_->externalTexUploaded = impl_->uploadCodecRgbaToGpu(cmd, slot, impl_->codecStagingRgba, false);
+                impl_->uploadedExternalSeq = impl_->externalNv12Seq;
             }
         } else {
             impl_->externalTexUploaded = false;
@@ -5439,9 +5496,8 @@ void M1TaipeiSliceEffect::render(const FrameContext& frame) {
                             nv12Ptr, kNv12Bytes, false, impl_->codecStagingRgba, vTel);
                         D3D12_RANGE wr{0, 0};
                         impl_->nv12ReadbackBuf[slot]->Unmap(0, &wr);
-                        if (ok) {
+                        if (ok && impl_->uploadCodecRgbaToGpu(cmd, slot, impl_->codecStagingRgba, true)) {
                             impl_->livePillars[3] = vTel;
-                            impl_->uploadCodecRgbaToGpu(cmd, slot, impl_->codecStagingRgba, true);
                         }
                     }
                 }
@@ -6105,6 +6161,7 @@ bool M1TaipeiSliceEffect::renderHeadlessPresentedFrameForTest(
     const bool abSplitActive = ctx.interactive.soloWipeActive || (ctx.showOverlay && ctx.hudMode == 2u);
     const bool effectiveCodecHijack = codecHijackActive_ || impl_->isCueSignalHijackAt(ctx.filmTimeSeconds);
     const bool codecViewActive = effectiveCodecHijack || (abSplitActive && abEngine == AbCompareEngine::Codec);
+    impl_->prepareCodecFrame(codecViewActive, ctx.edition);
 
     // Headless exact-frame path: wait once for hardware codec init before deciding allocation, pack, and submit.
     if (codecViewActive && !disableCodec_) {
@@ -6166,6 +6223,9 @@ bool M1TaipeiSliceEffect::renderHeadlessPresentedFrameForTest(
     bool needCodecUpload = false;
     bool uploadMarksHwVerified = false;
     if (codecViewActive) {
+        impl_->codecHwTexValid = false;
+        impl_->externalTexUploaded = false;
+        impl_->livePillars[3] = {};
         constexpr size_t kNv12Bytes = 1280u * 720u * 3u / 2u;
         if (impl_->externalNv12Active && impl_->externalNv12Buf.size() == kNv12Bytes) {
             if (useHwCodec) {
@@ -6269,10 +6329,14 @@ bool M1TaipeiSliceEffect::renderHeadlessPresentedFrameForTest(
                             impl_->livePillars[2].executionMs + 0.35f;
     }
 
+    bool codecUploadOk = true;
     const bool phaseBOk = d3d_.executeSingleCommandListAndWait([&](void* rawCmd) {
         auto* cmd = static_cast<ID3D12GraphicsCommandList*>(rawCmd);
         if (needCodecUpload) {
-            impl_->uploadCodecRgbaToGpu(cmd, kHeadlessSlot, impl_->codecStagingRgba, uploadMarksHwVerified);
+            codecUploadOk = impl_->uploadCodecRgbaToGpu(cmd, kHeadlessSlot, impl_->codecStagingRgba, uploadMarksHwVerified);
+            if (!codecUploadOk) return;
+            if (impl_->externalNv12Active && !uploadMarksHwVerified)
+                impl_->uploadedExternalSeq = impl_->externalNv12Seq;
         }
         cmd->OMSetRenderTargets(1, &presRtv, FALSE, nullptr);
         impl_->recordSwapchainPresentPass(
@@ -6293,7 +6357,9 @@ bool M1TaipeiSliceEffect::renderHeadlessPresentedFrameForTest(
         cmd->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
     }, outError);
 
-    if (!phaseBOk) {
+    if (!phaseBOk || !codecUploadOk) {
+        if (needCodecUpload) impl_->invalidateCodecFrames();
+        if (!codecUploadOk && outError) *outError = "Codec texture upload failed";
         return false;
     }
 

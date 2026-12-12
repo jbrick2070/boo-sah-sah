@@ -28,10 +28,14 @@ option(ENABLE_OPENVINO "Enable optional Intel OpenVINO NPU/CPU plugin build (not
 option(ENABLE_NVENC    "Enable optional NVIDIA Video Codec SDK plugin build (default OFF)" OFF)
 option(ENABLE_SPOUT    "Enable optional Spout2 D3D12 sender build (default OFF)" OFF)
 option(BOO_BUILD_TESTS "Build unit and hardware integration tests" ON)
+option(ENABLE_STREAMLINE "Stage the pinned NVIDIA Streamline runtime for optional Reflex and Frame Generation" OFF)
 option(ENABLE_DLSS "Use the official NVIDIA NGX SDK when installed by tools/fetch_dlss.py" ON)
 set(BOO_DLSS_SDK "${CMAKE_SOURCE_DIR}/build/dependencies/nvidia_dlss" CACHE PATH "Pinned NVIDIA DLSS SDK")
 
 if(BASE_ONLY)
+    set(ENABLE_STREAMLINE OFF CACHE BOOL "" FORCE)
+    set(ENABLE_DLSS OFF CACHE BOOL "" FORCE)
+    set(ENABLE_PHYSX OFF CACHE BOOL "" FORCE)
     set(ENABLE_CUDA OFF CACHE BOOL "" FORCE)
     set(ENABLE_TENSOR OFF CACHE BOOL "" FORCE)
     set(ENABLE_OPENVINO OFF CACHE BOOL "" FORCE)
@@ -617,12 +621,22 @@ target_compile_definitions(boo_core PRIVATE BOO_RELEASE_VERSION="${PROJECT_VERSI
 boo_apply_compiler_flags(boo_core)
 
 set(BOO_STREAMLINE_SDK "${CMAKE_SOURCE_DIR}/build/dependencies/nvidia_streamline" CACHE PATH "NVIDIA Streamline x64 release")
-if(EXISTS "${BOO_STREAMLINE_SDK}/include/sl.h" AND EXISTS "${BOO_STREAMLINE_SDK}/bin/x64/sl.dlss_g.dll")
+if(ENABLE_STREAMLINE)
+    foreach(header sl.h sl_dlss_g.h sl_reflex.h sl_pcl.h sl_security.h)
+        if(NOT EXISTS "${BOO_STREAMLINE_SDK}/include/${header}")
+            message(FATAL_ERROR "Missing ${header}. Run python tools/fetch_streamline.py for Streamline v2.14.16.")
+        endif()
+    endforeach()
     target_compile_definitions(boo_core PRIVATE BOO_HAS_STREAMLINE=1)
     target_include_directories(boo_core SYSTEM PRIVATE "${BOO_STREAMLINE_SDK}/include")
     set(sl_files)
     foreach(sl_file sl.interposer.dll sl.common.dll sl.dlss_g.dll sl.reflex.dll sl.pcl.dll nvngx_dlssg.dll nvngx_dlss.license.txt reflex.license.txt)
         list(APPEND sl_files "${BOO_STREAMLINE_SDK}/bin/x64/${sl_file}")
+    endforeach()
+    foreach(sl_path IN ITEMS ${sl_files} "${BOO_STREAMLINE_SDK}/license.txt" "${BOO_STREAMLINE_SDK}/3rd-party-licenses.md")
+        if(NOT EXISTS "${sl_path}")
+            message(FATAL_ERROR "Incomplete Streamline SDK. Restore ${sl_path} with tools/fetch_streamline.py.")
+        endif()
     endforeach()
     add_custom_target(boo_stage_streamline
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/streamline"
@@ -642,6 +656,10 @@ if(ENABLE_DLSS AND EXISTS "${BOO_DLSS_DLL}" AND EXISTS "${BOO_DLSS_SDK}/include/
     set(ngx_lib_dir "${BOO_DLSS_SDK}/lib/Windows_x86_64/x64")
     target_link_libraries(boo_core PUBLIC optimized "${ngx_lib_dir}/nvsdk_ngx_s.lib" debug "${ngx_lib_dir}/nvsdk_ngx_s_dbg.lib")
 endif()
+
+# Only package components enabled in this configuration, even after changing SDKs.
+file(WRITE "${CMAKE_BINARY_DIR}/boo-features.txt"
+    "Streamline=${ENABLE_STREAMLINE}\nDLSS=${BOO_HAS_DLSS}\nDLSS_RR=${BOO_HAS_DLSS_RR}\n")
 
 if(BOO_HAS_AGILITY_SDK)
     target_compile_definitions(boo_core PRIVATE BOO_HAS_AGILITY_SDK=1 BOO_AGILITY_SDK_VERSION=621)

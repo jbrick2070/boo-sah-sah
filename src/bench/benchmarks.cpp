@@ -113,13 +113,12 @@ struct D3D12BenchHelper {
         dev = d;
         queue = q;
         if (!dev || !queue) return false;
-        queue->GetTimestampFrequency(&tsFreq);
-        if (tsFreq == 0) return false;
+        if (FAILED(queue->GetTimestampFrequency(&tsFreq)) || tsFreq == 0) return false;
 
         if (FAILED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc)))) return false;
         ComPtr<ID3D12GraphicsCommandList> baseCmd;
         if (FAILED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc.Get(), nullptr, IID_PPV_ARGS(&baseCmd)))) return false;
-        baseCmd->Close();
+        if (FAILED(baseCmd->Close())) return false;
         if (FAILED(baseCmd.As(&cmd4))) return false;
 
         if (FAILED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) return false;
@@ -146,6 +145,22 @@ struct D3D12BenchHelper {
 
     ~D3D12BenchHelper() {
         if (fenceEvent) CloseHandle(fenceEvent);
+    }
+
+    bool begin(ID3D12PipelineState* pipeline) {
+        return SUCCEEDED(alloc->Reset()) && SUCCEEDED(cmd4->Reset(alloc.Get(), pipeline));
+    }
+
+    bool createPipeline(const D3D12_ROOT_SIGNATURE_DESC& desc, const std::vector<uint8_t>& code,
+                        ComPtr<ID3D12RootSignature>& signature, ComPtr<ID3D12PipelineState>& pipeline) {
+        ComPtr<ID3DBlob> blob, errors;
+        if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors)) || !blob ||
+            FAILED(dev->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(),
+                                            IID_PPV_ARGS(&signature))) || !signature) return false;
+        D3D12_COMPUTE_PIPELINE_STATE_DESC compute{};
+        compute.pRootSignature = signature.Get();
+        compute.CS = {code.data(), code.size()};
+        return SUCCEEDED(dev->CreateComputePipelineState(&compute, IID_PPV_ARGS(&pipeline))) && pipeline;
     }
 
     bool submitAndWait() {
@@ -191,8 +206,56 @@ struct D3D12BenchHelper {
         rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
         rd.Flags = flags;
         ComPtr<ID3D12Resource> res;
-        dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, initState, nullptr, IID_PPV_ARGS(&res));
+        if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, initState, nullptr, IID_PPV_ARGS(&res)))) return {};
         return res;
+    }
+
+    // Outside the timed dispatch, check a full center row for normalized finite
+    // RGB, at least one non-black pixel and the shader's constant opaque alpha.
+    bool verifyTextureRow(ID3D12Resource* texture) {
+        const auto desc = texture->GetDesc();
+        const bool half = desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+        if (!half && desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM) return false;
+        const UINT width = static_cast<UINT>(desc.Width);
+        const UINT y = desc.Height / 2;
+        const UINT bytes = width * (half ? 8u : 4u);
+        constexpr UINT align = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+        const UINT pitch = (bytes + align - 1u) & ~(align - 1u);
+        auto buffer = createBuffer(pitch, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+        if (!buffer || !begin(nullptr)) return false;
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barrier.Transition = {texture, 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE};
+        cmd4->ResourceBarrier(1, &barrier);
+        D3D12_TEXTURE_COPY_LOCATION src{}, dst{};
+        src.pResource = texture;
+        src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        src.SubresourceIndex = 0;
+        dst.pResource = buffer.Get();
+        dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        dst.PlacedFootprint = {0, {desc.Format, width, 1u, 1u, pitch}};
+        const D3D12_BOX row{0, y, 0, width, y + 1u, 1u};
+        cmd4->CopyTextureRegion(&dst, 0, 0, 0, &src, &row);
+        if (!submitAndWait()) return false;
+
+        void* data = nullptr;
+        D3D12_RANGE readRange{0, bytes}, noWrite{0, 0};
+        if (FAILED(buffer->Map(0, &readRange, &data)) || !data) return false;
+        bool valid = true, hasColor = false;
+        for (UINT x = 0; x < width && valid; ++x) {
+            if (half) {
+                const auto* pixel = static_cast<const uint16_t*>(data) + 4u * x;
+                // Positive half-float bit patterns are ordered, 0x3c00 is 1.0.
+                valid = pixel[0] <= 0x3c00 && pixel[1] <= 0x3c00 && pixel[2] <= 0x3c00 && pixel[3] == 0x3c00;
+                hasColor |= (pixel[0] | pixel[1] | pixel[2]) != 0;
+            } else {
+                const auto* pixel = static_cast<const uint8_t*>(data) + 4u * x;
+                valid = pixel[3] == 255;
+                hasColor |= (pixel[0] | pixel[1] | pixel[2]) != 0;
+            }
+        }
+        buffer->Unmap(0, &noWrite);
+        return valid && hasColor;
     }
 };
 
@@ -307,6 +370,11 @@ BenchResultEntry runDxrHardwareBench(
 
     auto blasScratch = h.createBuffer(blasPrebuild.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     auto blasResult  = h.createBuffer(blasPrebuild.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    if (!blasScratch || !blasResult || !blasPrebuild.ResultDataMaxSizeInBytes) {
+        out.status = BackendStatus::Faulted;
+        out.notes = "Could not allocate BLAS resources.";
+        return out;
+    }
 
     constexpr uint32_t kNumInstances = 64; // 8x8 Glass Orchid crystal lattice
     auto instUpload = h.createBuffer(sizeof(D3D12_RAYTRACING_INSTANCE_DESC) * kNumInstances, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -351,10 +419,17 @@ BenchResultEntry runDxrHardwareBench(
 
     auto tlasScratch = h.createBuffer(tlasPrebuild.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     auto tlasResult  = h.createBuffer(tlasPrebuild.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+    if (!tlasScratch || !tlasResult || !tlasPrebuild.ResultDataMaxSizeInBytes) {
+        out.status = BackendStatus::Faulted;
+        out.notes = "Could not allocate TLAS resources.";
+        return out;
+    }
 
     // Execute BLAS + TLAS build on GPU
-    h.alloc->Reset();
-    h.cmd4->Reset(h.alloc.Get(), nullptr);
+    if (!h.begin(nullptr)) {
+        out.status = BackendStatus::Faulted;
+        return out;
+    }
 
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC blasBuild{};
     blasBuild.Inputs = blasInputs;
@@ -396,28 +471,20 @@ BenchResultEntry runDxrHardwareBench(
     params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_ROOT_SIGNATURE_DESC rsDesc{3, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-    ComPtr<ID3DBlob> sigBlob, errBlob;
-    if (FAILED(D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob))) {
-        out.status = BackendStatus::Faulted;
-        return out;
-    }
     ComPtr<ID3D12RootSignature> rootSig;
     ComPtr<ID3D12PipelineState> pso;
-    if (FAILED(h.dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&rootSig)))) {
+    if (!h.createPipeline(rsDesc, csBytes, rootSig, pso)) {
         out.status = BackendStatus::Faulted;
-        return out;
-    }
-    D3D12_COMPUTE_PIPELINE_STATE_DESC cpso{};
-    cpso.pRootSignature = rootSig.Get();
-    cpso.CS = {csBytes.data(), csBytes.size()};
-    if (FAILED(h.dev->CreateComputePipelineState(&cpso, IID_PPV_ARGS(&pso)))) {
-        out.status = BackendStatus::Faulted;
-        out.notes = "CreateComputePipelineState(DXR RayQuery) failed.";
+        out.notes = "Creating DXR ray query pipeline failed.";
         return out;
     }
 
     auto hitGpu = h.createBuffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     auto hitReadback = h.createBuffer(256, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!hitGpu || !hitReadback) {
+        out.status = BackendStatus::Faulted;
+        return out;
+    }
 
     const auto tColdEnd = std::chrono::steady_clock::now();
     out.coldInitMs = std::chrono::duration<double, std::milli>(tColdEnd - tColdStart).count();
@@ -432,8 +499,10 @@ BenchResultEntry runDxrHardwareBench(
     for (uint32_t p = 0; p < totalPasses && !cfg.cancelled(); ++p) {
         BenchConstantsGpu bc{kW, kH, p, 0, 1.25f + static_cast<float>(p) * 0.02f, 0, 0, 0};
 
-        h.alloc->Reset();
-        h.cmd4->Reset(h.alloc.Get(), pso.Get());
+        if (!h.begin(pso.Get())) {
+            out.status = BackendStatus::Faulted;
+            return out;
+        }
         h.cmd4->SetComputeRootSignature(rootSig.Get());
         h.cmd4->SetComputeRoot32BitConstants(0, 8, &bc, 0);
         h.cmd4->SetComputeRootShaderResourceView(1, tlasResult->GetGPUVirtualAddress());
@@ -456,7 +525,10 @@ BenchResultEntry runDxrHardwareBench(
             h.cmd4->CopyBufferRegion(hitReadback.Get(), 0, hitGpu.Get(), 0, 64);
         }
 
-        if (!h.submitAndWait()) break;
+        if (!h.submitAndWait()) {
+            out.status = BackendStatus::Faulted;
+            return out;
+        }
         const double ms = h.readGpuElapsedMs();
         if (p >= cfg.warmupIterations && ms > 0.0) {
             samplesMs.push_back(ms);
@@ -485,13 +557,14 @@ BenchResultEntry runDxrHardwareBench(
 
     out.timingMs = computeFrametimeStats(samplesMs);
     out.executed = !samplesMs.empty();
-    out.outputVerified = out.executed && (hitSummary[0] > 0);
+    out.outputVerified = out.executed && !cfg.cancelled() && samplesMs.size() == cfg.timedIterations &&
+                         (hitSummary[0] > 0);
     out.status = out.outputVerified ? BackendStatus::Accelerated : BackendStatus::Faulted;
     if (out.timingMs.p50Ms > 0.0) {
         out.primaryScore   = kRaysPerPassMillion / (out.timingMs.p50Ms * 0.001);
         out.secondaryScore = 1000.0 / out.timingMs.p50Ms;
     }
-    out.verificationDetail = "BVH triangle intersections verified (sampled hit counter = " + std::to_string(hitSummary[0]) + ")";
+    out.verificationDetail = !out.outputVerified ? "Output verification failed or incomplete" : "BVH triangle intersections verified (sampled hit counter = " + std::to_string(hitSummary[0]) + ")";
     out.notes = "8.29M rays/pass (1920x1080 x 4 rays/px) against 64-instance TLAS (512 tris). Cold AS build: " +
                 std::to_string(out.coldInitMs).substr(0, 5) + " ms.";
     return out;
@@ -512,6 +585,7 @@ BenchResultEntry runRtAnalyticFallbackBench(
     out.title = "Analytic Reflection Shader (D3D12 Fallback -- NOT DXR)";
     out.backendName = "D3D12 SM 6.0 Compute (Substitute)";
     out.isFallbackComparison = true;
+    out.status = BackendStatus::Faulted; // Fail closed until the final readback succeeds.
     out.primaryUnit = "MRays/s";
     out.secondaryUnit = "1080p FPS";
     out.referenceTarget = 25000.0;
@@ -531,18 +605,16 @@ BenchResultEntry runRtAnalyticFallbackBench(
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_ROOT_SIGNATURE_DESC rsDesc{2, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-    ComPtr<ID3DBlob> sigBlob, errBlob;
-    D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob);
     ComPtr<ID3D12RootSignature> rootSig;
     ComPtr<ID3D12PipelineState> pso;
-    h.dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&rootSig));
-    D3D12_COMPUTE_PIPELINE_STATE_DESC cpso{};
-    cpso.pRootSignature = rootSig.Get();
-    cpso.CS = {csBytes.data(), csBytes.size()};
-    if (FAILED(h.dev->CreateComputePipelineState(&cpso, IID_PPV_ARGS(&pso)))) return out;
+    if (!h.createPipeline(rsDesc, csBytes, rootSig, pso)) return out;
 
     auto hitGpu = h.createBuffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     auto hitRead = h.createBuffer(256, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!hitGpu || !hitRead) {
+        out.status = BackendStatus::Faulted;
+        return out;
+    }
 
     constexpr uint32_t kW = 1920, kH = 1080;
     constexpr double kEquivRaysMillion = (static_cast<double>(kW) * static_cast<double>(kH) * 4.0) / 1e6; // 8.2944 MRays/pass (4 rays/px x 64 crystals)
@@ -551,8 +623,10 @@ BenchResultEntry runRtAnalyticFallbackBench(
     const uint32_t totalPasses = cfg.warmupIterations + cfg.timedIterations;
     for (uint32_t p = 0; p < totalPasses && !cfg.cancelled(); ++p) {
         BenchConstantsGpu bc{kW, kH, p, 0, 1.0f + static_cast<float>(p) * 0.03f, 0, 0, 0};
-        h.alloc->Reset();
-        h.cmd4->Reset(h.alloc.Get(), pso.Get());
+        if (!h.begin(pso.Get())) {
+            out.status = BackendStatus::Faulted;
+            return out;
+        }
         h.cmd4->SetComputeRootSignature(rootSig.Get());
         h.cmd4->SetComputeRoot32BitConstants(0, 8, &bc, 0);
         h.cmd4->SetComputeRootUnorderedAccessView(1, hitGpu->GetGPUVirtualAddress());
@@ -571,7 +645,10 @@ BenchResultEntry runRtAnalyticFallbackBench(
             h.cmd4->ResourceBarrier(1, &toCopy);
             h.cmd4->CopyBufferRegion(hitRead.Get(), 0, hitGpu.Get(), 0, 32);
         }
-        if (!h.submitAndWait()) break;
+        if (!h.submitAndWait()) {
+            out.status = BackendStatus::Faulted;
+            return out;
+        }
         const double ms = h.readGpuElapsedMs();
         if (p >= cfg.warmupIterations && ms > 0.0) samplesMs.push_back(ms);
         if (cb && ((p & 7u) == 0u || p + 1 == totalPasses)) {
@@ -591,13 +668,14 @@ BenchResultEntry runRtAnalyticFallbackBench(
 
     out.timingMs = computeFrametimeStats(samplesMs);
     out.executed = !samplesMs.empty();
-    out.outputVerified = out.executed && (hits > 0);
+    out.outputVerified = out.executed && !cfg.cancelled() && samplesMs.size() == cfg.timedIterations &&
+                         (hits > 0);
     out.status = out.outputVerified ? BackendStatus::Substituted : BackendStatus::Faulted;
     if (out.timingMs.p50Ms > 0.0) {
         out.primaryScore = kEquivRaysMillion / (out.timingMs.p50Ms * 0.001);
         out.secondaryScore = 1000.0 / out.timingMs.p50Ms;
     }
-    out.verificationDetail = "Analytic 64-crystal ray-sphere intersections verified (sampled hits = " + std::to_string(hits) + ")";
+    out.verificationDetail = !out.outputVerified ? "Output verification failed or incomplete" : "Analytic 64-crystal ray-sphere intersections verified (sampled hits = " + std::to_string(hits) + ")";
     out.notes = "Brute-force 64-crystal x 4 rays/px HLSL stand-in without BVH hardware (labeled Substitute, never DXR).";
     return out;
 }
@@ -616,6 +694,7 @@ struct DynamicCudaApi {
     int (*cuDevicePrimaryCtxRetain)(void**, int) = nullptr;
     int (*cuDevicePrimaryCtxRelease)(int) = nullptr;
     int (*cuCtxSetCurrent)(void*) = nullptr;
+    int (*cuCtxGetCurrent)(void**) = nullptr;
     int (*cuCtxSynchronize)() = nullptr;
     int (*cuModuleLoadDataEx)(void**, const void*, unsigned int, void*, void**) = nullptr;
     int (*cuModuleUnload)(void*) = nullptr;
@@ -649,6 +728,7 @@ struct DynamicCudaApi {
                sym(cuDevicePrimaryCtxRetain, "cuDevicePrimaryCtxRetain") &&
                sym(cuDevicePrimaryCtxRelease, "cuDevicePrimaryCtxRelease_v2", "cuDevicePrimaryCtxRelease") &&
                sym(cuCtxSetCurrent, "cuCtxSetCurrent") &&
+               sym(cuCtxGetCurrent, "cuCtxGetCurrent") &&
                sym(cuCtxSynchronize, "cuCtxSynchronize") &&
                sym(cuModuleLoadDataEx, "cuModuleLoadDataEx") &&
                sym(cuModuleUnload, "cuModuleUnload") &&
@@ -673,7 +753,7 @@ struct DynamicCudaApi {
         if (cuInit(0) != 0) return -1;
         int count = 0;
         if (cuDeviceGetCount(&count) != 0 || count <= 0) return -1;
-        int chosen = 0;
+        int chosen = -1;
         for (int i = 0; i < count; ++i) {
             int d = 0;
             if (cuDeviceGet(&d, i) == 0) {
@@ -688,14 +768,56 @@ struct DynamicCudaApi {
             }
         }
         int dev = -1;
-        if (cuDeviceGet(&dev, chosen) != 0) return -1;
+        if (chosen < 0 || cuDeviceGet(&dev, chosen) != 0) return -1;
         char nbuf[128]{};
-        cuDeviceGetName(nbuf, sizeof(nbuf), dev);
+        if (cuDeviceGetName(nbuf, sizeof(nbuf), dev) != 0 ||
+            cuDeviceGetAttribute(&outSmCount, 16, dev) != 0 ||
+            cuDeviceGetAttribute(&outMajor, 75, dev) != 0 ||
+            cuDeviceGetAttribute(&outMinor, 76, dev) != 0) return -1;
         outName = nbuf;
-        cuDeviceGetAttribute(&outSmCount, 16, dev);
-        cuDeviceGetAttribute(&outMajor, 75, dev);
-        cuDeviceGetAttribute(&outMinor, 76, dev);
         return dev;
+    }
+};
+
+// Each optional CUDA benchmark borrows the selected adapter's primary context.
+// Restore the calling thread's original context on every failure path.
+struct CudaBenchRun {
+    DynamicCudaApi& api;
+    int device;
+    void* previous = nullptr;
+    void* context = nullptr;
+    void* module = nullptr;
+    void* start = nullptr;
+    void* end = nullptr;
+    uint64_t first = 0, second = 0;
+
+    bool begin() {
+        return api.cuCtxGetCurrent(&previous) == 0 &&
+               api.cuDevicePrimaryCtxRetain(&context, device) == 0 &&
+               api.cuCtxSetCurrent(context) == 0;
+    }
+
+    bool events() {
+        return api.cuEventCreate(&start, 0) == 0 && api.cuEventCreate(&end, 0) == 0;
+    }
+
+    bool measure(void* fn, unsigned int blocks, unsigned int threads, void** args, float& ms) {
+        return api.cuEventRecord(start, nullptr) == 0 &&
+               api.cuLaunchKernel(fn, blocks, 1, 1, threads, 1, 1, 0, nullptr, args, nullptr) == 0 &&
+               api.cuEventRecord(end, nullptr) == 0 && api.cuEventSynchronize(end) == 0 &&
+               api.cuEventElapsedTime(&ms, start, end) == 0 && std::isfinite(ms);
+    }
+
+    ~CudaBenchRun() {
+        if (start) api.cuEventDestroy(start);
+        if (end) api.cuEventDestroy(end);
+        if (first) api.cuMemFree(first);
+        if (second) api.cuMemFree(second);
+        if (module) api.cuModuleUnload(module);
+        if (context) {
+            api.cuCtxSetCurrent(previous);
+            api.cuDevicePrimaryCtxRelease(device);
+        }
     }
 };
 
@@ -742,8 +864,10 @@ BenchResultEntry runCudaParticlesBench(
     }
     out.backendName = "CUDA Driver PTX (" + gpuName + " SM " + std::to_string(ccMaj) + "." + std::to_string(ccMin) + ")";
 
-    void* ctx = nullptr;
-    if (cuda.cuDevicePrimaryCtxRetain(&ctx, dev) != 0 || cuda.cuCtxSetCurrent(ctx) != 0) {
+    CudaBenchRun run{cuda, dev};
+    out.status = BackendStatus::Faulted;
+    out.notes = "CUDA setup, launch or readback failed.";
+    if (!run.begin()) {
         out.status = BackendStatus::Faulted;
         out.notes = "cuDevicePrimaryCtxRetain failed.";
         return out;
@@ -829,11 +953,10 @@ DONE:
 }
 )PTX";
 
-    void* mod = nullptr;
+    void*& mod = run.module;
     void* fn  = nullptr;
     if (cuda.cuModuleLoadDataEx(&mod, kParticlePtx, 0, nullptr, nullptr) != 0 ||
         cuda.cuModuleGetFunction(&fn, mod, "boo_cuda_particles") != 0) {
-        cuda.cuDevicePrimaryCtxRelease(dev);
         out.status = BackendStatus::Faulted;
         out.notes = "PTX JIT compile failed for boo_cuda_particles.";
         return out;
@@ -850,17 +973,12 @@ DONE:
         hostInit[i * 4 + 3] = 0.0f;
     }
 
-    uint64_t dPos = 0, dVel = 0;
-    cuda.cuMemAlloc(&dPos, bufBytes);
-    cuda.cuMemAlloc(&dVel, bufBytes);
-    cuda.cuMemcpyHtoD(dPos, hostInit.data(), bufBytes);
+    auto& dPos = run.first;
+    auto& dVel = run.second;
+    if (cuda.cuMemAlloc(&dPos, bufBytes) != 0 || cuda.cuMemAlloc(&dVel, bufBytes) != 0 ||
+        cuda.cuMemcpyHtoD(dPos, hostInit.data(), bufBytes) != 0) return out;
     std::fill(hostInit.begin(), hostInit.end(), 0.1f);
-    cuda.cuMemcpyHtoD(dVel, hostInit.data(), bufBytes);
-
-    void* evStart = nullptr;
-    void* evEnd   = nullptr;
-    cuda.cuEventCreate(&evStart, 0);
-    cuda.cuEventCreate(&evEnd, 0);
+    if (cuda.cuMemcpyHtoD(dVel, hostInit.data(), bufBytes) != 0 || !run.events()) return out;
 
     out.coldInitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tCold0).count();
 
@@ -874,13 +992,8 @@ DONE:
         float tm = 0.5f + static_cast<float>(p) * 0.016f;
         void* args[] = {&dPos, &dVel, &cnt, &tm};
 
-        cuda.cuEventRecord(evStart, nullptr);
-        cuda.cuLaunchKernel(fn, gridDim, 1, 1, blockDim, 1, 1, 0, nullptr, args, nullptr);
-        cuda.cuEventRecord(evEnd, nullptr);
-        cuda.cuEventSynchronize(evEnd);
-
         float ms = 0.0f;
-        cuda.cuEventElapsedTime(&ms, evStart, evEnd);
+        if (!run.measure(fn, gridDim, blockDim, args, ms)) return out;
         if (p >= cfg.warmupIterations && ms > 0.0f) {
             samplesMs.push_back(static_cast<double>(ms));
         }
@@ -897,28 +1010,23 @@ DONE:
     }
 
     float verifySlice[16]{};
-    cuda.cuMemcpyDtoH(verifySlice, dPos, sizeof(verifySlice));
+    if (cuda.cuMemcpyDtoH(verifySlice, dPos, sizeof(verifySlice)) != 0) return out;
 
-    cuda.cuEventDestroy(evStart);
-    cuda.cuEventDestroy(evEnd);
-    cuda.cuMemFree(dPos);
-    cuda.cuMemFree(dVel);
-    cuda.cuModuleUnload(mod);
-    cuda.cuDevicePrimaryCtxRelease(dev);
 
     const float expectedAge = static_cast<float>(totalPasses) * 0.0166667f;
     const bool ageValid = std::isfinite(verifySlice[0]) && (std::abs(verifySlice[3] - expectedAge) < 0.01f);
 
     out.timingMs = computeFrametimeStats(samplesMs);
     out.executed = !samplesMs.empty();
-    out.outputVerified = out.executed && ageValid;
+    out.outputVerified = out.executed && !cfg.cancelled() && samplesMs.size() == cfg.timedIterations &&
+                         ageValid;
     out.status = out.outputVerified ? BackendStatus::Accelerated : BackendStatus::Faulted;
     if (out.timingMs.p50Ms > 0.0) {
         const double sec = out.timingMs.p50Ms * 0.001;
         out.primaryScore   = 1.0 / sec;   // 1.0 Million particles / sec -> MPart/s
         out.secondaryScore = 0.064 / sec; // 64 MB RW traffic / pass -> GB/s
     }
-    out.verificationDetail = "Particle lifetime & curl displacement verified (p0.w = " + std::to_string(verifySlice[3]).substr(0, 6) + "s)";
+    out.verificationDetail = !out.outputVerified ? "Output verification failed or incomplete" : "Particle lifetime & curl displacement verified (p0.w = " + std::to_string(verifySlice[3]).substr(0, 6) + "s)";
     out.notes = "1,000,000 SoA particles x 8 curl substeps/pass (" + std::to_string(smCount) + " SMs, 64 MB RW/pass).";
     return out;
 }
@@ -938,6 +1046,7 @@ BenchResultEntry runHlslParticlesFallbackBench(
     out.title = "HLSL Compute Particles (1,000,000 Particles -- NOT CUDA)";
     out.backendName = "D3D12 SM 6.0 Compute (Substitute)";
     out.isFallbackComparison = true;
+    out.status = BackendStatus::Faulted; // Fail closed until the final readback succeeds.
     out.primaryUnit = "MPart/s";
     out.secondaryUnit = "GB/s";
     out.referenceTarget = 50000.0;
@@ -960,28 +1069,28 @@ BenchResultEntry runHlslParticlesFallbackBench(
     params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_ROOT_SIGNATURE_DESC rsDesc{3, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-    ComPtr<ID3DBlob> sigBlob, errBlob;
-    D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob);
     ComPtr<ID3D12RootSignature> rootSig;
     ComPtr<ID3D12PipelineState> pso;
-    h.dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&rootSig));
-    D3D12_COMPUTE_PIPELINE_STATE_DESC cpso{};
-    cpso.pRootSignature = rootSig.Get();
-    cpso.CS = {csBytes.data(), csBytes.size()};
-    if (FAILED(h.dev->CreateComputePipelineState(&cpso, IID_PPV_ARGS(&pso)))) return out;
+    if (!h.createPipeline(rsDesc, csBytes, rootSig, pso)) return out;
 
     constexpr uint32_t kParticles = 1000000;
     const uint64_t bufBytes = sizeof(float) * 4 * kParticles;
     auto posGpu = h.createBuffer(bufBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     auto velGpu = h.createBuffer(bufBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     auto readBuf = h.createBuffer(256, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    if (!posGpu || !velGpu || !readBuf) {
+        out.status = BackendStatus::Faulted;
+        return out;
+    }
 
     std::vector<double> samplesMs;
     const uint32_t totalPasses = cfg.warmupIterations + cfg.timedIterations;
     for (uint32_t p = 0; p < totalPasses && !cfg.cancelled(); ++p) {
         BenchConstantsGpu bc{0, 0, p, kParticles, 0.5f + static_cast<float>(p) * 0.016f, 0, 0, 0};
-        h.alloc->Reset();
-        h.cmd4->Reset(h.alloc.Get(), pso.Get());
+        if (!h.begin(pso.Get())) {
+            out.status = BackendStatus::Faulted;
+            return out;
+        }
         h.cmd4->SetComputeRootSignature(rootSig.Get());
         h.cmd4->SetComputeRoot32BitConstants(0, 8, &bc, 0);
         h.cmd4->SetComputeRootUnorderedAccessView(1, posGpu->GetGPUVirtualAddress());
@@ -1001,7 +1110,10 @@ BenchResultEntry runHlslParticlesFallbackBench(
             h.cmd4->ResourceBarrier(1, &toCopy);
             h.cmd4->CopyBufferRegion(readBuf.Get(), 0, posGpu.Get(), 0, 64);
         }
-        if (!h.submitAndWait()) break;
+        if (!h.submitAndWait()) {
+            out.status = BackendStatus::Faulted;
+            return out;
+        }
         const double ms = h.readGpuElapsedMs();
         if (p >= cfg.warmupIterations && ms > 0.0) samplesMs.push_back(ms);
         if (cb && ((p & 7u) == 0u || p + 1 == totalPasses)) {
@@ -1021,14 +1133,15 @@ BenchResultEntry runHlslParticlesFallbackBench(
 
     out.timingMs = computeFrametimeStats(samplesMs);
     out.executed = !samplesMs.empty();
-    out.outputVerified = out.executed && std::isfinite(v4[3]) && (v4[3] > 0.05f);
+    out.outputVerified = out.executed && !cfg.cancelled() && samplesMs.size() == cfg.timedIterations &&
+                         std::isfinite(v4[0]) && std::abs(v4[3] - static_cast<float>(totalPasses) * 0.0166667f) < 0.01f;
     out.status = out.outputVerified ? BackendStatus::Substituted : BackendStatus::Faulted;
     if (out.timingMs.p50Ms > 0.0) {
         const double sec = out.timingMs.p50Ms * 0.001;
         out.primaryScore   = 1.0 / sec;
         out.secondaryScore = 0.064 / sec;
     }
-    out.verificationDetail = "HLSL UAV readback verified (p0.w = " + std::to_string(v4[3]).substr(0, 6) + "s)";
+    out.verificationDetail = !out.outputVerified ? "Output verification failed or incomplete" : "HLSL UAV readback verified (p0.w = " + std::to_string(v4[3]).substr(0, 6) + "s)";
     out.notes = "Cross-vendor D3D12 HLSL Compute fallback (never labeled CUDA).";
     return out;
 }
@@ -1076,8 +1189,10 @@ BenchResultEntry runTensorMmaBench(
     }
     out.backendName = "PTX mma.sync.m16n8k16 (" + gpuName + " SM " + std::to_string(ccMaj) + "." + std::to_string(ccMin) + ")";
 
-    void* ctx = nullptr;
-    if (cuda.cuDevicePrimaryCtxRetain(&ctx, dev) != 0 || cuda.cuCtxSetCurrent(ctx) != 0) {
+    CudaBenchRun run{cuda, dev};
+    out.status = BackendStatus::Faulted;
+    out.notes = "CUDA setup, launch or readback failed.";
+    if (!run.begin()) {
         out.status = BackendStatus::Faulted;
         return out;
     }
@@ -1151,11 +1266,10 @@ DONE_MMA:
 }
 )PTX";
 
-    void* mod = nullptr;
+    void*& mod = run.module;
     void* fn  = nullptr;
     if (cuda.cuModuleLoadDataEx(&mod, kTensorMmaPtx, 0, nullptr, nullptr) != 0 ||
         cuda.cuModuleGetFunction(&fn, mod, "boo_tensor_mma_f16") != 0) {
-        cuda.cuDevicePrimaryCtxRelease(dev);
         out.status = BackendStatus::Faulted;
         out.notes = "PTX JIT compile failed for sm_80 mma.sync.m16n8k16.";
         return out;
@@ -1166,31 +1280,28 @@ DONE_MMA:
     const size_t totalThreads = static_cast<size_t>(gridBlocks) * threadsPerBlock;
     const size_t outBytes = totalThreads * sizeof(float) * 4;
 
-    uint64_t dOut = 0;
-    cuda.cuMemAlloc(&dOut, outBytes);
+    auto& dOut = run.first;
+    if (cuda.cuMemAlloc(&dOut, outBytes) != 0) return out;
 
     // Step 1: Exact mathematical checksum pass (loops=1, A=1.0h (0x3C003C00), B=1.0h -> 16 * 16.0f = 256.0f exact!)
     {
         uint32_t loops1 = 1;
         uint32_t oneHalf2 = 0x3C003C00u; // (1.0h, 1.0h)
         void* vargs[] = {&dOut, &loops1, &oneHalf2, &oneHalf2};
-        cuda.cuLaunchKernel(fn, 1, 1, 1, 32, 1, 1, 0, nullptr, vargs, nullptr);
-        cuda.cuCtxSynchronize();
+        if (cuda.cuLaunchKernel(fn, 1, 1, 1, 32, 1, 1, 0, nullptr, vargs, nullptr) != 0 ||
+            cuda.cuCtxSynchronize() != 0) return out;
     }
     std::vector<float> checkWarp(32 * 4, 0.0f);
-    cuda.cuMemcpyDtoH(checkWarp.data(), dOut, checkWarp.size() * sizeof(float));
+    if (cuda.cuMemcpyDtoH(checkWarp.data(), dOut, checkWarp.size() * sizeof(float)) != 0) return out;
     bool exactCheckOk = true;
     for (float val : checkWarp) {
-        if (std::abs(val - 256.0f) > 1e-3f) {
+        if (!std::isfinite(val) || std::abs(val - 256.0f) > 1e-3f) {
             exactCheckOk = false;
             break;
         }
     }
 
-    void* evStart = nullptr;
-    void* evEnd   = nullptr;
-    cuda.cuEventCreate(&evStart, 0);
-    cuda.cuEventCreate(&evEnd, 0);
+    if (!run.events()) return out;
     out.coldInitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tCold0).count();
 
     // Step 2: Sustained Tensor throughput pass
@@ -1208,13 +1319,8 @@ DONE_MMA:
 
     for (uint32_t p = 0; p < totalPasses && !cfg.cancelled(); ++p) {
         void* args[] = {&dOut, &loopsArg, &eighthHalf2, &eighthHalf2};
-        cuda.cuEventRecord(evStart, nullptr);
-        cuda.cuLaunchKernel(fn, gridBlocks, 1, 1, threadsPerBlock, 1, 1, 0, nullptr, args, nullptr);
-        cuda.cuEventRecord(evEnd, nullptr);
-        cuda.cuEventSynchronize(evEnd);
-
         float ms = 0.0f;
-        cuda.cuEventElapsedTime(&ms, evStart, evEnd);
+        if (!run.measure(fn, gridBlocks, threadsPerBlock, args, ms)) return out;
         if (p >= cfg.warmupIterations && ms > 0.0f) {
             samplesMs.push_back(static_cast<double>(ms));
         }
@@ -1231,18 +1337,14 @@ DONE_MMA:
     }
 
     float finalCheck[4]{};
-    cuda.cuMemcpyDtoH(finalCheck, dOut, sizeof(finalCheck));
+    if (cuda.cuMemcpyDtoH(finalCheck, dOut, sizeof(finalCheck)) != 0) return out;
     const bool loopCheckOk = std::abs(finalCheck[0] - 2048.0f) < 1e-2f;
 
-    cuda.cuEventDestroy(evStart);
-    cuda.cuEventDestroy(evEnd);
-    cuda.cuMemFree(dOut);
-    cuda.cuModuleUnload(mod);
-    cuda.cuDevicePrimaryCtxRelease(dev);
 
     out.timingMs = computeFrametimeStats(samplesMs);
     out.executed = !samplesMs.empty();
-    out.outputVerified = out.executed && exactCheckOk && loopCheckOk;
+    out.outputVerified = out.executed && !cfg.cancelled() && samplesMs.size() == cfg.timedIterations &&
+                         exactCheckOk && loopCheckOk;
     out.status = out.outputVerified ? BackendStatus::Accelerated : BackendStatus::Faulted;
     if (out.timingMs.p50Ms > 0.0) {
         const double flopsPerSec = flopsPerPass / (out.timingMs.p50Ms * 0.001);
@@ -1250,7 +1352,7 @@ DONE_MMA:
         out.secondaryScore = flopsPerSec / kNeuralVelvetFlopsPerFrame; // Equiv Neural Velvet MLP FPS
     }
     out.verificationDetail =
-        "Exact FP16xFP16->FP32 matrix checksum PASS (16x8x16x16 = " + std::to_string(checkWarp[0]).substr(0, 5) +
+        !out.outputVerified ? "Output verification failed or incomplete" : "Exact FP16xFP16->FP32 matrix checksum PASS (16x8x16x16 = " + std::to_string(checkWarp[0]).substr(0, 5) +
         ", 512-loop = " + std::to_string(finalCheck[0]).substr(0, 6) + ")";
     out.notes = "Executed warp-level PTX mma.sync.m16n8k16 instructions across " + std::to_string(warpsTotal) +
                 " warps (use Nsight Compute to inspect SASS HMMA occupancy).";
@@ -1272,6 +1374,7 @@ BenchResultEntry runHlslNeuralVelvetFallbackBench(
     out.title = "HLSL Procedural Neural Velvet (960x540 MLP -- NOT Tensor Cores)";
     out.backendName = "D3D12 SM 6.0 Compute (Substitute)";
     out.isFallbackComparison = true;
+    out.status = BackendStatus::Faulted; // Fail closed until the final readback succeeds.
     out.primaryUnit = "TFLOPS";
     out.secondaryUnit = "MLP FPS";
     out.referenceTarget = 120.0;
@@ -1296,15 +1399,9 @@ BenchResultEntry runHlslNeuralVelvetFallbackBench(
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_ROOT_SIGNATURE_DESC rsDesc{2, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-    ComPtr<ID3DBlob> sigBlob, errBlob;
-    D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob);
     ComPtr<ID3D12RootSignature> rootSig;
     ComPtr<ID3D12PipelineState> pso;
-    h.dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&rootSig));
-    D3D12_COMPUTE_PIPELINE_STATE_DESC cpso{};
-    cpso.pRootSignature = rootSig.Get();
-    cpso.CS = {csBytes.data(), csBytes.size()};
-    if (FAILED(h.dev->CreateComputePipelineState(&cpso, IID_PPV_ARGS(&pso)))) return out;
+    if (!h.createPipeline(rsDesc, csBytes, rootSig, pso)) return out;
 
     constexpr uint32_t kW = 960, kH = 540;
     D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
@@ -1325,7 +1422,7 @@ BenchResultEntry runHlslNeuralVelvetFallbackBench(
     dhd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     dhd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     ComPtr<ID3D12DescriptorHeap> uavHeap;
-    h.dev->CreateDescriptorHeap(&dhd, IID_PPV_ARGS(&uavHeap));
+    if (FAILED(h.dev->CreateDescriptorHeap(&dhd, IID_PPV_ARGS(&uavHeap))) || !uavHeap) return out;
     h.dev->CreateUnorderedAccessView(tex.Get(), nullptr, nullptr, uavHeap->GetCPUDescriptorHandleForHeapStart());
 
     // Approx arithmetic ops per texel in 16-layer float4x2 MLP: ~512 FLOPs/texel -> 0.2654 GFLOPs/pass
@@ -1335,8 +1432,10 @@ BenchResultEntry runHlslNeuralVelvetFallbackBench(
     const uint32_t totalPasses = cfg.warmupIterations + cfg.timedIterations;
     for (uint32_t p = 0; p < totalPasses && !cfg.cancelled(); ++p) {
         BenchConstantsGpu bc{kW, kH, p, 0, 0.25f + static_cast<float>(p) * 0.02f, 0, 0, 0};
-        h.alloc->Reset();
-        h.cmd4->Reset(h.alloc.Get(), pso.Get());
+        if (!h.begin(pso.Get())) {
+            out.status = BackendStatus::Faulted;
+            return out;
+        }
         ID3D12DescriptorHeap* heaps[] = {uavHeap.Get()};
         h.cmd4->SetDescriptorHeaps(1, heaps);
         h.cmd4->SetComputeRootSignature(rootSig.Get());
@@ -1350,7 +1449,10 @@ BenchResultEntry runHlslNeuralVelvetFallbackBench(
         h.cmd4->ResourceBarrier(1, &ub);
         h.cmd4->EndQuery(h.tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
         h.cmd4->ResolveQueryData(h.tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, h.tsReadback.Get(), 0);
-        if (!h.submitAndWait()) break;
+        if (!h.submitAndWait()) {
+            out.status = BackendStatus::Faulted;
+            return out;
+        }
         const double ms = h.readGpuElapsedMs();
         if (p >= cfg.warmupIterations && ms > 0.0) samplesMs.push_back(ms);
         if (cb && ((p & 7u) == 0u || p + 1 == totalPasses)) {
@@ -1361,13 +1463,15 @@ BenchResultEntry runHlslNeuralVelvetFallbackBench(
 
     out.timingMs = computeFrametimeStats(samplesMs);
     out.executed = !samplesMs.empty();
-    out.outputVerified = out.executed;
+    out.outputVerified = out.executed && !cfg.cancelled() && samplesMs.size() == cfg.timedIterations &&
+                         h.verifyTextureRow(tex.Get());
     out.status = out.outputVerified ? BackendStatus::Substituted : BackendStatus::Faulted;
     if (out.timingMs.p50Ms > 0.0) {
         out.primaryScore   = (kFlopsPerPass / (out.timingMs.p50Ms * 0.001)) / 1e12;
         out.secondaryScore = 1000.0 / out.timingMs.p50Ms;
     }
-    out.verificationDetail = "960x540 FP16 UAV neural texture pass completed cleanly";
+    out.verificationDetail = out.outputVerified ? "960x540 FP16 neural center row readback passed"
+                                                : "960x540 FP16 neural incomplete or center row readback failed";
     out.notes = "D3D12 HLSL procedural MLP texture stand-in (labeled Substitute, never Tensor Cores).";
     return out;
 }
@@ -1426,24 +1530,27 @@ BenchResultEntry runHardwareNvencMftBench(
 
         MFT_REGISTER_TYPE_INFO outInfo{MFMediaType_Video, MFVideoFormat_H264};
         ComPtr<IMFAttributes> enumAttrs;
-        MFCreateAttributes(&enumAttrs, 1);
         LUID adapterLuid{static_cast<DWORD>(luidLow), luidHigh};
-        if (enumAttrs) {
-            enumAttrs->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&adapterLuid), sizeof(LUID));
+        if (FAILED(MFCreateAttributes(&enumAttrs, 1)) || !enumAttrs ||
+            FAILED(enumAttrs->SetBlob(MFT_ENUM_ADAPTER_LUID, reinterpret_cast<const UINT8*>(&adapterLuid), sizeof(LUID)))) {
+            out.status = BackendStatus::Faulted;
+            out.notes = "Could not select the encoder adapter.";
+            return;
         }
 
         IMFActivate** ppAct = nullptr;
         UINT32 actCount = 0;
         const UINT32 flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER;
         HRESULT hr = MFTEnum2(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, &outInfo, enumAttrs.Get(), &ppAct, &actCount);
-        if (FAILED(hr) || actCount == 0) {
-            hr = MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, nullptr, &outInfo, &ppAct, &actCount);
-        }
         enumAttrs.Reset();
 
         if (FAILED(hr) || actCount == 0 || !ppAct) {
             out.status = BackendStatus::Unavailable;
-            out.notes = "No hardware H.264 encoder MFT present on this machine.";
+            if (ppAct) {
+                for (UINT32 i = 0; i < actCount; ++i) if (ppAct[i]) ppAct[i]->Release();
+                CoTaskMemFree(ppAct);
+            }
+            out.notes = "No hardware H.264 encoder MFT on the selected adapter.";
             return;
         }
 
@@ -1477,13 +1584,19 @@ BenchResultEntry runHardwareNvencMftBench(
             encoder.Reset();
         };
 
+        const auto encoderFailure = [&](const char* reason) {
+            shutdownEncoder();
+            out.status = BackendStatus::Faulted;
+            out.notes = reason;
+        };
         UINT32 isAsync = 0;
         {
             ComPtr<IMFAttributes> mftAttrs;
             if (SUCCEEDED(encoder->GetAttributes(&mftAttrs)) && mftAttrs) {
                 mftAttrs->GetUINT32(MF_TRANSFORM_ASYNC, &isAsync);
-                if (isAsync) {
-                    mftAttrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE);
+                if (isAsync && FAILED(mftAttrs->SetUINT32(MF_TRANSFORM_ASYNC_UNLOCK, TRUE))) {
+                    encoderFailure("Encoder async unlock failed.");
+                    return;
                 }
             }
         }
@@ -1502,16 +1615,15 @@ BenchResultEntry runHardwareNvencMftBench(
         constexpr uint32_t kW = 1920, kH = 1080, kFps = 60, kBitrate = 8000000;
 
         ComPtr<IMFMediaType> outType;
-        MFCreateMediaType(&outType);
-        outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-        outType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264);
-        outType->SetUINT32(MF_MT_AVG_BITRATE, kBitrate);
-        outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-        MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, kW, kH);
-        MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, kFps, 1);
-        MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-
-        if (FAILED(encoder->SetOutputType(0, outType.Get(), 0))) {
+        if (FAILED(MFCreateMediaType(&outType)) || !outType ||
+            FAILED(outType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
+            FAILED(outType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264)) ||
+            FAILED(outType->SetUINT32(MF_MT_AVG_BITRATE, kBitrate)) ||
+            FAILED(outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive)) ||
+            FAILED(MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, kW, kH)) ||
+            FAILED(MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, kFps, 1)) ||
+            FAILED(MFSetAttributeRatio(outType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1)) ||
+            FAILED(encoder->SetOutputType(0, outType.Get(), 0))) {
             outType.Reset();
             shutdownEncoder();
             out.status = BackendStatus::Unavailable;
@@ -1524,26 +1636,26 @@ BenchResultEntry runHardwareNvencMftBench(
         ComPtr<IMFMediaType> chosenInType;
         for (DWORD idx = 0; idx < 32; ++idx) {
             ComPtr<IMFMediaType> cand;
-            if (FAILED(encoder->GetInputAvailableType(0, idx, &cand))) break;
+            if (FAILED(encoder->GetInputAvailableType(0, idx, &cand)) || !cand) break;
             GUID sub{};
             if (SUCCEEDED(cand->GetGUID(MF_MT_SUBTYPE, &sub)) && sub == MFVideoFormat_NV12) {
-                MFSetAttributeSize(cand.Get(), MF_MT_FRAME_SIZE, kW, kH);
-                MFSetAttributeRatio(cand.Get(), MF_MT_FRAME_RATE, kFps, 1);
-                cand->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-                if (SUCCEEDED(encoder->SetInputType(0, cand.Get(), 0))) {
+                if (SUCCEEDED(MFSetAttributeSize(cand.Get(), MF_MT_FRAME_SIZE, kW, kH)) &&
+                    SUCCEEDED(MFSetAttributeRatio(cand.Get(), MF_MT_FRAME_RATE, kFps, 1)) &&
+                    SUCCEEDED(cand->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive)) &&
+                    SUCCEEDED(encoder->SetInputType(0, cand.Get(), 0))) {
                     chosenInType = cand;
                     break;
                 }
             }
         }
         if (!chosenInType) {
-            MFCreateMediaType(&chosenInType);
-            chosenInType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-            chosenInType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
-            chosenInType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-            MFSetAttributeSize(chosenInType.Get(), MF_MT_FRAME_SIZE, kW, kH);
-            MFSetAttributeRatio(chosenInType.Get(), MF_MT_FRAME_RATE, kFps, 1);
-            if (FAILED(encoder->SetInputType(0, chosenInType.Get(), 0))) {
+            if (FAILED(MFCreateMediaType(&chosenInType)) || !chosenInType ||
+                FAILED(chosenInType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
+                FAILED(chosenInType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12)) ||
+                FAILED(chosenInType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive)) ||
+                FAILED(MFSetAttributeSize(chosenInType.Get(), MF_MT_FRAME_SIZE, kW, kH)) ||
+                FAILED(MFSetAttributeRatio(chosenInType.Get(), MF_MT_FRAME_RATE, kFps, 1)) ||
+                FAILED(encoder->SetInputType(0, chosenInType.Get(), 0))) {
                 chosenInType.Reset();
                 shutdownEncoder();
                 out.status = BackendStatus::Unavailable;
@@ -1558,9 +1670,13 @@ BenchResultEntry runHardwareNvencMftBench(
         const DWORD nv12Size = (kW * kH * 3) / 2;
         std::vector<ComPtr<IMFMediaBuffer>> nv12Buffers(kRingFrames);
         for (size_t f = 0; f < kRingFrames; ++f) {
-            MFCreateMemoryBuffer(nv12Size, &nv12Buffers[f]);
             BYTE* dst = nullptr;
-            if (SUCCEEDED(nv12Buffers[f]->Lock(&dst, nullptr, nullptr)) && dst) {
+            if (FAILED(MFCreateMemoryBuffer(nv12Size, &nv12Buffers[f])) || !nv12Buffers[f] ||
+                FAILED(nv12Buffers[f]->Lock(&dst, nullptr, nullptr)) || !dst) {
+                encoderFailure("Could not allocate the encoder input ring.");
+                return;
+            }
+            {
                 // Animated Glass Orchid diagonal wave pattern so motion estimation works realistically
                 for (uint32_t y = 0; y < kH; ++y) {
                     BYTE* row = dst + y * kW;
@@ -1576,18 +1692,26 @@ BenchResultEntry runHardwareNvencMftBench(
                         uvRow[x + 1] = static_cast<BYTE>(140 + ((y + static_cast<uint32_t>(f) * 13) & 0x3F));
                     }
                 }
-                nv12Buffers[f]->Unlock();
-                nv12Buffers[f]->SetCurrentLength(nv12Size);
+                if (FAILED(nv12Buffers[f]->Unlock()) || FAILED(nv12Buffers[f]->SetCurrentLength(nv12Size))) {
+                    encoderFailure("Could not prepare encoder input.");
+                    return;
+                }
             }
         }
 
         MFT_OUTPUT_STREAM_INFO outStreamInfo{};
-        encoder->GetOutputStreamInfo(0, &outStreamInfo);
+        if (FAILED(encoder->GetOutputStreamInfo(0, &outStreamInfo))) {
+            encoderFailure("No encoder output stream.");
+            return;
+        }
         const bool mftAllocatesOut =
             (outStreamInfo.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
 
-        encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-        encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+        if (FAILED(encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)) ||
+            FAILED(encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0))) {
+            encoderFailure("Could not start the encoder.");
+            return;
+        }
 
         out.coldInitMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tCold0).count();
 
@@ -1598,125 +1722,110 @@ BenchResultEntry runHardwareNvencMftBench(
         bool annexBStartCodeVerified = false;
         bool drainSent = false;
 
-        const auto inspectOutputSample = [&](IMFSample* outSamp) {
-            if (!outSamp) return;
+        const auto inspectOutputSample = [&](IMFSample* sample) {
             ComPtr<IMFMediaBuffer> buf;
-            if (SUCCEEDED(outSamp->ConvertToContiguousBuffer(&buf)) && buf) {
-                BYTE* pBytes = nullptr;
-                DWORD curLen = 0;
-                if (SUCCEEDED(buf->Lock(&pBytes, nullptr, &curLen)) && pBytes && curLen > 4) {
-                    totalCompressedBytes += curLen;
-                    ++encodedFrames;
-                    if ((pBytes[0] == 0 && pBytes[1] == 0 && pBytes[2] == 0 && pBytes[3] == 1) ||
-                        (pBytes[0] == 0 && pBytes[1] == 0 && pBytes[2] == 1)) {
-                        annexBStartCodeVerified = true;
-                    }
-                    buf->Unlock();
+            if (!sample || FAILED(sample->ConvertToContiguousBuffer(&buf)) || !buf) return false;
+            BYTE* bytes = nullptr;
+            DWORD size = 0;
+            if (FAILED(buf->Lock(&bytes, nullptr, &size))) return false;
+            const bool valid = bytes && size > 4;
+            if (valid) {
+                totalCompressedBytes += size;
+                ++encodedFrames;
+                if (bytes[0] == 0 && bytes[1] == 0 && (bytes[2] == 1 || (bytes[2] == 0 && bytes[3] == 1))) {
+                    annexBStartCodeVerified = true;
                 }
             }
+            return SUCCEEDED(buf->Unlock()) && valid;
         };
 
-        const auto makeInputSample = [&](uint32_t frameIdx) -> ComPtr<IMFSample> {
-            ComPtr<IMFSample> samp;
-            MFCreateSample(&samp);
-            samp->AddBuffer(nv12Buffers[frameIdx % kRingFrames].Get());
-            const LONGLONG dur100ns = 10000000LL / kFps;
-            samp->SetSampleTime(static_cast<LONGLONG>(frameIdx) * dur100ns);
-            samp->SetSampleDuration(dur100ns);
-            return samp;
+        const auto feedOrDrain = [&]() {
+            if (fedFrames == totalFrames) {
+                if (!drainSent) drainSent = SUCCEEDED(encoder->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0));
+                return drainSent;
+            }
+            ComPtr<IMFSample> sample;
+            constexpr LONGLONG duration = 10000000LL / kFps;
+            if (FAILED(MFCreateSample(&sample)) || !sample ||
+                FAILED(sample->AddBuffer(nv12Buffers[fedFrames % kRingFrames].Get())) ||
+                FAILED(sample->SetSampleTime(static_cast<LONGLONG>(fedFrames) * duration)) ||
+                FAILED(sample->SetSampleDuration(duration)) || FAILED(encoder->ProcessInput(0, sample.Get(), 0))) return false;
+            ++fedFrames;
+            return true;
         };
 
         std::vector<double> perOutputIntervalsMs;
         const auto tEncodeStart = std::chrono::steady_clock::now();
         auto tPrevFrame = tEncodeStart;
+        const auto readOutput = [&]() -> HRESULT {
+            MFT_OUTPUT_DATA_BUFFER odb{};
+            ComPtr<IMFSample> sample;
+            if (!mftAllocatesOut) {
+                ComPtr<IMFMediaBuffer> buffer;
+                if (FAILED(MFCreateSample(&sample)) || !sample ||
+                    FAILED(MFCreateMemoryBuffer(std::max<DWORD>(262144, outStreamInfo.cbSize), &buffer)) ||
+                    !buffer || FAILED(sample->AddBuffer(buffer.Get()))) return E_FAIL;
+                odb.pSample = sample.Get();
+            }
+            DWORD status = 0;
+            const HRESULT result = encoder->ProcessOutput(0, 1, &odb, &status);
+            if (mftAllocatesOut && odb.pSample) sample.Attach(odb.pSample);
+            if (odb.pEvents) odb.pEvents->Release();
+            if (FAILED(result)) return result;
+            const auto now = std::chrono::steady_clock::now();
+            if (!inspectOutputSample(sample.Get())) return E_FAIL;
+            if (encodedFrames > cfg.warmupIterations) {
+                perOutputIntervalsMs.push_back(std::chrono::duration<double, std::milli>(now - tPrevFrame).count());
+            }
+            tPrevFrame = now;
+            if (cb && ((encodedFrames & 7u) == 0u)) {
+                const float stg = std::min(1.0f, static_cast<float>(encodedFrames) / static_cast<float>(totalFrames));
+                const double elapsed = std::chrono::duration<double>(now - tEncodeStart).count();
+                cb(BenchmarkProgressEvent{stepIdx, totalSteps,
+                    (static_cast<float>(stepIdx) + stg) / static_cast<float>(totalSteps), stg,
+                    out.title, "SAMPLING", elapsed > 0.0 ? static_cast<double>(encodedFrames) / elapsed : 0.0, "FPS"});
+            }
+            return S_OK;
+        };
 
+        bool complete = false;
         if (isAsync) {
             ComPtr<IMFMediaEventGenerator> evGen;
             encoder.As(&evGen);
-            while (evGen) {
-                ComPtr<IMFMediaEvent> ev;
-                if (FAILED(evGen->GetEvent(0, &ev)) || !ev) break;
-                MediaEventType met = MEUnknown;
-                ev->GetType(&met);
-
-                if (met == METransformNeedInput) {
-                    if (fedFrames < totalFrames) {
-                        auto samp = makeInputSample(fedFrames++);
-                        encoder->ProcessInput(0, samp.Get(), 0);
-                    } else if (!drainSent) {
-                        drainSent = true;
-                        encoder->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
-                    }
-                } else if (met == METransformHaveOutput) {
-                    MFT_OUTPUT_DATA_BUFFER odb{};
-                    ComPtr<IMFSample> callerOutSamp;
-                    if (!mftAllocatesOut) {
-                        MFCreateSample(&callerOutSamp);
-                        ComPtr<IMFMediaBuffer> ob;
-                        MFCreateMemoryBuffer(std::max<DWORD>(262144, outStreamInfo.cbSize), &ob);
-                        callerOutSamp->AddBuffer(ob.Get());
-                        odb.pSample = callerOutSamp.Get();
-                    }
-                    DWORD status = 0;
-                    if (SUCCEEDED(encoder->ProcessOutput(0, 1, &odb, &status))) {
-                        const auto tNow = std::chrono::steady_clock::now();
-                        if (encodedFrames >= cfg.warmupIterations) {
-                            perOutputIntervalsMs.push_back(std::chrono::duration<double, std::milli>(tNow - tPrevFrame).count());
-                        }
-                        tPrevFrame = tNow;
-                        inspectOutputSample(odb.pSample);
-                        if (mftAllocatesOut && odb.pSample) odb.pSample->Release();
-                        if (odb.pEvents) odb.pEvents->Release();
-
-                        if (cb && ((encodedFrames & 7u) == 0u)) {
-                            const float stg = std::min(1.0f, static_cast<float>(encodedFrames) / static_cast<float>(totalFrames));
-                            const double elapsedS = std::chrono::duration<double>(tNow - tEncodeStart).count();
-                            cb(BenchmarkProgressEvent{
-                                stepIdx, totalSteps,
-                                (static_cast<float>(stepIdx) + stg) / static_cast<float>(totalSteps),
-                                stg, out.title, "SAMPLING",
-                                (elapsedS > 0.0) ? (static_cast<double>(encodedFrames) / elapsedS) : 0.0,
-                                "FPS"});
-                        }
-                    }
-                } else if (met == METransformDrainComplete) {
+            // A stalled encoder must not keep the benchmark alive after the user quits.
+            auto lastProgress = tEncodeStart;
+            while (evGen && !cfg.cancelled()) {
+                const auto idle = std::chrono::steady_clock::now() - lastProgress;
+                if (idle > std::chrono::seconds(3)) break;
+                ComPtr<IMFMediaEvent> event;
+                const HRESULT next = evGen->GetEvent(MF_EVENT_FLAG_NO_WAIT, &event);
+                if (next == MF_E_NO_EVENTS_AVAILABLE) {
+                    if (idle > std::chrono::milliseconds(5)) Sleep(1);
+                    else SwitchToThread();
+                    continue;
+                }
+                MediaEventType type = MEUnknown;
+                HRESULT eventStatus = S_OK;
+                if (FAILED(next) || !event || FAILED(event->GetType(&type)) ||
+                    FAILED(event->GetStatus(&eventStatus)) || FAILED(eventStatus) || type == MEError) break;
+                if (type == METransformNeedInput && !drainSent) {
+                    if (!feedOrDrain()) break;
+                    lastProgress = std::chrono::steady_clock::now();
+                } else if (type == METransformHaveOutput) {
+                    if (FAILED(readOutput())) break;
+                    lastProgress = std::chrono::steady_clock::now();
+                } else if (type == METransformDrainComplete) {
+                    complete = drainSent;
                     break;
                 }
             }
-            evGen.Reset();
         } else {
-            // Synchronous MFT loop
-            while (!cfg.cancelled() && (fedFrames < totalFrames || !drainSent)) {
-                if (fedFrames < totalFrames) {
-                    auto samp = makeInputSample(fedFrames++);
-                    encoder->ProcessInput(0, samp.Get(), 0);
-                } else if (!drainSent) {
-                    drainSent = true;
-                    encoder->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
-                }
-                while (true) {
-                    MFT_OUTPUT_DATA_BUFFER odb{};
-                    ComPtr<IMFSample> callerOutSamp;
-                    if (!mftAllocatesOut) {
-                        MFCreateSample(&callerOutSamp);
-                        ComPtr<IMFMediaBuffer> ob;
-                        MFCreateMemoryBuffer(std::max<DWORD>(262144, outStreamInfo.cbSize), &ob);
-                        callerOutSamp->AddBuffer(ob.Get());
-                        odb.pSample = callerOutSamp.Get();
-                    }
-                    DWORD status = 0;
-                    const HRESULT hrOut = encoder->ProcessOutput(0, 1, &odb, &status);
-                    if (hrOut == MF_E_TRANSFORM_NEED_MORE_INPUT) break;
-                    if (FAILED(hrOut)) { drainSent = true; break; }
-                    const auto tNow = std::chrono::steady_clock::now();
-                    if (encodedFrames >= cfg.warmupIterations) {
-                        perOutputIntervalsMs.push_back(std::chrono::duration<double, std::milli>(tNow - tPrevFrame).count());
-                    }
-                    tPrevFrame = tNow;
-                    inspectOutputSample(odb.pSample);
-                    if (mftAllocatesOut && odb.pSample) odb.pSample->Release();
-                    if (odb.pEvents) odb.pEvents->Release();
-                }
+            while (!cfg.cancelled() && !drainSent) {
+                if (!feedOrDrain()) break;
+                HRESULT result = S_OK;
+                while (!cfg.cancelled() && SUCCEEDED(result) && encodedFrames <= totalFrames) result = readOutput();
+                if (result != MF_E_TRANSFORM_NEED_MORE_INPUT) break;
+                complete = drainSent;
             }
         }
 
@@ -1730,7 +1839,8 @@ BenchResultEntry runHardwareNvencMftBench(
 
         out.timingMs = computeFrametimeStats(perOutputIntervalsMs);
         out.executed = (encodedFrames > 0);
-        out.outputVerified = out.executed && (totalCompressedBytes > 0) && annexBStartCodeVerified;
+        out.outputVerified = complete && !cfg.cancelled() && fedFrames == totalFrames &&
+                             encodedFrames == totalFrames && totalCompressedBytes > 0 && annexBStartCodeVerified;
         out.status = out.outputVerified ? BackendStatus::Accelerated : BackendStatus::Faulted;
         if (totalEncodeSec > 0.0 && encodedFrames > 0) {
             out.primaryScore = static_cast<double>(encodedFrames) / totalEncodeSec; // Sustained 1080p Encode FPS
@@ -1740,9 +1850,11 @@ BenchResultEntry runHardwareNvencMftBench(
                                      : 0.0;
         }
         out.verificationDetail =
-            "In-memory H.264 Annex-B NAL bitstream verified (" + std::to_string(encodedFrames) + " frames -> " +
+            !out.outputVerified ? "Output verification failed or incomplete" : "In-memory H.264 Annex-B NAL bitstream verified (" + std::to_string(encodedFrames) + " frames -> " +
             std::to_string(totalCompressedBytes / 1024) + " KiB, zero disk writes)";
-        out.notes = "Optional Signal Hijack hardware encode path via " + out.backendName + ".";
+        out.notes = out.outputVerified ? "Optional Signal Hijack hardware encode path via " + out.backendName + "."
+            : "Incomplete hardware encode or failed Annex-B check (" + std::to_string(encodedFrames) + "/" +
+              std::to_string(totalFrames) + " frames).";
     }();
 
     MFShutdown();
@@ -1765,6 +1877,7 @@ BenchResultEntry runShaderSignalFallbackBench(
     out.title = "SHADER SIGNAL Art Substitute (1080p Macroblock -- NOT NVENC)";
     out.backendName = "D3D12 SM 6.0 SHADER SIGNAL (Substitute)";
     out.isFallbackComparison = true;
+    out.status = BackendStatus::Faulted; // Fail closed until the final readback succeeds.
     out.primaryUnit = "FPS";
     out.secondaryUnit = "GPix/s";
     out.referenceTarget = 12000.0;
@@ -1789,15 +1902,9 @@ BenchResultEntry runShaderSignalFallbackBench(
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     D3D12_ROOT_SIGNATURE_DESC rsDesc{2, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
-    ComPtr<ID3DBlob> sigBlob, errBlob;
-    D3D12SerializeRootSignature(&rsDesc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob);
     ComPtr<ID3D12RootSignature> rootSig;
     ComPtr<ID3D12PipelineState> pso;
-    h.dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(), IID_PPV_ARGS(&rootSig));
-    D3D12_COMPUTE_PIPELINE_STATE_DESC cpso{};
-    cpso.pRootSignature = rootSig.Get();
-    cpso.CS = {csBytes.data(), csBytes.size()};
-    if (FAILED(h.dev->CreateComputePipelineState(&cpso, IID_PPV_ARGS(&pso)))) return out;
+    if (!h.createPipeline(rsDesc, csBytes, rootSig, pso)) return out;
 
     constexpr uint32_t kW = 1920, kH = 1080;
     D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
@@ -1818,15 +1925,17 @@ BenchResultEntry runShaderSignalFallbackBench(
     dhd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     dhd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     ComPtr<ID3D12DescriptorHeap> uavHeap;
-    h.dev->CreateDescriptorHeap(&dhd, IID_PPV_ARGS(&uavHeap));
+    if (FAILED(h.dev->CreateDescriptorHeap(&dhd, IID_PPV_ARGS(&uavHeap))) || !uavHeap) return out;
     h.dev->CreateUnorderedAccessView(tex.Get(), nullptr, nullptr, uavHeap->GetCPUDescriptorHandleForHeapStart());
 
     std::vector<double> samplesMs;
     const uint32_t totalPasses = cfg.warmupIterations + cfg.timedIterations;
     for (uint32_t p = 0; p < totalPasses && !cfg.cancelled(); ++p) {
         BenchConstantsGpu bc{kW, kH, p, 0, 1.0f + static_cast<float>(p) * 0.05f, 0, 0, 0};
-        h.alloc->Reset();
-        h.cmd4->Reset(h.alloc.Get(), pso.Get());
+        if (!h.begin(pso.Get())) {
+            out.status = BackendStatus::Faulted;
+            return out;
+        }
         ID3D12DescriptorHeap* heaps[] = {uavHeap.Get()};
         h.cmd4->SetDescriptorHeaps(1, heaps);
         h.cmd4->SetComputeRootSignature(rootSig.Get());
@@ -1840,7 +1949,10 @@ BenchResultEntry runShaderSignalFallbackBench(
         h.cmd4->ResourceBarrier(1, &ub);
         h.cmd4->EndQuery(h.tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
         h.cmd4->ResolveQueryData(h.tsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, h.tsReadback.Get(), 0);
-        if (!h.submitAndWait()) break;
+        if (!h.submitAndWait()) {
+            out.status = BackendStatus::Faulted;
+            return out;
+        }
         const double ms = h.readGpuElapsedMs();
         if (p >= cfg.warmupIterations && ms > 0.0) samplesMs.push_back(ms);
         if (cb && ((p & 7u) == 0u || p + 1 == totalPasses)) {
@@ -1851,13 +1963,15 @@ BenchResultEntry runShaderSignalFallbackBench(
 
     out.timingMs = computeFrametimeStats(samplesMs);
     out.executed = !samplesMs.empty();
-    out.outputVerified = out.executed;
+    out.outputVerified = out.executed && !cfg.cancelled() && samplesMs.size() == cfg.timedIterations &&
+                         h.verifyTextureRow(tex.Get());
     out.status = out.outputVerified ? BackendStatus::Substituted : BackendStatus::Faulted;
     if (out.timingMs.p50Ms > 0.0) {
         out.primaryScore   = 1000.0 / out.timingMs.p50Ms;
         out.secondaryScore = (1920.0 * 1080.0 / 1e9) / (out.timingMs.p50Ms * 0.001);
     }
-    out.verificationDetail = "1920x1080 YCoCg macroblock shader output completed";
+    out.verificationDetail = out.outputVerified ? "1920x1080 YCoCg center row readback passed"
+                                                : "1920x1080 YCoCg incomplete or center row readback failed";
     out.notes = "Art-direction SHADER SIGNAL substitute when NVENC is disabled or absent.";
     return out;
 }

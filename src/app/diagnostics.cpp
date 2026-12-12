@@ -259,6 +259,22 @@ bool exportDiagnosticsJson(
     graphics["dlss_input_height"] = static_cast<int64_t>(summary.dlssInputHeight);
     graphics["dlss_frame_generation"] = stateName(summary.presentation.state);
     graphics["reflex"] = stateName(summary.presentation.reflexState);
+    const auto reflexName = [](ReflexMode mode) {
+        return mode == ReflexMode::Boost ? "boost" : mode == ReflexMode::On ? "on" : "off";
+    };
+    graphics["reflex_requested"] = summary.settings.reflexWarpRequested ? "warp" : reflexName(summary.settings.reflex);
+    graphics["reflex_effective"] = reflexName(summary.presentation.effectiveReflex);
+    graphics["reflex_reason"] = summary.settings.reflexWarpRequested &&
+        summary.presentation.reflexState == RendererFeatureState::Active ?
+        "frame_warp_unavailable" : summary.presentation.reflexReason;
+    graphics["reflex_sim_to_gpu_ms"] = summary.presentation.simToGpuMs > 0 ?
+        JsonValue(summary.presentation.simToGpuMs) : JsonValue(nullptr);
+    graphics["reflex_samples"] = static_cast<int64_t>(summary.presentation.reflexSamples);
+    graphics["reflex_sim_to_gpu_avg_ms"] = summary.presentation.reflexSamples ?
+        JsonValue(summary.presentation.simToGpuAvgMs) : JsonValue(nullptr);
+    graphics["reflex_sim_to_gpu_p95_ms"] = summary.presentation.reflexSamples ?
+        JsonValue(summary.presentation.simToGpuP95Ms) : JsonValue(nullptr);
+    graphics["pcl_ping_registered"] = summary.presentation.pclMessage != 0;
     graphics["rendered_fps"] = summary.presentation.renderedFps;
     graphics["displayed_fps"] = summary.presentation.displayedFps;
     graphics["max_frames_presented_per_render"] = static_cast<int64_t>(summary.maxFramesPresentedPerRender);

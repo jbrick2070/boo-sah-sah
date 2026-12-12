@@ -506,7 +506,7 @@ bool D3D12Context::initialize(
     impl_->activityTag = activityTag_;
     impl_->headless = (hwnd == nullptr);
     setD3D12ApplicationIdentityIfSupported();
-    if (!impl_->headless && !forceWarp) impl_->frameGeneration.load();
+    bool streamlineAttempted=false;
 
     if (enableDebugLayer) {
         ComPtr<ID3D12DeviceRemovedExtendedDataSettings> dred;
@@ -563,6 +563,12 @@ bool D3D12Context::initialize(
                                desc.AdapterLuid.LowPart != static_cast<DWORD>(benchmark_->luidLow))) continue;
             if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
                 continue;
+            }
+            // Load before creating the NVIDIA device, but never for software,
+            // headless, benchmark or native-only starts or an integrated Intel/AMD GPU.
+            if (desc.VendorId==0x10DE && !streamlineAttempted && !disableStreamline_ && !benchmark_ && !impl_->headless) {
+                streamlineAttempted=true;
+                impl_->frameGeneration.load();
             }
             if (SUCCEEDED(D3D12CreateDevice(candidate.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&impl_->device)))) {
                 if (!supportsShaderModel6(impl_->device.Get())) {
@@ -718,7 +724,12 @@ bool D3D12Context::initialize(
     D3D12_COMMAND_QUEUE_DESC queueDesc{};
     queueDesc.Type  = D3D12_COMMAND_LIST_TYPE_DIRECT;
     queueDesc.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
-    if (!impl_->headless && !forceWarp && impl_->frameGeneration.attach(impl_->device.Get())) {
+    if (benchmark_) impl_->frameGeneration.bypass("benchmark");
+    else if (disableStreamline_) impl_->frameGeneration.bypass("disabled");
+    else if (impl_->headless) impl_->frameGeneration.bypass("headless");
+    else if (isWarp_) impl_->frameGeneration.bypass("software_adapter");
+    else if (vendorId_!=0x10DE) impl_->frameGeneration.bypass("unsupported_adapter");
+    else if (impl_->frameGeneration.attach(impl_->device.Get())) {
         void* factory=impl_->factory.Get();void* device=impl_->device.Get();
         if (impl_->frameGeneration.upgrade(&factory) && factory!=impl_->factory.Get())
             impl_->fgFactory.Attach(static_cast<IDXGIFactory2*>(factory));
@@ -821,7 +832,21 @@ bool D3D12Context::initialize(
     HRESULT lastSwapHr = E_FAIL;
     for (int attempt=0;attempt<(impl_->fgFactory ? 2 : 1) && !impl_->swapChain;++attempt) {
     auto* factory=attempt==0 && impl_->fgFactory ? impl_->fgFactory.Get() : impl_->factory.Get();
-    if (attempt==1) impl_->frameGeneration.disablePresentation();
+    if (attempt==1) {
+        // No work has been submitted. Retry with a wholly native presentation
+        // path so the native DXGI factory never sees a Streamline queue.
+        impl_->frameGeneration.disablePresentation();
+        impl_->commandQueue.Reset();
+        impl_->fgDevice.Reset();
+        impl_->fgFactory.Reset();
+        hr=impl_->device->CreateCommandQueue(&queueDesc,IID_PPV_ARGS(&impl_->commandQueue));
+        if (FAILED(hr)) {
+            if (outError) *outError="Native presentation queue failed ("+hrHex(hr)+")";
+            return false;
+        }
+        impl_->gpuTimestampFreq=0;
+        impl_->commandQueue->GetTimestampFrequency(&impl_->gpuTimestampFreq);
+    }
     for (DXGI_FORMAT fmt : candidateFormats) {
         for (UINT flags : candidateFlags) {
             DXGI_SWAP_CHAIN_DESC1 scDesc{};
@@ -1118,6 +1143,7 @@ bool D3D12Context::resize(uint32_t width, uint32_t height) {
 
     if (!waitForGpu("waitForGpu: swapchain resize") || !checkDeviceHealthy()) return false;
     impl_->frameGeneration.invalidate();
+    if (impl_->frameGeneration.needsNativeRecovery()) return false;
     impl_->fgHudless.Reset();impl_->fgUiAlpha.Reset();impl_->fgTargetsBound=false;
     for (uint32_t i = 0; i < kFrameCount; ++i) {
         impl_->renderTargets[i].Reset();
@@ -1316,6 +1342,9 @@ void D3D12Context::bindSwapchainRenderTarget() noexcept {
 }
 
 void D3D12Context::beginSimulation(FrameGenerationMode mode,ReflexMode reflex) {if(impl_ && impl_->swapChain) impl_->frameGeneration.beginSimulation(mode,reflex);}
+void D3D12Context::recordInputMarkers(bool ping, bool triggerFlash) {
+    if (impl_ && impl_->swapChain) impl_->frameGeneration.recordInputMarkers(ping, triggerFlash);
+}
 void D3D12Context::endSimulation() {if(impl_) impl_->frameGeneration.endSimulation();}
 FrameGenerationStats D3D12Context::frameGenerationStats() const noexcept {return impl_ ? impl_->frameGeneration.stats() : FrameGenerationStats{};}
 bool D3D12Context::frameGenerationInputsNeeded() const noexcept {return impl_ && impl_->frameOpen && impl_->swapChain && impl_->frameGeneration.needsInputs();}
@@ -1452,12 +1481,15 @@ bool D3D12Context::endFrameAndPresent(bool vsync, double& outLastCompletedGpuMs)
     const UINT syncInterval = vsync ? 1u : 0u;
     const UINT presentFlags = (!vsync && impl_->allowTearing) ? DXGI_PRESENT_ALLOW_TEARING : 0u;
     impl_->frameGeneration.beforePresent();
+    // The submitted command list is retired by the graphics recovery fence.
+    // Never present an untagged frame through a proxy that failed to switch off.
+    if (impl_->frameGeneration.needsNativeRecovery()) return false;
     HRESULT hr = S_OK;
     {
         ActivityTagScope activity(impl_->activityTag, "Present");
         hr = impl_->swapChain->Present(syncInterval, presentFlags);
     }
-    impl_->frameGeneration.afterPresent(hr==S_OK);
+    impl_->frameGeneration.afterPresent(hr==S_OK, FAILED(hr));
 
     QueryPerformanceCounter(&t1);
     const double presentWallMs =
@@ -1484,6 +1516,7 @@ bool D3D12Context::endFrameAndPresent(bool vsync, double& outLastCompletedGpuMs)
         return false;
     }
     if (FAILED(hr)) {
+        impl_->synchronizationFailed = true;
         BOO_LOG_ERROR("D3D12", "SwapChain::Present failed (" + hrHex(hr) + ")");
         return false;
     }
@@ -1498,7 +1531,7 @@ bool D3D12Context::endFrameAndPresent(bool vsync, double& outLastCompletedGpuMs)
     ++presentCount_;
 
     outLastCompletedGpuMs = impl_->lastPassTimings.totalMs;
-    return true;
+    return !impl_->frameGeneration.needsNativeRecovery();
 }
 
 bool D3D12Context::lastPresentationVisible() const noexcept {
@@ -1513,6 +1546,10 @@ void D3D12Context::setActivityTag(std::atomic<const char*>* tag) noexcept {
 bool D3D12Context::checkDeviceHealthy(std::string* outReason) const {
     if (!impl_ || !impl_->device) {
         if (outReason) *outReason = "D3D12 device not initialized";
+        return false;
+    }
+    if (impl_->frameGeneration.needsNativeRecovery()) {
+        if (outReason) *outReason = "Streamline Frame Generation failed to switch off";
         return false;
     }
     if (impl_->synchronizationFailed) {

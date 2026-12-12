@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("x64-base-release", "x64-base-debug")]
+    [ValidateSet("x64-base-release", "x64-base-debug", "x64-hardware-release")]
     [string]$Preset = "x64-base-release",
     [string]$OutRoot = "",
     [string]$ShaderCacheDir = "",
@@ -10,7 +10,12 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$BuildDir = if ($Preset -eq "x64-base-debug") { Join-Path $RepoRoot "build\x64-debug" } else { Join-Path $RepoRoot "build\x64-release" }
+$BuildDir = switch ($Preset) {
+    'x64-base-debug'       { Join-Path $RepoRoot 'build\x64-debug' }
+    'x64-base-release'     { Join-Path $RepoRoot 'build\x64-release' }
+    'x64-hardware-release' { Join-Path $RepoRoot 'build\x64-hardware' }
+    default { throw "Unknown build preset $Preset" }
+}
 
 if ([string]::IsNullOrWhiteSpace($OutRoot)) {
     $OutRoot = Join-Path $RepoRoot "build\dist"
@@ -21,6 +26,11 @@ Write-Host "==> Building $Preset (single-app + native LZMS setup stub)" -Foregro
 & (Join-Path $PSScriptRoot "build.ps1") -Preset $Preset
 
 $AppExe  = Join-Path $BuildDir "boo_sah_sah.exe"
+& (Join-Path $PSScriptRoot 'check_imports.ps1') -ExePath $AppExe
+$Features = Get-Content -LiteralPath (Join-Path $BuildDir 'boo-features.txt')
+if (($Preset -eq 'x64-hardware-release') -ne ($Features -contains 'Streamline=ON')) {
+    throw "Streamline configuration does not match $Preset"
+}
 $StubExe = Join-Path $BuildDir "boo_installer_stub.exe"
 
 Write-Host "==> Validating asset & cue provenance manifest via unified boo_sah_sah.exe --validate-cues" -ForegroundColor Cyan
@@ -152,18 +162,18 @@ if ((-not $ExcludeNrdRuntime) -and (Test-Path $NrdDllSrc)) {
 
 # Include only the production NGX runtime and its notice in builds configured with DLSS.
 $DlssBuild = Join-Path $BuildDir 'dlss'
-if (Test-Path -LiteralPath (Join-Path $DlssBuild 'nvngx_dlss.dll')) {
+if ($Features -contains 'DLSS=ON') {
     $DlssStage = Join-Path $StageDir 'dlss'
     New-Item -ItemType Directory -Force -Path $DlssStage | Out-Null
     $dlssFiles = @('nvngx_dlss.dll', 'LICENSE-NVIDIA-DLSS.txt')
-    if (Test-Path -LiteralPath (Join-Path $DlssBuild 'nvngx_dlssd.dll')) { $dlssFiles += 'nvngx_dlssd.dll' }
+    if ($Features -contains 'DLSS_RR=ON') { $dlssFiles += 'nvngx_dlssd.dll' }
     foreach ($name in $dlssFiles) {
         Copy-Item -LiteralPath (Join-Path $DlssBuild $name) -Destination $DlssStage -ErrorAction Stop
     }
 }
 
 $StreamlineBuild = Join-Path $BuildDir 'streamline'
-if (Test-Path -LiteralPath (Join-Path $StreamlineBuild 'sl.interposer.dll')) {
+if ($Features -contains 'Streamline=ON') {
     $StreamlineStage = Join-Path $StageDir 'streamline'
     New-Item -ItemType Directory -Force -Path $StreamlineStage | Out-Null
     foreach ($name in 'sl.interposer.dll', 'sl.common.dll', 'sl.dlss_g.dll', 'sl.reflex.dll', 'sl.pcl.dll',
@@ -378,6 +388,13 @@ if ($packProc.ExitCode -ne 0 -or -not (Test-Path $SetupPath)) {
 }
 
 Write-Host "==> Compressing companion portable ZIP archive: $ZipPath" -ForegroundColor Cyan
+# Source archives can carry the Unix epoch. ZIP only accepts local years 1980 through 2107.
+# Normalize out-of-range timestamps on the staged copies while preserving every file byte.
+Get-ChildItem -LiteralPath $StageDir -Recurse -Force | ForEach-Object {
+    if ($_.LastWriteTime.Year -lt 1980 -or $_.LastWriteTime.Year -gt 2107) {
+        $_.LastWriteTime = [datetime]::new(1980, 1, 2, 0, 0, 0)
+    }
+}
 Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath -Force
 
 # Audit the final compressed ZIP directly for forbidden entries, single canonical D3D12Core.dll, and required ASD files.

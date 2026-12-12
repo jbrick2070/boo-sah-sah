@@ -3084,9 +3084,16 @@ MotionVertex VSSceneMotion(uint id : SV_VertexID, uint instanceId : SV_InstanceI
     return o;
 }
 
+// Motion replaces the Z prepass when enabled. Its cutout coverage must match
+// the EQUAL-tested color pass, including the Lite sampler's distinct LOD bias.
+float4 sampleSurfaceAlbedo(float3 texCoord) {
+    return liteMode() ? gAlbedoAlphaTex.Sample(linearWrap, texCoord)
+                      : gAlbedoAlphaTex.Sample(anisoWrap, texCoord);
+}
+
 float2 PSSceneMotion(MotionVertex i) : SV_Target0 {
 #if defined(BOO_ALPHA_CUTOUT)
-    if (gAlbedoAlphaTex.Sample(anisoWrap, float3(i.uv, (float)min(i.mat,41u))).a < 0.44) discard;
+    if (sampleSurfaceAlbedo(float3(i.uv, (float)min(i.mat,41u))).a < 0.44) discard;
 #endif
     float2 ndc = i.pos.xy / float2(width, height) * float2(2.0, -2.0) + float2(-1.0, 1.0) - jitterNdc;
     return pixelMotion(ndc, i.prevClip);
@@ -3121,8 +3128,7 @@ float3 evalAovHeatmap(float t) {
 #if defined(BOO_DEPTH_CUTOUT_PS)
 void PSDepthCutout(VOut i) {
     uint matId = min(i.mat, 41u);
-    float alpha = liteMode() ? gAlbedoAlphaTex.Sample(linearWrap, float3(i.uv.xy, (float)matId)).a
-                             : gAlbedoAlphaTex.Sample(anisoWrap, float3(i.uv.xy, (float)matId)).a;
+    float alpha = sampleSurfaceAlbedo(float3(i.uv.xy, (float)matId)).a;
     if (alpha < 0.44) {
         discard;
     }
@@ -3213,7 +3219,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     float3 texCoord = float3(i.uv.xy, (float)matId);
 
     // Unconditional anisotropic texture-array fetches (strictly uniform before any cutout discard)
-    float4 albSample = liteMode() ? gAlbedoAlphaTex.Sample(linearWrap, texCoord) : gAlbedoAlphaTex.Sample(anisoWrap, texCoord);
+    float4 albSample = sampleSurfaceAlbedo(texCoord);
     float2 norSample = liteMode() ? gNormalTex.Sample(linearWrap, texCoord).xy : gNormalTex.Sample(anisoWrap, texCoord).xy;
     float4 ormSample = liteMode() ? gOrmtTex.Sample(linearWrap, texCoord) : gOrmtTex.Sample(anisoWrap, texCoord);
 

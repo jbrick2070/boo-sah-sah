@@ -1732,6 +1732,8 @@ struct LiveAcceleratorOrchestra::Impl {
     uint64_t pendingNv12Seq = 0;
     uint64_t processedNv12Seq = 0;
     uint64_t decodedNv12Seq = 0;
+    uint64_t codecGeneration = 1;
+    std::chrono::steady_clock::time_point pendingSince{}, decodedSince{};
     std::vector<uint8_t> latestDecodedRgba;
     LivePillarTelemetry latestCodecTelemetry{};
     std::unique_ptr<LiveCodecSession> syncOrWorkerCodec;
@@ -1812,9 +1814,9 @@ struct LiveAcceleratorOrchestra::Impl {
         try {
             codecWorker = std::thread([this, targetLow, targetHigh]() {
               try {
-                LiveCodecSession session;
+                auto session = std::make_unique<LiveCodecSession>();
                 std::string bname;
-                const bool ok = session.initialize(targetLow, targetHigh, bname);
+                const bool ok = session->initialize(targetLow, targetHigh, bname);
                 {
                     std::lock_guard<std::mutex> lk(codecMutex);
                     if (ok) {
@@ -1830,30 +1832,52 @@ struct LiveAcceleratorOrchestra::Impl {
 
                 std::vector<uint8_t> localNv12;
                 std::vector<uint8_t> localRgba;
+                uint64_t sessionGeneration = 0;
                 while (true) {
-                    uint64_t targetSeq = 0;
+                    uint64_t targetSeq = 0, generation = 0;
+                    std::chrono::steady_clock::time_point submitted{};
                     {
                         std::unique_lock<std::mutex> lk(codecMutex);
                         codecCv.wait(lk, [&]() { return codecStop || pendingNv12Seq > processedNv12Seq; });
                         if (codecStop) break;
                         targetSeq = pendingNv12Seq;
-                        localNv12 = pendingNv12;
+                        generation = codecGeneration;
+                        submitted = pendingSince;
+                        localNv12.swap(pendingNv12);
                     }
 
+                    // A transform can retain a delayed picture across ProcessInput calls.
+                    // Start a fresh stream before accepting pixels from a new source.
+                    if (sessionGeneration && sessionGeneration != generation) {
+                        session.reset();
+                        session = std::make_unique<LiveCodecSession>();
+                        if (!session->initialize(targetLow, targetHigh, bname)) {
+                            std::lock_guard<std::mutex> lk(codecMutex);
+                            codecReady.store(false, std::memory_order_release);
+                            codecStop = true;
+                            codecCv.notify_all();
+                            break;
+                        }
+                    }
+                    sessionGeneration = generation;
                     LivePillarTelemetry tel{};
-                    const bool decOk = session.encodeAndDecodeOneFrame(localNv12.data(), localNv12.size(), localRgba, tel);
+                    const bool decOk = session->encodeAndDecodeOneFrame(localNv12.data(), localNv12.size(), localRgba, tel);
                     {
                         std::lock_guard<std::mutex> lk(codecMutex);
+                        if (generation != codecGeneration) continue;
                         if (decOk) {
-                            latestDecodedRgba = localRgba;
+                            latestDecodedRgba.swap(localRgba);
                             latestCodecTelemetry = tel;
                             decodedNv12Seq = targetSeq;
+                            decodedSince = submitted;
+                        } else {
+                            latestDecodedRgba.clear();
+                            latestCodecTelemetry = {};
                         }
                         processedNv12Seq = targetSeq;
                     }
                     codecCv.notify_all();
                 }
-                session.shutdown();
               } catch (const std::exception& e) {
                 BOO_LOG_WARN("Codec", std::string("Codec worker failed; selecting shader substitute: ") + e.what());
                 std::lock_guard<std::mutex> lk(codecMutex);
@@ -2376,6 +2400,17 @@ const uint16_t* LiveAcceleratorOrchestra::evaluateTensorCausticField(
     return dstTex;
 }
 
+void LiveAcceleratorOrchestra::invalidateCodecFrames() noexcept {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lk(impl_->codecMutex);
+    ++impl_->codecGeneration;
+    impl_->processedNv12Seq = impl_->pendingNv12Seq;
+    impl_->pendingNv12.clear();
+    impl_->latestDecodedRgba.clear();
+    impl_->latestCodecTelemetry = {};
+    impl_->codecCv.notify_all();
+}
+
 bool LiveAcceleratorOrchestra::processCodecRoundTrip(
     const uint8_t* nv12FrameBytes,
     size_t nv12ByteCount,
@@ -2397,11 +2432,14 @@ bool LiveAcceleratorOrchestra::processCodecRoundTrip(
             outTelemetry.status = BackendStatus::Substituted;
             return false;
         }
+        const uint64_t generation = impl_->codecGeneration;
         impl_->ensureCodecStartedLocked();
         if (waitForExactFrame) {
-            impl_->codecCv.wait_for(lk, std::chrono::milliseconds(kCodecInitWaitMs), [&]() { return impl_->codecInitDoneFlag; });
+            impl_->codecCv.wait_for(lk, std::chrono::milliseconds(kCodecInitWaitMs), [&]() {
+                return impl_->codecInitDoneFlag || generation != impl_->codecGeneration;
+            });
         }
-        if (!impl_->codecReady.load(std::memory_order_acquire)) {
+        if (generation != impl_->codecGeneration || !impl_->codecReady.load(std::memory_order_acquire)) {
             outTelemetry.status = BackendStatus::Substituted;
             return false;
         }
@@ -2409,6 +2447,7 @@ bool LiveAcceleratorOrchestra::processCodecRoundTrip(
         // Submit latest NV12 frame into single-slot mailbox (never builds latency queue)
         if (waitForExactFrame || impl_->pendingNv12Seq == impl_->processedNv12Seq) {
             impl_->pendingNv12.assign(nv12FrameBytes, nv12FrameBytes + kExpectedNv12);
+            impl_->pendingSince = std::chrono::steady_clock::now();
             submittedSeq = ++impl_->pendingNv12Seq;
             impl_->codecCv.notify_all();
         } else {
@@ -2421,7 +2460,11 @@ bool LiveAcceleratorOrchestra::processCodecRoundTrip(
             });
         }
 
-        if (impl_->latestDecodedRgba.empty() || (waitForExactFrame && impl_->decodedNv12Seq != submittedSeq)) {
+        // Keep normal asynchronous latency, but never freeze a previous success on a stalled worker.
+        const bool expired = !waitForExactFrame &&
+            std::chrono::steady_clock::now() - impl_->decodedSince > std::chrono::milliseconds(kCodecExactFrameWaitMs);
+        if (generation != impl_->codecGeneration || impl_->codecStop || impl_->latestDecodedRgba.empty() ||
+            expired || (waitForExactFrame && impl_->decodedNv12Seq != submittedSeq)) {
             outTelemetry.status = BackendStatus::Faulted;
             return false;
         }

@@ -159,6 +159,31 @@ struct NrdBridge::Impl {
     std::string status = "NRD sidecar not initialized";
 
     explicit Impl(D3D12Context& c) : ctx(c) {}
+
+    // Validate both passes before touching external resource states or descriptor
+    // slots. A malformed or incompatible sidecar must not dispatch stale data.
+    bool validDispatches(const nrd::DispatchDesc* dispatches, uint32_t count) const {
+        if (!dispatches || count == 0 || count > kMaxDispatchesPerFrame) return false;
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto& dd = dispatches[i];
+            if (dd.pipelineIndex >= pipelines.size() || !dd.resources || dd.resourcesNum > kDescPerDispatch)
+                return false;
+            const auto& pe = pipelines[dd.pipelineIndex];
+            if (pe.hasCbv && (!dd.constantBufferData || !dd.constantBufferDataSize || dd.constantBufferDataSize > cbStride))
+                return false;
+            uint32_t srv = 0, uav = 0;
+            for (uint32_t r = 0; r < dd.resourcesNum; ++r) {
+                const auto& rd = dd.resources[r];
+                if (rd.descriptorType == nrd::DescriptorType::TEXTURE) ++srv;
+                else if (rd.descriptorType == nrd::DescriptorType::STORAGE_TEXTURE) ++uav;
+                else return false;
+                if (rd.type == nrd::ResourceType::PERMANENT_POOL && rd.indexInPool >= permanentPool.size()) return false;
+                if (rd.type == nrd::ResourceType::TRANSIENT_POOL && rd.indexInPool >= transientPool.size()) return false;
+            }
+            if (srv != pe.srvCount || uav != pe.uavCount) return false;
+        }
+        return true;
+    }
 };
 
 NrdBridge::NrdBridge(D3D12Context& ctx) : impl_(std::make_unique<Impl>(ctx)) {}
@@ -479,8 +504,19 @@ bool NrdBridge::initialize(std::string* outReason) {
 
 bool NrdBridge::resize(uint32_t width, uint32_t height) {
     auto& s = *impl_;
-    if (!s.ready || !s.instDesc || width == 0 || height == 0) return false;
+    if (!s.ready || !s.instDesc) return false;
     if (s.width == width && s.height == height && s.outSignal.tex && s.outDiff.tex && s.outSpec.tex) return true;
+
+    // The caller has retired the GPU. Drop old targets first, so an A -> failed B
+    // -> A resize cannot accept partially replaced pools or double their footprint.
+    s.width = s.height = 0;
+    s.permanentPool.clear();
+    s.transientPool.clear();
+    s.outSignal = {};
+    s.outDiff = {};
+    s.outSpec = {};
+    resetHistory();
+    if (!width || !height) return false; // release only
 
     auto* dev = static_cast<ID3D12Device*>(s.ctx.deviceRaw());
     if (!dev) return false;
@@ -508,32 +544,34 @@ bool NrdBridge::resize(uint32_t width, uint32_t height) {
         return true;
     };
 
-    s.permanentPool.clear();
-    s.transientPool.clear();
-    s.permanentPool.resize(s.instDesc->permanentPoolSize);
+    std::vector<PoolTex> permanent(s.instDesc->permanentPoolSize);
+    std::vector<PoolTex> transient(s.instDesc->transientPoolSize);
+    PoolTex signal, diff, spec;
     for (uint32_t i = 0; i < s.instDesc->permanentPoolSize; ++i) {
         const auto& td = s.instDesc->permanentPool[i];
         const uint32_t div = std::max<uint32_t>(1u, td.downsampleFactor);
-        if (!allocPoolTex(toDxgiFormat(td.format), (width + div - 1u) / div, (height + div - 1u) / div, s.permanentPool[i])) {
+        if (!allocPoolTex(toDxgiFormat(td.format), (width + div - 1u) / div, (height + div - 1u) / div, permanent[i])) {
             return false;
         }
     }
-    s.transientPool.resize(s.instDesc->transientPoolSize);
     for (uint32_t i = 0; i < s.instDesc->transientPoolSize; ++i) {
         const auto& td = s.instDesc->transientPool[i];
         const uint32_t div = std::max<uint32_t>(1u, td.downsampleFactor);
-        if (!allocPoolTex(toDxgiFormat(td.format), (width + div - 1u) / div, (height + div - 1u) / div, s.transientPool[i])) {
+        if (!allocPoolTex(toDxgiFormat(td.format), (width + div - 1u) / div, (height + div - 1u) / div, transient[i])) {
             return false;
         }
     }
-    if (!allocPoolTex(DXGI_FORMAT_R16G16B16A16_FLOAT, width, height, s.outSignal) ||
-        !allocPoolTex(DXGI_FORMAT_R16G16B16A16_FLOAT, width, height, s.outDiff) ||
-        !allocPoolTex(DXGI_FORMAT_R16G16B16A16_FLOAT, width, height, s.outSpec)) {
+    if (!allocPoolTex(DXGI_FORMAT_R16G16B16A16_FLOAT, width, height, signal) ||
+        !allocPoolTex(DXGI_FORMAT_R16G16B16A16_FLOAT, width, height, diff) ||
+        !allocPoolTex(DXGI_FORMAT_R16G16B16A16_FLOAT, width, height, spec)) {
         return false;
     }
 
-    s.refCleared = false;
-    s.reblurCleared = false;
+    s.permanentPool = std::move(permanent);
+    s.transientPool = std::move(transient);
+    s.outSignal = std::move(signal);
+    s.outDiff = std::move(diff);
+    s.outSpec = std::move(spec);
     s.width = width;
     s.height = height;
     return true;
@@ -586,11 +624,16 @@ bool NrdBridge::recordAccumulation(
     const nrd::DispatchDesc* dispatches = nullptr;
     uint32_t dispatchNum = 0;
     if (s.fnGetComputeDispatches(*s.instance, &id, 1u, dispatches, dispatchNum) != nrd::Result::SUCCESS ||
-        !dispatches || dispatchNum == 0 || dispatchNum > Impl::kMaxDispatchesPerFrame) {
+        !s.validDispatches(dispatches, dispatchNum)) {
         return false;
     }
 
     transitionTex(cmd, hdr, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    const auto abortPass = [&] {
+        transitionTex(cmd, hdr, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        s.refCleared = false;
+        return false;
+    };
 
     ID3D12DescriptorHeap* heaps[] = {s.descHeap.Get()};
     cmd->SetDescriptorHeaps(1u, heaps);
@@ -600,9 +643,7 @@ bool NrdBridge::recordAccumulation(
 
     for (uint32_t dIdx = 0; dIdx < dispatchNum; ++dIdx) {
         const nrd::DispatchDesc& dd = dispatches[dIdx];
-        if (dd.pipelineIndex >= s.pipelines.size()) continue;
         const PipelineEntry& pe = s.pipelines[dd.pipelineIndex];
-        if (pe.srvCount + pe.uavCount > Impl::kDescPerDispatch) return false;
 
         const uint32_t baseSlot = (slotIdx * Impl::kMaxDispatchesPerFrame + dIdx) * Impl::kDescPerDispatch;
         auto cpuAt = [&](uint32_t off) {
@@ -646,7 +687,7 @@ bool NrdBridge::recordAccumulation(
                 poolEntry->state = targetState;
             }
 
-            if (!resPtr) return false;
+            if (!resPtr) return abortPass();
 
             if (rd.descriptorType == nrd::DescriptorType::TEXTURE) {
                 D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
@@ -668,10 +709,9 @@ bool NrdBridge::recordAccumulation(
 
         if (pe.hasCbv) {
             const uint64_t cbOff = (uint64_t(slotIdx) * Impl::kMaxDispatchesPerFrame + dIdx) * s.cbStride;
-            if (dd.constantBufferData && dd.constantBufferDataSize > 0 && dd.constantBufferDataSize <= s.cbStride &&
-                BOO_MAPPED_WRITE_OK(s.cbUpload.Get(), "NRD constant upload", cbOff, dd.constantBufferDataSize)) {
-                std::memcpy(s.cbMapped + cbOff, dd.constantBufferData, dd.constantBufferDataSize);
-            }
+            if (!BOO_MAPPED_WRITE_OK(s.cbUpload.Get(), "NRD constant upload", cbOff, dd.constantBufferDataSize))
+                return abortPass();
+            std::memcpy(s.cbMapped + cbOff, dd.constantBufferData, dd.constantBufferDataSize);
             cmd->SetComputeRootConstantBufferView(pe.cbvParamIdx, s.cbUpload->GetGPUVirtualAddress() + cbOff);
         }
         if (pe.srvTableParamIdx >= 0) {
@@ -768,7 +808,7 @@ bool NrdBridge::recordReblurMotion(
     const nrd::DispatchDesc* dispatches = nullptr;
     uint32_t dispatchNum = 0;
     if (s.fnGetComputeDispatches(*s.instance, &id, 1u, dispatches, dispatchNum) != nrd::Result::SUCCESS ||
-        !dispatches || dispatchNum == 0 || dispatchNum > Impl::kMaxDispatchesPerFrame) {
+        !s.validDispatches(dispatches, dispatchNum)) {
         return false;
     }
 
@@ -778,15 +818,15 @@ bool NrdBridge::recordReblurMotion(
     const UINT descInc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     const uint32_t slotIdx = frameSlot % Impl::kFrameSlots;
     D3D12_RESOURCE_STATES mvState = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    const auto abortPass = [&] {
+        transitionTex(cmd, inMv, mvState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        s.reblurCleared = false;
+        return false;
+    };
 
     for (uint32_t dIdx = 0; dIdx < dispatchNum; ++dIdx) {
         const nrd::DispatchDesc& dd = dispatches[dIdx];
-        if (dd.pipelineIndex >= s.pipelines.size()) continue;
         const PipelineEntry& pe = s.pipelines[dd.pipelineIndex];
-        if (pe.srvCount + pe.uavCount > Impl::kDescPerDispatch) {
-            transitionTex(cmd, inMv, mvState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-            return false;
-        }
 
         const uint32_t baseSlot = (slotIdx * Impl::kMaxDispatchesPerFrame + dIdx) * Impl::kDescPerDispatch;
         auto cpuAt = [&](uint32_t off) {
@@ -863,10 +903,7 @@ bool NrdBridge::recordReblurMotion(
                 poolEntry->state = targetState;
             }
 
-            if (!resPtr) {
-                transitionTex(cmd, inMv, mvState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-                return false;
-            }
+            if (!resPtr) return abortPass();
 
             if (rd.descriptorType == nrd::DescriptorType::TEXTURE) {
                 D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
@@ -888,10 +925,9 @@ bool NrdBridge::recordReblurMotion(
 
         if (pe.hasCbv) {
             const uint64_t cbOff = (uint64_t(slotIdx) * Impl::kMaxDispatchesPerFrame + dIdx) * s.cbStride;
-            if (dd.constantBufferData && dd.constantBufferDataSize > 0 && dd.constantBufferDataSize <= s.cbStride &&
-                BOO_MAPPED_WRITE_OK(s.cbUpload.Get(), "NRD constant upload", cbOff, dd.constantBufferDataSize)) {
-                std::memcpy(s.cbMapped + cbOff, dd.constantBufferData, dd.constantBufferDataSize);
-            }
+            if (!BOO_MAPPED_WRITE_OK(s.cbUpload.Get(), "NRD constant upload", cbOff, dd.constantBufferDataSize))
+                return abortPass();
+            std::memcpy(s.cbMapped + cbOff, dd.constantBufferData, dd.constantBufferDataSize);
             cmd->SetComputeRootConstantBufferView(pe.cbvParamIdx, s.cbUpload->GetGPUVirtualAddress() + cbOff);
         }
         if (pe.srvTableParamIdx >= 0) {

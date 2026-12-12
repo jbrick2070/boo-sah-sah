@@ -74,6 +74,8 @@ struct AppSettings {
     bool rayReconstruction = true;
     FrameGenerationMode frameGeneration = FrameGenerationMode::Auto;
     ReflexMode reflex = ReflexMode::On;
+    bool reflexWarpRequested = false; // Legacy requests fall back to ordinary Low Latency.
+    bool disableStreamline = false;
     NeuralRenderingControls neural{};
     uint32_t physxGenre = 0;          // PhysX suite, live genre (boo/physx_genres.hpp)
     bool physxRouteTest = false;      // sweep every bird route through the PhysX city, report, exit

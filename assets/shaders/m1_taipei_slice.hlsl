@@ -3770,8 +3770,8 @@ void presentHud(VSOut pin, inout float3 sdr, inout float uiAlpha)
                                          : liveStateLabel(px, labelAt + float2(7.25 * uiScale, 0), 1.45 * uiScale, modeNib);
                 sdr = hudOver(uiAlpha, sdr, mCol, pillTxt);
 
-                // Workload scale, live ms, and live rate/quality
-                if (compactTable || (!director && modeNib == 4u)) continue;
+                // A fallback may know its dispatch count, but has no hardware timer or rate.
+                if (compactTable || (!director && modeNib > 1u)) continue;
                 if (director) {
                     // The director runs asynchronously. Its rate comes from completed inferences.
                     if (backend == 2u || backend == 3u) {
@@ -3791,6 +3791,11 @@ void presentHud(VSOut pin, inout float3 sdr, inout float uiAlpha)
                         hz = max(hz, sampleWord4(px, float2(liveMin.x + 282.0 * uiScale, rowY), 1.25 * uiScale, 72u, 90u, 32u, 32u));
                         sdr = hudOver(uiAlpha, sdr, colEnamel, hz);
                     }
+                    continue;
+                }
+                if (modeNib == 1u) {
+                    if (p == 1u && pm.z > 0.0)
+                        sdr = hudOver(uiAlpha, sdr, colEnamel, sampleFixedNumber6(px, float2(liveMin.x + 118.0 * uiScale, rowY), 1.5 * uiScale, pm.z));
                     continue;
                 }
                 float szMask = sampleFixedNumber6(px, float2(liveMin.x + 118.0 * uiScale, rowY), 1.5 * uiScale, pm.z);
@@ -4163,6 +4168,12 @@ void presentHud(VSOut pin, inout float3 sdr, inout float uiAlpha)
                     }
                 } else {
                     name = sampleWord8(px,nameAt,scale,82u,69u,70u,76u,69u,88u,32u,32u);
+                    // Current simulation start to GPU end, in hundredths of a millisecond.
+                    uint latency = gInteractiveMeta.y >> 16u;
+                    if (!compactTable && state == 2u && latency != 0u) {
+                        name = max(name, sampleFixedMs6(px,rowAt + float2(58.0,5.0)*uiScale,scale,float(latency)*0.01));
+                        name = max(name, sampleWord4(px,rowAt + float2(101.0,5.0)*uiScale,scale,77u,83u,32u,32u));
+                    }
                 }
                 float mode = 0.0;
                 if (level == 0u) mode = liveStateLabel(px, modeAt, scale, 2u);
@@ -4392,27 +4403,33 @@ void presentHud(VSOut pin, inout float3 sdr, inout float uiAlpha)
                 sdr = hudInk(uiAlpha, colOrchid);
         }
 
-        // Left banner label: "LIVE DXR" / "CUDA 65K" / "TNSR MMA" / "NVEC H264" + live ms + throughput/PSNR
+        // Label the path actually displayed. Only print measured values for verified hardware.
         uint lc0 = 76u, lc1 = 73u, lc2 = 86u, lc3 = 69u, lc4 = 32u, lc5 = 68u, lc6 = 88u, lc7 = 82u;
         uint rc0 = 83u, rc1 = 85u, rc2 = 66u, rc3 = 32u, rc4 = 82u, rc5 = 65u, rc6 = 83u, rc7 = 84u;
         if (abEngine == 0u && !abLeftHwVerified) {
             lc0 = 83u; lc1 = 85u; lc2 = 66u; lc3 = 32u; lc4 = 82u; lc5 = 65u; lc6 = 83u; lc7 = 84u;
         }
         if (abEngine == 1u) {
-            lc0 = 67u; lc1 = 85u; lc2 = 68u; lc3 = 65u; lc4 = 32u; lc5 = 54u; lc6 = 53u; lc7 = 75u; // CUDA 65K
-            rc0 = 83u; rc1 = 85u; rc2 = 66u; rc3 = 32u; rc4 = 32u; rc5 = 56u; rc6 = 75u; rc7 = 32u; // SUB  8K
+            uint thousands = min(999u, uint(max(0.0, pm.z)));
+            lc0 = 67u; lc1 = 85u; lc2 = 68u; lc3 = 65u;
+            lc4 = thousands >= 100u ? 48u + thousands / 100u : 32u;
+            lc5 = 48u + (thousands / 10u) % 10u; lc6 = 48u + thousands % 10u; lc7 = 75u;
+            rc0 = 83u; rc1 = 85u; rc2 = 66u; rc3 = 32u; rc4 = 72u; rc5 = 76u; rc6 = 83u; rc7 = 76u; // SUB HLSL
         }
         if (abEngine == 2u) {
             lc0 = 84u; lc1 = 78u; lc2 = 83u; lc3 = 82u; lc4 = 32u; lc5 = 77u; lc6 = 77u; lc7 = 65u; // TNSR MMA
             rc0 = 83u; rc1 = 85u; rc2 = 66u; rc3 = 32u; rc4 = 72u; rc5 = 76u; rc6 = 83u; rc7 = 76u; // SUB HLSL
         }
         if (abEngine == 3u) {
-            if (externalMediaValid) {
-                lc0 = 83u; lc1 = 85u; lc2 = 66u; lc3 = 32u; lc4 = 72u; lc5 = 76u; lc6 = 83u; lc7 = 76u; // SUB HLSL
-            } else {
-                lc0 = 67u; lc1 = 79u; lc2 = 68u; lc3 = 67u; lc4 = 32u; lc5 = 49u; lc6 = 77u; lc7 = 66u; // CODC 1MB
-            }
+            lc0 = 72u; lc1 = 46u; lc2 = 50u; lc3 = 54u; lc4 = 52u; lc5 = lc6 = lc7 = 32u; // H.264
             rc0 = 67u; rc1 = 76u; rc2 = 69u; rc3 = 65u; rc4 = 78u; rc5 = 49u; rc6 = 48u; rc7 = 66u; // CLEAN10B
+        }
+        if (!abLeftHwVerified && abEngine >= 1u && abEngine <= 3u) {
+            lc0 = 83u; lc1 = 85u; lc2 = 66u; lc3 = 32u; lc4 = 72u; lc5 = 76u; lc6 = 83u; lc7 = 76u;
+            if (abEngine != 3u && ((gLivePillarMeta.x >> (abEngine * 4u)) & 15u) == 4u) {
+                lc0 = rc0 = 73u; lc1 = rc1 = 68u; lc2 = rc2 = 76u; lc3 = rc3 = 69u; // IDLE
+                lc4 = lc5 = lc6 = lc7 = rc4 = rc5 = rc6 = rc7 = 32u;
+            }
         }
         const bool cpuDirector = gLivePillarMeta.y == 3u && gLivePillarMeta.z > 0u &&
                                  (gHudFlags & (1u << 25u)) != 0u;
@@ -4426,8 +4443,8 @@ void presentHud(VSOut pin, inout float3 sdr, inout float uiAlpha)
                 lTxt = directorStateLabel(px, at, 1.8 * uiScale, 4u);
             }
         }
-        float lMs  = (abEngine == 3u && externalMediaValid) ? 0.0f : sampleFixedMs6(px, leftBoxMin + float2(96.0 * uiScale, 8.0 * uiScale), 1.8 * uiScale, pm.x);
-        float lVal = (abEngine == 3u && externalMediaValid) ? 0.0f : sampleFixedNumber6(px, leftBoxMin + float2(168.0 * uiScale, 8.0 * uiScale), 1.8 * uiScale, (abEngine == 3u) ? pm.w : pm.y);
+        float lMs  = !abLeftHwVerified ? 0.0f : sampleFixedMs6(px, leftBoxMin + float2(96.0 * uiScale, 8.0 * uiScale), 1.8 * uiScale, pm.x);
+        float lVal = !abLeftHwVerified ? 0.0f : sampleFixedNumber6(px, leftBoxMin + float2(168.0 * uiScale, 8.0 * uiScale), 1.8 * uiScale, (abEngine == 3u) ? pm.w : pm.y);
         sdr = hudOver(uiAlpha, sdr, abLeftHwVerified ? colJade : colAmber, lTxt);
         if (directorCompare) {
             float2 at = leftBoxMin + float2(112.0, 8.0) * uiScale;

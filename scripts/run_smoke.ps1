@@ -41,7 +41,12 @@ if ($hasCompareRef) {
         }
     }
 }
-$BuildDir = if ($Preset -eq "x64-base-debug") { Join-Path $RepoRoot "build\x64-debug" } else { Join-Path $RepoRoot "build\x64-release" }
+$BuildDir = switch ($Preset) {
+    'x64-base-debug'       { Join-Path $RepoRoot 'build\x64-debug' }
+    'x64-base-release'     { Join-Path $RepoRoot 'build\x64-release' }
+    'x64-hardware-release' { Join-Path $RepoRoot 'build\x64-hardware' }
+    default { throw "Unknown build preset $Preset" }
+}
 
 # Surface local OpenVINO C runtime + Intel NPU plugin if installed in project .venv
 $VenvOvLibs = Join-Path $RepoRoot ".venv\Lib\site-packages\openvino\libs"
@@ -112,24 +117,7 @@ if ($hasCompareRef) {
 }
 
 Write-Host "`n==> [2/8] Auditing PE Import Table (Zero Optional SDK Dependency Gate)" -ForegroundColor Cyan
-$DumpbinCmd = Get-Command dumpbin.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1
-if (-not $DumpbinCmd) {
-    $DumpbinCmd = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" -ErrorAction SilentlyContinue |
-        Sort-Object FullName -Descending |
-        Select-Object -First 1 -ExpandProperty FullName
-}
-if (-not $DumpbinCmd) {
-    throw "Unable to locate MSVC dumpbin.exe for PE import audit."
-}
-$DepsOutput = (& $DumpbinCmd /dependents $ExePath) -join "`n"
-if ($LASTEXITCODE -ne 0) { throw "dumpbin dependency audit failed." }
-Write-Host $DepsOutput
-$ForbiddenImports = @("nvcuda", "cudart", "cublas", "openvino", "nvEncodeAPI", "Spout", "mfreadwrite", "assimp", "gltf", "fbx", "usd", "NRD", "xinput")
-foreach ($forbidden in $ForbiddenImports) {
-    if ($DepsOutput -match $forbidden) {
-        throw "Forbidden hard DLL dependency '$forbidden' found in boo_sah_sah.exe import table!"
-    }
-}
+& (Join-Path $PSScriptRoot "check_imports.ps1") -ExePath $ExePath
 Write-Host "[PASS] Verified zero hard link dependencies on CUDA, cuBLASLt, OpenVINO, NVENC, Spout, or mfreadwrite." -ForegroundColor Green
 
 Write-Host "`n==> [3/8] Live M10 Default Full-Film (360s) + Spout2 Clean-Feed Smoke Run ($SmokeDurationSeconds s, 1920x1080)" -ForegroundColor Cyan

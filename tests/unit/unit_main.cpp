@@ -10,6 +10,7 @@
 #include "boo/crc32.hpp"
 #include "boo/cues.hpp"
 #include "boo/director.hpp"
+#include "boo/frame_generation.hpp"
 #include "boo/health.hpp"
 #include "boo/json.hpp"
 #include "boo/live_accelerators.hpp"
@@ -2029,6 +2030,68 @@ bool testFullFilm360sScoreCaptionsAndEditions() {
         BOO_CHECK(!inList);
     }
 
+    return true;
+}
+
+bool testOptionalReflex() {
+    using namespace boo;
+    AppSettings settings{};
+    BOO_CHECK(!settings.disableStreamline && !settings.reflexWarpRequested);
+    for (const char* alias : {"warp", "frame_warp", "FrameWarp", "Reflex2"}) {
+        BOO_CHECK(parseCommandLineArgs({"--reflex", alias}, settings));
+        BOO_CHECK(settings.reflexWarpRequested && settings.reflex == ReflexMode::On);
+        BOO_CHECK(parseCommandLineArgs({"--reflex", "Off"}, settings));
+        BOO_CHECK(!settings.reflexWarpRequested && settings.reflex == ReflexMode::Off);
+    }
+    BOO_CHECK(parseCommandLineArgs({"--no-streamline", "--reflex", "warp", "--test-rig"}, settings));
+    BOO_CHECK(settings.disableStreamline && !settings.reflexWarpRequested && settings.reflex == ReflexMode::Boost);
+    BOO_CHECK(parseCommandLineArgs({"--reflex", "on", "--frame-generation", "off"}, settings));
+    BOO_CHECK(settings.disableStreamline && settings.reflex == ReflexMode::On);
+    BOO_CHECK(settings.frameGeneration == FrameGenerationMode::Off);
+
+    // Exercise fallback without loading any vendor DLL, in both SDK and plain builds.
+    FrameGeneration fg;
+    fg.bypass("disabled");
+    BOO_CHECK(!fg.attach(nullptr));
+    fg.beginSimulation(FrameGenerationMode::Auto, ReflexMode::Boost);
+    fg.recordInputMarkers(true, true);
+    fg.endSimulation();
+    fg.beginRender();
+    BOO_CHECK(!fg.needsInputs() && !fg.hasScene() && !fg.needsNativeRecovery());
+    fg.beforePresent();
+    fg.afterPresent(true);
+    const auto stats = fg.stats();
+    BOO_CHECK(stats.reflexState == RendererFeatureState::Unavailable && stats.effectiveReflex == ReflexMode::Off);
+    BOO_CHECK(stats.state == RendererFeatureState::Unavailable && stats.generatedPerFrame == 0);
+    BOO_CHECK(stats.pclMessage == 0 && stats.simToGpuMs == 0 && std::string_view(stats.reflexReason) == "disabled");
+    fg.invalidate();
+    fg.shutdown();
+
+    constexpr auto automatic = FrameGenerationMode::Auto;
+    constexpr auto active = RendererFeatureState::Active;
+    BOO_CHECK(frameGenerationReady(automatic, true, true, active));
+    BOO_CHECK(!frameGenerationReady(FrameGenerationMode::Off, true, true, active));
+    BOO_CHECK(!frameGenerationReady(automatic, false, true, active));
+    BOO_CHECK(!frameGenerationReady(automatic, true, false, active));
+    for (const auto state : {RendererFeatureState::Off, RendererFeatureState::Idle, RendererFeatureState::Unavailable})
+        BOO_CHECK(!frameGenerationReady(automatic, true, true, state));
+    BOO_CHECK(reflexSimToGpuMs(20, 15, 22, 1000, 13500) == 12.5);
+    BOO_CHECK(reflexSimToGpuMs(20, 21, 22, 1000, 13500) == 0); // previous mode
+    BOO_CHECK(reflexSimToGpuMs(20, 15, 84, 1000, 13500) == 0); // stale
+    BOO_CHECK(reflexSimToGpuMs(20, 15, 19, 1000, 13500) == 0); // future
+    BOO_CHECK(reflexSimToGpuMs(20, 15, 22, 0, 13500) == 0);
+    BOO_CHECK(reflexSimToGpuMs(20, 15, 22, 1000, 999) == 0);
+    FrameGenerationStats latency;
+    FrameGenerationStats::LatencyWindow history{};
+    for (size_t i=0; i<20; ++i) history[2+i*2] = static_cast<double>(20-i);
+    latency.setLatencySamples(history);
+    BOO_CHECK(latency.simToGpuMs == 20 && latency.reflexSamples == 20);
+    BOO_CHECK(latency.simToGpuAvgMs == 10.5 && latency.simToGpuP95Ms == 19);
+    history.fill(0);
+    history[8] = 1;
+    latency.setLatencySamples(history);
+    BOO_CHECK(latency.reflexSamples == 0 && latency.simToGpuMs == 0 &&
+              latency.simToGpuAvgMs == 0 && latency.simToGpuP95Ms == 0);
     return true;
 }
 
@@ -4101,6 +4164,7 @@ int main() {
     runTest("FallbackOrchestratorFaultIsolation", testFallbackOrchestratorFaultIsolation);
     runTest("ScriptedDirectorDeterminismAndBounds", testScriptedDirectorDeterminismAndBounds);
     runTest("SettingsAndPathRedaction", testSettingsAndPathRedaction);
+    runTest("OptionalReflex", testOptionalReflex);
     runTest("M1CameraLetterboxAndFlashSafety", testM1CameraLetterboxAndFlashSafety);
     runTest("AudioClicklessCrossfadeAndGainRamps", testAudioClicklessCrossfadeAndGainRamps);
     runTest("AudioReactiveFollowerBeatAndFlashSafety", testAudioReactiveFollowerBeatAndFlashSafety);

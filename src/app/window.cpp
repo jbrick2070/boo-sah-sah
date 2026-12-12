@@ -278,7 +278,11 @@ LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     case 'U':       self->pushCommandFromWndProc(TransportCommand::ToggleNpuRuntime); return 0;
                     case 'V':       self->pushCommandFromWndProc(TransportCommand::ToggleCodecRuntime); return 0;
                     case 'O':       self->pushCommandFromWndProc(TransportCommand::ToggleSpoutRuntime); return 0;
-                    case 'W':       if (!inExplore) self->pushCommandFromWndProc(TransportCommand::ToggleCameraRuntime); return 0;
+                    case 'W':
+                        if (!inExplore && !(GetKeyState(VK_CONTROL) & 0x8000)) {
+                            self->pushCommandFromWndProc(TransportCommand::ToggleCameraRuntime);
+                        }
+                        return 0;
                     case 'A':       if (!inExplore) self->pushCommandFromWndProc(TransportCommand::CycleAbCompareEngine); return 0;
                     case 'S':
                     case 'D':       if (inExplore) return 0; break;
@@ -457,6 +461,11 @@ bool AppWindow::pumpMessages() {
         if (msg.message == WM_QUIT) {
             return false;
         }
+        // PCL posts to the input thread. DispatchMessage would discard a thread message.
+        if (latencyPingMessage_ && msg.message == latencyPingMessage_) {
+            latencyPingPending_ = true;
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -472,6 +481,7 @@ void AppWindow::notifyModalLoopFromWndProc(bool entering) noexcept {
     if (entering) ++modalLoopDepth_;
     else if (modalLoopDepth_ > 0) --modalLoopDepth_;
     ++inputGeneration_;
+    std::erase(commandQueue_, TransportCommand::ToggleCameraRuntime);
     if (modalLoopCallback_) modalLoopCallback_(modalLoopContext_, entering);
 }
 
@@ -774,11 +784,14 @@ bool AppWindow::consumeResizeFlag() noexcept {
 }
 
 void AppWindow::pushCommandFromWndProc(TransportCommand cmd) {
+    if (cmd == TransportCommand::ToggleCameraRuntime &&
+        (loading_ || closeRequested_ || minimized_ || isInModalLoop() || !isForegroundNow())) return;
     commandQueue_.push_back(cmd);
 }
 
 void AppWindow::onResizeFromWndProc(uint32_t w, uint32_t h, bool minimized) {
     minimized_ = minimized;
+    if (minimized) std::erase(commandQueue_, TransportCommand::ToggleCameraRuntime);
     if (!minimized && w > 0 && h > 0 && (w != clientWidth_ || h != clientHeight_)) {
         clientWidth_ = w;
         clientHeight_ = h;
@@ -833,6 +846,7 @@ void AppWindow::onMouseWheelFromWndProc(int delta) {
 }
 
 void AppWindow::onFocusLostFromWndProc() noexcept {
+    std::erase(commandQueue_, TransportCommand::ToggleCameraRuntime);
     lmbDown_ = false;
     rmbDown_ = false;
     lmbJustPressed_ = false;

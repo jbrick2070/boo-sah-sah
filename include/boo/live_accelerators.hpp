@@ -97,6 +97,10 @@ public:
     bool waitForCodecReady(uint32_t timeoutMs = kCodecInitWaitMs) noexcept;
     bool codecHardwareAvailable() const noexcept;
 
+    // Revoke queued and decoded images without waiting for the hardware worker.
+    // Call on discontinuities (seek, input change, camera stop).
+    void invalidateCodecFrames() noexcept;
+
     // Test-only opaque identity of live CUDA/Tensor handles to verify startCodec() never disturbs core state.
     uintptr_t coreHandleIdentityForTest() const noexcept;
 

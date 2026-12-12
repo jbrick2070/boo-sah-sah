@@ -69,6 +69,8 @@ struct HudTelemetrySnapshot {
     uint32_t maxGeneratedFrames = 0;
     uint32_t framesActuallyPresented = 0;
     RendererFeatureState reflexState = RendererFeatureState::Unavailable;
+    ReflexMode reflexMode = ReflexMode::Off;
+    double reflexLatencyMs = 0; // Simulation start to GPU render end; zero when unavailable.
     float renderedFps = 0.f;
     float displayedFps = 0.f;
     float vramUsedMb = 128.0f;
@@ -213,6 +215,7 @@ public:
     void preferLowPowerAdapter(bool prefer) noexcept { lowPowerAdapter_ = prefer; }
     // Diagnostics: skip attaching any bundled .psdb explicit shader cache on this launch.
     void setDisablePsdb(bool disable) noexcept { disablePsdb_ = disable; }
+    void setDisableStreamline(bool disable) noexcept { disableStreamline_ = disable; }
 
     // Diagnostics: the driver ignores its shader caches for the rest of this run, so start-up compiles
     // every pipeline as it does on the first start after an update (the install folder changes with
@@ -243,6 +246,7 @@ public:
     // Viewer callbacks dispatch window messages and may cancel before opening a frame.
     bool beginFrame(const std::function<bool()>& keepWaiting = {});
     void beginSimulation(FrameGenerationMode mode,ReflexMode reflex);
+    void recordInputMarkers(bool ping, bool triggerFlash);
     void endSimulation();
     FrameGenerationStats frameGenerationStats() const noexcept;
     bool frameGenerationInputsNeeded() const noexcept;
@@ -324,6 +328,7 @@ private:
     bool isWarp_ = false;
     bool lowPowerAdapter_ = false;
     bool disablePsdb_ = false;
+    bool disableStreamline_ = false;
     std::optional<BenchmarkRequest> benchmark_;
     bool rayTracingAllowed_ = true;
     std::function<void()> fatalRetirementHandler_;

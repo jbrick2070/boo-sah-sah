@@ -53,6 +53,7 @@ if (( need_fetch )); then
     fi
 fi
 
+python3 -I shader-cache.py || exit 1
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/film-metallib.XXXXXX")"
 tmp_log="$tmp_dir/compile.log"
 trap 'rm -rf "$tmp_dir"' EXIT

@@ -229,6 +229,7 @@ private:
     void externalDecodeWorkerMain() noexcept;
     void publishExternalTrackLocked(std::shared_ptr<const CustomAudioTrack48k> track) noexcept;
     void promoteStagedTrackLocked() noexcept;
+    void cancelPendingImportLocked() noexcept;
     void reclaimRetiredTracksLocked() noexcept;
     void drainRetiredTracksAfterStop() noexcept;
     void audioThreadMain() noexcept;

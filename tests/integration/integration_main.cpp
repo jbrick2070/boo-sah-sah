@@ -189,6 +189,44 @@ bool testD3D12HeadlessAndShaderFallback() {
 bool testAudioAndSilentFallbackClockIntegration() {
     using namespace boo;
 
+    // A failed replacement keeps the current track. A later manual selection
+    // supersedes an outstanding request even when the decoder returns success.
+    {
+        AudioEngine audio;
+        audio.setMuted(true);
+        static std::atomic<bool> blocked{false};
+        blocked.store(false);
+        audio.setExternalDecodeHookForTest([](const std::filesystem::path& path,
+                CustomAudioTrack48k& track, std::string*, bool fail, const std::atomic<bool>* cancel) {
+            if (path == "pending.wav") {
+                blocked.store(true);
+                for (int i = 0; i < 1000 && !cancel->load(); ++i) Sleep(1);
+            }
+            track.label = path.string();
+            track.frameCount = 480;
+            track.interleavedStereo.resize(960);
+            return !fail;
+        });
+        BOO_CHECK(audio.loadExternalAudioFile("current.wav"));
+        audio.loadExternalAudioFileAsync("failed.wav", true);
+        for (int i = 0; i < 1000 && audio.externalAudioLoadInFlight(); ++i) Sleep(1);
+        BOO_CHECK(!audio.externalAudioLoadInFlight());
+        BOO_CHECK(audio.activeSoundtrackTitle() == "current.wav");
+        audio.loadExternalAudioFileAsync("pending.wav");
+        for (int i = 0; i < 1000 && !blocked.load(); ++i) Sleep(1);
+        BOO_CHECK(blocked.load() && audio.externalAudioLoadInFlight());
+        audio.selectSoundtrackSlot(0);
+        BOO_CHECK(!audio.externalAudioLoadInFlight());
+        BOO_CHECK(audio.isMuted() && audio.activeSoundtrackSlot() == 0u);
+        // A new completion also proves the sole worker retired the stale request.
+        audio.loadExternalAudioFileAsync("failed.wav", true);
+        for (int i = 0; i < 1000 && audio.externalAudioLoadInFlight(); ++i) Sleep(1);
+        audio.pollTrackMaintenance();
+        BOO_CHECK(!audio.externalAudioLoadInFlight() && audio.activeSoundtrackSlot() == 0u);
+        BOO_CHECK(audio.externalAudioLabel() == "current.wav");
+        audio.shutdown();
+    }
+
     // 1. Injected audio failure -> silent monotonic clock must advance smoothly
     {
         AudioEngine audio;
@@ -262,6 +300,9 @@ bool testAdHocNumericalBenchmarksVerification() {
             BOO_CHECK(std::isfinite(e.primaryScore) && e.primaryScore > 0.0);
             BOO_CHECK(e.timingMs.p50Ms > 0.0);
             if (e.isFallbackComparison) ++verifiedFallbacks;
+            if (e.isFallbackComparison && (e.category == BenchCategory::Tensor || e.category == BenchCategory::NVENC)) {
+                BOO_CHECK(e.verificationDetail.find("center row readback passed") != std::string::npos);
+            }
         }
     }
     // All 4 D3D12 HLSL fallback benchmarks must execute and verify on any D3D12 device
@@ -2541,6 +2582,51 @@ bool generateSyntheticTestMp4(const std::filesystem::path& outMp4Path) {
 bool testSignalHijackMediaIngestCameraPrivacyAndFallback() {
     using namespace boo;
 
+    // A pending opt-in can be revoked before activation finishes. This fake
+    // backend never opens a real camera, including on unattended test machines.
+    {
+        struct PendingCamera final : MediaIngestSource::TestSessionBackend {
+            explicit PendingCamera(bool firstFrame) : firstFrame_(firstFrame) {}
+            bool firstFrame_;
+            bool activate(MediaSourceMode, const std::filesystem::path&, const std::atomic<bool>& stop) override {
+                if (firstFrame_) return true;
+                for (int i = 0; i < 1000 && !stop.load(); ++i) Sleep(1);
+                return false;
+            }
+            bool readFrame(uint32_t index, std::vector<uint8_t>& bytes, const std::atomic<bool>& stop) override {
+                if (index == 0) {
+                    bytes.assign(MediaIngestSource::kNv12ByteSize, 128);
+                    return true;
+                }
+                while (!stop.load()) Sleep(1);
+                return false;
+            }
+            void cancel() noexcept override {}
+        };
+        MediaIngestSource pending;
+        pending.setTestBackendFactoryForTest([]() -> std::shared_ptr<MediaIngestSource::TestSessionBackend> {
+            return std::make_shared<PendingCamera>(false);
+        });
+        BOO_CHECK(pending.beginOpenLiveCamera());
+        BOO_CHECK(pending.pollOpen() == MediaIngestSource::OpenResult::Pending);
+        pending.cancelSource();
+        BOO_CHECK(pending.pollOpen() == MediaIngestSource::OpenResult::Idle);
+        pending.shutdown();
+        BOO_CHECK(!pending.isActive() && !pending.isLiveCameraActive());
+        BOO_CHECK(pending.decodedFrameCount() == 0);
+        pending.setTestBackendFactoryForTest([]() -> std::shared_ptr<MediaIngestSource::TestSessionBackend> {
+            return std::make_shared<PendingCamera>(true);
+        });
+        BOO_CHECK(pending.openLiveCamera());
+        BOO_CHECK(!pending.expireStalledCamera());
+        BOO_CHECK(pending.expireStalledCamera(std::chrono::steady_clock::now() + std::chrono::seconds(3)));
+        BOO_CHECK(!pending.isActive() && !pending.isLiveCameraActive());
+        std::vector<uint8_t> expired;
+        uint64_t seq = 0;
+        BOO_CHECK(!pending.copyLatestNv12Frame(expired, seq));
+        pending.cancelSource();
+        BOO_CHECK(pending.diagnosticCode() == "CAMERA_STALLED");
+    }
     // 1. Default opt-in guarantee + corrupt MP4 + injected media fault
     MediaIngestSource media;
     BOO_CHECK(!media.isActive() && !media.isLiveCameraActive());
@@ -2554,7 +2640,14 @@ bool testSignalHijackMediaIngestCameraPrivacyAndFallback() {
     std::vector<uint8_t> decodedNv12;
     uint64_t frameSeq = 0;
     if (generateSyntheticTestMp4(clipPath)) {
-        BOO_CHECK(media.openLocalFile(clipPath, false));
+        BOO_CHECK(media.beginOpenLocalFile(clipPath));
+        auto opened = media.pollOpen();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (opened == MediaIngestSource::OpenResult::Pending && std::chrono::steady_clock::now() < deadline) {
+            Sleep(1);
+            opened = media.pollOpen();
+        }
+        BOO_CHECK(opened == MediaIngestSource::OpenResult::Active);
         BOO_CHECK(media.isActive());
         BOO_CHECK(!media.isLiveCameraActive());
         BOO_CHECK(media.mode() == MediaSourceMode::LocalVideoFile);
@@ -2628,6 +2721,14 @@ bool testSignalHijackMediaIngestCameraPrivacyAndFallback() {
         BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Codec, codecHw));
         BOO_CHECK(codecHw.status == BackendStatus::Accelerated);
     }
+
+    // Reusing the same frame sequence after a source switch must not reuse the
+    // previous source's texture or claim that its decoded frame is still valid.
+    fx.clearExternalNv12Frame();
+    BOO_CHECK(!fx.hasExternalMediaFrame());
+    BOO_CHECK(!fx.livePillarTelemetry(3).hardwareVerified);
+    fx.setExternalNv12Frame(decodedNv12.data(), decodedNv12.size(), frameSeq);
+    BOO_CHECK(fx.hasExternalMediaFrame());
 
     // Disable NVENC/HW Codec -> verify external media still renders via honest SHADER SIGNAL substitute (never Accelerated!)
     fx.setDisableCodec(true);

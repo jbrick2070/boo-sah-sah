@@ -1,4 +1,4 @@
-param([string] $Dxc = 'dxc')
+param([string] $Dxc = 'dxc', [switch] $WithRays)
 $ErrorActionPreference = 'Stop'
 
 $include = Join-Path $PSScriptRoot '../../assets/shaders'
@@ -79,4 +79,23 @@ Compile-Stage 'present-fragment' 'ps_6_0' 'PSPresentLetterboxHud' $original @('B
 
 if ($script:Failures -gt 0) {
     exit 1
+}
+
+if ($WithRays) {
+    $shifts = @()
+    foreach ($set in 0,1,2) {
+        $shifts += @('-fvk-b-shift','0',"$set",'-fvk-t-shift','64',"$set",'-fvk-s-shift','128',"$set",'-fvk-u-shift','192',"$set")
+    }
+    function Compile-RayStage($name, $entry, $profile, $defines) {
+        $target = Join-Path $output "$name.spv"
+        & $Dxc -spirv '-fspv-target-env=vulkan1.2' -fvk-use-dx-layout -fspv-reflect @shifts -O3 -Ges -WX -I $include -T $profile -E $entry (Join-Path $include 'm2_mesh.hlsl') @defines -Fo $target
+        if ($LASTEXITCODE -ne 0) {throw "Failed to compile $name"}
+    }
+    Compile-RayStage PSRay PSMain ps_6_5 @('-DM2_RT')
+    Compile-RayStage PSRayCutout PSMain ps_6_5 @('-DM2_RT', '-DBOO_ALPHA_CUTOUT=1')
+    Compile-RayStage PSRaySky PSSky ps_6_5 @('-DM2_RT')
+    Compile-RayStage VSAccum VSAccum vs_6_0 @('-DBOO_ACCUM=1')
+    Compile-RayStage PSAccumBlend PSAccumBlend ps_6_0 @('-DBOO_ACCUM=1')
+    Compile-RayStage PSAccumResolve PSAccumResolve ps_6_0 @('-DBOO_ACCUM=1')
+    Compile-RayStage PSDeterministicResolve PSDeterministicResolve ps_6_0 @('-DBOO_DENOISE_RESOLVE=1')
 }

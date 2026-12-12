@@ -617,7 +617,10 @@ struct TrilogyMeshRenderer::Impl {
     // Explore-mode progressive accumulation (RGBA32F history, canonical pass only)
     ComPtr<ID3D12Resource> accum;ComPtr<ID3D12RootSignature> accumRoot;ComPtr<ID3D12PipelineState> accumBlend,accumResolve;
     bool accumValid=false;
+    bool accumUsedNrd=false;
+    uint32_t hlslAccumSamples=0;
     NrdBridge nrd;
+    bool nrdTargetsReady=false;
     uint32_t reblurFrameCounter=0,denoiseMode=0;
     bool reblurPrevValid=false,prevSunOverride=false,prevLampsOff=false;
     float prevWorldToView[16]{},prevViewToClip[16]{},prevEye[3]{},prevForward[3]{},prevSunDir[3]{};
@@ -2624,6 +2627,14 @@ bool TrilogyMeshRenderer::resize(uint32_t width,uint32_t height) {
     if(!width||!height||!s.context.deviceRaw())return false;
     if(s.w==width&&s.h==height)return s.context.checkDeviceHealthy();
     if(!s.context.waitForGpu("waitForGpu: trilogy canvas resize")||!s.context.checkDeviceHealthy())return false;
+    // Release optional storage ahead of the mandatory targets. SV_Target6 (nrdMv)
+    // is still part of the ray draw layout even without the NRD sidecar.
+    const auto dropNrdTargets = [&] {
+        s.nrdTargetsReady=false;
+        s.nrdNormRough.Reset(); s.nrdViewZ.Reset(); s.nrdDiffIn.Reset(); s.nrdSpecIn.Reset();
+        s.nrd.resize(0,0);
+    };
+    dropNrdTargets();
     try {
         auto* d=static_cast<ID3D12Device*>(s.context.deviceRaw());D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC rd{};rd.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;rd.Width=width;rd.Height=height;rd.DepthOrArraySize=1;rd.MipLevels=1;rd.Format=DXGI_FORMAT_D32_FLOAT;rd.SampleDesc.Count=1;rd.Flags=D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
         if (s.glassColor) {
@@ -2664,11 +2675,6 @@ bool TrilogyMeshRenderer::resize(uint32_t width,uint32_t height) {
             s.gbufModViewZ   = makeTex(DXGI_FORMAT_R32G32B32A32_UINT,  D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET);
             s.nrdMv          = makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
 
-            s.nrdNormRough   = makeTex(DXGI_FORMAT_R10G10B10A2_UNORM,  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            s.nrdViewZ       = makeTex(DXGI_FORMAT_R32_FLOAT,          D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            s.nrdDiffIn      = makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            s.nrdSpecIn      = makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-
             // Contiguous RTV slots [2..6] match SV_Target2..SV_Target6; slot [7] holds s.accum
             const UINT rtvInc = d->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
             auto rtvAt = [&](UINT idx) {
@@ -2687,9 +2693,25 @@ bool TrilogyMeshRenderer::resize(uint32_t width,uint32_t height) {
                 if (SUCCEEDED(d->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&td,D3D12_RESOURCE_STATE_RENDER_TARGET,nullptr,IID_PPV_ARGS(&s.rrHitDistance))))
                     d->CreateRenderTargetView(s.rrHitDistance.Get(),nullptr,rtvAt(9u));
             }
+            if (s.nrd.isAvailable()) {
+                try {
+                    if (s.nrd.resize(width,height)) {
+                        s.nrdNormRough   = makeTex(DXGI_FORMAT_R10G10B10A2_UNORM,  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                        s.nrdViewZ       = makeTex(DXGI_FORMAT_R32_FLOAT,          D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                        s.nrdDiffIn      = makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                        s.nrdSpecIn      = makeTex(DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                        s.nrdTargetsReady=true;
+                    }
+                } catch (const std::exception&) {
+                    dropNrdTargets();
+                }
+                if (!s.nrdTargetsReady) {
+                    if (!s.context.checkDeviceHealthy()) { s.w=s.h=0; return false; }
+                    BOO_LOG_WARN("NRD","Could not allocate denoiser targets; using built-in filters for this canvas");
+                }
+            }
         }
         s.reblurPrevValid=false;
-        s.nrd.resize(width,height);
         s.w=width;s.h=height;return true;
     }catch(...) {s.w=0;s.h=0;return false;}
 }
@@ -4032,7 +4054,7 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     }
     const bool interactiveMotion = temporalAllowed && useRt && (curAov == 0u) && !accumulate &&
                                    (iv.exploreActive || iv.sunOverride || iv.lampsOff || dynMarbles > 0u) &&
-                                   s.nrd.isAvailable();
+                                   s.nrdTargetsReady;
     const bool splitDenoise = (canonical || compareDirectorLighting) && useRt && (curAov == 0u) && !rr && !iv.renderTileEnabled;
     if (rr) {
         c.interFlags |= 1u << 18u;
@@ -4345,6 +4367,13 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
                 s.reblurPrevValid = true;
                 s.denoiseMode     = 1u;
                 reblurDone        = true;
+            } else {
+                // Keep resources alive for outstanding work, but do not reuse
+                // partial history or attempt the failed dispatch on every frame.
+                s.nrdTargetsReady = false;
+                s.reblurPrevValid = false;
+                s.nrd.resetHistory();
+                BOO_LOG_WARN("NRD","Motion denoising failed; using spatial resolve for this canvas");
             }
 
             transition(cmd, s.nrdNormRough.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -4374,14 +4403,28 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         // Prefer NVIDIA NRD.dll dynamic DXIL compute sidecar; fall back cleanly to built-in HLSL accumulator
         const uint32_t kJ=(iv.accumFrame%64u)+1u;
         const float jitterPx[2]={halton(kJ,2)-0.5f,halton(kJ,3)-0.5f};
-        const bool reset=iv.renderTileEnabled ? (iv.renderTileReset || !s.accumValid) : ((iv.accumFrame==0u)||!s.accumValid);
-        const bool nrdRan=!iv.renderTileEnabled&&s.nrd.isAvailable()&&s.nrd.recordAccumulation(cmd,hdr,width,height,slot,reset?0u:iv.accumFrame,jitterPx);
+        const bool useNrd = !iv.renderTileEnabled && s.nrdTargetsReady;
+        const bool reset = !s.accumValid || useNrd != s.accumUsedNrd ||
+            (iv.renderTileEnabled ? iv.renderTileReset : iv.accumFrame == 0u);
+        const bool nrdRan = useNrd && s.nrd.recordAccumulation(cmd,hdr,width,height,slot,reset?0u:iv.accumFrame,jitterPx);
         cmd->SetDescriptorHeaps(1, m2Heaps);
         if(nrdRan) {
             s.accumValid=true;
+            s.accumUsedNrd=true;
             s.denoiseMode=2u;
         } else {
-            const float wgt=(reset || (iv.renderTileEnabled && iv.accumFrame == 0u))?1.0f:1.0f/float(std::min<uint32_t>(iv.accumFrame,4095u)+1u);
+            if (useNrd) {
+                s.nrdTargetsReady = false;
+                s.nrd.resetHistory();
+                BOO_LOG_WARN("NRD","Temporal accumulation failed; using HLSL for this canvas");
+            }
+            // The HLSL accumulator has no NRD samples. Restart its blend weights
+            // even if failure occurred partway through a held-frame sequence.
+            if (reset || s.accumUsedNrd) s.hlslAccumSamples = 0;
+            s.accumUsedNrd = false;
+            const uint32_t prior = iv.renderTileEnabled ? (reset ? 0u : iv.accumFrame) : s.hlslAccumSamples;
+            s.hlslAccumSamples = std::min(prior,4095u) + 1u;
+            const float wgt = 1.0f / float(s.hlslAccumSamples);
             const UINT base=slotBase;
             D3D12_SHADER_RESOURCE_VIEW_DESC sv{};sv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;sv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;sv.Texture2D.MipLevels=1;
             sv.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;d->CreateShaderResourceView(hdr,&sv,cpuAt(base));
@@ -4488,7 +4531,7 @@ void TrilogyMeshRenderer::rrViewMatrices(float worldToView[16], float viewToClip
 }
 bool TrilogyMeshRenderer::dlssHistoryReset() const noexcept {return impl_->dlssReset;}
 bool TrilogyMeshRenderer::hardwareVerified() const {return impl_->verified;}
-bool TrilogyMeshRenderer::nrdActive() const {return impl_&&impl_->nrd.isAvailable();}
+bool TrilogyMeshRenderer::nrdActive() const {return impl_&&impl_->nrdTargetsReady;}
 uint32_t TrilogyMeshRenderer::activeDenoiseMode() const noexcept {return impl_?impl_->denoiseMode:0u;}
 uint32_t TrilogyMeshRenderer::queriedRays() const {return impl_->queries;}
 uint32_t TrilogyMeshRenderer::birdCount() const noexcept { return impl_ ? impl_->lastBirdCount : 0u; }

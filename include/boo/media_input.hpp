@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -51,6 +52,15 @@ public:
 
     bool openLocalFile(const std::filesystem::path& filePath, bool injectFailure = false) noexcept;
     bool openLiveCamera(bool injectFailure = false) noexcept;
+    // Owner-thread API. A queued request replaces the previous generation immediately.
+    // Poll from the frame loop until Active/Failed. Cancellation never waits for a driver.
+    enum class OpenResult { Idle, Pending, Active, Failed };
+    bool beginOpenLocalFile(const std::filesystem::path& filePath, bool injectFailure = false) noexcept;
+    bool beginOpenLiveCamera(bool injectFailure = false) noexcept;
+    OpenResult pollOpen() noexcept;
+    // Check independently of ReadSample, which may block indefinitely on a disconnected device.
+    bool expireStalledCamera(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) noexcept;
+    void cancelSource() noexcept;
     void shutdown() noexcept;
 
     bool isActive() const noexcept;

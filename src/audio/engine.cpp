@@ -212,6 +212,7 @@ bool loadCustomAudioFile48k(
     const std::atomic<bool>* cancelRequested,
     bool compactPcm16) {
     outTrack = {};
+    if (outError) outError->clear();
     if (cancelRequested && cancelRequested->load(std::memory_order_relaxed)) {
         if (outError) *outError = "Audio decode cancelled";
         return false;
@@ -259,8 +260,8 @@ bool loadCustomAudioFile48k(
         ComPtr<IMFSourceReader> reader;
         const std::wstring wUrl = filePath.wstring();
         if (SUCCEEDED(pfnCreateReader(wUrl.c_str(), nullptr, &reader)) && reader) {
-            (void)reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
-            if (SUCCEEDED(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), TRUE))) {
+            if (SUCCEEDED(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE)) &&
+                SUCCEEDED(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), TRUE))) {
                 bool configured = false;
 
                 // Attempt 1: Ask Media Foundation to decode & resample directly to 48 kHz stereo float32
@@ -327,7 +328,8 @@ bool loadCustomAudioFile48k(
                         const size_t frameStrideBytes = bytesPerSample * static_cast<size_t>(srcCh);
 
                         bool cancelled = false;
-                        while ((rawStereo.size() / 2u) < maxSrcFrames) {
+                        bool complete = false;
+                        for (;;) {
                             if (cancelRequested && cancelRequested->load(std::memory_order_relaxed)) {
                                 cancelled = true;
                                 break;
@@ -340,44 +342,57 @@ bool loadCustomAudioFile48k(
                             if (FAILED(hrRead) || (flags & MF_SOURCE_READERF_ERROR) != 0) {
                                 break;
                             }
-                            if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0 && !sample) {
-                                break;
+                            if ((flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) != 0) {
+                                // Never reinterpret a midstream format change with the old stride.
+                                ComPtr<IMFMediaType> changed;
+                                GUID format{};
+                                UINT32 rate = 0, channels = 0, bits = 0;
+                                if (FAILED(reader->GetCurrentMediaType(
+                                        static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), &changed)) ||
+                                    !changed || FAILED(changed->GetGUID(MF_MT_SUBTYPE, &format)) || format != subType ||
+                                    FAILED(changed->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels)) || channels != srcCh ||
+                                    FAILED(changed->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate)) || rate != srcRate ||
+                                    FAILED(changed->GetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, &bits)) || bits != srcBits) break;
                             }
                             if (sample) {
                                 ComPtr<IMFMediaBuffer> buf;
-                                if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buf)) && buf) {
-                                    BYTE* ptr = nullptr;
-                                    DWORD curLen = 0;
-                                    if (SUCCEEDED(buf->Lock(&ptr, nullptr, &curLen)) && ptr && curLen >= frameStrideBytes) {
-                                        const size_t nFrames = std::min<size_t>(
-                                            curLen / frameStrideBytes,
-                                            static_cast<size_t>(maxSrcFrames - (rawStereo.size() / 2u)));
-                                        for (size_t f = 0; f < nFrames; ++f) {
-                                            float sL = 0.0f, sR = 0.0f;
-                                            if (isFloat) {
-                                                const float* fp = reinterpret_cast<const float*>(ptr + f * frameStrideBytes);
-                                                sL = fp[0];
-                                                sR = (srcCh >= 2u) ? fp[1] : fp[0];
-                                            } else {
-                                                const int16_t* ip = reinterpret_cast<const int16_t*>(ptr + f * frameStrideBytes);
-                                                sL = static_cast<float>(ip[0]) * (1.0f / 32768.0f);
-                                                sR = static_cast<float>((srcCh >= 2u) ? ip[1] : ip[0]) * (1.0f / 32768.0f);
-                                            }
-                                            if (!std::isfinite(sL)) sL = 0.0f;
-                                            if (!std::isfinite(sR)) sR = 0.0f;
-                                            rawStereo.push_back(std::clamp(sL, -1.25f, 1.25f));
-                                            rawStereo.push_back(std::clamp(sR, -1.25f, 1.25f));
-                                        }
-                                        buf->Unlock();
-                                    }
+                                if (FAILED(sample->ConvertToContiguousBuffer(&buf)) || !buf) break;
+                                BYTE* ptr = nullptr;
+                                DWORD curLen = 0;
+                                if (FAILED(buf->Lock(&ptr, nullptr, &curLen))) break;
+                                const size_t nFrames = curLen / frameStrideBytes;
+                                if (!ptr || curLen % frameStrideBytes != 0 ||
+                                    nFrames > maxSrcFrames - rawStereo.size() / 2u) {
+                                    buf->Unlock();
+                                    if (outError) *outError = "Malformed audio or exceeds the 20-minute limit";
+                                    break;
                                 }
+                                for (size_t f = 0; f < nFrames; ++f) {
+                                    float sL = 0.0f, sR = 0.0f;
+                                    if (isFloat) {
+                                        const float* fp = reinterpret_cast<const float*>(ptr + f * frameStrideBytes);
+                                        sL = fp[0];
+                                        sR = (srcCh >= 2u) ? fp[1] : fp[0];
+                                    } else {
+                                        const int16_t* ip = reinterpret_cast<const int16_t*>(ptr + f * frameStrideBytes);
+                                        sL = static_cast<float>(ip[0]) * (1.0f / 32768.0f);
+                                        sR = static_cast<float>((srcCh >= 2u) ? ip[1] : ip[0]) * (1.0f / 32768.0f);
+                                    }
+                                    if (!std::isfinite(sL)) sL = 0.0f;
+                                    if (!std::isfinite(sR)) sR = 0.0f;
+                                    rawStereo.push_back(std::clamp(sL, -1.25f, 1.25f));
+                                    rawStereo.push_back(std::clamp(sR, -1.25f, 1.25f));
+                                }
+                                if (FAILED(buf->Unlock())) break;
                             }
                             if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0) {
+                                complete = true;
                                 break;
                             }
                         }
 
-                        const uint64_t srcFrames = cancelled ? 0ULL : (rawStereo.size() / 2u);
+                        // A decoder error after a playable prefix is still a failed import.
+                        const uint64_t srcFrames = complete && !cancelled ? rawStereo.size() / 2u : 0ULL;
                         if (srcFrames >= 480u) {
                             if (srcRate == 48000u) {
                                 outTrack.interleavedStereo = std::move(rawStereo);
@@ -448,6 +463,7 @@ bool loadCustomAudioFile48k(
                 }
             }
         }
+        reader.Reset();
         MFShutdown();
     }
 
@@ -1631,6 +1647,7 @@ void AudioEngine::externalDecodeWorkerMain() noexcept {
             (req.cancelFlag && req.cancelFlag->load(std::memory_order_acquire))) {
             continue; // Stale or cancelled completion is dropped cleanly.
         }
+        activeDecodeCancel_.reset();
         if (!ok) {
             BOO_LOG_WARN("Audio", "Could not decode external audio file: " + err);
             reclaimRetiredTracksLocked();
@@ -1796,7 +1813,9 @@ void AudioEngine::startBundledSoundtrack(
 void AudioEngine::selectSoundtrackSlot(uint32_t slot0To5) noexcept {
     std::lock_guard<std::mutex> lk(trackOwnerMutex_);
     if (slot0To5 != 5u) {
-        stagedExternalTrack_.reset();
+        // An explicit track selection wins over an older import, even when its
+        // decoder is still blocked in a read and cannot yet observe cancellation.
+        cancelPendingImportLocked();
     } else {
         promoteStagedTrackLocked();
     }
@@ -1857,8 +1876,8 @@ std::string AudioEngine::activeSoundtrackTitle() const {
         return bundledSoundtrackTitle(slot);
     }
     std::lock_guard<std::mutex> lk(trackOwnerMutex_);
-    if ((slot == 5u && activeCustomTrack_.load(std::memory_order_acquire) != nullptr) || stagedExternalTrack_ != nullptr) {
-        return customAudioLabel_;
+    if (slot == 5u && activeCustomStorage_) {
+        return activeCustomStorage_->label;
     }
     return "Procedural RTX Synth Score";
 }
@@ -1872,11 +1891,8 @@ bool AudioEngine::loadExternalAudioFile(
     TestExternalDecodeFn decodeHook = nullptr;
     {
         std::lock_guard<std::mutex> lk(trackOwnerMutex_);
-        if (activeDecodeCancel_) {
-            activeDecodeCancel_->store(true, std::memory_order_release);
-        }
-        pendingExternalDecode_.reset();
-        myReqId = ++latestExternalRequestId_;
+        cancelPendingImportLocked();
+        myReqId = latestExternalRequestId_;
         cancelFlag = std::make_shared<std::atomic<bool>>(false);
         activeDecodeCancel_ = cancelFlag;
         decodeHook = externalDecodeHook_;
@@ -1888,6 +1904,7 @@ bool AudioEngine::loadExternalAudioFile(
         : loadCustomAudioFile48k(filePath, decoded, outError, injectFault, cancelFlag.get());
     if (!ok) {
         std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+        if (myReqId == latestExternalRequestId_) activeDecodeCancel_.reset();
         reclaimRetiredTracksLocked();
         return false;
     }
@@ -1897,6 +1914,7 @@ bool AudioEngine::loadExternalAudioFile(
     if (myReqId != latestExternalRequestId_ || cancelFlag->load(std::memory_order_acquire)) {
         return false; // Superseded by a newer request or clear while decoding.
     }
+    activeDecodeCancel_.reset();
     publishExternalTrackLocked(std::move(sharedTrack));
     return true;
 }
@@ -1907,12 +1925,9 @@ uint64_t AudioEngine::loadExternalAudioFileAsync(
     uint64_t reqId = 0;
     {
         std::lock_guard<std::mutex> lk(trackOwnerMutex_);
-        promoteStagedTrackLocked();
+        cancelPendingImportLocked();
         reclaimRetiredTracksLocked();
-        if (activeDecodeCancel_) {
-            activeDecodeCancel_->store(true, std::memory_order_release);
-        }
-        reqId = ++latestExternalRequestId_;
+        reqId = latestExternalRequestId_;
         auto cancel = std::make_shared<std::atomic<bool>>(false);
         activeDecodeCancel_ = cancel;
         pendingExternalDecode_ = PendingExternalDecode{reqId, filePath, injectFault, std::move(cancel)};
@@ -1926,8 +1941,7 @@ uint64_t AudioEngine::loadExternalAudioFileAsync(
     return reqId;
 }
 
-void AudioEngine::clearExternalAudioFile() noexcept {
-    std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+void AudioEngine::cancelPendingImportLocked() noexcept {
     ++latestExternalRequestId_;
     if (activeDecodeCancel_) {
         activeDecodeCancel_->store(true, std::memory_order_release);
@@ -1935,6 +1949,12 @@ void AudioEngine::clearExternalAudioFile() noexcept {
     }
     pendingExternalDecode_.reset();
     stagedExternalTrack_.reset();
+    customAudioLabel_ = activeCustomStorage_ ? activeCustomStorage_->label : std::string{};
+}
+
+void AudioEngine::clearExternalAudioFile() noexcept {
+    std::lock_guard<std::mutex> lk(trackOwnerMutex_);
+    cancelPendingImportLocked();
     auto previous = std::move(activeCustomStorage_);
     activeCustomTrack_.store(nullptr, std::memory_order_release);
     customAudioLabel_.clear();
@@ -1965,9 +1985,7 @@ bool AudioEngine::hasExternalAudioFile() const noexcept {
 
 bool AudioEngine::externalAudioLoadInFlight() const noexcept {
     std::lock_guard<std::mutex> lk(trackOwnerMutex_);
-    return pendingExternalDecode_.has_value() ||
-           (activeDecodeCancel_ && !activeDecodeCancel_->load(std::memory_order_acquire) &&
-            externalDecodeRunning_ && activeCustomStorage_ == nullptr && stagedExternalTrack_ == nullptr);
+    return activeDecodeCancel_ && !activeDecodeCancel_->load(std::memory_order_acquire);
 }
 
 std::string AudioEngine::externalAudioLabel() const {

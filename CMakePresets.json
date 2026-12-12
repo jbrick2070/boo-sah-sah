@@ -37,6 +37,18 @@
         "ENABLE_DXR": "ON",
         "BOO_BUILD_TESTS": "ON"
       }
+    },
+    {
+      "name": "x64-hardware-release",
+      "inherits": "x64-base-release",
+      "displayName": "Windows x64 Release with optional Reflex and Frame Generation",
+      "binaryDir": "${sourceDir}/build/x64-hardware",
+      "cacheVariables": {
+        "BASE_ONLY": "OFF",
+        "ENABLE_STREAMLINE": "ON",
+        "ENABLE_DLSS": "ON",
+        "ENABLE_PHYSX": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -47,12 +59,23 @@
     {
       "name": "x64-base-debug",
       "configurePreset": "x64-base-debug"
+    },
+    {
+      "name": "x64-hardware-release",
+      "configurePreset": "x64-hardware-release"
     }
   ],
   "testPresets": [
     {
       "name": "x64-base-release",
       "configurePreset": "x64-base-release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "x64-hardware-release",
+      "configurePreset": "x64-hardware-release",
       "output": {
         "outputOnFailure": true
       }

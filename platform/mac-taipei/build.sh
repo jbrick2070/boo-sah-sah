@@ -10,6 +10,7 @@ binary="$app/Contents/MacOS"
 resources="$app/Contents/Resources"
 mkdir -p "$binary" "$resources"
 
+python3 -I shader-cache.py || exit 1
 stages=(fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment)
 metal_objects=()
 for stage in "${stages[@]}"; do

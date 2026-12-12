@@ -88,7 +88,17 @@ bool parseGraphicsMode(std::string_view key, std::string_view raw, AppSettings& 
     if (key == "path_tracing" || key == "--path-tracing") valid = readMode(raw, tracing, settings.pathTracing);
     if (key == "dlss" || key == "--dlss") valid = readMode(raw, dlss, settings.dlssMode);
     if (key == "frame_generation" || key == "--frame-generation") valid = readMode(raw, generation, settings.frameGeneration);
-    if (key == "reflex" || key == "--reflex") valid = readMode(raw, reflex, settings.reflex);
+    if (key == "reflex" || key == "--reflex") {
+        const auto value = toLower(trim(raw));
+        if (value == "warp" || value == "frame_warp" || value == "framewarp" || value == "reflex2") {
+            settings.reflex = ReflexMode::On;
+            settings.reflexWarpRequested = true;
+            valid = true;
+        } else if (readMode(raw, reflex, settings.reflex)) {
+            settings.reflexWarpRequested = false;
+            valid = true;
+        }
+    }
     if (key == "ray_reconstruction" || key == "--ray-reconstruction") valid = parseBoolVal(raw, settings.rayReconstruction);
     constexpr std::array<std::string_view, 4> neuralSolo{"none", "shading", "textures", "cache"};
     if (key == "neural_rendering" || key == "--neural") valid = parseBoolVal(raw, settings.neural.enabled);
@@ -194,7 +204,7 @@ bool startupTimingShouldSave(const AppSettings& s) noexcept {
     const bool envDisabledPsdb = psdbEnvLen > 0 && psdbEnvLen < 16 &&
         (psdbEnv[0] == L'1' || psdbEnv[0] == L'y' || psdbEnv[0] == L'Y' || psdbEnv[0] == L't' || psdbEnv[0] == L'T');
     return !(s.startupTimingAutomation || s.noActivateWindow || s.autoExitSeconds > 0.0 ||
-             s.disablePsdb || envDisabledPsdb ||
+             s.disablePsdb || envDisabledPsdb || s.disableStreamline ||
              s.legacyM0Visual || s.forceWarp || s.warpFullPath || s.lowPowerGpu ||
              s.slowDriverMs != 0 || s.forceSilentClock || s.physxRouteTest ||
              s.injectMeshFail || s.injectShaderFail || s.injectAudioFail || s.injectVramPressure ||
@@ -211,6 +221,7 @@ void applyTestRigProfile(AppSettings& s) noexcept {
     s.rayReconstruction = true;
     s.frameGeneration = FrameGenerationMode::X6; // Clamped at runtime to what the GPU and driver offer
     s.reflex = ReflexMode::Boost;
+    s.reflexWarpRequested = false;
     s.neural = NeuralRenderingControls{};
     s.neural.enabled = true;
 }
@@ -296,6 +307,7 @@ bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& ioSett
             if (!af.empty()) ioSettings.audioInputPath = af;
         }
         else if (fullKey == "hardware.enable_signal_hijack") parseBoolVal(val, ioSettings.enableSignalHijack);
+        else if (fullKey == "hardware.disable_streamline") parseBoolVal(val, ioSettings.disableStreamline);
         else if (fullKey == "hardware.path_tracing" || fullKey == "hardware.dlss" || fullKey == "hardware.frame_generation" ||
                  fullKey == "hardware.reflex" || fullKey == "hardware.ray_reconstruction" ||
                  fullKey == "hardware.neural_rendering" || fullKey == "hardware.neural_shading" ||
@@ -428,6 +440,8 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
         } else if (a == "--force-silent-clock" || a == "--inject-audio-fail") {
             ioSettings.forceSilentClock = true;
             ioSettings.injectAudioFail = (a == "--inject-audio-fail");
+        } else if (a == "--no-streamline") {
+            ioSettings.disableStreamline = true;
         } else if (a == "--enable-signal-hijack") {
             ioSettings.enableSignalHijack = true;
         } else if (a == "--path-tracing" || a == "--dlss" || a == "--ray-reconstruction" ||
@@ -666,6 +680,8 @@ std::string buildCliHelpText() {
         "  --ray-reconstruction <on|off>   DLSS Ray Reconstruction (0 toggles)\n"
         "  --frame-generation <mode>   Off, Auto, or 2x through 6x (Shift+9 cycles supported ratios)\n"
         "  --reflex <mode>             Off, On or Boost (Shift+8 cycles)\n"
+        "                              Legacy Frame Warp requests fall back to On\n"
+        "  --no-streamline             Skip NVIDIA Streamline, Reflex and Frame Generation\n"
         "  --dashboard <full|mini|hidden>  Upper-left dashboard size (backtick ` cycles; [-] [+] [x] buttons)\n"
         "  --neural <on|off>           Neural rendering suite master switch (Shift+N toggles)\n"
         "  --neural-shading <on|off>   Neural shading: MLP film grade on every pixel\n"

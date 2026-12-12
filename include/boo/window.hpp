@@ -142,6 +142,15 @@ public:
 
     // Pumps Win32 messages without blocking; returns false when WM_QUIT received.
     bool pumpMessages();
+    void setLatencyPingMessage(uint32_t message) noexcept {
+        if (message != latencyPingMessage_) latencyPingPending_ = false;
+        latencyPingMessage_ = message;
+    }
+    bool consumeLatencyPing() noexcept {
+        const bool pending = latencyPingPending_;
+        latencyPingPending_ = false;
+        return pending;
+    }
     // Called on the window thread as native modal loops start and end. Loops may nest.
     using ModalLoopCallback = void (*)(void* context, bool entering) noexcept;
     void setModalLoopCallback(ModalLoopCallback callback, void* context = nullptr) noexcept;
@@ -199,6 +208,8 @@ public:
 
 private:
     HWND hwnd_ = nullptr;
+    uint32_t latencyPingMessage_ = 0;
+    bool latencyPingPending_ = false;
     uint32_t clientWidth_ = 1920;
     uint32_t clientHeight_ = 1080;
     bool fullscreen_ = false;
