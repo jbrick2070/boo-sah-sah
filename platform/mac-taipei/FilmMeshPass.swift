@@ -116,6 +116,32 @@ struct FilmCaptureStats {
     let lumaMean: Double
 }
 
+/// Live-playback-only presentation controls: reduced flash / motion and the measured audio drive.
+/// nil everywhere in captures, profiling and the ray gates, which keep the reference defaults.
+struct FilmLiveControls: Equatable {
+    static let reducedMotionScale: Float = 0.35 // as settings.cpp on Windows
+    var reducedFlash = false
+    var reducedMotion = false
+    var audioLow: Float = 0
+    var audioMid: Float = 0
+    var audioHigh: Float = 0
+    var audioBeat: Float = 0
+    var audioLevel: Float = 0
+
+    var motionScale: Float { reducedMotion ? Self.reducedMotionScale : 1 }
+    /// boo::cityFlightMotion(reducedFlash, motionScale)
+    var bakedMotion: Float { min(motionScale, reducedFlash ? 0.45 : 1) }
+    var cStruct: BooFilmLiveControls {
+        BooFilmLiveControls(reduced_flash: reducedFlash, motion_scale: motionScale, audio_low: audioLow,
+                            audio_mid: audioMid, audio_high: audioHigh, audio_beat: audioBeat, audio_level: audioLevel)
+    }
+}
+
+private func withOptionalPointer<T, R>(to value: inout T?, _ body: (UnsafePointer<T>?) -> R) -> R {
+    guard var unwrapped = value else { return body(nil) }
+    return withUnsafePointer(to: &unwrapped) { body($0) }
+}
+
 final class FilmMeshRenderer {
     /// 60 Hz GPU frame-time budget in milliseconds, and the measured-cost MetalFX promotion threshold
     /// (leaves 2.6 ms headroom under 16.6 ms for macOS desktop/thermal variance).
@@ -148,6 +174,9 @@ final class FilmMeshRenderer {
     var useTensorCaustics: Bool
     var useMetalFX: Bool
     let supportsMetalFXSpatial: Bool
+    /// What the last encoded frame did with the live particles (main thread; for the Technologies panel).
+    private(set) var lastFrameDrewParticles = false
+    private(set) var lastFrameRotorWash = false
     private let budgetLock = NSLock()
     private var sceneInternalHeightCap: [String: Int] = [:]
     private var sceneGpuSamples: [String: [Double]] = [:]
@@ -1207,13 +1236,16 @@ final class FilmMeshRenderer {
 
     /// Evaluates the baked physics and the production film scene for one film time. The returned view's
     /// pointers (instances, batches, deform patches) stay valid only until the next prepare call.
-    private func prepareFrameView(filmSeconds: Float, width: Int, height: Int, edition: FilmEdition, rayOnly: Bool = false) throws -> BooFilmFrameView {
+    private func prepareFrameView(filmSeconds: Float, width: Int, height: Int, edition: FilmEdition, rayOnly: Bool = false,
+                                  live: FilmLiveControls? = nil) throws -> BooFilmFrameView {
         let editionCode: UInt32 = (edition == .midnight) ? 1 : 0
-        let moodIris = boo_film_evaluate_mood_iris(filmSeconds, editionCode, filmSeed)
+        var liveC = live?.cStruct
+        let moodIris = withOptionalPointer(to: &liveC) { boo_film_evaluate_mood_iris_live(filmSeconds, editionCode, filmSeed, $0) }
+        // Baked physics follows the same clamp as the Windows renderer (cityFlightMotion(reducedFlash, motionScale)).
         let bakedFrame = try bakedEvaluator.evaluateFrame(
             filmSeconds: filmSeconds,
             moodIrisAngle: moodIris,
-            motionScale: 1.0,
+            motionScale: live?.bakedMotion ?? 1.0,
             tensorSolo: false)
 
         let caseRows = bakedFrame.parcelCaseTransform.affineRows12
@@ -1259,18 +1291,21 @@ final class FilmMeshRenderer {
                 inputs.canopy_cloth_active = bakedFrame.canopyClothActive
 
                 // Card R-c: full raster passes including glass (include_glass=true) and media facades (include_facade=true)
-                return boo_film_scene_prepare_frame_rays(
-                    sceneHandle,
-                    filmSeconds,
-                    UInt32(width),
-                    UInt32(height),
-                    editionCode,
-                    filmSeed,
-                    true,
-                    true,
-                    rayOnly,
-                    &inputs,
-                    &frameView)
+                return withOptionalPointer(to: &liveC) { livePtr in
+                    boo_film_scene_prepare_frame_live(
+                        sceneHandle,
+                        filmSeconds,
+                        UInt32(width),
+                        UInt32(height),
+                        editionCode,
+                        filmSeed,
+                        true,
+                        true,
+                        rayOnly,
+                        &inputs,
+                        livePtr,
+                        &frameView)
+                }
             }
         }
         guard ok else {
@@ -1288,7 +1323,8 @@ final class FilmMeshRenderer {
         edition: FilmEdition,
         flipVertical: Bool = false,
         showPresentOverlay: Bool = false,
-        codecHijackActive: Bool = false
+        codecHijackActive: Bool = false,
+        live: FilmLiveControls? = nil
     ) throws -> MTLTexture {
         guard let destination = outputPass.colorAttachments[0].texture else {
             throw PreviewError("FilmMeshRenderer requires a destination texture.")
@@ -1339,7 +1375,7 @@ final class FilmMeshRenderer {
         let frameCatalogue = rayLighting?.atlas.acquire()
         let expandOffscreen = frameCatalogue != nil && rayLighting?.offscreenCityRows == true
         var frameView = try prepareFrameView(filmSeconds: filmSeconds, width: width, height: height, edition: edition,
-                                             rayOnly: expandOffscreen)
+                                             rayOnly: expandOffscreen, live: live)
 
         let ringSlot = frameRingIndex % Self.frameRingSlots
         frameRingIndex &+= 1
@@ -2121,6 +2157,8 @@ final class FilmMeshRenderer {
         //      (from src/render/m1_taipei_slice.cpp:4388-4489; assets/shaders/m1_taipei_slice.hlsl:5318-5770)
         do {
             let activeParticleBuffer = particleBuffers[ringSlot]
+            lastFrameDrewParticles = frameView.particle_draw_active && frameView.particle_draw_instances > 0
+            lastFrameRotorWash = lastFrameDrewParticles && frameView.rotor_wash_constants.axis_and_motion.3 > 0
             var partSceneCB = frameView.particle_scene_constants
             let dispatchCount = min(Self.maxSubParticles, Int(frameView.particle_dispatch_count))
             if dispatchCount > 0 {

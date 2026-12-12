@@ -16,9 +16,19 @@ final class SoundtrackDeck: NSObject, AVAudioPlayerDelegate {
     // Read access lasts until the app quits; the file is not copied or remembered.
     private(set) var customURL: URL?
     private(set) var player: AVAudioPlayer?
+    /// The viewer's song exactly as `loadCustom` validated and prepared it; selecting it again reuses this player.
+    private(set) var customPlayer: AVAudioPlayer?
+    /// Next album song, opened and prepared off the main thread so the song change itself does no disk work.
+    private(set) var prefetchedSlot: Int?
+    private(set) var prefetchedPlayer: AVAudioPlayer?
+    private var prefetchToken = 0
+    private var prefetchInFlight: Int?
     // Set whenever the song must be (re)started once the film is playing.
     private var needsStart = true
     private var timer: Timer?
+
+    private static let prefetchQueue = DispatchQueue(label: "boo.soundtrack.prefetch", qos: .utility)
+    private static let releaseQueue = DispatchQueue(label: "boo.soundtrack.release", qos: .utility)
 
     var muted = false { didSet { apply() } }
     /// App volume only; the Mac's own volume is never changed.
@@ -35,7 +45,8 @@ final class SoundtrackDeck: NSObject, AVAudioPlayerDelegate {
         timer?.invalidate()
     }
 
-    /// Drawing stops while the window is hidden, so the deck follows the clock on a timer.
+    /// The transport calls `apply()` right after every action; this timer is only a backup (hidden window,
+    /// device changes) and drives the end-of-film fade.
     func startFollowing() {
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.apply() }
         RunLoop.main.add(timer, forMode: .common)
@@ -43,76 +54,439 @@ final class SoundtrackDeck: NSObject, AVAudioPlayerDelegate {
     }
 
     /// Cycle order: the four songs, the film score, then the viewer's song if there is one.
-    private var order: [Int] { [1, 2, 3, 4, 0] + (customURL == nil ? [] : [Self.customSlot]) }
+    private var order: [Int] { [1, 2, 3, 4, 0] + (customPlayer == nil ? [] : [Self.customSlot]) }
 
-    /// Plays the chosen file, looping. A file that cannot be played leaves the current track alone.
+    private func bundledURL(_ slot: Int) -> URL {
+        audioDirectory.appendingPathComponent(Self.songFiles[slot - 1] + ".flac")
+    }
+
+    /// Validates and prepares the chosen file, then plays it, looping. A file that cannot be played
+    /// leaves the current track (and the previous custom song) alone.
     func loadCustom(_ url: URL) throws {
         let song = try AVAudioPlayer(contentsOf: url)
         guard song.duration > 0.1, song.prepareToPlay() else {
             throw PreviewError("\(url.lastPathComponent) is not playable audio.")
         }
+        song.numberOfLoops = -1
+        let previousCustom = customPlayer
+        // When the old custom song is playing, `install` retires (and releases) it; do not release it twice.
+        let retiredByInstall = previousCustom != nil && previousCustom === player
+        customPlayer = song
         customURL = url
-        select(Self.customSlot)
+        if select(Self.customSlot), let previousCustom, previousCustom !== song, !retiredByInstall {
+            previousCustom.delegate = nil
+            Self.release(previousCustom)
+        }
     }
 
-    func select(_ newSlot: Int) {
+    /// Switches to `newSlot`. The new player is built before the old one is touched, so a song that cannot
+    /// be opened leaves the current selection playing. Returns whether the switch happened.
+    @discardableResult
+    func select(_ newSlot: Int) -> Bool {
         let wrapped = order.contains(newSlot) ? newSlot : 0
-        player?.delegate = nil
-        player?.stop()
-        player = nil
-        slot = wrapped
-        let file = wrapped == Self.customSlot ? customURL
-            : wrapped > 0 ? audioDirectory.appendingPathComponent(Self.songFiles[wrapped - 1] + ".flac") : nil
-        if let url = file {
-            do {
-                let song = try AVAudioPlayer(contentsOf: url)
-                song.delegate = self
-                if wrapped == Self.customSlot { song.numberOfLoops = -1 }
-                song.volume = 0
-                song.prepareToPlay()
-                player = song
-            } catch {
-                fputs("Could not open \(url.lastPathComponent), using the film score: \(error)\n", stderr)
-                slot = 0
+        var song: AVAudioPlayer?
+        if wrapped == Self.customSlot {
+            guard let custom = customPlayer else { return false }
+            if custom !== player { custom.currentTime = 0 }
+            song = custom
+        } else if wrapped > 0 {
+            if prefetchedSlot == wrapped, let ready = prefetchedPlayer {
+                prefetchedSlot = nil
+                prefetchedPlayer = nil
+                song = ready
+            } else {
+                let url = bundledURL(wrapped)
+                do {
+                    let opened = try AVAudioPlayer(contentsOf: url)
+                    guard opened.prepareToPlay() else {
+                        fputs("Could not prepare \(url.lastPathComponent), keeping the current track\n", stderr)
+                        return false
+                    }
+                    song = opened
+                } catch {
+                    fputs("Could not open \(url.lastPathComponent), keeping the current track: \(error)\n", stderr)
+                    return false
+                }
             }
         }
+        install(song, slot: wrapped)
+        return true
+    }
+
+    private func install(_ song: AVAudioPlayer?, slot wrapped: Int) {
+        let old = player
+        old?.delegate = nil
+        player = song
+        slot = wrapped
+        if let song {
+            song.delegate = self
+            song.numberOfLoops = wrapped == Self.customSlot ? -1 : 0
+            song.volume = 0
+        }
+        if let old, old !== song { retire(old) }
         needsStart = true
+        schedulePrefetch()
         apply()
     }
 
-    func next() { step(1) }
-    func previous() { step(-1) }
+    private func fallBackToScore(_ reason: String) {
+        fputs("\(reason), using the film score\n", stderr)
+        select(0)
+    }
 
-    private func step(_ direction: Int) {
+    /// Silences a replaced player at once; stopping and freeing it happens off the main thread.
+    /// The cached custom player is only stopped, never freed.
+    private func retire(_ old: AVAudioPlayer) {
+        old.delegate = nil
+        old.volume = 0
+        if old === customPlayer {
+            old.stop()
+        } else {
+            Self.release(old)
+        }
+    }
+
+    private static func release(_ old: AVAudioPlayer) {
+        releaseQueue.async { old.stop() }
+    }
+
+    /// Keeps exactly one album song ahead of the current one ready (none while the score or own song plays).
+    private func schedulePrefetch() {
+        guard slot >= 1, slot <= Self.songFiles.count else {
+            prefetchToken += 1
+            prefetchInFlight = nil
+            clearPrefetched()
+            return
+        }
+        let target = slot % Self.songFiles.count + 1
+        if prefetchedSlot == target || prefetchInFlight == target { return }
+        clearPrefetched()
+        prefetchToken += 1
+        let token = prefetchToken
+        prefetchInFlight = target
+        let url = bundledURL(target)
+        Self.prefetchQueue.async { [weak self] in
+            var ready: AVAudioPlayer?
+            if let opened = try? AVAudioPlayer(contentsOf: url), opened.prepareToPlay() { ready = opened }
+            DispatchQueue.main.async {
+                guard let self, self.prefetchToken == token else {
+                    if let ready { Self.release(ready) }
+                    return
+                }
+                self.prefetchInFlight = nil
+                if let ready {
+                    self.prefetchedSlot = target
+                    self.prefetchedPlayer = ready
+                }
+            }
+        }
+    }
+
+    private func clearPrefetched() {
+        if let stale = prefetchedPlayer { Self.release(stale) }
+        prefetchedSlot = nil
+        prefetchedPlayer = nil
+    }
+
+    /// File and play position of the song that is audible, or nil while the film score is.
+    var audibleSong: (url: URL, time: TimeInterval)? {
+        guard let player else { return nil }
+        if slot == Self.customSlot, let customURL { return (customURL, player.currentTime) }
+        guard (1...Self.songFiles.count).contains(slot) else { return nil }
+        return (bundledURL(slot), player.currentTime)
+    }
+
+    @discardableResult func next() -> Bool { step(1) }
+    @discardableResult func previous() -> Bool { step(-1) }
+
+    private func step(_ direction: Int) -> Bool {
         let slots = order
         let here = slots.firstIndex(of: slot) ?? 0
-        select(slots[(here + direction + slots.count) % slots.count])
+        return select(slots[(here + direction + slots.count) % slots.count])
     }
 
     func apply() {
         let state = filmState()
         let fade = Float(max(0, min(1, state.remaining / Self.fadeSeconds)))
-        scorePlayer()?.volume = (muted || slot != 0) ? 0 : volume
+        let level = volume.isFinite ? max(0, min(1, volume)) : 1
+        scorePlayer()?.volume = (muted || slot != 0) ? 0 : level
         guard let player else { return }
-        player.volume = muted ? 0 : fade * volume
+        player.volume = muted ? 0 : fade * level
         if state.playing {
-            if needsStart { needsStart = !player.play() }
+            if needsStart {
+                if player.play() {
+                    needsStart = false
+                } else {
+                    // One fallback, not a retry every tick.
+                    fallBackToScore("Could not play \(Self.songTitle(slot))")
+                }
+            }
         } else if !needsStart {
             player.pause()
             needsStart = true
         }
     }
 
+    private static func songTitle(_ slot: Int) -> String {
+        slot == customSlot ? "your song" : (1...songTitles.count).contains(slot) ? songTitles[slot - 1] : "slot \(slot)"
+    }
+
     // The album advances by itself and never drops into the generated score.
     func audioPlayerDidFinishPlaying(_ finished: AVAudioPlayer, successfully flag: Bool) {
         guard finished === player else { return }
-        select(flag ? slot % Self.songFiles.count + 1 : 0)
+        if flag, select(slot % Self.songFiles.count + 1) { return }
+        fallBackToScore("Song ended without a next one")
     }
 
     func audioPlayerDecodeErrorDidOccur(_ failed: AVAudioPlayer, error: Error?) {
         guard failed === player else { return }
-        fputs("Song stopped decoding, using the film score: \(String(describing: error))\n", stderr)
-        select(0)
+        fallBackToScore("Song stopped decoding (\(String(describing: error)))")
+    }
+}
+
+// MARK: - Measured audio drive (live playback only)
+
+/// Smoothed, auto-levelled drive signals in [0,1], quantized to the 8 bits the shaders receive.
+struct LiveAudioState: Equatable {
+    var low: Float = 0
+    var mid: Float = 0
+    var high: Float = 0
+    var beat: Float = 0
+    var level: Float = 0
+}
+
+/// Low / mid / high / overall RMS of one audio file in 1/60 s blocks, measured from its decoded samples.
+final class AudioBandTrack {
+    static let blocksPerSecond = 60.0
+    let low: [Float]
+    let mid: [Float]
+    let high: [Float]
+    let level: [Float]
+
+    init(low: [Float], mid: [Float], high: [Float], level: [Float]) {
+        self.low = low; self.mid = mid; self.high = high; self.level = level
+    }
+
+    var duration: Double { Double(level.count) / Self.blocksPerSecond }
+
+    func sample(at seconds: Double) -> (low: Float, mid: Float, high: Float, level: Float)? {
+        guard !level.isEmpty, seconds.isFinite, seconds >= 0 else { return nil }
+        let index = Int(seconds * Self.blocksPerSecond)
+        guard index < level.count else { return nil }
+        return (low[index], mid[index], high[index], level[index])
+    }
+}
+
+/// Decodes each file once on a background queue (low < 200 Hz, mid 200 Hz - 4 kHz, high > 4 kHz, 12 dB/octave).
+/// Until a file's analysis is ready `track(for:)` returns nil and the drive holds at rest; nothing is invented.
+final class AudioBandAnalyzer {
+    private let queue = DispatchQueue(label: "boo.audio.bands", qos: .utility)
+    private var tracks: [String: AudioBandTrack] = [:]
+    private var pending: [String: CancelFlag] = [:]
+    private var failed: Set<String> = []
+    /// Capped (viewer-supplied) files, oldest first; only the newest few stay cached.
+    private var cappedKeys: [String] = []
+    private static let cappedKeep = 2
+
+    final class CancelFlag {
+        private let lock = NSLock()
+        private var value = false
+        var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return value }
+        func cancel() { lock.lock(); value = true; lock.unlock() }
+    }
+
+    /// Main thread only. `maxSeconds` bounds the analysed length (viewer-supplied files); bundled songs pass nil.
+    /// A newer capped request cancels older pending capped work and evicts old capped tracks.
+    func track(for url: URL, maxSeconds: Double? = nil) -> AudioBandTrack? {
+        let key = url.path
+        if let ready = tracks[key] { return ready }
+        if pending[key] != nil || failed.contains(key) { return nil }
+        let flag = CancelFlag()
+        if maxSeconds != nil {
+            for other in cappedKeys where other != key { pending[other]?.cancel() }
+            cappedKeys.removeAll { $0 == key }
+            cappedKeys.append(key)
+            while cappedKeys.count > Self.cappedKeep {
+                let old = cappedKeys.removeFirst()
+                pending[old]?.cancel()
+                tracks[old] = nil
+                failed.remove(old)
+            }
+        }
+        pending[key] = flag
+        queue.async { [weak self] in
+            let result = flag.isCancelled ? nil : Self.analyze(url, maxSeconds: maxSeconds, isCancelled: { flag.isCancelled })
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.pending[key] === flag { self.pending[key] = nil }
+                if flag.isCancelled { return }
+                if let result { self.tracks[key] = result } else { self.failed.insert(key) }
+            }
+        }
+        return nil
+    }
+
+    private struct Biquad {
+        var b0 = 0.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0
+        var z1 = 0.0, z2 = 0.0
+
+        init(highpass: Bool, cutoff: Double, rate: Double) {
+            let w = 2 * Double.pi * min(cutoff, rate * 0.45) / rate
+            let alpha = sin(w) / (2 * 0.70710678)
+            let c = cos(w)
+            let a0 = 1 + alpha
+            if highpass {
+                b0 = (1 + c) / 2 / a0; b1 = -(1 + c) / a0; b2 = b0
+            } else {
+                b0 = (1 - c) / 2 / a0; b1 = (1 - c) / a0; b2 = b0
+            }
+            a1 = -2 * c / a0
+            a2 = (1 - alpha) / a0
+        }
+
+        mutating func process(_ x: Double) -> Double {
+            let y = b0 * x + z1
+            z1 = b1 * x - a1 * y + z2
+            z2 = b2 * x - a2 * y
+            return y
+        }
+    }
+
+    static func analyze(_ url: URL, maxSeconds: Double? = nil, isCancelled: () -> Bool = { false }) -> AudioBandTrack? {
+        guard let file = try? AVAudioFile(forReading: url), file.length > 0 else { return nil }
+        let format = file.processingFormat
+        let rate = format.sampleRate
+        let channels = Int(format.channelCount)
+        guard rate > 8000, channels > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16384) else { return nil }
+        let hop = max(1, Int((rate / AudioBandTrack.blocksPerSecond).rounded()))
+        var lowpassLow = Biquad(highpass: false, cutoff: 200, rate: rate)
+        var highpassMid = Biquad(highpass: true, cutoff: 200, rate: rate)
+        var lowpassMid = Biquad(highpass: false, cutoff: 4000, rate: rate)
+        var highpassHigh = Biquad(highpass: true, cutoff: 4000, rate: rate)
+        var low: [Float] = [], mid: [Float] = [], high: [Float] = [], level: [Float] = []
+        var frameLimit = file.length
+        if let maxSeconds, maxSeconds.isFinite, maxSeconds > 0 {
+            frameLimit = min(frameLimit, AVAudioFramePosition((maxSeconds * rate).rounded(.up)))
+        }
+        let blocks = Int(Double(frameLimit) / Double(hop)) + 1
+        low.reserveCapacity(blocks); mid.reserveCapacity(blocks); high.reserveCapacity(blocks); level.reserveCapacity(blocks)
+        var sums = (low: 0.0, mid: 0.0, high: 0.0, all: 0.0)
+        var count = 0
+        func flush() {
+            let n = Double(max(1, count))
+            low.append(Float((sums.low / n).squareRoot()))
+            mid.append(Float((sums.mid / n).squareRoot()))
+            high.append(Float((sums.high / n).squareRoot()))
+            level.append(Float((sums.all / n).squareRoot()))
+            sums = (0, 0, 0, 0)
+            count = 0
+        }
+        while file.framePosition < frameLimit {
+            if isCancelled() { return nil }
+            let want = AVAudioFrameCount(min(16384, frameLimit - file.framePosition))
+            do { try file.read(into: buffer, frameCount: want) } catch { return nil }
+            let frames = Int(buffer.frameLength)
+            if frames == 0 { break }
+            guard let data = buffer.floatChannelData else { return nil }
+            for i in 0..<frames {
+                var x = 0.0
+                for c in 0..<channels { x += Double(data[c][i]) }
+                x /= Double(channels)
+                let l = lowpassLow.process(x)
+                let m = lowpassMid.process(highpassMid.process(x))
+                let h = highpassHigh.process(x)
+                sums.low += l * l; sums.mid += m * m; sums.high += h * h; sums.all += x * x
+                count += 1
+                if count == hop { flush() }
+            }
+        }
+        if count > 0 { flush() }
+        return level.isEmpty ? nil : AudioBandTrack(low: low, mid: mid, high: high, level: level)
+    }
+}
+
+/// Port of boo::AudioReactiveFollower (src/audio/audio_reactive.cpp): per-band auto-gain, fast-attack /
+/// slower-release smoothing, and a rate-limited low-band beat envelope. Reduced flash drops the beat and
+/// halves and slows the bands.
+struct AudioReactiveFollower {
+    static let minBeatInterval = 0.36
+    static let beatDecaySeconds: Float = 0.20
+
+    private(set) var state = LiveAudioState()
+    private var peak: [Float] = [0.25, 0.25, 0.25]
+    private var lowAverage: Float = 0
+    private var previousLow: Float = 0
+    private var sinceBeat = 1.0
+
+    private static func clamp01(_ v: Float) -> Float { min(1, max(0, v.isFinite ? v : 0)) }
+    private static func onePole(_ dt: Float, _ tau: Float) -> Float { 1 - exp(-dt / max(tau, 1e-4)) }
+    private static func follow(_ current: Float, _ target: Float, _ dt: Float, _ attack: Float, _ release: Float) -> Float {
+        current + (target - current) * onePole(dt, target > current ? attack : release)
+    }
+
+    mutating func update(low: Float, mid: Float, high: Float, rms: Float, dt rawDt: Double,
+                         reducedFlash: Bool, hold: Bool) -> LiveAudioState {
+        let dt = Float(min(0.1, max(0, rawDt)))
+        guard dt > 0 else { return state }
+        let raw = [hold ? 0 : Self.clamp01(low), hold ? 0 : Self.clamp01(mid), hold ? 0 : Self.clamp01(high)]
+        let level = hold ? 0 : Self.clamp01(rms)
+        var norm: [Float] = [0, 0, 0]
+        let peakDecay = exp(-dt / 6)
+        for b in 0..<3 {
+            if !hold { peak[b] = max(raw[b], max(0.08, peak[b] * peakDecay)) }
+            norm[b] = Self.clamp01(raw[b] / peak[b])
+        }
+        sinceBeat += Double(dt)
+        lowAverage += (norm[0] - lowAverage) * Self.onePole(dt, 0.40)
+        let rise = norm[0] - previousLow
+        previousLow = norm[0]
+        let onset = norm[0] - lowAverage * 1.08 - 0.04
+        var beat = state.beat * exp(-dt / Self.beatDecaySeconds)
+        if !reducedFlash, !hold, onset > 0, rise > 0, sinceBeat >= Self.minBeatInterval {
+            beat = max(beat, Self.clamp01(0.30 + onset * 2.8))
+            sinceBeat = 0
+        }
+        if reducedFlash { beat = 0 }
+        let scale: Float = reducedFlash ? 0.5 : 1
+        let slow: Float = reducedFlash ? 3 : 1
+        state.low = Self.follow(state.low, norm[0] * scale, dt, 0.045 * slow, 0.18 * slow)
+        state.mid = Self.follow(state.mid, norm[1] * scale, dt, 0.038 * slow, 0.14 * slow)
+        state.high = Self.follow(state.high, norm[2] * scale, dt, 0.028 * slow, 0.11 * slow)
+        state.level = Self.follow(state.level, level * scale, dt, 0.050 * slow, 0.30 * slow)
+        state.beat = Self.clamp01(beat)
+        return state
+    }
+}
+
+/// Turns the measured bands of the audible file into the follower's drive signals once per drawn frame.
+/// Held at rest while paused, muted, seeking, or before the file's analysis is ready.
+final class LiveAudioDrive {
+    private let analyzer = AudioBandAnalyzer()
+    private var follower = AudioReactiveFollower()
+    private var lastTime: Double?
+    private var lastUptime: Double?
+
+    private static func quantized(_ v: Float) -> Float { (min(1, max(0, v)) * 255).rounded() / 255 }
+
+    func update(source: (url: URL, time: Double), playing: Bool, muted: Bool, reducedFlash: Bool,
+                customMaxSeconds: Double? = nil) -> LiveAudioState {
+        let now = ProcessInfo.processInfo.systemUptime
+        let dt = lastUptime.map { now - $0 } ?? 0
+        lastUptime = now
+        var hold = !playing || muted
+        var bands: (low: Float, mid: Float, high: Float, level: Float) = (0, 0, 0, 0)
+        if let track = analyzer.track(for: source.url, maxSeconds: customMaxSeconds), let measured = track.sample(at: source.time) {
+            bands = measured
+            if let last = lastTime, abs(source.time - last - dt) > 0.35 { hold = true } // a seek or loop jump
+        } else {
+            hold = true
+        }
+        lastTime = source.time
+        let raw = follower.update(low: bands.low, mid: bands.mid, high: bands.high, rms: bands.level,
+                                  dt: dt, reducedFlash: reducedFlash, hold: hold)
+        return LiveAudioState(low: Self.quantized(raw.low), mid: Self.quantized(raw.mid), high: Self.quantized(raw.high),
+                              beat: Self.quantized(raw.beat), level: Self.quantized(raw.level))
     }
 }
 
@@ -213,6 +587,13 @@ func runSoundtrackSelfTest(resourcesURL: URL) throws {
     try deck.loadCustom(mine)
     record("own song loads and loops", deck.slot == SoundtrackDeck.customSlot && deck.player?.numberOfLoops == -1,
            "slot \(deck.slot)")
+    let validated = deck.customPlayer
+    record("own song keeps its prepared player", validated != nil && deck.player === validated, "same object")
+    deck.select(2)
+    deck.select(SoundtrackDeck.customSlot)
+    record("own song reused, not reopened", deck.player === validated && deck.customPlayer === validated, "same object")
+    _ = try? deck.loadCustom(broken)
+    record("bad file keeps own song", deck.customPlayer === validated && deck.player === validated, "slot \(deck.slot)")
     deck.next()
     let afterMine = deck.slot
     deck.previous()
@@ -220,6 +601,76 @@ func runSoundtrackSelfTest(resourcesURL: URL) throws {
     deck.previous()
     record("own song in the cycle", afterMine == 1 && backToMine == 5 && deck.slot == 0,
            "5>\(afterMine), back to \(backToMine), then \(deck.slot)")
+
+    // Prefetch: the next album song is warm before the current one ends, and the change reuses it.
+    deck.select(1)
+    let deadline = Date(timeIntervalSinceNow: 3)
+    while deck.prefetchedSlot != 2, Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
+    let warm = deck.prefetchedPlayer
+    record("prefetches the next song", deck.prefetchedSlot == 2 && warm != nil && warm !== deck.player,
+           "slot \(deck.prefetchedSlot ?? -1)")
+    deck.audioPlayerDidFinishPlaying(deck.player!, successfully: true)
+    record("advance reuses the prefetched player", deck.slot == 2 && deck.player === warm && deck.prefetchedPlayer == nil,
+           "slot \(deck.slot)")
+    deck.select(0)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
+    record("no prefetch under the score", deck.prefetchedPlayer == nil && deck.prefetchedSlot == nil, "cleared")
+
+    // A song that cannot be opened leaves the current selection (and the mute state) alone.
+    let temp = FileManager.default.temporaryDirectory.appendingPathComponent("boo-deck-\(UUID().uuidString)")
+    let tempAudio = temp.appendingPathComponent("assets/audio")
+    try FileManager.default.createDirectory(at: tempAudio, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: temp) }
+    try FileManager.default.createSymbolicLink(
+        at: tempAudio.appendingPathComponent(SoundtrackDeck.songFiles[0] + ".flac"),
+        withDestinationURL: resourcesURL.appendingPathComponent("assets/audio/\(SoundtrackDeck.songFiles[0]).flac"))
+    let partial = SoundtrackDeck(resourcesURL: temp)
+    partial.muted = true
+    partial.select(1)
+    let kept = partial.player
+    let switched = partial.select(2)
+    record("failed select keeps the song", !switched && partial.slot == 1 && partial.player === kept && partial.muted,
+           "slot \(partial.slot)")
+
+    // Measured bands: 100 Hz for the first second, 8 kHz for the second.
+    let tone = FileManager.default.temporaryDirectory.appendingPathComponent("boo-tone-\(UUID().uuidString).wav")
+    defer { try? FileManager.default.removeItem(at: tone) }
+    do {
+        let rate = 48000.0
+        let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+        let frames = AVAudioFrameCount(rate * 2)
+        let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+        pcm.frameLength = frames
+        let out = pcm.floatChannelData![0]
+        for i in 0..<Int(frames) {
+            let t = Double(i) / rate
+            out[i] = Float(0.5 * sin(2 * Double.pi * (t < 1 ? 100 : 8000) * t))
+        }
+        let file = try AVAudioFile(forWriting: tone, settings: format.settings)
+        try file.write(from: pcm)
+    }
+    if let track = AudioBandAnalyzer.analyze(tone), let a = track.sample(at: 0.5), let c = track.sample(at: 1.5) {
+        record("bands measure the file", a.low > 4 * a.high && c.high > 4 * c.low && abs(track.duration - 2) < 0.05,
+               String(format: "0.5s low %.2f high %.2f | 1.5s low %.2f high %.2f", a.low, a.high, c.low, c.high))
+    } else {
+        record("bands measure the file", false, "analysis failed")
+    }
+    var follower = AudioReactiveFollower()
+    var loudest: Float = 0
+    for frame in 0..<120 {
+        let pulse: Float = frame % 30 < 3 ? 0.8 : 0.1
+        loudest = max(loudest, follower.update(low: pulse, mid: 0.2, high: 0.1, rms: 0.3, dt: 1.0 / 60, reducedFlash: false, hold: false).beat)
+    }
+    var calm = AudioReactiveFollower()
+    var calmBeat: Float = 0
+    for frame in 0..<120 {
+        let pulse: Float = frame % 30 < 3 ? 0.8 : 0.1
+        calmBeat = max(calmBeat, calm.update(low: pulse, mid: 0.2, high: 0.1, rms: 0.3, dt: 1.0 / 60, reducedFlash: true, hold: false).beat)
+    }
+    var holdFollower = AudioReactiveFollower()
+    let rest = holdFollower.update(low: 0.9, mid: 0.9, high: 0.9, rms: 0.9, dt: 1.0 / 60, reducedFlash: false, hold: true)
+    record("audio drive honours flash and hold", loudest > 0.3 && calmBeat == 0 && rest.low == 0 && rest.beat == 0,
+           String(format: "beat %.2f, reduced flash %.2f, held low %.2f", loudest, calmBeat, rest.low))
 
     if failures > 0 { throw PreviewError("SOUNDTRACK FAIL (\(failures))") }
     print("SOUNDTRACK OK")

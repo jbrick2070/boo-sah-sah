@@ -56,6 +56,8 @@ final class TaipeiView: MTKView {
     var onChangeTrack: ((Bool) -> Void)?
     var onToggleCaptions: (() -> Void)?
     var onFilmKey: ((Selector) -> Void)?
+    /// The picture may need a fresh render (size, screen, visibility or window changed).
+    var onNeedsRedraw: (() -> Void)?
     let captionView = CaptionView(frame: .zero)
 
     override var acceptsFirstResponder: Bool { true }
@@ -64,11 +66,23 @@ final class TaipeiView: MTKView {
         super.layout()
         resizeDrawable()
         captionView.layoutCaption()
+        onNeedsRedraw?()
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
         resizeDrawable()
+        onNeedsRedraw?()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onNeedsRedraw?()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        onNeedsRedraw?()
     }
 
     /// The typed character, or the US key at that position on non-Latin layouts.
@@ -179,10 +193,65 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var trackLiveGpuTimings = false
     var isMuted = false
     private let inFlightSemaphore = DispatchSemaphore(value: 3)
+    // Written by Metal's completion queue and read on main, always under the lock.
     private let liveTimingLock = NSLock()
     private var liveGpuMilliseconds: [Double] = []
     private var firstLiveFrameNanos: UInt64?
+    private var completedLiveFrames = 0
+    private var liveCommandFailure: String?
     private var hasShownRenderErrorAlert = false
+
+    /// Everything that changes the picture. While it is unchanged (paused, finished, nothing resized) the
+    /// last presented frame is already correct, so the GPU is left alone.
+    private struct FrameKey: Equatable {
+        let sample: Int64
+        let width: Int
+        let height: Int
+        let edition: FilmEdition
+        let overlay: Bool
+        let signalHijack: Bool
+        let m1Slice: Bool
+        let metalFX: Bool
+        let flip: Bool
+        let live: FilmLiveControls
+    }
+    private var lastFrameKey: FrameKey?
+    var reducedFlash = false
+    var reducedMotion = false
+    private let audioDrive = LiveAudioDrive()
+
+    /// The next draw renders even if nothing in the frame key changed (window shown again, screen changed...).
+    func invalidateFrame() { lastFrameKey = nil }
+
+    /// A snapshot for the Technologies panel; never touches the GPU.
+    func liveSnapshot() -> TechnologySnapshot {
+        liveTimingLock.lock()
+        let frames = completedLiveFrames
+        let failure = liveCommandFailure
+        liveTimingLock.unlock()
+        var snapshot = TechnologySnapshot()
+        snapshot.liveFilm = transportClock != nil
+        snapshot.framesCompleted = frames
+        snapshot.commandFailure = failure
+        snapshot.filmPlaying = transportClock?.isPlaying ?? false
+        snapshot.scorePlaying = score?.isPlaying ?? false
+        snapshot.muted = isMuted
+        snapshot.songSlot = soundtrack?.slot ?? 0
+        snapshot.metalFXEnabled = useMetalFX
+        snapshot.m1Slice = useM1Slice
+        snapshot.signalHijack = enableSignalHijack
+        snapshot.tensorCaustics = filmRenderer.usesFilmTensorCaustics
+        snapshot.reducedFlash = reducedFlash
+        snapshot.reducedMotion = reducedMotion
+        if let clock = transportClock, let view = liveView {
+            let size = view.drawableSize
+            snapshot.live = filmRenderer.liveFilmState(
+                outputWidth: Int(size.width), outputHeight: Int(size.height),
+                filmSeconds: Float(clock.currentSeconds))
+        }
+        return snapshot
+    }
+    weak var liveView: MTKView?
 
     var useMetalFX: Bool {
         get { filmRenderer.useMetalFX }
@@ -223,19 +292,28 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         }
     }
 
-    // Choosing a track also unmutes, as on Windows.
-    private func changeTrack(_ change: (SoundtrackDeck) -> Void) {
+    @objc func toggleReducedFlash(_ sender: Any?) { reducedFlash.toggle() }
+    @objc func toggleReducedMotion(_ sender: Any?) { reducedMotion.toggle() }
+
+    // Choosing a track keeps the user's mute setting.
+    private func changeTrack(_ change: (SoundtrackDeck) -> Bool) {
         guard let soundtrack else { return }
-        if isMuted { toggleMute(nil) }
-        change(soundtrack)
+        _ = change(soundtrack)
+    }
+
+    /// Every transport action reaches the song at once; the deck's timer is only a backup and the fade.
+    private func transport(_ action: (FilmTransportClock) -> Void) {
+        guard let clock = transportClock else { return }
+        action(clock)
+        soundtrack?.apply()
     }
 
     @objc func playOrPause(_ sender: Any?) { togglePlayPause() }
-    @objc func nextAct(_ sender: Any?) { transportClock?.jumpAct(1) }
-    @objc func previousAct(_ sender: Any?) { transportClock?.jumpAct(-1) }
-    @objc func restartFilm(_ sender: Any?) { transportClock?.restart() }
-    @objc func stepBack(_ sender: Any?) { transportClock?.stepFrame(-1) }
-    @objc func stepForward(_ sender: Any?) { transportClock?.stepFrame(1) }
+    @objc func nextAct(_ sender: Any?) { transport { _ = $0.jumpAct(1) } }
+    @objc func previousAct(_ sender: Any?) { transport { _ = $0.jumpAct(-1) } }
+    @objc func restartFilm(_ sender: Any?) { transport { $0.restart() } }
+    @objc func stepBack(_ sender: Any?) { transport { _ = $0.stepFrame(-1) } }
+    @objc func stepForward(_ sender: Any?) { transport { _ = $0.stepFrame(1) } }
     @objc func volumeUp(_ sender: Any?) { changeVolume(0.05) }
     @objc func volumeDown(_ sender: Any?) { changeVolume(-0.05) }
 
@@ -277,7 +355,6 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             guard response == .OK, let url = panel.url, let self, let soundtrack else { return }
             do {
                 try soundtrack.loadCustom(url)
-                if self.isMuted { self.toggleMute(nil) }
                 self.customSongMenuItem?.title = url.deletingPathExtension().lastPathComponent
                 self.customSongMenuItem?.isHidden = false
             } catch {
@@ -335,20 +412,24 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             menuItem.state = (soundtrack?.slot == menuItem.tag) ? .on : .off
         } else if menuItem.action == #selector(toggleCaptions(_:)) {
             menuItem.state = showCaptions ? .on : .off
+        } else if menuItem.action == #selector(toggleReducedFlash(_:)) {
+            menuItem.state = reducedFlash ? .on : .off
+        } else if menuItem.action == #selector(toggleReducedMotion(_:)) {
+            menuItem.state = reducedMotion ? .on : .off
         }
         return true
     }
 
     func togglePlayPause() {
-        transportClock?.togglePlayPause()
+        transport { $0.togglePlayPause() }
     }
 
     func scrub(by deltaSeconds: Double) {
-        transportClock?.seek(by: deltaSeconds)
+        transport { $0.seek(by: deltaSeconds) }
     }
 
     func jumpToScene(_ oneBasedIndex: Int) {
-        transportClock?.jumpToScene(oneBasedIndex)
+        transport { _ = $0.jumpToScene(oneBasedIndex) }
     }
 
     func toggleOverlay() {
@@ -365,9 +446,72 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         return (liveGpuMilliseconds, firstLiveFrameNanos)
     }
 
+    func recordedLiveCommandFailure() -> String? {
+        liveTimingLock.lock()
+        defer { liveTimingLock.unlock() }
+        return liveCommandFailure
+    }
+
+    private func liveControls(clock: FilmTransportClock, seconds: Double) -> FilmLiveControls {
+        // The measured bands follow whatever is audible: the viewer's / bundled song, else the film score.
+        let source: (url: URL, time: Double) = soundtrack?.audibleSong
+            ?? (resourcesURL.appendingPathComponent(edition.scoreFileName), seconds)
+        let audio = audioDrive.update(source: source, playing: clock.isPlaying, muted: isMuted || soundtrack?.volume == 0,
+                                     reducedFlash: reducedFlash,
+                                     customMaxSeconds: soundtrack?.slot == SoundtrackDeck.customSlot
+                                         ? filmRenderer.durationSeconds : nil)
+        var controls = FilmLiveControls()
+        controls.reducedFlash = reducedFlash
+        controls.reducedMotion = reducedMotion
+        controls.audioLow = audio.low
+        controls.audioMid = audio.mid
+        controls.audioHigh = audio.high
+        controls.audioBeat = audio.beat
+        controls.audioLevel = audio.level
+        return controls
+    }
+
+    /// A failed command buffer (reported asynchronously by Metal) or a failed encode: stop drawing, pause the
+    /// film score and the song, report once, and make a timed run fail.
+    private func handleRenderFailure(_ error: Error, view: MTKView?) {
+        lastFrameKey = nil
+        liveTimingLock.lock()
+        if liveCommandFailure == nil { liveCommandFailure = String(describing: error) }
+        liveTimingLock.unlock()
+        view?.isPaused = true
+        transportClock?.pause()
+        soundtrack?.apply()
+        fputs("\(error)\n", stderr)
+        if trackLiveGpuTimings {
+            exit(1)
+        }
+        if !hasShownRenderErrorAlert {
+            hasShownRenderErrorAlert = true
+            let errorMessage = String(describing: error)
+            DispatchQueue.main.async {
+                let alert = NSAlert()
+                alert.alertStyle = .critical
+                alert.messageText = "Rendering Error"
+                alert.informativeText = errorMessage
+                alert.addButton(withTitle: "OK")
+                alert.runModal()
+            }
+        }
+    }
+
     func draw(in view: MTKView) {
         updateCaption(in: view)
         guard let clock = transportClock else { return }
+        let seconds = clock.currentSeconds
+        let live = liveControls(clock: clock, seconds: seconds)
+        let key = FrameKey(
+            sample: Int64((seconds * Double(filmRenderer.sampleRate)).rounded(.down)),
+            width: Int(view.drawableSize.width), height: Int(view.drawableSize.height),
+            edition: edition, overlay: showOverlay, signalHijack: enableSignalHijack,
+            m1Slice: useM1Slice, metalFX: useMetalFX, flip: flipFilmRaster, live: live)
+        // Paused, finished or otherwise unchanged: the presented frame is still right. Captions and the volume
+        // notice are views, updated above.
+        if key == lastFrameKey { return }
         guard inFlightSemaphore.wait(timeout: .now()) == .success else { return }
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let command = pipeline.queue.makeCommandBuffer() else {
@@ -376,7 +520,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         }
         let sem = inFlightSemaphore
         let recordTiming = trackLiveGpuTimings
-        let filmSeconds = Float(clock.currentSeconds)
+        let filmSeconds = Float(seconds)
         let state = filmRenderer.sceneState(at: filmSeconds)
         let useRasterThisFrame = !useM1Slice
         let overlayThisFrame = showOverlay
@@ -384,53 +528,45 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         do {
             if useRasterThisFrame {
                 try filmRenderer.encodeFilmRaster(command, to: pass, filmSeconds: filmSeconds,
-                                                  flipVertical: flipFilmRaster, showOverlay: overlayThisFrame)
+                                                  flipVertical: flipFilmRaster, showOverlay: overlayThisFrame,
+                                                  live: live)
             } else {
                 try filmRenderer.encode(command, to: pass, filmSeconds: filmSeconds, showOverlay: overlayThisFrame)
             }
-            command.addCompletedHandler { [weak self] cmd in
-                if cmd.status == .completed, cmd.gpuEndTime > cmd.gpuStartTime, cmd.gpuStartTime > 0,
-                   let self {
-                    let ms = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
-                    if useRasterThisFrame {
-                        self.filmRenderer.recordFilmGpuTime(sceneID: state.id, outputHeight: outputHeight, gpuMs: ms)
-                    }
-                    if recordTiming {
+            command.addCompletedHandler { [weak self, weak view] cmd in
+                let failure: Error? = cmd.status == .error
+                    ? (cmd.error ?? PreviewError("The Metal command buffer failed.")) : nil
+                if cmd.status == .completed, let self {
+                    self.liveTimingLock.lock()
+                    self.completedLiveFrames += 1
+                    if recordTiming, cmd.gpuEndTime > cmd.gpuStartTime, cmd.gpuStartTime > 0 {
                         let completedNanos = DispatchTime.now().uptimeNanoseconds
-                        self.liveTimingLock.lock()
                         if self.firstLiveFrameNanos == nil {
                             self.firstLiveFrameNanos = completedNanos
                         }
-                        self.liveGpuMilliseconds.append(ms)
-                        self.liveTimingLock.unlock()
+                        self.liveGpuMilliseconds.append((cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0)
+                    }
+                    self.liveTimingLock.unlock()
+                    if useRasterThisFrame, cmd.gpuEndTime > cmd.gpuStartTime, cmd.gpuStartTime > 0 {
+                        // The render budget state is also read by encode() every frame on main; update it there.
+                        let ms = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
+                        DispatchQueue.main.async { [weak self] in
+                            self?.filmRenderer.recordFilmGpuTime(sceneID: state.id, outputHeight: outputHeight, gpuMs: ms)
+                        }
                     }
                 }
                 sem.signal()
+                if let failure {
+                    DispatchQueue.main.async { [weak self] in self?.handleRenderFailure(failure, view: view) }
+                }
             }
             command.present(drawable)
             command.commit()
+            lastFrameKey = key
         } catch {
             // Command buffer was not committed; release the in-flight semaphore slot once before dropping it.
             sem.signal()
-            view.isPaused = true
-            transportClock?.pause()
-            score?.stop()
-            fputs("\(error)\n", stderr)
-            if trackLiveGpuTimings {
-                exit(1)
-            }
-            if !hasShownRenderErrorAlert {
-                hasShownRenderErrorAlert = true
-                let errorMessage = String(describing: error)
-                DispatchQueue.main.async {
-                    let alert = NSAlert()
-                    alert.alertStyle = .critical
-                    alert.messageText = "Rendering Error"
-                    alert.informativeText = errorMessage
-                    alert.addButton(withTitle: "OK")
-                    alert.runModal()
-                }
-            }
+            handleRenderFailure(error, view: view)
         }
     }
 
@@ -1013,7 +1149,7 @@ func printHelp() {
 
     Diagnostics & self-tests:
       --credits                    Print third-party credits and attributions and exit
-      --technologies               Print the localized Metal/Windows technology table
+      --technologies               Print the localized technology table (standalone probes, not the live film)
       --timeline                   Print the 7 scenes and durations from film_360s.json
       --assets                     Verify all bundled .bmesh/.btex assets against manifest
       --bphys-dump <track> <t>     Dump baked physics transform at <t> s
@@ -1036,6 +1172,7 @@ func printHelp() {
       V                            Toggle Signal Hijack shader codec substitute
       Cmd-T                        Open Technologies panel
       Cmd-Shift-M                  Toggle mute
+      Film menu                    Reduce Flashing / Reduce Motion (both off by default)
     """
     print(text)
 }
@@ -1236,7 +1373,11 @@ func runPreview() throws {
                                       useNeuralCaustics: useNeuralCaustics,
                                       edition: edition)
     if arguments == ["--technologies"] {
-        let report = technologies(for: renderer.pipeline, resourcesURL: resources, strings: strings, audioPlaying: false)
+        var snapshot = TechnologySnapshot()
+        snapshot.metalFXEnabled = useMetalFX
+        snapshot.tensorCaustics = renderer.filmRenderer.usesFilmTensorCaustics
+        let report = technologies(for: renderer.pipeline, resourcesURL: resources, strings: strings,
+                                  snapshot: snapshot, runProbes: true)
         for line in report { print("\(line.technology) | \(line.status) | \(line.evidence)") }
         if report.contains(where: { $0.failed }) {
             throw PreviewError("A Metal technology probe failed.")
@@ -1570,7 +1711,7 @@ func runPreview() throws {
         let technologyPanel = TechnologyPanel(pipeline: renderer.pipeline,
                                               resourcesURL: resources,
                                               strings: strings,
-                                              isAudioPlaying: { [weak renderer] in renderer?.score?.isPlaying ?? false })
+                                              snapshot: { [weak renderer] in renderer?.liveSnapshot() ?? TechnologySnapshot() })
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         let menuBar = NSMenu()
@@ -1641,6 +1782,17 @@ func runPreview() throws {
                                         action: action, keyEquivalent: equivalent)
             item.keyEquivalentModifierMask = []
             item.target = renderer
+        }
+        filmMenu.addItem(.separator())
+        let accessibilityCommands: [(String, String, Selector)] = [
+            ("mac.menu.reduced_flash", "Reduce Flashing", #selector(TaipeiRenderer.toggleReducedFlash(_:))),
+            ("mac.menu.reduced_motion", "Reduce Motion", #selector(TaipeiRenderer.toggleReducedMotion(_:))),
+        ]
+        for (key, fallback, action) in accessibilityCommands {
+            let title = strings.text(key, fallback: fallback)
+            let item = filmMenu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = renderer
+            item.setAccessibilityLabel(title)
         }
         filmMenuItem.submenu = filmMenu
         menuBar.addItem(filmMenuItem)
@@ -1717,11 +1869,26 @@ func runPreview() throws {
         view.addSubview(view.captionView)
         view.onToggleCaptions = { [weak renderer] in renderer?.toggleCaptions(nil) }
         view.onFilmKey = { [weak renderer] command in _ = renderer?.perform(command, with: nil) }
+        view.onNeedsRedraw = { [weak renderer] in renderer?.invalidateFrame() }
+        renderer.liveView = view
         window.contentView = view
         // Closing the film window quits, even if the Technologies panel is still open.
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification,
                                                object: window, queue: .main) { _ in
             MainActor.assumeIsolated { NSApplication.shared.terminate(nil) }
+        }
+        // The presented picture can be lost or stale after the window is hidden, shown or moved: draw once more.
+        for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didDeminiaturizeNotification,
+                     NSWindow.didChangeScreenNotification, NSWindow.didEndLiveResizeNotification,
+                     NSWindow.didChangeBackingPropertiesNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak renderer] _ in
+                renderer?.invalidateFrame()
+            }
+        }
+        for name in [NSApplication.didUnhideNotification, NSApplication.didBecomeActiveNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak renderer] _ in
+                renderer?.invalidateFrame()
+            }
         }
         window.center()
         window.makeKeyAndOrderFront(nil)
@@ -1783,7 +1950,12 @@ func runPreview() throws {
                 view?.isPaused = true
                 renderer?.transportClock?.pause()
                 renderer?.score?.stop()
+                renderer?.soundtrack?.apply()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    if let failure = renderer?.recordedLiveCommandFailure() {
+                        fputs("Live dry-run had a failed Metal command buffer: \(failure)\n", stderr)
+                        exit(1)
+                    }
                     let recorded = renderer?.recordedLiveGpuTimings() ?? (timings: [], firstFrameNanos: nil)
                     let timings = recorded.timings.sorted()
                     if timings.isEmpty {

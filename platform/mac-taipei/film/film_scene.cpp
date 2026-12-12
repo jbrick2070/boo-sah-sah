@@ -891,13 +891,36 @@ void boo_film_scene_destroy(BooFilmSceneHandle* handle) {
     delete handle;
 }
 
+namespace {
+void applyLiveControls(FilmRasterOptions& opts, const BooFilmLiveControls* live) {
+    if (!live) return;
+    auto finite01 = [](float v) { return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 0.0f; };
+    opts.reducedFlash = live->reduced_flash;
+    opts.motionScale = std::isfinite(live->motion_scale) ? std::clamp(live->motion_scale, 0.0f, 1.0f) : 1.0f;
+    opts.audioReactive.low = finite01(live->audio_low);
+    opts.audioReactive.mid = finite01(live->audio_mid);
+    opts.audioReactive.high = finite01(live->audio_high);
+    opts.audioReactive.beat = finite01(live->audio_beat);
+    opts.audioReactive.level = finite01(live->audio_level);
+}
+} // namespace
+
 float boo_film_evaluate_mood_iris(
     float film_seconds,
     uint32_t edition,
     uint64_t seed) {
+    return boo_film_evaluate_mood_iris_live(film_seconds, edition, seed, nullptr);
+}
+
+float boo_film_evaluate_mood_iris_live(
+    float film_seconds,
+    uint32_t edition,
+    uint64_t seed,
+    const BooFilmLiveControls* live) {
     FilmRasterOptions opts{};
     opts.edition = (edition == 1u) ? Edition::Midnight : Edition::Family;
     if (seed != 0ULL) opts.seed = seed;
+    applyLiveControls(opts, live);
     const FrameContext ctx = makeFilmFrameContext(film_seconds, opts);
     return ctx.moodIrisAngle;
 }
@@ -929,6 +952,23 @@ bool boo_film_scene_prepare_frame_rays(
     bool include_ray_only,
     const BooFilmBakedFrameInputs* baked_inputs,
     BooFilmFrameView* out_frame) {
+    return boo_film_scene_prepare_frame_live(handle, film_seconds, width, height, edition, seed, include_glass,
+                                             include_facade, include_ray_only, baked_inputs, nullptr, out_frame);
+}
+
+bool boo_film_scene_prepare_frame_live(
+    BooFilmSceneHandle* handle,
+    float film_seconds,
+    uint32_t width,
+    uint32_t height,
+    uint32_t edition,
+    uint64_t seed,
+    bool include_glass,
+    bool include_facade,
+    bool include_ray_only,
+    const BooFilmBakedFrameInputs* baked_inputs,
+    const BooFilmLiveControls* live,
+    BooFilmFrameView* out_frame) {
     if (!handle || !out_frame || !std::isfinite(film_seconds)) return false;
 
     auto& s = *handle;
@@ -943,6 +983,7 @@ bool boo_film_scene_prepare_frame_rays(
     opts.cityLightSetCounts = s.cityLights.setCounts;
     opts.cityHasMediaFacades = include_facade ? s.cityHasMediaFacades : std::array<bool, 3>{false, false, false};
     opts.graphicsSwitches.noMediaFacades = !include_facade;
+    applyLiveControls(opts, live);
 
     const FrameContext f = makeFilmFrameContext(film_seconds, opts);
     const M1CameraState camera = evaluateFilmCamera(opts.visualMode, f);

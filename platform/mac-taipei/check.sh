@@ -10,32 +10,15 @@ thresholds="$ref_dir/thresholds.json"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/taipei-check.XXXXXX")"
 trap 'rm -rf "$tmp_dir"' EXIT
 
-need_spv=0
-if [[ ! -d "$build" ]]; then
-    need_spv=1
-else
-    for stage in fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment \
-                 m2-mesh-vs m2-depth-cutout-ps m2-mesh-ps m2-mesh-glass-ps m2-mesh-cutout-ps \
-                 m2-sky-vs m2-sky-ps m2-facade-ps particles-compute particles-vertex particles-fragment present-fragment; do
-        if [[ ! -f "$build/$stage.spv" ]]; then
-            need_spv=1
-            break
-        fi
-    done
-fi
-
 build_log="$tmp_dir/build.log"
-if (( need_spv )); then
-    if ! bash fetch-spv.sh >"$build_log" 2>&1; then
-        tail -n 20 "$build_log" >&2
-        echo "CHECK FAIL (1)"
-        exit 1
+if [[ "${1:-}" == "--reuse-build" ]]; then
+    # For a single coordinated run immediately after build.sh.
+    python3 -I shader-cache.py
+else
+    if ! python3 -I shader-cache.py >/dev/null 2>&1; then
+        bash fetch-spv.sh >"$build_log" 2>&1 || { tail -n 20 "$build_log" >&2; exit 1; }
     fi
-fi
-if ! bash build.sh >>"$build_log" 2>&1; then
-    tail -n 20 "$build_log" >&2
-    echo "CHECK FAIL (1)"
-    exit 1
+    bash build.sh >>"$build_log" 2>&1 || { tail -n 20 "$build_log" >&2; exit 1; }
 fi
 
 python3 - "$bin" "$ref_dir" "$thresholds" "$tmp_dir" <<'PY'
@@ -65,17 +48,26 @@ else:
         status = parts[1] if len(parts) > 1 else "Unknown"
         detail = parts[2] if len(parts) > 2 else ""
         rows.append((name, status, detail))
-        valid_status = (
-            status == "Active"
-            or status.startswith("Apple equivalent: ")
-            or status == "Windows only"
-        )
-        if "fail" in status.lower() or "awaiting port" in line.lower() or not valid_status:
+        valid_status = status in {"Supported", "Probe only", "Disabled", "Unavailable", "Windows only"} or (
+            status.startswith(("Apple equivalent: ", "Fallback: ")))
+        # This CLI invocation has no playing transport or presented film.
+        if not valid_status or not name or not detail:
             probe_failed = True
             failures += 1
     if tech.returncode != 0 and not probe_failed:
         rows.append(("Technologies", "FAIL", f"exit {tech.returncode}"))
         failures += 1
+
+tech_names = [name for name, _, _ in rows]
+if len(tech_names) != len(set(tech_names)) or not {"DLSS Super Resolution", "DXR ray tracing",
+                                                 "48 kHz procedural audio clock"}.issubset(tech_names):
+    failures += 1
+    rows.append(("Technology inventory", "FAIL", "Missing or duplicate technology"))
+disabled = subprocess.run([bin_path, "--lang", "en-US", "--no-metalfx", "--technologies"],
+                          capture_output=True, text=True, timeout=60)
+if disabled.returncode or not re.search(r"^DLSS Super Resolution \| (Disabled|Unavailable) \| .+", disabled.stdout, re.M):
+    failures += 1
+    rows.append(("MetalFX override", "FAIL", "No explicit disabled or unavailable status"))
 
 # 2. --profile 1440
 prof = subprocess.run([bin_path, "--profile", "1440"], capture_output=True, text=True)

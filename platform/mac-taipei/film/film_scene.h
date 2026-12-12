@@ -129,6 +129,17 @@ typedef struct BooFilmFrameView {
 //   5: enamel_cathedral
 //   6: microbial_sanctuary
 //   7: dawn_alcove
+// Live-playback controls. A null pointer means the reference defaults (full motion, flashes allowed, no audio drive).
+typedef struct BooFilmLiveControls {
+    bool reduced_flash;
+    float motion_scale;   // 0.35 when reduced motion is on, else 1
+    float audio_low;      // measured band state in [0,1] (already smoothed by the live follower)
+    float audio_mid;
+    float audio_high;
+    float audio_beat;
+    float audio_level;
+} BooFilmLiveControls;
+
 BooFilmSceneHandle* boo_film_scene_create(
     const BooBmeshView* meshes,
     uint32_t mesh_count,
@@ -174,6 +185,27 @@ bool boo_film_scene_prepare_frame_rays(
     bool include_ray_only,
     const BooFilmBakedFrameInputs* baked_inputs,
     BooFilmFrameView* out_frame);
+
+// Same as boo_film_scene_prepare_frame_rays with live controls (nullptr = reference defaults).
+bool boo_film_scene_prepare_frame_live(
+    BooFilmSceneHandle* handle,
+    float film_seconds,
+    uint32_t width,
+    uint32_t height,
+    uint32_t edition,
+    uint64_t seed,
+    bool include_glass,
+    bool include_facade,
+    bool include_ray_only,
+    const BooFilmBakedFrameInputs* baked_inputs,
+    const BooFilmLiveControls* live,
+    BooFilmFrameView* out_frame);
+
+float boo_film_evaluate_mood_iris_live(
+    float film_seconds,
+    uint32_t edition,
+    uint64_t seed,
+    const BooFilmLiveControls* live);
 
 #ifdef __cplusplus
 } // extern "C"

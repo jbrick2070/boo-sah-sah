@@ -112,6 +112,17 @@ fragment float4 filmOverlayFragment(FilmOverlayOut in [[stage_in]],
 }
 """
 
+/// What the film is actually doing right now, read without touching the GPU.
+struct LiveFilmState {
+    var internalHeight: Int
+    var outputHeight: Int
+    var scaledWithMetalFX: Bool
+    var scaledWithoutMetalFX: Bool
+    var metalFXSupported: Bool
+    var particlesDrawn: Bool
+    var rotorWash: Bool
+}
+
 final class FilmRenderer {
     let pipeline: TaipeiPipeline
     let resourcesURL: URL
@@ -142,7 +153,10 @@ final class FilmRenderer {
 
     private let overlayPipeline: MTLRenderPipelineState
     private let overlaySampler: MTLSamplerState
-    private let labelTexture: MTLTexture
+    // Immutable once published: every text change allocates a new texture, so a command buffer still
+    // in flight keeps reading the one it was encoded with.
+    private var labelTexture: MTLTexture
+    private let labelTextureDescriptor: MTLTextureDescriptor
     private var cachedOverlayKey: OverlayCacheKey?
     private var filmMeshRenderer: FilmMeshRenderer?
 
@@ -200,6 +214,7 @@ final class FilmRenderer {
         }
         tex.label = "Film scene label"
         labelTexture = tex
+        labelTextureDescriptor = texDesc
     }
 
     func sceneState(at filmSeconds: Float) -> FilmSceneState {
@@ -305,6 +320,27 @@ final class FilmRenderer {
         return pipeline.usesNeuralCaustics
     }
 
+    /// nil until the first film frame has created the raster renderer.
+    func liveFilmState(outputWidth: Int, outputHeight: Int, filmSeconds: Float) -> LiveFilmState? {
+        guard let mesh = filmMeshRenderer, outputWidth > 0, outputHeight > 0 else { return nil }
+        let plan = mesh.resolutionPlan(outputWidth: outputWidth, outputHeight: outputHeight,
+                                       sceneID: sceneState(at: filmSeconds).id)
+        var state = LiveFilmState(internalHeight: outputHeight, outputHeight: outputHeight, scaledWithMetalFX: false,
+                                  scaledWithoutMetalFX: false, metalFXSupported: mesh.supportsMetalFXSpatial,
+                                  particlesDrawn: mesh.lastFrameDrewParticles, rotorWash: mesh.lastFrameRotorWash)
+        switch plan {
+        case .native(_, let h):
+            state.internalHeight = h
+        case .scaledMetalFX(_, let h, _, _):
+            state.internalHeight = h
+            state.scaledWithMetalFX = true
+        case .scaledPresent(_, let h, _, _):
+            state.internalHeight = h
+            state.scaledWithoutMetalFX = true
+        }
+        return state
+    }
+
     func filmResolutionModeTag(outputWidth: Int, outputHeight: Int, sceneID: String) throws -> String {
         let meshRenderer = try ensureFilmMeshRenderer()
         return meshRenderer.resolutionModeTag(outputWidth: outputWidth, outputHeight: outputHeight, sceneID: sceneID)
@@ -339,7 +375,8 @@ final class FilmRenderer {
         filmSeconds: Float,
         flipVertical: Bool = false,
         showOverlay: Bool = false,
-        codecHijackActive: Bool? = nil
+        codecHijackActive: Bool? = nil,
+        live: FilmLiveControls? = nil
     ) throws -> FilmSceneState {
         let state = sceneState(at: filmSeconds)
         let meshRenderer = try ensureFilmMeshRenderer()
@@ -351,7 +388,8 @@ final class FilmRenderer {
             edition: edition,
             flipVertical: flipVertical,
             showPresentOverlay: showOverlay,
-            codecHijackActive: codecHijackActive ?? enableSignalHijack)
+            codecHijackActive: codecHijackActive ?? enableSignalHijack,
+            live: live)
         if showOverlay {
             guard let destination = target.colorAttachments[0].texture else {
                 throw PreviewError("The film overlay needs an output texture.")
@@ -554,12 +592,15 @@ final class FilmRenderer {
             ctx.textPosition = CGPoint(x: 8, y: baselineY)
             CTLineDraw(line, ctx)
 
-            labelTexture.replace(
+            guard let fresh = pipeline.device.makeTexture(descriptor: labelTextureDescriptor) else { return false }
+            fresh.label = "Film scene label"
+            fresh.replace(
                 region: MTLRegionMake2D(0, 0, width, height),
                 mipmapLevel: 0,
                 withBytes: base,
                 bytesPerRow: bytesPerRow
             )
+            labelTexture = fresh
             return true
         }
         if !ok {

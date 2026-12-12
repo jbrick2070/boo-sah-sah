@@ -43,50 +43,118 @@ struct TechnologyLine {
     }
 }
 
+/// What the running player is doing, captured without touching the GPU. The defaults describe the
+/// command-line report, where no film is running.
+struct TechnologySnapshot {
+    var liveFilm = false
+    var framesCompleted = 0
+    var commandFailure: String?
+    var filmPlaying = false
+    var scorePlaying = false
+    var muted = false
+    var songSlot = 0
+    var metalFXEnabled = true
+    var m1Slice = false
+    var signalHijack = false
+    var tensorCaustics = false
+    var reducedFlash = false
+    var reducedMotion = false
+    var live: LiveFilmState?
+}
+
+/// One line per technology. `runProbes` is only for the command-line report: the standalone Metal probes block
+/// until the GPU answers, so the live panel never runs them and describes the running film instead.
 func technologies(
     for pipeline: TaipeiPipeline,
     resourcesURL: URL,
     strings: UiStringsCatalog,
-    audioPlaying: Bool
+    snapshot: TechnologySnapshot,
+    runProbes: Bool
 ) -> [TechnologyLine] {
     let activeStatus = strings.text("mac.tech.status_active", fallback: "Active")
     let windowsOnlyStatus = strings.text("mac.tech.status_windows_only", fallback: "Windows only")
     let probeFailedStatus = strings.text("mac.tech.status_probe_failed", fallback: "Probe failed")
+    let supportedStatus = strings.text("mac.tech.status_supported", fallback: "Supported")
+    let probeOnlyStatus = strings.text("mac.tech.status_probe_only", fallback: "Probe only")
+    let unavailableStatus = strings.text("mac.tech.status_unavailable", fallback: "Unavailable")
+    let disabledStatus = strings.text("mac.tech.status_disabled", fallback: "Disabled")
 
     func appleEquiv(_ key: String, fallback: String) -> String {
         let what = strings.text(key, fallback: fallback)
         return strings.format("mac.tech.status_apple_equiv", fallback: "Apple equivalent: {what}", ["what": what])
     }
-
-    let frameError: String?
-    do {
-        try pipeline.probeRenderGraph()
-        frameError = nil
-    } catch {
-        frameError = String(describing: error)
+    func fallbackStatus(_ key: String, fallback: String) -> String {
+        let what = strings.text(key, fallback: fallback)
+        return strings.format("mac.tech.status_fallback", fallback: "Fallback: {what}", ["what": what])
     }
-    let renderOk = (frameError == nil)
 
-    let d3d12Line = TechnologyLine(
-        technology: strings.text("mac.tech.row.d3d12", fallback: "Direct3D 12 renderer"),
-        status: renderOk ? appleEquiv("mac.tech.equiv_metal_raster", fallback: "Metal rasterization") : probeFailedStatus,
-        evidence: frameError ?? strings.text("mac.tech.ev.d3d12", fallback: "Metal raster frame completed on GPU"),
-        failed: !renderOk
-    )
+    // Film rendering rows. In the live player they report the film's own frames; in the command-line report the
+    // legacy standalone probe, which is not the film.
+    enum RenderOutcome {
+        case live(frames: Int)
+        case waiting
+        case legacySlice
+        case probeOk
+        case failed(String)
+    }
+    let render: RenderOutcome
+    if snapshot.liveFilm {
+        if let failure = snapshot.commandFailure {
+            render = .failed(failure)
+        } else if snapshot.m1Slice {
+            render = .legacySlice
+        } else if snapshot.framesCompleted > 0 {
+            render = .live(frames: snapshot.framesCompleted)
+        } else {
+            render = .waiting
+        }
+    } else if runProbes {
+        do {
+            try pipeline.probeRenderGraph()
+            render = .probeOk
+        } catch {
+            render = .failed(String(describing: error))
+        }
+    } else {
+        render = .waiting
+    }
+    func renderLine(rowKey: String, rowFallback: String, evidenceKey: String, evidenceFallback: String,
+                    liveStatus: String) -> TechnologyLine {
+        let name = strings.text(rowKey, fallback: rowFallback)
+        let detail = strings.text(evidenceKey, fallback: evidenceFallback)
+        switch render {
+        case .live(let frames):
+            return TechnologyLine(technology: name, status: liveStatus, evidence: strings.format(
+                "mac.tech.ev.render_live", fallback: "Live film: {n} Metal raster frames completed on the GPU",
+                ["n": String(frames)]) + " · " + detail)
+        case .waiting:
+            return TechnologyLine(technology: name, status: supportedStatus, evidence: strings.text(
+                "mac.tech.ev.render_waiting", fallback: "Waiting for the first film frame"))
+        case .legacySlice:
+            return TechnologyLine(technology: name, status: fallbackStatus("mac.tech.equiv_m1_slice", fallback: "Legacy M1 slice"),
+                                  evidence: strings.text("mac.tech.ev.render_m1",
+                                                         fallback: "Legacy 60 s M1 slice renderer is drawing, not the full film"))
+        case .probeOk:
+            return TechnologyLine(technology: name, status: probeOnlyStatus, evidence: strings.text(
+                "mac.tech.ev.render_probe",
+                fallback: "Standalone Metal frame completed on the GPU (legacy probe, not the live film)") + " · " + detail)
+        case .failed(let message):
+            return TechnologyLine(technology: name, status: probeFailedStatus, evidence: message, failed: true)
+        }
+    }
 
-    let bloomLine = TechnologyLine(
-        technology: strings.text("mac.tech.row.hdr_bloom", fallback: "HDR bloom"),
-        status: renderOk ? activeStatus : probeFailedStatus,
-        evidence: frameError ?? strings.text("mac.tech.ev.hdr_bloom", fallback: "Six-level downsample and additive upsample on Metal"),
-        failed: !renderOk
-    )
-
-    let compositingLine = TechnologyLine(
-        technology: strings.text("mac.tech.row.compositing", fallback: "Film compositing"),
-        status: renderOk ? activeStatus : probeFailedStatus,
-        evidence: frameError ?? strings.text("mac.tech.ev.compositing", fallback: "Sanctuary grade, halation, grain, and orbital cutaway"),
-        failed: !renderOk
-    )
+    let d3d12Line = renderLine(
+        rowKey: "mac.tech.row.d3d12", rowFallback: "Direct3D 12 renderer",
+        evidenceKey: "mac.tech.ev.d3d12", evidenceFallback: "Metal raster frame completed on GPU",
+        liveStatus: appleEquiv("mac.tech.equiv_metal_raster", fallback: "Metal rasterization"))
+    let bloomLine = renderLine(
+        rowKey: "mac.tech.row.hdr_bloom", rowFallback: "HDR bloom",
+        evidenceKey: "mac.tech.ev.hdr_bloom", evidenceFallback: "Six-level downsample and additive upsample on Metal",
+        liveStatus: activeStatus)
+    let compositingLine = renderLine(
+        rowKey: "mac.tech.row.compositing", rowFallback: "Film compositing",
+        evidenceKey: "mac.tech.ev.compositing", evidenceFallback: "Sanctuary grade, halation, grain, and orbital cutaway",
+        liveStatus: activeStatus)
 
     let familyScoreURL = resourcesURL.appendingPathComponent(FilmEdition.family.scoreFileName)
     let midnightScoreURL = resourcesURL.appendingPathComponent(FilmEdition.midnight.scoreFileName)
@@ -97,40 +165,53 @@ func technologies(
         familyExists ? nil : FilmEdition.family.scoreFileName,
         midnightExists ? nil : FilmEdition.midnight.scoreFileName,
     ].compactMap { $0 }
-    let audioLine = TechnologyLine(
-        technology: strings.text("mac.tech.row.audio_clock", fallback: "48 kHz procedural audio clock"),
-        status: audioReady ? activeStatus : probeFailedStatus,
-        evidence: audioReady
-            ? strings.text("mac.tech.ev.audio_clock", fallback: "Original stereo score drives the 360 s CoreAudio timeline")
-            : "Missing bundled \(missingScores.joined(separator: ", "))",
-        failed: !audioReady
-    )
+    let audioName = strings.text("mac.tech.row.audio_clock", fallback: "48 kHz procedural audio clock")
+    let audioLine: TechnologyLine
+    if !audioReady {
+        audioLine = TechnologyLine(technology: audioName, status: probeFailedStatus,
+                                   evidence: "Missing bundled \(missingScores.joined(separator: ", "))", failed: true)
+    } else if snapshot.liveFilm && snapshot.filmPlaying && snapshot.scorePlaying {
+        audioLine = TechnologyLine(
+            technology: audioName, status: activeStatus,
+            evidence: snapshot.muted
+                ? strings.text("mac.tech.ev.audio_muted", fallback: "Score clock is running; output is muted")
+                : strings.text("mac.tech.ev.audio_clock", fallback: "Original stereo score drives the 360 s CoreAudio timeline"))
+    } else {
+        audioLine = TechnologyLine(
+            technology: audioName, status: supportedStatus,
+            evidence: strings.text("mac.tech.ev.audio_idle", fallback: "Bundled film scores are present; nothing is playing"))
+    }
 
+    let dxrName = strings.text("mac.tech.row.dxr", fallback: "DXR ray tracing")
     let dxrLine: TechnologyLine
     if pipeline.device.supportsRaytracing {
-        do {
-            let distance = try pipeline.probeRayTracing()
-            dxrLine = TechnologyLine(
-                technology: strings.text("mac.tech.row.dxr", fallback: "DXR ray tracing"),
-                status: windowsOnlyStatus,
-                evidence: strings.format(
-                    "mac.tech.ev.dxr_with_probe",
-                    fallback: "Film uses Metal raster fallback (standalone Metal RT probe hit at {d} u)",
-                    ["d": String(format: "%.2f", distance)]
+        if runProbes && !snapshot.liveFilm {
+            do {
+                let distance = try pipeline.probeRayTracing()
+                dxrLine = TechnologyLine(
+                    technology: dxrName,
+                    status: probeOnlyStatus,
+                    evidence: strings.format(
+                        "mac.tech.ev.dxr_with_probe",
+                        fallback: "Film uses Metal raster fallback (standalone Metal RT probe hit at {d} u)",
+                        ["d": String(format: "%.2f", distance)]
+                    )
                 )
-            )
-        } catch {
+            } catch {
+                dxrLine = TechnologyLine(technology: dxrName, status: probeFailedStatus,
+                                         evidence: String(describing: error), failed: true)
+            }
+        } else {
             dxrLine = TechnologyLine(
-                technology: strings.text("mac.tech.row.dxr", fallback: "DXR ray tracing"),
-                status: probeFailedStatus,
-                evidence: String(describing: error),
-                failed: true
-            )
+                technology: dxrName, status: supportedStatus,
+                evidence: strings.text(
+                    "mac.tech.ev.dxr_live",
+                    fallback: "Film uses Metal raster fallback (hardware RT is available; the standalone probe runs with --technologies)"))
         }
     } else {
         dxrLine = TechnologyLine(
-            technology: strings.text("mac.tech.row.dxr", fallback: "DXR ray tracing"),
-            status: windowsOnlyStatus,
+            technology: dxrName,
+            status: fallbackStatus("mac.tech.equiv_metal_raster", fallback: "Metal raster"),
             evidence: strings.text("mac.tech.ev.dxr_no_probe", fallback: "Film uses Metal raster fallback (no hardware RT on this GPU)")
         )
     }
@@ -141,16 +222,47 @@ func technologies(
         evidence: strings.text("mac.tech.ev.path_tracing", fallback: "Windows DXR path tracer and NVIDIA NRD denoiser")
     )
 
+    // MetalFX: what the film is really doing (native, scaled, disabled), not only what the GPU supports.
     let supportsMetalFXSpatial = MTLFXSpatialScalerDescriptor.supportsDevice(pipeline.device)
-    let dlssLine = TechnologyLine(
-        technology: strings.text("mac.tech.row.dlss", fallback: "DLSS Super Resolution"),
-        status: supportsMetalFXSpatial
-            ? appleEquiv("mac.tech.equiv_metalfx_spatial", fallback: "MetalFX spatial upscaling")
-            : windowsOnlyStatus,
-        evidence: supportsMetalFXSpatial
-            ? strings.text("mac.tech.ev.dlss_metalfx", fallback: "1080p/900p to 1440p spatial scaling for 60 Hz budget (DLSS RR is Windows only)")
-            : strings.text("mac.tech.ev.dlss_unsupported", fallback: "NVIDIA NGX DLSS / Ray Reconstruction (MetalFX unavailable on this GPU)")
-    )
+    let dlssName = strings.text("mac.tech.row.dlss", fallback: "DLSS Super Resolution")
+    func sizes(_ live: LiveFilmState) -> [String: String] {
+        ["in": String(live.internalHeight), "out": String(live.outputHeight)]
+    }
+    let dlssLine: TechnologyLine
+    if !supportsMetalFXSpatial {
+        var evidence = strings.text("mac.tech.ev.dlss_unsupported", fallback: "NVIDIA NGX DLSS / Ray Reconstruction (MetalFX unavailable on this GPU)")
+        if let live = snapshot.live, live.scaledWithoutMetalFX {
+            evidence = strings.format("mac.tech.ev.metalfx_unavailable_scaled",
+                                      fallback: "MetalFX unavailable; {in}p internal image scaled to {out}p with Catmull-Rom", sizes(live))
+        }
+        dlssLine = TechnologyLine(technology: dlssName, status: unavailableStatus, evidence: evidence)
+    } else if !snapshot.metalFXEnabled {
+        let evidence: String
+        if let live = snapshot.live {
+            evidence = live.scaledWithoutMetalFX
+                ? strings.format("mac.tech.ev.metalfx_disabled_scaled",
+                                 fallback: "MetalFX is off; {in}p internal image scaled to {out}p with Catmull-Rom", sizes(live))
+                : strings.format("mac.tech.ev.metalfx_disabled", fallback: "MetalFX is off; rendering natively at {out}p", sizes(live))
+        } else {
+            evidence = strings.text("mac.tech.ev.metalfx_disabled_cli", fallback: "MetalFX spatial scaling turned off (--no-metalfx)")
+        }
+        dlssLine = TechnologyLine(technology: dlssName, status: disabledStatus, evidence: evidence)
+    } else if let live = snapshot.live, snapshot.liveFilm, !snapshot.m1Slice {
+        if live.scaledWithMetalFX {
+            dlssLine = TechnologyLine(
+                technology: dlssName,
+                status: appleEquiv("mac.tech.equiv_metalfx_spatial", fallback: "MetalFX spatial upscaling"),
+                evidence: strings.format("mac.tech.ev.metalfx_scaled", fallback: "Rendering {in}p, scaled to {out}p by MetalFX", sizes(live)))
+        } else {
+            dlssLine = TechnologyLine(
+                technology: dlssName, status: supportedStatus,
+                evidence: strings.format("mac.tech.ev.metalfx_native", fallback: "Rendering natively at {out}p; no scaling needed at this size", sizes(live)))
+        }
+    } else {
+        dlssLine = TechnologyLine(
+            technology: dlssName, status: supportedStatus,
+            evidence: strings.text("mac.tech.ev.dlss_metalfx", fallback: "1080p/900p to 1440p spatial scaling for 60 Hz budget (DLSS RR is Windows only)"))
+    }
 
     let frameGenLine = TechnologyLine(
         technology: strings.text("mac.tech.row.frame_gen", fallback: "Streamline frame generation"),
@@ -164,32 +276,48 @@ func technologies(
         evidence: strings.text("mac.tech.ev.reflex", fallback: "NVIDIA Reflex Low Latency SDK")
     )
 
+    let causticsName = strings.text("mac.tech.row.tensor_caustics", fallback: "Tensor Core neural caustics")
     let causticsLine: TechnologyLine
-    if pipeline.usesNeuralCaustics {
-        do {
-            let maxError = try pipeline.probeNeuralCaustics()
+    if snapshot.liveFilm {
+        if snapshot.tensorCaustics {
             causticsLine = TechnologyLine(
-                technology: strings.text("mac.tech.row.tensor_caustics", fallback: "Tensor Core neural caustics"),
-                status: renderOk ? appleEquiv("mac.tech.equiv_metal4_tensors", fallback: "Metal 4 tensors") : probeFailedStatus,
-                evidence: strings.format(
-                    "mac.tech.ev.siren_tensor",
-                    fallback: "{n}-layer SIREN field, CPU reference error <= {err}",
-                    ["n": String(TaipeiSirenLayers), "err": String(format: "%.4f", maxError)]
-                ),
-                failed: !renderOk
-            )
-        } catch {
+                technology: causticsName,
+                status: snapshot.framesCompleted > 0
+                    ? appleEquiv("mac.tech.equiv_metal4_tensors", fallback: "Metal 4 tensors") : supportedStatus,
+                evidence: strings.format("mac.tech.ev.siren_live", fallback: "{n}-layer SIREN field evaluated in the live film pass",
+                                         ["n": String(TaipeiSirenLayers)]))
+        } else {
             causticsLine = TechnologyLine(
-                technology: strings.text("mac.tech.row.tensor_caustics", fallback: "Tensor Core neural caustics"),
-                status: probeFailedStatus,
-                evidence: String(describing: error),
-                failed: true
-            )
+                technology: causticsName,
+                status: fallbackStatus("mac.tech.equiv_scalar_compute", fallback: "Scalar Metal compute"),
+                evidence: strings.text("mac.tech.ev.siren_scalar", fallback: "Scalar Metal compute caustic fallback"))
+        }
+    } else if pipeline.usesNeuralCaustics {
+        if runProbes {
+            do {
+                let maxError = try pipeline.probeNeuralCaustics()
+                causticsLine = TechnologyLine(
+                    technology: causticsName,
+                    status: probeOnlyStatus,
+                    evidence: strings.format(
+                        "mac.tech.ev.siren_tensor",
+                        fallback: "{n}-layer SIREN field, CPU reference error <= {err}",
+                        ["n": String(TaipeiSirenLayers), "err": String(format: "%.4f", maxError)]
+                    )
+                )
+            } catch {
+                causticsLine = TechnologyLine(technology: causticsName, status: probeFailedStatus,
+                                              evidence: String(describing: error), failed: true)
+            }
+        } else {
+            causticsLine = TechnologyLine(
+                technology: causticsName, status: supportedStatus,
+                evidence: strings.text("mac.tech.ev.render_waiting", fallback: "Waiting for the first film frame"))
         }
     } else {
         causticsLine = TechnologyLine(
-            technology: strings.text("mac.tech.row.tensor_caustics", fallback: "Tensor Core neural caustics"),
-            status: appleEquiv("mac.tech.equiv_scalar_compute", fallback: "Scalar Metal compute"),
+            technology: causticsName,
+            status: fallbackStatus("mac.tech.equiv_scalar_compute", fallback: "Scalar Metal compute"),
             evidence: strings.text("mac.tech.ev.siren_scalar", fallback: "Scalar Metal compute caustic fallback")
         )
     }
@@ -197,16 +325,33 @@ func technologies(
     let filmMetallibReady = FileManager.default.fileExists(
         atPath: resourcesURL.appendingPathComponent("film.metallib").path
     )
-    let particlesLine = TechnologyLine(
-        technology: strings.text("mac.tech.row.cuda_particles", fallback: "CUDA particles"),
-        status: filmMetallibReady
-            ? appleEquiv("mac.tech.equiv_hlsl_particles", fallback: "HLSL particle substitute")
-            : probeFailedStatus,
-        evidence: filmMetallibReady
-            ? strings.text("mac.tech.ev.cuda_particles", fallback: "8,192 Metal compute particles cross-compiled from HLSL")
-            : "Missing bundled film.metallib",
-        failed: !filmMetallibReady
-    )
+    let particlesName = strings.text("mac.tech.row.cuda_particles", fallback: "CUDA particles")
+    let particlesLine: TechnologyLine
+    if !filmMetallibReady {
+        particlesLine = TechnologyLine(technology: particlesName, status: probeFailedStatus,
+                                       evidence: "Missing bundled film.metallib", failed: true)
+    } else if snapshot.liveFilm, let live = snapshot.live, snapshot.framesCompleted > 0, !snapshot.m1Slice {
+        if live.rotorWash {
+            particlesLine = TechnologyLine(
+                technology: particlesName,
+                status: appleEquiv("mac.tech.equiv_hlsl_particles", fallback: "HLSL particle substitute"),
+                evidence: strings.text("mac.tech.ev.particles_rotor",
+                                       fallback: "Rotor-wash particles drawn this frame"))
+        } else if live.particlesDrawn {
+            particlesLine = TechnologyLine(
+                technology: particlesName,
+                status: appleEquiv("mac.tech.equiv_hlsl_particles", fallback: "HLSL particle substitute"),
+                evidence: strings.text("mac.tech.ev.cuda_particles", fallback: "8,192 Metal compute particles cross-compiled from HLSL"))
+        } else {
+            particlesLine = TechnologyLine(
+                technology: particlesName, status: supportedStatus,
+                evidence: strings.text("mac.tech.ev.particles_idle", fallback: "No normal particles are drawn in this shot"))
+        }
+    } else {
+        particlesLine = TechnologyLine(
+            technology: particlesName, status: supportedStatus,
+            evidence: strings.text("mac.tech.ev.cuda_particles", fallback: "8,192 Metal compute particles cross-compiled from HLSL"))
+    }
 
     let physicsDir = resourcesURL.appendingPathComponent("assets/physics", isDirectory: true)
     let bakedTracks = ["parcel_winch", "iris_mechanism", "taipei_damper", "canopy_cloth", "wind_banner"]
@@ -284,29 +429,51 @@ final class TechnologyPanel: NSObject {
     private let pipeline: TaipeiPipeline
     private let resourcesURL: URL
     private let strings: UiStringsCatalog
-    private let isAudioPlaying: () -> Bool
+    private let snapshot: () -> TechnologySnapshot
     private var panel: NSPanel?
 
-    init(pipeline: TaipeiPipeline, resourcesURL: URL, strings: UiStringsCatalog, isAudioPlaying: @escaping () -> Bool) {
+    init(pipeline: TaipeiPipeline, resourcesURL: URL, strings: UiStringsCatalog, snapshot: @escaping () -> TechnologySnapshot) {
         self.pipeline = pipeline
         self.resourcesURL = resourcesURL
         self.strings = strings
-        self.isAudioPlaying = isAudioPlaying
+        self.snapshot = snapshot
     }
 
+    /// Rebuilt on every show so the statuses describe the film as it is now. No GPU probes run here:
+    /// the rows come from the player's own counters and the scaling plan in use.
     @objc func show(_ sender: Any?) {
+        let (scrollView, size) = makeContent()
         if let panel {
+            panel.contentView = scrollView
             panel.makeKeyAndOrderFront(sender)
             return
         }
+        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size),
+                            styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
+        panel.title = strings.text("mac.tech.title", fallback: "BOO SAH SAH Technologies")
+        panel.minSize = NSSize(width: min(size.width, 560), height: 320)
+        panel.contentView = scrollView
+        panel.isReleasedWhenClosed = false
+        panel.center()
+        panel.makeKeyAndOrderFront(sender)
+        self.panel = panel
+    }
+
+    private func makeContent() -> (NSScrollView, NSSize) {
         let headings = [
             strings.text("mac.tech.col_technology", fallback: "Technology"),
             strings.text("mac.tech.col_status", fallback: "Status"),
             strings.text("mac.tech.col_evidence", fallback: "Evidence"),
         ]
-        let lines = technologies(for: pipeline, resourcesURL: resourcesURL, strings: strings, audioPlaying: isAudioPlaying())
+        let lines = technologies(for: pipeline, resourcesURL: resourcesURL, strings: strings,
+                                 snapshot: snapshot(), runProbes: false)
         let rows = [headings.map { label($0, heading: true) }] + lines.map { line in
-            [label(line.technology), label(line.status), label(line.evidence)]
+            let cells = [label(line.technology), label(line.status), label(line.evidence)]
+            // One spoken line per technology: the first cell carries it, the other two stay silent.
+            cells[0].setAccessibilityLabel("\(line.technology): \(line.status). \(line.evidence)")
+            cells[1].setAccessibilityElement(false)
+            cells[2].setAccessibilityElement(false)
+            return cells
         }
         let grid = NSGridView(views: rows)
         grid.rowSpacing = 8
@@ -379,15 +546,7 @@ final class TechnologyPanel: NSObject {
         scrollView.documentView = documentView
         documentView.scroll(.zero)
 
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: docWidth, height: panelHeight),
-                            styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
-        panel.title = strings.text("mac.tech.title", fallback: "BOO SAH SAH Technologies")
-        panel.minSize = NSSize(width: min(docWidth, 560), height: 320)
-        panel.contentView = scrollView
-        panel.isReleasedWhenClosed = false
-        panel.center()
-        panel.makeKeyAndOrderFront(sender)
-        self.panel = panel
+        return (scrollView, NSSize(width: docWidth, height: panelHeight))
     }
 
     private func label(_ text: String, heading: Bool = false) -> NSTextField {

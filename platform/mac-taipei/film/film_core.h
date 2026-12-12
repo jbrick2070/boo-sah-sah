@@ -394,6 +394,8 @@ struct FilmRasterOptions {
     bool canonical = true;
     bool reducedFlash = false;
     float motionScale = 1.0f;
+    // Live playback only (measured audio bands); zero for every reference / headless path.
+    AudioReactiveState audioReactive{};
     bool compareDirectorLighting = false;
     const float* dlssJitterPixels = nullptr;
     bool rayReconstruction = false;

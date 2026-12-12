@@ -884,6 +884,7 @@ FrameContext makeFilmFrameContext(
     ctx.effectsDetail = options.effectsDetail;
     ctx.reducedFlash = options.reducedFlash;
     ctx.motionScale = options.motionScale;
+    ctx.audioReactive = options.audioReactive;
     ctx.showOverlay = false;
     ctx.hudMode = 3u;
     ctx.showCaptions = false;
@@ -1501,9 +1502,14 @@ FilmLiveParticlesFrame buildFilmLiveParticlesFrame(
                      (ctx.interactive.aovMode == 0u) &&
                      !orbital &&
                      (riverSample < 0);
+    const bool rotorWashDraw = out.rotorWash.axisAndMotion[3] > 0.0f;
     out.drawInstances = out.drawActive
-        ? ((out.rotorWash.axisAndMotion[3] > 0.0f) ? (2u * 6u * 3u * 40u) : subParticleCount)
+        ? (rotorWashDraw ? (2u * 6u * 3u * 40u) : subParticleCount)
         : 0u;
+    // The simulation must still run for the rotor-wash draw: the rotor-wash vertex path reads
+    // gInParticles[61u * strip + 13u].velAndKind.xyz (m1_taipei_slice.hlsl). Skip it only when no draw
+    // will read the particle buffer.
+    if (!out.drawActive) out.dispatchCount = 0u;
 
     // Exact SIREN64 caustic inputs from src/render/live_accelerators.cpp:2301-2308
     const float exactSirenTime = static_cast<float>(
