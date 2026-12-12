@@ -1,4 +1,4 @@
-name: Windows base-only
+name: Windows builds
 
 on:
   push:
@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [x64-base-release, x64-base-debug]
+        preset: [x64-base-release, x64-base-debug, x64-hardware-release]
     defaults:
       run:
         shell: pwsh
@@ -23,11 +23,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check source and asset provenance
         run: python tools/refresh_asset_hashes.py --check
-      - name: Build native baseline
+      - name: Fetch pinned Streamline SDK
+        if: matrix.preset == 'x64-hardware-release'
+        run: python tools/fetch_streamline.py
+      - name: Build native player
         run: ./scripts/build.ps1 -Preset ${{ matrix.preset }}
       - name: Unit, software, ResultsCard, WARP benchmark, and cue provenance
         run: |
-          $dir = if ('${{ matrix.preset }}' -eq 'x64-base-debug') { 'build/x64-debug' } else { 'build/x64-release' }
+          $dir = if ('${{ matrix.preset }}' -eq 'x64-base-debug') { 'build/x64-debug' } elseif ('${{ matrix.preset }}' -eq 'x64-hardware-release') { 'build/x64-hardware' } else { 'build/x64-release' }
           ctest --test-dir "$dir" --output-on-failure --no-tests=error -L unit
           if ($LASTEXITCODE -ne 0) { throw 'CTest unit label failed' }
           ctest --test-dir "$dir" --output-on-failure --no-tests=error -L software
@@ -40,15 +43,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Cue/manifest validation failed' }
       - name: Zero optional SDK static imports
         run: |
-          $dir = if ('${{ matrix.preset }}' -eq 'x64-base-debug') { 'build/x64-debug' } else { 'build/x64-release' }
-          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
-          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $dumpbin = Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $dumpbin) { throw 'dumpbin not found' }
-          $deps = (& $dumpbin.FullName /dependents "$dir/boo_sah_sah.exe") -join "`n"
-          if ($LASTEXITCODE -ne 0) { throw 'dumpbin failed' }
-          Write-Host $deps
-          if ($deps -match '(?i)nvcuda|cudart|cublas|openvino|nvEncodeAPI|Spout|mfreadwrite|assimp|gltf|fbx|usd|xinput') { throw 'Forbidden optional import' }
+          $dir = if ('${{ matrix.preset }}' -eq 'x64-base-debug') { 'build/x64-debug' } elseif ('${{ matrix.preset }}' -eq 'x64-hardware-release') { 'build/x64-hardware' } else { 'build/x64-release' }
+          ./scripts/check_imports.ps1 -ExePath "$dir/boo_sah_sah.exe"
       - name: Package and verify install, upgrades, rollback, uninstall
         run: |
           ./scripts/package_release.ps1 -Preset ${{ matrix.preset }} -ExcludeOpenVinoRuntime
