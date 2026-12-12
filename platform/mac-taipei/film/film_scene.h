@@ -80,6 +80,15 @@ typedef struct BooFilmFrameView {
     uint32_t glass_batch_count;
     BooFilmDeformPatch deform_patches[8];
     uint32_t deform_patch_count;
+    // Post chain constants (from src/render/m1_taipei_slice.cpp:3919-4020, 4553-4564 & src/render/m1_post.hpp:9-79)
+    uint32_t bloom_count;
+    uint32_t bloom_widths[6];
+    uint32_t bloom_heights[6];
+    uint32_t halo_a_mip;
+    uint32_t halo_b_mip;
+    BooFilmPostConstants bloom_down_constants[6];
+    BooFilmPostConstants bloom_up_constants[6];
+    BooFilmPostConstants composite_constants;
 } BooFilmFrameView;
 
 // Expected mesh order (8 committed .bmesh assets verified by AssetCatalog in Assets.swift):

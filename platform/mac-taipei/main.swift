@@ -16,6 +16,7 @@ final class TaipeiView: MTKView {
     var onTogglePlayPause: (() -> Void)?
     var onScrub: ((Double) -> Void)?
     var onJumpToScene: ((Int) -> Void)?
+    var onToggleSignalHijack: (() -> Void)?
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -57,6 +58,13 @@ final class TaipeiView: MTKView {
             onJumpToScene?(sceneNumber)
             return
         }
+        if let chars = event.charactersIgnoringModifiers,
+           chars.lowercased() == "v" {
+            if !event.isARepeat {
+                onToggleSignalHijack?()
+            }
+            return
+        }
         super.keyDown(with: event)
     }
 
@@ -80,7 +88,15 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var useFilmRaster = false
     var disableLiveFilmRaster = false
     var flipFilmRaster = false
+    var trackLiveGpuTimings = false
     private let inFlightSemaphore = DispatchSemaphore(value: 3)
+    private let liveTimingLock = NSLock()
+    private var liveGpuMilliseconds: [Double] = []
+
+    var enableSignalHijack: Bool {
+        get { filmRenderer.enableSignalHijack }
+        set { filmRenderer.enableSignalHijack = newValue }
+    }
 
     var edition: FilmEdition {
         get { filmRenderer.edition }
@@ -136,6 +152,16 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         transportClock?.jumpToScene(oneBasedIndex)
     }
 
+    func toggleSignalHijack() {
+        enableSignalHijack.toggle()
+    }
+
+    func recordedLiveGpuTimings() -> [Double] {
+        liveTimingLock.lock()
+        defer { liveTimingLock.unlock() }
+        return liveGpuMilliseconds
+    }
+
     func draw(in view: MTKView) {
         guard let clock = transportClock else { return }
         guard inFlightSemaphore.wait(timeout: .now()) == .success else { return }
@@ -145,7 +171,17 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             return
         }
         let sem = inFlightSemaphore
-        command.addCompletedHandler { _ in sem.signal() }
+        let recordTiming = trackLiveGpuTimings
+        command.addCompletedHandler { [weak self] cmd in
+            if recordTiming, cmd.status == .completed, cmd.gpuEndTime > cmd.gpuStartTime, cmd.gpuStartTime > 0,
+               let self {
+                let ms = (cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0
+                self.liveTimingLock.lock()
+                self.liveGpuMilliseconds.append(ms)
+                self.liveTimingLock.unlock()
+            }
+            sem.signal()
+        }
         let filmSeconds = Float(clock.currentSeconds)
         let state = filmRenderer.sceneState(at: filmSeconds)
         let useRasterThisFrame = useFilmRaster || (!disableLiveFilmRaster && state.filmSeconds >= Double(TaipeiDurationSeconds))
@@ -161,6 +197,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         } catch {
             view.isPaused = true
             fputs("\(error)\n", stderr)
+            if trackLiveGpuTimings {
+                exit(1)
+            }
         }
     }
 
@@ -250,6 +289,41 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             }
             let timings = try (0..<5).flatMap { _ in
                 try moments.map { try pipeline.renderAndWait(to: output, seconds: $0) }
+            }.sorted()
+            let median = timings[timings.count / 2]
+            let p95 = timings[(timings.count * 95 + 99) / 100 - 1]
+            print(String(format: "%dx%d | %d frames | median %.2f ms | p95 %.2f ms | max %.2f ms",
+                         width, height, timings.count, median, p95, timings[timings.count - 1]))
+        }
+    }
+
+    func profileFilmRaster(heights: [Int], explicitSeconds: Float? = nil) throws {
+        try filmRenderer.preloadFilmRaster()
+        let moments: [Float]
+        let labelNote: String
+        if let t = explicitSeconds {
+            moments = [t]
+            labelNote = String(format: "t=%.2fs", t)
+        } else {
+            moments = [16, 64, 118, 166, 213, 256, 284, 298, 326]
+            labelNote = "9 film moments"
+        }
+        let passes = explicitSeconds != nil ? 30 : 4
+        print("\(pipeline.device.name) | film-raster (\(labelNote))")
+        for height in heights {
+            let width = height * 16 / 9
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
+            descriptor.storageMode = .private
+            descriptor.usage = .renderTarget
+            guard let output = pipeline.device.makeTexture(descriptor: descriptor) else {
+                throw PreviewError("Could not create the film raster profile target.")
+            }
+            for seconds in moments {
+                _ = try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: seconds)
+            }
+            let timings = try (0..<passes).flatMap { _ in
+                try moments.map { try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: $0).gpuMilliseconds }
             }.sorted()
             let median = timings[timings.count / 2]
             let p95 = timings[(timings.count * 95 + 99) / 100 - 1]
@@ -421,10 +495,6 @@ func runPreview() throws {
                                       resourcesURL: resources,
                                       useNeuralCaustics: useNeuralCaustics,
                                       edition: edition)
-    if arguments.count >= 2, arguments[0] == "--profile" {
-        try renderer.profile(heights: arguments.dropFirst().map(renderHeight))
-        return
-    }
     if arguments == ["--technologies"] {
         let report = technologies(for: renderer.pipeline, audioPlaying: false)
         for line in report { print("\(line.technology) | \(line.status) | \(line.evidence)") }
@@ -439,10 +509,13 @@ func runPreview() throws {
     var useFilmRaster = false
     var disableLiveFilmRaster = false
     var flipFilmRaster = false
+    var enableSignalHijack = false
     var startSceneID: String?
     var explicitSeconds: Float?
     var explicitOutPath: String?
     var explicitHeight: Int?
+    var liveDurationSeconds: Double?
+    var profileHeights: [Int]?
     var positional: [String] = []
     var index = 0
     while index < arguments.count {
@@ -464,6 +537,27 @@ func runPreview() throws {
             useFilmRaster = true
             flipFilmRaster = true
             index += 1
+        case "--enable-signal-hijack":
+            enableSignalHijack = true
+            index += 1
+        case "--duration":
+            guard index + 1 < arguments.count,
+                  let dur = Double(arguments[index + 1]), dur.isFinite, dur > 0 else {
+                throw PreviewError("Missing or invalid positive seconds after --duration.")
+            }
+            liveDurationSeconds = dur
+            index += 2
+        case "--profile":
+            index += 1
+            var heights: [Int] = []
+            while index < arguments.count, !arguments[index].hasPrefix("--") {
+                heights.append(try renderHeight(arguments[index]))
+                index += 1
+            }
+            guard !heights.isEmpty else {
+                throw PreviewError("Missing height value(s) after --profile.")
+            }
+            profileHeights = heights
         case "--scene":
             guard index + 1 < arguments.count else {
                 throw PreviewError("Missing scene id after --scene.")
@@ -506,6 +600,13 @@ func runPreview() throws {
             } else if arg.hasPrefix("--height=") {
                 explicitHeight = try renderHeight(String(arg.dropFirst("--height=".count)))
                 index += 1
+            } else if arg.hasPrefix("--duration=") {
+                let raw = String(arg.dropFirst("--duration=".count))
+                guard let dur = Double(raw), dur.isFinite, dur > 0 else {
+                    throw PreviewError("Invalid positive duration in \(arg).")
+                }
+                liveDurationSeconds = dur
+                index += 1
             } else {
                 positional.append(arg)
                 index += 1
@@ -515,8 +616,26 @@ func runPreview() throws {
     renderer.useFilmRaster = useFilmRaster
     renderer.disableLiveFilmRaster = disableLiveFilmRaster
     renderer.flipFilmRaster = flipFilmRaster
+    renderer.enableSignalHijack = enableSignalHijack
 
-    let usage = "Usage: TaipeiPreview [--scalar] [--edition family|midnight] [--film-raster] [--film-raster-flip] [[--muted] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile heights... | seconds output.png [height]]"
+    if let profileHeights {
+        if useFilmRaster {
+            let profSec: Float?
+            if let explicitSeconds {
+                profSec = explicitSeconds
+            } else if let startSceneID {
+                profSec = Float(try sceneStartSeconds(for: startSceneID))
+            } else {
+                profSec = nil
+            }
+            try renderer.profileFilmRaster(heights: profileHeights, explicitSeconds: profSec)
+        } else {
+            try renderer.profile(heights: profileHeights)
+        }
+        return
+    }
+
+    let usage = "Usage: TaipeiPreview [--scalar] [--edition family|midnight] [--film-raster] [--film-raster-flip] [--enable-signal-hijack] [[--muted] [--duration s] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile heights... | seconds output.png [height]]"
     let filmDuration = Float(renderer.filmRenderer.durationSeconds)
     if let outPath = explicitOutPath {
         guard positional.isEmpty, !muted, !showTechnologies else {
@@ -559,9 +678,19 @@ func runPreview() throws {
             try renderer.capture(seconds: seconds, height: height, to: URL(fileURLWithPath: positional[1]))
         }
     } else {
-        let startSeconds = try startSceneID.map(sceneStartSeconds(for:)) ?? 0.0
+        let startSeconds: Double
+        if let explicitSeconds {
+            startSeconds = Double(explicitSeconds)
+        } else if let startSceneID {
+            startSeconds = try sceneStartSeconds(for: startSceneID)
+        } else {
+            startSeconds = 0.0
+        }
         if !disableLiveFilmRaster {
             try renderer.filmRenderer.preloadFilmRaster()
+        }
+        if liveDurationSeconds != nil {
+            renderer.trackLiveGpuTimings = true
         }
         let score = try AVAudioPlayer(contentsOf: resources.appendingPathComponent("TaipeiScore.wav"))
         let expectedDuration = renderer.filmRenderer.durationSeconds
@@ -629,6 +758,7 @@ func runPreview() throws {
         view.onTogglePlayPause = { [weak renderer] in renderer?.togglePlayPause() }
         view.onScrub = { [weak renderer] delta in renderer?.scrub(by: delta) }
         view.onJumpToScene = { [weak renderer] sceneNumber in renderer?.jumpToScene(sceneNumber) }
+        view.onToggleSignalHijack = { [weak renderer] in renderer?.toggleSignalHijack() }
         window.contentView = view
         window.center()
         window.makeKeyAndOrderFront(nil)
@@ -636,6 +766,27 @@ func runPreview() throws {
         guard transportClock.resume() else { throw PreviewError("Could not start the film score.") }
         app.activate()
         if showTechnologies { technologyPanel.show(nil) }
+        if let dur = liveDurationSeconds {
+            DispatchQueue.main.asyncAfter(deadline: .now() + dur) { [weak view, weak renderer] in
+                view?.isPaused = true
+                renderer?.score?.stop()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    let timings = (renderer?.recordedLiveGpuTimings() ?? []).sorted()
+                    if timings.isEmpty {
+                        fputs("Live dry-run completed with 0 rendered frames.\n", stderr)
+                        exit(1)
+                    }
+                    let median = timings[timings.count / 2]
+                    let p95 = timings[(timings.count * 95 + 99) / 100 - 1]
+                    let maxMs = timings[timings.count - 1]
+                    let drawableSize = view?.drawableSize ?? .zero
+                    print(String(format: "live dry-run | %.1fs | %dx%d | %d frames | median %.2f ms | p95 %.2f ms | max %.2f ms",
+                                 dur, Int(drawableSize.width), Int(drawableSize.height), timings.count, median, p95, maxMs))
+                    fflush(stdout)
+                    NSApplication.shared.terminate(nil)
+                }
+            }
+        }
         withExtendedLifetime((delegate, technologyPanel, window, renderer)) { app.run() }
     }
 }

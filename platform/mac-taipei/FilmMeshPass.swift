@@ -40,89 +40,38 @@ private struct FilmTensorSubUniforms {
     var deterministicSeed: UInt32
 }
 
-private struct FilmBlitUniforms {
-    var preExposure: Float
-    var flipVertical: UInt32
-    var pad0: UInt32 = 0
-    var pad1: UInt32 = 0
-}
-
-// Plain tonemap/blit for Batch R (Batch P adds bloom, DoF, CDL grade, grain, codec, and dither):
-//   - Pre-exposure 0.94 (from src/render/m1_post.hpp:75)
-//   - Asymptotic filmic curve filmicAsymp3 (from assets/shaders/m1_taipei_slice.hlsl:124-128, 1941)
-//   - Exact IEC 61966-2-1 linear-to-sRGB transfer into .bgra8Unorm
-private let filmPlainTonemapShaderSource = """
-#include <metal_stdlib>
-using namespace metal;
-
-struct FilmBlitUniforms {
-    float preExposure;
-    uint flipVertical;
-    uint pad0;
-    uint pad1;
-};
-
-struct FilmBlitOut {
-    float4 position [[position]];
-    float2 uv;
-};
-
-vertex FilmBlitOut filmPlainTonemapVS(uint vid [[vertex_id]]) {
-    FilmBlitOut o;
-    float2 uv = float2(float((vid << 1u) & 2u), float(vid & 2u));
-    o.uv = uv;
-    o.position = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
-    return o;
-}
-
-static float3 filmicAsymp3(float3 x) {
-    x = max(x, float3(0.0));
-    return (x * (x + 0.019175)) / (x * (x + 0.202468) + 0.065482);
-}
-
-static float3 linearToSrgbExact(float3 c) {
-    c = clamp(c, float3(0.0), float3(1.0));
-    float3 lo = c * 12.92;
-    float3 hi = 1.055 * pow(max(c, float3(1e-8)), float3(1.0 / 2.4)) - 0.055;
-    return select(hi, lo, c <= float3(0.0031308));
-}
-
-fragment float4 filmPlainTonemapPS(FilmBlitOut in [[stage_in]],
-                                   constant FilmBlitUniforms& u [[buffer(0)]],
-                                   texture2d<float> hdrTex [[texture(0)]],
-                                   sampler linearClamp [[sampler(0)]]) {
-    float2 uv = in.uv;
-    if (u.flipVertical != 0u) {
-        uv.y = 1.0 - uv.y;
-    }
-    float3 hdr = hdrTex.sample(linearClamp, uv, level(0.0)).rgb;
-    float3 mapped = filmicAsymp3(max(hdr, float3(0.0)) * u.preExposure);
-    float3 srgb = linearToSrgbExact(mapped);
-    return float4(srgb, 1.0);
-}
-"""
-
 private struct FilmRasterTargets {
-    let width: Int
-    let height: Int
-    let hdr: MTLTexture           // .rgba16Float (SV_Target0, trilogy_renderer.cpp:2205)
-    let distance: MTLTexture      // .r32Float    (SV_Target1, trilogy_renderer.cpp:2205)
-    let dofDistance: MTLTexture   // .r32Float    (SV_Target7, trilogy_renderer.cpp:2207)
+    static let maxBloomMips = 6 // kNumBloomMips (from src/render/m1_post.hpp:9)
+
+    let width: Int                // 16:9 internal canvas width (from src/render/m1_taipei_slice.cpp:2114, 4732)
+    let height: Int               // 16:9 internal canvas height
+    let hdr: MTLTexture           // .rgba16Float  (SV_Target0, trilogy_renderer.cpp:2205; m1_taipei_slice.cpp:2123-2125)
+    let distance: MTLTexture      // .r32Float     (SV_Target1, trilogy_renderer.cpp:2205; m1_taipei_slice.cpp:2126-2128)
+    let dofDistance: MTLTexture   // .r32Float     (SV_Target7, trilogy_renderer.cpp:2207; m1_taipei_slice.cpp:2130, 2260)
     let depth: MTLTexture         // .depth32Float (DSVFormat, trilogy_renderer.cpp:2136, 2207)
-    let glassColor: MTLTexture    // .rgba16Float (gSceneColorCopy t13, trilogy_renderer.cpp:2902-2910)
-    let glassDistance: MTLTexture // .r32Float    (gSceneDepthCopy t14, trilogy_renderer.cpp:2904-2911)
+    let glassColor: MTLTexture    // .rgba16Float  (gSceneColorCopy t13, trilogy_renderer.cpp:2902-2910)
+    let glassDistance: MTLTexture // .r32Float     (gSceneDepthCopy t14, trilogy_renderer.cpp:2904-2911)
+    let bloom: [MTLTexture]       // 6x .rgba16Float mip chain (m1_taipei_slice.cpp:2131-2139)
+    let canvasClean: MTLTexture   // .rgb10a2Unorm (DXGI_FORMAT_R10G10B10A2_UNORM, m1_taipei_slice.cpp:2141-2142)
 
     init(device: MTLDevice, width: Int, height: Int) throws {
         self.width = width
         self.height = height
 
-        func makeTex(_ format: MTLPixelFormat, usage: MTLTextureUsage, storage: MTLStorageMode = .private, label: String) throws -> MTLTexture {
+        func makeTex(
+            _ format: MTLPixelFormat,
+            texWidth: Int = width,
+            texHeight: Int = height,
+            usage: MTLTextureUsage,
+            storage: MTLStorageMode = .private,
+            label: String
+        ) throws -> MTLTexture {
             let desc = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: format, width: width, height: height, mipmapped: false)
+                pixelFormat: format, width: texWidth, height: texHeight, mipmapped: false)
             desc.storageMode = storage
             desc.usage = usage
             guard let tex = device.makeTexture(descriptor: desc) else {
-                throw PreviewError("Could not allocate \(label) (\(width)x\(height)).")
+                throw PreviewError("Could not allocate \(label) (\(texWidth)x\(texHeight)).")
             }
             tex.label = label
             return tex
@@ -130,10 +79,17 @@ private struct FilmRasterTargets {
 
         hdr = try makeTex(.rgba16Float, usage: [.renderTarget, .shaderRead], label: "Film SceneHDR")
         distance = try makeTex(.r32Float, usage: [.renderTarget, .shaderRead], label: "Film SceneDistance")
-        dofDistance = try makeTex(.r32Float, usage: [.renderTarget], label: "Film SceneDofDistance")
+        dofDistance = try makeTex(.r32Float, usage: [.renderTarget, .shaderRead], label: "Film SceneDofDistance")
         depth = try makeTex(.depth32Float, usage: [.renderTarget], label: "Film SceneDepth")
         glassColor = try makeTex(.rgba16Float, usage: [.shaderRead], label: "Film GlassColorCopy")
         glassDistance = try makeTex(.r32Float, usage: [.shaderRead], label: "Film GlassDistanceCopy")
+        bloom = try (0..<Self.maxBloomMips).map { m in
+            let mw = max(1, width >> (m + 1))
+            let mh = max(1, height >> (m + 1))
+            return try makeTex(.rgba16Float, texWidth: mw, texHeight: mh,
+                               usage: [.renderTarget, .shaderRead], label: "Film Bloom[\(m)]")
+        }
+        canvasClean = try makeTex(.rgb10a2Unorm, usage: [.renderTarget, .shaderRead], label: "Film CanvasClean")
     }
 }
 
@@ -216,6 +172,36 @@ final class FilmMeshRenderer {
     private let glassPsSampEquirect: Int
     private let glassPsSampLinearWrap: Int
 
+    // Post & present bindings looked up BY NAME from film-bindings.json (never hand-typed)
+    private let tensorCsBufConstants: Int
+    private let tensorCsTexOut: Int
+
+    private let bloomDownPsBufPost: Int
+    private let bloomDownPsTexSrc: Int
+    private let bloomDownPsSampClamp: Int
+
+    private let bloomUpPsBufPost: Int
+    private let bloomUpPsTexSrc: Int
+    private let bloomUpPsSampClamp: Int
+
+    private let compVsBufPost: Int
+    private let compVsTexDist: Int
+
+    private let compPsBufPost: Int
+    private let compPsTexHdr: Int
+    private let compPsTexBloom0: Int
+    private let compPsTexDofDist: Int
+    private let compPsTexHaloA: Int
+    private let compPsTexHaloB: Int
+    private let compPsSampClamp: Int
+
+    private let presPsBufPresent: Int
+    private let presPsTexClean: Int
+    private let presPsTexAbCompare: Int
+    private let presPsTexCodec: Int
+    private let presPsTexUiText: Int
+    private let presPsSampClamp: Int
+
     // GPU buffers (3-slot ring for per-frame dynamic uploads so 60 Hz live playback never races in-flight GPU reads)
     private static let frameRingSlots = 3
     private var frameRingIndex = 0
@@ -239,6 +225,8 @@ final class FilmMeshRenderer {
     private let msGgxLutTex: MTLTexture
     private let localProbesTex: MTLTexture
     private let tensorFieldTex: MTLTexture
+    private let dummyCodecTex: MTLTexture
+    private let dummyUiTextTex: MTLTexture
 
     // 4 static samplers mirrored explicitly from src/render/trilogy_renderer.cpp:2096-2127
     private let linearClampSampler: MTLSamplerState
@@ -247,6 +235,7 @@ final class FilmMeshRenderer {
     private let linearWrapSampler: MTLSamplerState
 
     // Pipelines & depth-stencil states mirrored explicitly from src/render/trilogy_renderer.cpp:2133-2303
+    // and src/render/m1_taipei_slice.cpp:1666-1768, 3147-3215
     private let tensorSubPipeline: MTLComputePipelineState
     private let depthOpaquePipeline: MTLRenderPipelineState
     private let depthCutoutPipeline: MTLRenderPipelineState
@@ -256,7 +245,10 @@ final class FilmMeshRenderer {
     private let meshGlassPipeline: MTLRenderPipelineState
     private let skyPipeline: MTLRenderPipelineState
     private let orbitalSkyPipeline: MTLRenderPipelineState
-    private let plainTonemapPipeline: MTLRenderPipelineState
+    private let bloomDownPipeline: MTLRenderPipelineState
+    private let bloomUpPipeline: MTLRenderPipelineState
+    private let compositePipeline: MTLRenderPipelineState
+    private let presentPipeline: MTLRenderPipelineState
 
     private let depthPrepassState: MTLDepthStencilState
     private let meshEqualDepthState: MTLDepthStencilState
@@ -265,6 +257,7 @@ final class FilmMeshRenderer {
     private let orbitalDepthState: MTLDepthStencilState
 
     private var targets: FilmRasterTargets?
+    private var flipScratchTex: MTLTexture?
 
     init(device: MTLDevice, queue: MTLCommandQueue, resourcesURL: URL, seed: UInt64) throws {
         self.device = device
@@ -360,6 +353,35 @@ final class FilmMeshRenderer {
         glassPsSampEquirect      = try manifest.sampler("m2-mesh-glass-ps", "equirectSampler")
         glassPsSampLinearWrap    = try manifest.sampler("m2-mesh-glass-ps", "linearWrap")
 
+        tensorCsBufConstants = try manifest.buffer("tensor", "M1TensorSubCB")
+        tensorCsTexOut       = try manifest.texture("tensor", "gOutTensorTex")
+
+        bloomDownPsBufPost   = try manifest.buffer("bloom-down", "M1PostCB")
+        bloomDownPsTexSrc    = try manifest.texture("bloom-down", "gSrcTex")
+        bloomDownPsSampClamp = try manifest.sampler("bloom-down", "gLinearClamp")
+
+        bloomUpPsBufPost     = try manifest.buffer("bloom-up", "M1PostCB")
+        bloomUpPsTexSrc      = try manifest.texture("bloom-up", "gSrcTex")
+        bloomUpPsSampClamp   = try manifest.sampler("bloom-up", "gLinearClamp")
+
+        compVsBufPost        = try manifest.buffer("composite-vertex", "M1PostCB")
+        compVsTexDist        = try manifest.texture("composite-vertex", "gSceneDistTex")
+
+        compPsBufPost        = try manifest.buffer("composite-fragment", "M1PostCB")
+        compPsTexHdr         = try manifest.texture("composite-fragment", "gSceneHdrTex")
+        compPsTexBloom0      = try manifest.texture("composite-fragment", "gBloomMip0")
+        compPsTexDofDist     = try manifest.texture("composite-fragment", "gDofDistTex")
+        compPsTexHaloA       = try manifest.texture("composite-fragment", "gBloomHaloA")
+        compPsTexHaloB       = try manifest.texture("composite-fragment", "gBloomHaloB")
+        compPsSampClamp      = try manifest.sampler("composite-fragment", "gLinearClamp")
+
+        presPsBufPresent     = try manifest.buffer("present-fragment", "M1PresentCB")
+        presPsTexClean       = try manifest.texture("present-fragment", "gCanvasCleanTex")
+        presPsTexAbCompare   = try manifest.texture("present-fragment", "gCanvasAbCompareTex")
+        presPsTexCodec       = try manifest.texture("present-fragment", "gCodecDecodedTex")
+        presPsTexUiText      = try manifest.texture("present-fragment", "gUiTextTex")
+        presPsSampClamp      = try manifest.sampler("present-fragment", "gLinearClamp")
+
         // 2. Load & SHA-256-check all 7 shared .btex textures and 8 .bmesh meshes via AssetCatalog (Assets.swift).
         let catalog = try AssetCatalog(resourcesURL: resourcesURL, device: device, queue: queue)
         let evaluator = try BakedPhysicsEvaluator(catalog: catalog)
@@ -385,6 +407,26 @@ final class FilmMeshRenderer {
         }
         tensorTex.label = "Film tensorField"
         tensorFieldTex = tensorTex
+
+        // Placeholder textures for PSPresentLetterboxHud unbound slots (src/render/m1_taipei_slice.cpp:1947-1951, 3285-3295):
+        //   t2 gCodecDecodedTex (RGBA8_UNORM; unused when codecHwTexValid==0 -> sampleShaderCodecSubstitute)
+        //   t3 gUiTextTex (R8_UNORM null SRV in English / clean mode when gHudFlags bits 16..17 are 0)
+        let codecDummyDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
+        codecDummyDesc.storageMode = .private
+        codecDummyDesc.usage = [.shaderRead]
+        let uiTextDummyDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r8Unorm, width: 1, height: 1, mipmapped: false)
+        uiTextDummyDesc.storageMode = .private
+        uiTextDummyDesc.usage = [.shaderRead]
+        guard let codecDummy = device.makeTexture(descriptor: codecDummyDesc),
+              let uiTextDummy = device.makeTexture(descriptor: uiTextDummyDesc) else {
+            throw PreviewError("Could not allocate present-pass placeholder textures.")
+        }
+        codecDummy.label = "Film gCodecDecodedTex placeholder"
+        uiTextDummy.label = "Film gUiTextTex placeholder"
+        dummyCodecTex = codecDummy
+        dummyUiTextTex = uiTextDummy
 
         // Verify all 8 committed .bmesh files through AssetCatalog (SHA-256 + 64 B vertex stride check)
         // matching Vertex {p@0, n@16, uv@32, tangent@48} in docs/shader-reflection/m2-mesh-vs.json and film_core.h:210-214.
@@ -486,6 +528,14 @@ final class FilmMeshRenderer {
         blit.copy(from: lbStage, sourceOffset: 0, to: lb, destinationOffset: 0, size: lbBytes)
         blit.copy(from: cbStage, sourceOffset: 0, to: cb, destinationOffset: 0, size: cbBytes)
         blit.fill(buffer: verBuf, range: 0..<64, value: 0)
+        let onePixelSize = MTLSize(width: 1, height: 1, depth: 1)
+        let zeroTexOrigin = MTLOrigin(x: 0, y: 0, z: 0)
+        blit.copy(from: verBuf, sourceOffset: 0, sourceBytesPerRow: 4, sourceBytesPerImage: 4,
+                  sourceSize: onePixelSize, to: codecDummy, destinationSlice: 0, destinationLevel: 0,
+                  destinationOrigin: zeroTexOrigin)
+        blit.copy(from: verBuf, sourceOffset: 0, sourceBytesPerRow: 1, sourceBytesPerImage: 1,
+                  sourceSize: onePixelSize, to: uiTextDummy, destinationSlice: 0, destinationLevel: 0,
+                  destinationOrigin: zeroTexOrigin)
         blit.endEncoding()
         uploadCmd.commit()
         uploadCmd.waitUntilCompleted()
@@ -572,7 +622,7 @@ final class FilmMeshRenderer {
             sAddr: .repeat, tAddr: .repeat, rAddr: .repeat,
             maxAniso: 1, lodBias: 0.25)
 
-        // 4. Load film.metallib & build explicit PSOs and DepthStencilStates (trilogy_renderer.cpp:2133-2303)
+        // 4. Load film.metallib & build explicit PSOs and DepthStencilStates (trilogy_renderer.cpp:2133-2303; m1_taipei_slice.cpp:1666-1768, 3147-3215)
         let filmLibURL = resourcesURL.appendingPathComponent("film.metallib")
         let filmLibrary = try device.makeLibrary(URL: filmLibURL)
         func filmFn(_ name: String) throws -> MTLFunction {
@@ -581,12 +631,7 @@ final class FilmMeshRenderer {
             }
             return fn
         }
-        let taipeiLibURL = resourcesURL.appendingPathComponent("Taipei.metallib")
-        let taipeiLibrary = try device.makeLibrary(URL: taipeiLibURL)
-        guard let tensorFn = taipeiLibrary.makeFunction(name: "CSLiveTensorSub") else {
-            throw PreviewError("Taipei.metallib is missing CSLiveTensorSub.")
-        }
-        tensorSubPipeline = try device.makeComputePipelineState(function: tensorFn)
+        tensorSubPipeline = try device.makeComputePipelineState(function: try filmFn("CSLiveTensorSub"))
 
         let vsMain = try filmFn("VSMain")
         let psDepthCutout = try filmFn("PSDepthCutout")
@@ -596,6 +641,12 @@ final class FilmMeshRenderer {
         let psMediaFacade = try filmFn("PSMediaFacade")
         let vsSky = try filmFn("VSSky")
         let psSky = try filmFn("PSSky")
+        let vsFullscreen = try filmFn("previewVertex")
+        let psBloomDown = try filmFn("PSBloomDownsample")
+        let psBloomUp = try filmFn("PSBloomUpsample")
+        let vsComposite = try filmFn("VSCompositeCanvas")
+        let psComposite = try filmFn("PSCompositeCanvas")
+        let psPresent = try filmFn("PSPresentLetterboxHud")
 
         // Depth prepass PSOs (src/render/trilogy_renderer.cpp:2133-2170):
         //   NumRenderTargets = 0, DSVFormat = DXGI_FORMAT_D32_FLOAT, SampleCount = 1,
@@ -710,25 +761,82 @@ final class FilmMeshRenderer {
         glassLessEqualWriteDepthState = try makeDepthState(label: "Glass LESS_EQUAL+WRITE", compare: .lessEqual, write: true)
         // Sky: DepthEnable=TRUE, DepthWriteMask=ZERO, DepthFunc=LESS_EQUAL (:2297)
         skyLessEqualDepthState = try makeDepthState(label: "Sky LESS_EQUAL+NOWRITE", compare: .lessEqual, write: false)
-        // Orbital sky: DepthEnable=FALSE (:2300)
-        orbitalDepthState = try makeDepthState(label: "Orbital ALWAYS+NOWRITE", compare: .always, write: false)
+        // Orbital sky & post/present passes: DepthEnable=FALSE (:2300, m1_taipei_slice.cpp:1666, 3147)
+        orbitalDepthState = try makeDepthState(label: "Orbital/Post ALWAYS+NOWRITE", compare: .always, write: false)
 
-        // Plain tonemap/blit PSO (.rgba16Float -> .bgra8Unorm)
-        let blitLib = try device.makeLibrary(source: filmPlainTonemapShaderSource, options: nil)
-        guard let blitVS = blitLib.makeFunction(name: "filmPlainTonemapVS"),
-              let blitPS = blitLib.makeFunction(name: "filmPlainTonemapPS") else {
-            throw PreviewError("Could not compile filmPlainTonemap shader.")
+        // Post & present PSOs mirrored explicitly from src/render/m1_taipei_slice.cpp:1666-1768, 3147-3215
+        func makePostPipeline(
+            label: String,
+            vertex: MTLFunction,
+            fragment: MTLFunction,
+            format: MTLPixelFormat,
+            additive: Bool
+        ) throws -> MTLRenderPipelineState {
+            let pd = MTLRenderPipelineDescriptor()
+            pd.label = label
+            pd.vertexFunction = vertex
+            pd.fragmentFunction = fragment
+            pd.vertexDescriptor = nil
+            pd.rasterSampleCount = 1
+            pd.isAlphaToCoverageEnabled = false
+            pd.isAlphaToOneEnabled = false
+            pd.isRasterizationEnabled = true
+            pd.depthAttachmentPixelFormat = .invalid
+            pd.stencilAttachmentPixelFormat = .invalid
+            for idx in 1..<8 {
+                pd.colorAttachments[idx].pixelFormat = .invalid
+                pd.colorAttachments[idx].isBlendingEnabled = false
+                pd.colorAttachments[idx].writeMask = []
+            }
+            let c0 = pd.colorAttachments[0]!
+            c0.pixelFormat = format
+            c0.writeMask = .all
+            if additive {
+                // src/render/m1_taipei_slice.cpp:3154-3160 (psoBloomUpAdditive)
+                c0.isBlendingEnabled = true
+                c0.sourceRGBBlendFactor = .one
+                c0.destinationRGBBlendFactor = .one
+                c0.rgbBlendOperation = .add
+                c0.sourceAlphaBlendFactor = .one
+                c0.destinationAlphaBlendFactor = .zero
+                c0.alphaBlendOperation = .add
+            } else {
+                c0.isBlendingEnabled = false
+            }
+            return try device.makeRenderPipelineState(descriptor: pd)
         }
-        let blitDesc = MTLRenderPipelineDescriptor()
-        blitDesc.label = "Film plain tonemap blit"
-        blitDesc.vertexFunction = blitVS
-        blitDesc.fragmentFunction = blitPS
-        blitDesc.vertexDescriptor = nil
-        blitDesc.rasterSampleCount = 1
-        blitDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
-        blitDesc.colorAttachments[0].isBlendingEnabled = false
-        blitDesc.colorAttachments[0].writeMask = .all
-        plainTonemapPipeline = try device.makeRenderPipelineState(descriptor: blitDesc)
+
+        // psoBloomDown: RGBA16F, BlendEnable=FALSE (src/render/m1_taipei_slice.cpp:3207-3208)
+        bloomDownPipeline = try makePostPipeline(
+            label: "Film PSBloomDownsample",
+            vertex: vsFullscreen,
+            fragment: psBloomDown,
+            format: .rgba16Float,
+            additive: false)
+
+        // psoBloomUpAdditive: RGBA16F, additive blend ONE+ONE (src/render/m1_taipei_slice.cpp:3210-3211)
+        bloomUpPipeline = try makePostPipeline(
+            label: "Film PSBloomUpsample",
+            vertex: vsFullscreen,
+            fragment: psBloomUp,
+            format: .rgba16Float,
+            additive: true)
+
+        // psoCompositeCanvas: R10G10B10A2_UNORM (.rgb10a2Unorm), BlendEnable=FALSE (src/render/m1_taipei_slice.cpp:2141-2142, 3213-3214)
+        compositePipeline = try makePostPipeline(
+            label: "Film PSCompositeCanvas",
+            vertex: vsComposite,
+            fragment: psComposite,
+            format: .rgb10a2Unorm,
+            additive: false)
+
+        // psoPresentClean / psoCaptureClean: 8-bit swapchain/capture (.bgra8Unorm), BlendEnable=FALSE (src/render/m1_taipei_slice.cpp:1749-1764)
+        presentPipeline = try makePostPipeline(
+            label: "Film PSPresentLetterboxHud (clean)",
+            vertex: vsFullscreen,
+            fragment: psPresent,
+            format: .bgra8Unorm,
+            additive: false)
     }
 
     deinit {
@@ -741,13 +849,19 @@ final class FilmMeshRenderer {
         to outputPass: MTLRenderPassDescriptor,
         filmSeconds: Float,
         edition: FilmEdition,
-        flipVertical: Bool = false
+        flipVertical: Bool = false,
+        showPresentOverlay: Bool = false,
+        codecHijackActive: Bool = false
     ) throws -> MTLTexture {
         guard let destination = outputPass.colorAttachments[0].texture else {
             throw PreviewError("FilmMeshRenderer requires a destination texture.")
         }
-        let width = destination.width
-        let height = destination.height
+        let destWidth = destination.width
+        let destHeight = destination.height
+        // 16:9 letterbox rectangle inside destination target (src/render/m1_scene.cpp:359-387; m1_taipei_slice.cpp:4732)
+        let lb = boo_film_letterbox_16x9(UInt32(destWidth), UInt32(destHeight))
+        let width = max(1, Int(lb.width.rounded()))
+        let height = max(1, Int(lb.height.rounded()))
         if targets?.width != width || targets?.height != height {
             targets = try FilmRasterTargets(device: device, width: width, height: height)
         }
@@ -913,8 +1027,8 @@ final class FilmMeshRenderer {
                 revealOpen01: frameView.reveal_open01,
                 isMidnight: editionCode,
                 deterministicSeed: frameView.deterministic_seed)
-            compute.setBytes(&tsc, length: MemoryLayout<FilmTensorSubUniforms>.stride, index: 0)
-            compute.setTexture(tensorFieldTex, index: 0)
+            compute.setBytes(&tsc, length: MemoryLayout<FilmTensorSubUniforms>.stride, index: tensorCsBufConstants)
+            compute.setTexture(tensorFieldTex, index: tensorCsTexOut)
             compute.dispatchThreadgroups(
                 MTLSize(width: 40, height: 23, depth: 1),
                 threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
@@ -922,7 +1036,7 @@ final class FilmMeshRenderer {
         }
 
         // Helper configuring explicit rasterizer state on every render encoder (src/render/trilogy_renderer.cpp:2134, 2203, 3827)
-        func configureRasterizer(_ encoder: MTLRenderCommandEncoder) {
+        func configureRasterizer(_ encoder: MTLRenderCommandEncoder, targetWidth: Int = width, targetHeight: Int = height) {
             // D3D12 FrontCounterClockwise = FALSE (clockwise is front); clip-space +Y is up and viewport (0,0) is top-left
             // identically in D3D12 and Metal (no -fvk-invert-y), so .clockwise preserves SV_IsFrontFace / [[front_facing]].
             encoder.setFrontFacing(.clockwise)
@@ -931,9 +1045,9 @@ final class FilmMeshRenderer {
             encoder.setDepthClipMode(.clip)
             encoder.setViewport(MTLViewport(
                 originX: 0.0, originY: 0.0,
-                width: Double(width), height: Double(height),
+                width: Double(targetWidth), height: Double(targetHeight),
                 znear: 0.0, zfar: 1.0))
-            encoder.setScissorRect(MTLScissorRect(x: 0, y: 0, width: width, height: height))
+            encoder.setScissorRect(MTLScissorRect(x: 0, y: 0, width: targetWidth, height: targetHeight))
         }
 
         let batches: UnsafeBufferPointer<BooFilmDrawBatch>
@@ -954,7 +1068,9 @@ final class FilmMeshRenderer {
         var drawCB = frameView.draw_constants
 
         if frameView.is_orbital {
-            // Orbital cutaway path at 295-301 s (src/render/m1_taipei_slice.cpp:4204-4206, trilogy_renderer.cpp:2298-2302, 4426-4477)
+            // Orbital cutaway path at 295-301 s (src/render/m1_taipei_slice.cpp:4204-4206, 4373-4379; trilogy_renderer.cpp:2298-2302, 4426-4477)
+            // PSSky writes o.distance = kSceneFar and o.dofDistance = kSceneFar (assets/shaders/m2_mesh.hlsl:4821-4822),
+            // matching D3D12's post-orbital CopyResource(sceneDofDepth, sceneDepth) at m1_taipei_slice.cpp:4373-4379.
             let orbPass = MTLRenderPassDescriptor()
             orbPass.colorAttachments[0].texture = targets.hdr
             orbPass.colorAttachments[0].loadAction = .dontCare
@@ -964,7 +1080,7 @@ final class FilmMeshRenderer {
             orbPass.colorAttachments[1].storeAction = .store
             orbPass.colorAttachments[7].texture = targets.dofDistance
             orbPass.colorAttachments[7].loadAction = .dontCare
-            orbPass.colorAttachments[7].storeAction = .dontCare
+            orbPass.colorAttachments[7].storeAction = .store
 
             guard let enc = command.makeRenderCommandEncoder(descriptor: orbPass) else {
                 throw PreviewError("Could not start film orbital sky pass.")
@@ -1048,7 +1164,8 @@ final class FilmMeshRenderer {
             colorPass.colorAttachments[7].texture = targets.dofDistance
             colorPass.colorAttachments[7].loadAction = .clear
             colorPass.colorAttachments[7].clearColor = MTLClearColor(red: 3200.0, green: 0, blue: 0, alpha: 0)
-            colorPass.colorAttachments[7].storeAction = needGlassPass ? .store : .dontCare
+            // Always .store optical DoF distance so PSCompositeCanvas (gDofDistTex, t3) can read it (m1_taipei_slice.cpp:2260, 4027).
+            colorPass.colorAttachments[7].storeAction = .store
 
             colorPass.depthAttachment.texture = targets.depth
             colorPass.depthAttachment.loadAction = .load
@@ -1170,7 +1287,7 @@ final class FilmMeshRenderer {
 
                 glassPass.colorAttachments[7].texture = targets.dofDistance
                 glassPass.colorAttachments[7].loadAction = .load
-                glassPass.colorAttachments[7].storeAction = .dontCare
+                glassPass.colorAttachments[7].storeAction = .store
 
                 glassPass.depthAttachment.texture = targets.depth
                 glassPass.depthAttachment.loadAction = .load
@@ -1228,19 +1345,179 @@ final class FilmMeshRenderer {
             }
         }
 
-        // 4. Plain tonemap/blit from rgba16Float HDR target into .bgra8Unorm destination
-        guard let blitEnc = command.makeRenderCommandEncoder(descriptor: outputPass) else {
-            throw PreviewError("Could not start film plain tonemap blit pass.")
+        // 5. Pass 2A & 2B: Six-Level Karis 13-Tap Downsample + Weighted 9-Tap Tent Additive HDR Bloom
+        //    (from src/render/m1_taipei_slice.cpp:3931-3974; src/render/m1_post.hpp:9-64; assets/shaders/m1_taipei_slice.hlsl:1637-1728)
+        let bloomCount = max(1, min(FilmRasterTargets.maxBloomMips, Int(frameView.bloom_count)))
+        try withUnsafePointer(to: &frameView.bloom_down_constants) { tuplePtr in
+            let downCBs = UnsafeRawPointer(tuplePtr).assumingMemoryBound(to: BooFilmPostConstants.self)
+            for m in 0..<bloomCount {
+                let srcTex = (m == 0) ? targets.hdr : targets.bloom[m - 1]
+                let dstTex = targets.bloom[m]
+                let pass = MTLRenderPassDescriptor()
+                pass.colorAttachments[0].texture = dstTex
+                pass.colorAttachments[0].loadAction = .dontCare
+                pass.colorAttachments[0].storeAction = .store
+                guard let enc = command.makeRenderCommandEncoder(descriptor: pass) else {
+                    throw PreviewError("Could not start film bloom downsample pass \(m).")
+                }
+                enc.label = "Film PSBloomDownsample [\(m)]"
+                configureRasterizer(enc, targetWidth: dstTex.width, targetHeight: dstTex.height)
+                enc.setRenderPipelineState(bloomDownPipeline)
+                enc.setDepthStencilState(orbitalDepthState)
+                var cb = downCBs[m]
+                enc.setFragmentBytes(&cb, length: MemoryLayout<BooFilmPostConstants>.size, index: bloomDownPsBufPost)
+                enc.setFragmentTexture(srcTex, index: bloomDownPsTexSrc)
+                enc.setFragmentSamplerState(linearClampSampler, index: bloomDownPsSampClamp)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+            }
         }
-        blitEnc.label = "Film plain tonemap blit"
-        configureRasterizer(blitEnc)
-        blitEnc.setRenderPipelineState(plainTonemapPipeline)
-        var blitUniforms = FilmBlitUniforms(preExposure: 0.94, flipVertical: flipVertical ? 1 : 0)
-        blitEnc.setFragmentBytes(&blitUniforms, length: MemoryLayout<FilmBlitUniforms>.stride, index: 0)
-        blitEnc.setFragmentTexture(targets.hdr, index: 0)
-        blitEnc.setFragmentSamplerState(linearClampSampler, index: 0)
-        blitEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        blitEnc.endEncoding()
+
+        if bloomCount >= 2 {
+            try withUnsafePointer(to: &frameView.bloom_up_constants) { tuplePtr in
+                let upCBs = UnsafeRawPointer(tuplePtr).assumingMemoryBound(to: BooFilmPostConstants.self)
+                for m in (0..<(bloomCount - 1)).reversed() {
+                    let dstIdx = m
+                    let srcIdx = m + 1
+                    let srcTex = targets.bloom[srcIdx]
+                    let dstTex = targets.bloom[dstIdx]
+                    let pass = MTLRenderPassDescriptor()
+                    pass.colorAttachments[0].texture = dstTex
+                    pass.colorAttachments[0].loadAction = .load // additive blend onto dstTex (m1_taipei_slice.cpp:3955, 3966)
+                    pass.colorAttachments[0].storeAction = .store
+                    guard let enc = command.makeRenderCommandEncoder(descriptor: pass) else {
+                        throw PreviewError("Could not start film bloom upsample pass \(srcIdx)->\(dstIdx).")
+                    }
+                    enc.label = "Film PSBloomUpsample [\(srcIdx)->\(dstIdx)]"
+                    configureRasterizer(enc, targetWidth: dstTex.width, targetHeight: dstTex.height)
+                    enc.setRenderPipelineState(bloomUpPipeline)
+                    enc.setDepthStencilState(orbitalDepthState)
+                    var cb = upCBs[srcIdx]
+                    enc.setFragmentBytes(&cb, length: MemoryLayout<BooFilmPostConstants>.size, index: bloomUpPsBufPost)
+                    enc.setFragmentTexture(srcTex, index: bloomUpPsTexSrc)
+                    enc.setFragmentSamplerState(linearClampSampler, index: bloomUpPsSampClamp)
+                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                    enc.endEncoding()
+                }
+            }
+        }
+
+        // 6. Pass 3: Clean 16:9 Canvas Composite into R10G10B10A2_UNORM (.rgb10a2Unorm) CanvasClean
+        //    Bokeh DoF, lateral CA, anamorphic streaks, lens ghosts/halo, halation, CDL+OkLab act print grade,
+        //    sample-deterministic film grain & 10-bit IGN dither
+        //    (from src/render/m1_taipei_slice.cpp:3980-4031; assets/shaders/m1_taipei_slice.hlsl:1818-2070)
+        do {
+            let compPass = MTLRenderPassDescriptor()
+            compPass.colorAttachments[0].texture = targets.canvasClean
+            compPass.colorAttachments[0].loadAction = .dontCare
+            compPass.colorAttachments[0].storeAction = .store
+            guard let compEnc = command.makeRenderCommandEncoder(descriptor: compPass) else {
+                throw PreviewError("Could not start film composite canvas pass.")
+            }
+            compEnc.label = "Film PSCompositeCanvas"
+            configureRasterizer(compEnc, targetWidth: width, targetHeight: height)
+            compEnc.setRenderPipelineState(compositePipeline)
+            compEnc.setDepthStencilState(orbitalDepthState)
+
+            var compCB = frameView.composite_constants
+            compEnc.setVertexBytes(&compCB, length: MemoryLayout<BooFilmPostConstants>.size, index: compVsBufPost)
+            compEnc.setVertexTexture(targets.distance, index: compVsTexDist)
+
+            compEnc.setFragmentBytes(&compCB, length: MemoryLayout<BooFilmPostConstants>.size, index: compPsBufPost)
+            let haloAIdx = max(0, min(bloomCount - 1, Int(frameView.halo_a_mip)))
+            let haloBIdx = max(0, min(bloomCount - 1, Int(frameView.halo_b_mip)))
+            compEnc.setFragmentTexture(targets.hdr, index: compPsTexHdr)
+            compEnc.setFragmentTexture(targets.bloom[0], index: compPsTexBloom0)
+            compEnc.setFragmentTexture(targets.dofDistance, index: compPsTexDofDist)
+            compEnc.setFragmentTexture(targets.bloom[haloAIdx], index: compPsTexHaloA)
+            compEnc.setFragmentTexture(targets.bloom[haloBIdx], index: compPsTexHaloB)
+            compEnc.setFragmentSamplerState(linearClampSampler, index: compPsSampClamp)
+            compEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            compEnc.endEncoding()
+        }
+
+        // 7. Pass 4: Swapchain / Capture 16:9 Letterbox Catmull-Rom Blit + Codec Substitute + 8-bit IGN Dither
+        //    (from src/render/m1_taipei_slice.cpp:4712-5021, 5346-5353; assets/shaders/m1_taipei_slice.hlsl:2224-2254, 3080-3180, 5238-5275)
+        let presentPassDesc: MTLRenderPassDescriptor
+        var scratchForFlip: MTLTexture?
+        if flipVertical {
+            if flipScratchTex?.width != destWidth || flipScratchTex?.height != destHeight {
+                let sDesc = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: .bgra8Unorm, width: destWidth, height: destHeight, mipmapped: false)
+                sDesc.storageMode = .private
+                sDesc.usage = [.renderTarget]
+                guard let sTex = device.makeTexture(descriptor: sDesc) else {
+                    throw PreviewError("Could not allocate vertical-flip diagnostic scratch texture.")
+                }
+                sTex.label = "Film flipScratch"
+                flipScratchTex = sTex
+            }
+            guard let sTex = flipScratchTex else {
+                throw PreviewError("Missing vertical-flip scratch texture.")
+            }
+            scratchForFlip = sTex
+            let sPass = MTLRenderPassDescriptor()
+            sPass.colorAttachments[0].texture = sTex
+            sPass.colorAttachments[0].loadAction = .dontCare
+            sPass.colorAttachments[0].storeAction = .store
+            presentPassDesc = sPass
+        } else {
+            presentPassDesc = outputPass
+        }
+
+        do {
+            var presentCB = BooFilmPresentConstants()
+            let targetBits: UInt32 = (destination.pixelFormat == .bgr10a2Unorm || destination.pixelFormat == .rgb10a2Unorm) ? 10 : 8
+            boo_film_build_present_constants(
+                filmSeconds,
+                UInt32(destWidth),
+                UInt32(destHeight),
+                UInt32(width),
+                UInt32(height),
+                targetBits,
+                editionCode,
+                filmSeed,
+                showPresentOverlay,
+                codecHijackActive,
+                &presentCB)
+
+            guard let presEnc = command.makeRenderCommandEncoder(descriptor: presentPassDesc) else {
+                throw PreviewError("Could not start film present pass.")
+            }
+            presEnc.label = "Film PSPresentLetterboxHud"
+            configureRasterizer(presEnc, targetWidth: destWidth, targetHeight: destHeight)
+            presEnc.setRenderPipelineState(presentPipeline)
+            presEnc.setDepthStencilState(orbitalDepthState)
+            presEnc.setFragmentBytes(&presentCB, length: MemoryLayout<BooFilmPresentConstants>.size, index: presPsBufPresent)
+            presEnc.setFragmentTexture(targets.canvasClean, index: presPsTexClean)
+            presEnc.setFragmentTexture(targets.canvasClean, index: presPsTexAbCompare)
+            presEnc.setFragmentTexture(dummyCodecTex, index: presPsTexCodec)
+            presEnc.setFragmentTexture(dummyUiTextTex, index: presPsTexUiText)
+            presEnc.setFragmentSamplerState(linearClampSampler, index: presPsSampClamp)
+            presEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            presEnc.endEncoding()
+        }
+
+        if let sTex = scratchForFlip {
+            guard let flipBlit = command.makeBlitCommandEncoder() else {
+                throw PreviewError("Could not create vertical-flip diagnostic blit encoder.")
+            }
+            flipBlit.label = "Film vertical-flip diagnostic copy"
+            let rowSize = MTLSize(width: destWidth, height: 1, depth: 1)
+            for y in 0..<destHeight {
+                flipBlit.copy(
+                    from: sTex,
+                    sourceSlice: 0,
+                    sourceLevel: 0,
+                    sourceOrigin: MTLOrigin(x: 0, y: y, z: 0),
+                    sourceSize: rowSize,
+                    to: destination,
+                    destinationSlice: 0,
+                    destinationLevel: 0,
+                    destinationOrigin: MTLOrigin(x: 0, y: destHeight - 1 - y, z: 0))
+            }
+            flipBlit.endEncoding()
+        }
 
         return targets.hdr
     }
@@ -1249,7 +1526,8 @@ final class FilmMeshRenderer {
         to texture: MTLTexture,
         filmSeconds: Float,
         edition: FilmEdition,
-        flipVertical: Bool
+        flipVertical: Bool,
+        codecHijackActive: Bool = false
     ) throws -> (gpuMilliseconds: Double, hdrNonFiniteComponents: Int) {
         guard let command = queue.makeCommandBuffer() else {
             throw PreviewError("Could not create film capture command buffer.")
@@ -1259,7 +1537,14 @@ final class FilmMeshRenderer {
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
 
-        let hdrTex = try encode(command, to: pass, filmSeconds: filmSeconds, edition: edition, flipVertical: flipVertical)
+        let hdrTex = try encode(
+            command,
+            to: pass,
+            filmSeconds: filmSeconds,
+            edition: edition,
+            flipVertical: flipVertical,
+            showPresentOverlay: false,
+            codecHijackActive: codecHijackActive)
         let rowBytes = hdrTex.width * 4 * MemoryLayout<UInt16>.stride
         let totalBytes = rowBytes * hdrTex.height
         guard let readback = device.makeBuffer(length: totalBytes, options: .storageModeShared),

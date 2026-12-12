@@ -15,6 +15,12 @@ build=".build"
 mkdir -p "$build"
 
 stages=(
+    fullscreen
+    tensor
+    bloom-down
+    bloom-up
+    composite-vertex
+    composite-fragment
     m2-mesh-vs
     m2-depth-cutout-ps
     m2-mesh-ps
@@ -173,8 +179,16 @@ failures=0
 
 for stage in "${stages[@]}"; do
     norm_spv="$tmp_dir/$stage.spv"
-    msl="$build/$stage.metal"
-    air="$build/$stage.air"
+    case "$stage" in
+        fullscreen|tensor|bloom-down|bloom-up|composite-vertex|composite-fragment)
+            msl="$build/film-$stage.metal"
+            air="$build/film-$stage.air"
+            ;;
+        *)
+            msl="$build/$stage.metal"
+            air="$build/$stage.air"
+            ;;
+    esac
 
     rename_args=()
     case "$stage" in
@@ -215,6 +229,7 @@ if ! python3 - "../../docs/shader-reflection" "$build" "$tmp_dir/shifts.txt" "$q
 import json
 import os
 import re
+import subprocess
 import sys
 
 refl_dir, build_dir, shifts_path, quiet_arg = sys.argv[1:5]
@@ -232,7 +247,7 @@ def expected_binding(cat, vk):
         return ("buffer", (vk - t_shift) + 4)
     if cat == "separate_images":
         return ("texture", vk - t_shift)
-    if cat == "storage_images":
+    if cat in ("storage_images", "images"):
         return ("texture", (vk - u_shift) + 24)
     if cat == "separate_samplers":
         return ("sampler", vk - s_shift)
@@ -241,13 +256,20 @@ def expected_binding(cat, vk):
 entry_re = re.compile(r"\b(?:vertex|fragment|kernel)\s+\S+\s+[A-Za-z0-9_]+\s*\((.*?)\)\s*\{", re.S)
 attr_re = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\[\[\s*(buffer|texture|sampler)\s*\(\s*(\d+)\s*\)\s*\]\]")
 
+shared_post_stages = {"fullscreen", "tensor", "bloom-down", "bloom-up", "composite-vertex", "composite-fragment"}
 all_stage_bindings = {}
 errors = []
 
 for stage in stages:
     refl_path = os.path.join(refl_dir, f"{stage}.json")
-    msl_path = os.path.join(build_dir, f"{stage}.metal")
-    refl = json.load(open(refl_path, "r", encoding="utf-8"))
+    if os.path.isfile(refl_path):
+        refl = json.load(open(refl_path, "r", encoding="utf-8"))
+    else:
+        spv_path = os.path.join(build_dir, f"{stage}.spv")
+        refl_raw = subprocess.check_output(["spirv-cross", spv_path, "--reflect"], text=True)
+        refl = json.loads(refl_raw)
+    msl_name = f"film-{stage}.metal" if stage in shared_post_stages else f"{stage}.metal"
+    msl_path = os.path.join(build_dir, msl_name)
     msl_text = open(msl_path, "r", encoding="utf-8").read()
 
     m_entry = entry_re.search(msl_text)
@@ -261,7 +283,7 @@ for stage in stages:
 
     stage_record = {"buffers": {}, "textures": {}, "samplers": {}}
     printable = []
-    for cat in ("ubos", "ssbos", "separate_images", "storage_images", "separate_samplers"):
+    for cat in ("ubos", "ssbos", "separate_images", "storage_images", "images", "separate_samplers"):
         for res in refl.get(cat, []):
             raw_name = res["name"]
             # UBOs reflect as "type.<CBufferName>" while MSL names the parameter "<CBufferName>".

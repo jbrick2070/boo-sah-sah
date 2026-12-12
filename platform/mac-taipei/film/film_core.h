@@ -11,6 +11,7 @@
 #include "boo/city_modules.hpp"
 #include "boo/director.hpp"
 #include "boo/m1_scene.hpp"
+#include "../../src/render/m1_post.hpp"
 
 #include <array>
 #include <filesystem>
@@ -120,6 +121,14 @@ struct GpuRotorWashConstants {
 struct GpuLiveParticle {
     float posAndAge[4]{};
     float velAndKind[4]{};
+};
+
+// from src/render/m1_taipei_slice.cpp:280-286 (type.M1TensorSubCB in tensor.spv)
+struct alignas(16) GpuM1TensorSubConstants {
+    float filmTime = 0.0f;
+    float revealOpen01 = 0.0f;
+    uint32_t midnight = 0;
+    uint32_t seed = 0;
 };
 
 // from src/render/m1_taipei_slice.cpp:288-334 (type.M1PresentCB in docs/shader-reflection/present-fragment.json)
@@ -262,19 +271,59 @@ static_assert(sizeof(GpuLiveParticle) == 32, "GpuLiveParticle array_stride == 32
 static_assert(offsetof(GpuLiveParticle, posAndAge) == 0);
 static_assert(offsetof(GpuLiveParticle, velAndKind) == 16);
 
+static_assert(sizeof(GpuM1TensorSubConstants) == 16, "type.M1TensorSubCB block_size == 16");
+static_assert(offsetof(GpuM1TensorSubConstants, filmTime) == 0);
+static_assert(offsetof(GpuM1TensorSubConstants, revealOpen01) == 4);
+static_assert(offsetof(GpuM1TensorSubConstants, midnight) == 8);
+static_assert(offsetof(GpuM1TensorSubConstants, seed) == 12);
+
+// type.M1PostCB (112 B, b0) in bloom-down.spv, bloom-up.spv, composite-vertex.spv, composite-fragment.spv
+static_assert(sizeof(GpuM1PostConstants) == 112, "type.M1PostCB block_size == 112");
+static_assert(offsetof(GpuM1PostConstants, invSize) == 0);
+static_assert(offsetof(GpuM1PostConstants, bloomThreshold) == 8);
+static_assert(offsetof(GpuM1PostConstants, scaleOrVignette) == 12);
+static_assert(offsetof(GpuM1PostConstants, isFirstDownsample) == 16);
+static_assert(offsetof(GpuM1PostConstants, ditherSeed) == 20);
+static_assert(offsetof(GpuM1PostConstants, preExposure) == 24);
+static_assert(offsetof(GpuM1PostConstants, bloomIntensity) == 28);
+static_assert(offsetof(GpuM1PostConstants, focusDistance) == 32);
+static_assert(offsetof(GpuM1PostConstants, focusWeight) == 36);
+static_assert(offsetof(GpuM1PostConstants, anamorphicWeight) == 40);
+static_assert(offsetof(GpuM1PostConstants, padding) == 44);
+static_assert(offsetof(GpuM1PostConstants, grade) == 48);
+
 static_assert(sizeof(GpuM1PresentConstants) == 512, "type.M1PresentCB block_size == 512");
 static_assert(offsetof(GpuM1PresentConstants, swapchainAndCanvas) == 0);
 static_assert(offsetof(GpuM1PresentConstants, letterboxRect) == 16);
 static_assert(offsetof(GpuM1PresentConstants, filmTime) == 32);
+static_assert(offsetof(GpuM1PresentConstants, duration) == 36);
+static_assert(offsetof(GpuM1PresentConstants, actProgress) == 40);
+static_assert(offsetof(GpuM1PresentConstants, fps) == 44);
+static_assert(offsetof(GpuM1PresentConstants, gpuMs) == 48);
+static_assert(offsetof(GpuM1PresentConstants, p95Ms) == 52);
+static_assert(offsetof(GpuM1PresentConstants, vramUsedMb) == 56);
+static_assert(offsetof(GpuM1PresentConstants, vramBudgetMb) == 60);
 static_assert(offsetof(GpuM1PresentConstants, hudFlags) == 64);
+static_assert(offsetof(GpuM1PresentConstants, enginePacked) == 68);
+static_assert(offsetof(GpuM1PresentConstants, swapchainBits) == 72);
+static_assert(offsetof(GpuM1PresentConstants, benchProgress) == 76);
 static_assert(offsetof(GpuM1PresentConstants, audioBands) == 80);
+static_assert(offsetof(GpuM1PresentConstants, benchPrimary) == 96);
+static_assert(offsetof(GpuM1PresentConstants, benchFill) == 112);
 static_assert(offsetof(GpuM1PresentConstants, recentGpuMs) == 128);
+static_assert(offsetof(GpuM1PresentConstants, volumeAndPadding) == 192);
 static_assert(offsetof(GpuM1PresentConstants, livePillarMetrics) == 208);
 static_assert(offsetof(GpuM1PresentConstants, livePillarMeta) == 272);
 static_assert(offsetof(GpuM1PresentConstants, captionPacked) == 288);
+static_assert(offsetof(GpuM1PresentConstants, captionStyle) == 352);
 static_assert(offsetof(GpuM1PresentConstants, interactiveState) == 368);
+static_assert(offsetof(GpuM1PresentConstants, interactiveMeta) == 384);
 static_assert(offsetof(GpuM1PresentConstants, neuralMs) == 400);
+static_assert(offsetof(GpuM1PresentConstants, neuralQuality) == 416);
+static_assert(offsetof(GpuM1PresentConstants, neuralMeta) == 432);
 static_assert(offsetof(GpuM1PresentConstants, gpuSensorA) == 448);
+static_assert(offsetof(GpuM1PresentConstants, gpuSensorB) == 464);
+static_assert(offsetof(GpuM1PresentConstants, cpuWorkout) == 480);
 static_assert(offsetof(GpuM1PresentConstants, physx) == 496);
 
 // ============================================================================
@@ -466,6 +515,51 @@ std::array<float, 4> evaluateTaipeiDistrictKit(
     const FrameContext& f,
     ShowVisualMode visualMode = ShowVisualMode::FullFilm360s) noexcept;
 
+// ============================================================================
+// Post & Present Chain Builders (from src/render/m1_taipei_slice.cpp & m1_post.hpp)
+// ============================================================================
+
+// from src/render/m1_taipei_slice.cpp:54-63
+uint32_t bloomLevelsFor(QualityPresetId preset) noexcept;
+
+// from src/render/m1_taipei_slice.cpp:170-209, 254-278
+ActGrade evalActGrade(float time) noexcept;
+ActGrade evalFrameGrade(ShowVisualMode visualMode, const FrameContext& ctx) noexcept;
+
+// from src/render/m1_taipei_slice.cpp:1300-1303
+bool isCueSignalHijackAt(ShowVisualMode visualMode, double filmTimeSeconds) noexcept;
+
+struct FilmPostChainConstants {
+    uint32_t bloomCount = kNumBloomMips;
+    std::array<uint32_t, kNumBloomMips> bloomWidths{};
+    std::array<uint32_t, kNumBloomMips> bloomHeights{};
+    uint32_t haloAMip = 2u;
+    uint32_t haloBMip = 3u;
+    std::array<GpuM1PostConstants, kNumBloomMips> bloomDown{};
+    std::array<GpuM1PostConstants, kNumBloomMips> bloomUp{};
+    GpuM1PostConstants composite{};
+};
+
+// from src/render/m1_taipei_slice.cpp:2131-2139, 2276-2277, 3919-4020, 4553-4564
+FilmPostChainConstants buildFilmPostChainConstants(
+    const FrameContext& ctx,
+    const M1CameraState& cam,
+    uint32_t canvasW,
+    uint32_t canvasH,
+    const FilmRasterOptions& options = {}) noexcept;
+
+// from src/render/m1_taipei_slice.cpp:4732-4816, 4925-4932
+GpuM1PresentConstants buildFilmPresentConstants(
+    const FrameContext& ctx,
+    uint32_t targetWidth,
+    uint32_t targetHeight,
+    uint32_t canvasW,
+    uint32_t canvasH,
+    uint32_t targetBits,
+    bool showOverlay,
+    bool codecHijackActive,
+    const FilmRasterOptions& options = {}) noexcept;
+
 } // namespace boo::film
 #endif // __cplusplus
 
@@ -516,6 +610,86 @@ typedef struct BooFilmActivePart {
     uint32_t part_first;
     uint32_t part_last;
 } BooFilmActivePart;
+
+// Plain-C mirror of boo::GpuM1PostConstants (src/render/m1_post.hpp:28-43, 112 B = 28 dwords)
+typedef struct BooFilmPostConstants {
+    float inv_size[2];
+    float bloom_threshold;
+    float scale_or_vignette;
+    uint32_t is_first_downsample;
+    uint32_t dither_seed;
+    float pre_exposure;
+    float bloom_intensity;
+    float focus_distance;
+    float focus_weight;
+    float anamorphic_weight;
+    float padding;
+    float grade[16];
+} BooFilmPostConstants;
+
+_Static_assert(sizeof(BooFilmPostConstants) == 112, "BooFilmPostConstants must be 112 bytes (28 dwords)");
+
+// Plain-C mirror of boo::film::GpuM1PresentConstants (src/render/m1_taipei_slice.cpp:288-334, 512 B = 128 dwords)
+typedef struct BooFilmPresentConstants {
+    float swapchain_and_canvas[4];
+    float letterbox_rect[4];
+    float film_time;
+    float duration;
+    float act_progress;
+    float fps;
+    float gpu_ms;
+    float p95_ms;
+    float vram_used_mb;
+    float vram_budget_mb;
+    uint32_t hud_flags;
+    uint32_t engine_packed;
+    uint32_t swapchain_bits;
+    float bench_progress;
+    float audio_bands[4];
+    float bench_primary[4];
+    float bench_fill[4];
+    float recent_gpu_ms[16];
+    float volume_and_padding[4];
+    float live_pillar_metrics[4][4];
+    uint32_t live_pillar_meta[4];
+    uint32_t caption_packed[16];
+    float caption_style[4];
+    float interactive_state[4];
+    uint32_t interactive_meta[4];
+    float neural_ms[4];
+    float neural_quality[4];
+    uint32_t neural_meta[4];
+    float gpu_sensor_a[4];
+    float gpu_sensor_b[4];
+    float cpu_workout[4];
+    float physx[4];
+} BooFilmPresentConstants;
+
+_Static_assert(sizeof(BooFilmPresentConstants) == 512, "BooFilmPresentConstants must be 512 bytes (128 dwords)");
+
+typedef struct BooFilmLetterboxViewport {
+    float x;
+    float y;
+    float width;
+    float height;
+} BooFilmLetterboxViewport;
+
+BooFilmLetterboxViewport boo_film_letterbox_16x9(
+    uint32_t swapchain_width,
+    uint32_t swapchain_height);
+
+void boo_film_build_present_constants(
+    float film_seconds,
+    uint32_t target_width,
+    uint32_t target_height,
+    uint32_t canvas_width,
+    uint32_t canvas_height,
+    uint32_t target_bits,
+    uint32_t edition,
+    uint64_t seed,
+    bool show_overlay,
+    bool codec_hijack_active,
+    BooFilmPresentConstants* out_present);
 
 size_t boo_film_scene_constants_size(void);
 bool boo_film_cbuffer_asserts_compiled(void);

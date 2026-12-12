@@ -1138,6 +1138,242 @@ std::vector<FilmPartTableEntry> evaluateActivePartsAt(
     return active;
 }
 
+// from src/render/m1_taipei_slice.cpp:54-63
+uint32_t bloomLevelsFor(QualityPresetId preset) noexcept {
+    switch (preset) {
+        case QualityPresetId::Lite:           return 1u;
+        case QualityPresetId::Safe:           return 3u;
+        case QualityPresetId::Balanced:       return 4u;
+        case QualityPresetId::Showcase:       return 6u;
+        case QualityPresetId::Experimental4K: return 6u;
+    }
+    return 4u;
+}
+
+// from src/render/m1_taipei_slice.cpp:170-197
+namespace {
+
+constexpr ActGrade kGradeNeutral{1.f,1.f,1.f,1.f, 0.f,0.f,0.f,1.f, 1.f,1.f,1.f,1.f, 1.f,1.f,1.f,1.f};
+constexpr ActGrade kGradeDusk{1.10f,0.99f,0.85f,1.14f, 0.f,0.0002f,0.0012f,0.97f, 0.99f,1.03f,0.89f,0.95f, 1.09f,1.09f,1.01f,0.85f};
+constexpr ActGrade kGradeShanghai{0.86f,0.90f,0.94f,1.06f, 0.f,0.f,0.0002f,1.03f, 1.02f,1.01f,0.90f,1.03f, 1.06f,1.12f,0.99f,0.80f};
+constexpr ActGrade kGradeEcology{0.90f,0.93f,0.98f,1.09f, 0.0010f,0.0012f,0.0016f,1.f, 1.f,0.98f,0.92f,0.99f, 1.06f,0.99f,1.01f,1.03f};
+constexpr ActGrade kGradeFlock{0.88f,0.92f,0.97f,1.08f, 0.f,0.0002f,0.0006f,1.02f, 1.02f,1.01f,0.93f,0.99f, 1.08f,1.02f,1.01f,0.98f};
+constexpr ActGrade kGradeSignal{0.86f,0.88f,0.90f,1.04f, -0.0003f,-0.0002f,0.f,1.04f, 1.03f,1.02f,0.92f,0.98f, 1.07f,1.06f,1.01f,0.93f};
+constexpr ActGrade kGradeTerrace{0.89f,0.92f,0.97f,1.08f, 0.0008f,0.0010f,0.0014f,1.02f, 1.02f,1.f,0.92f,0.99f, 1.06f,0.99f,1.01f,1.03f};
+constexpr ActGrade kGradeCrown{0.88f,0.91f,0.96f,1.08f, 0.f,0.0002f,0.0006f,1.03f, 1.02f,1.01f,0.93f,0.99f, 1.07f,1.06f,1.01f,0.92f};
+constexpr ActGrade kGradeDawn{0.97f,0.94f,0.88f,1.07f, 0.0016f,0.0013f,0.0008f,0.85f, 0.86f,0.89f,1.03f,1.01f, 0.96f,1.05f,1.01f,0.94f};
+
+struct ActGradeKey { float time; const ActGrade* grade; };
+constexpr ActGradeKey kActGrades[] = {
+    {0.f,&kGradeDusk}, {20.f,&kGradeDusk}, {34.f,&kGradeSanctuary},
+    {82.f,&kGradeSanctuary}, {82.f,&kGradeShanghai},
+    {90.f,&kGradeShanghai}, {90.f,&kGradeEcology},
+    {190.f,&kGradeEcology}, {202.f,&kGradeFlock},
+    {245.f,&kGradeFlock}, {245.f,&kGradeSignal},
+    {275.f,&kGradeSignal}, {275.f,&kGradeTerrace},
+    {295.f,&kGradeTerrace}, {295.f,&kGradeNeutral},
+    {301.f,&kGradeNeutral}, {301.f,&kGradeCrown},
+    {331.f,&kGradeCrown}, {331.f,&kGradeTerrace},
+    {335.5f,&kGradeTerrace}, {341.5f,&kGradeDawn}
+};
+
+ActGrade blendActGrades(const ActGrade& a, const ActGrade& b, float w) noexcept {
+    ActGrade result{};
+    for (size_t i = 0; i < result.size(); ++i) result[i] = a[i] + (b[i] - a[i]) * w;
+    return result;
+}
+
+} // namespace
+
+// from src/render/m1_taipei_slice.cpp:199-209
+ActGrade evalActGrade(float time) noexcept {
+    // Duplicate-time keys implement cuts: the last key at the cut is selected.
+    size_t i = 0;
+    while (i + 1 < std::size(kActGrades) && time >= kActGrades[i + 1].time) ++i;
+    if (i + 1 == std::size(kActGrades)) return *kActGrades[i].grade;
+    const auto& a = kActGrades[i];
+    const auto& b = kActGrades[i + 1];
+    const float u = std::clamp((time - a.time) / (b.time - a.time), 0.f, 1.f);
+    const float w = u * u * u * (u * (u * 6.f - 15.f) + 10.f);
+    return blendActGrades(*a.grade, *b.grade, w);
+}
+
+// from src/render/m1_taipei_slice.cpp:254-278
+ActGrade evalFrameGrade(ShowVisualMode visualMode, const FrameContext& ctx) noexcept {
+    const float exactTimeSec = static_cast<float>(
+        static_cast<double>(ctx.samplePosition) / static_cast<double>(std::max<int32_t>(1, ctx.sampleRate)));
+    ActGrade grade = evalActGrade(exactTimeSec);
+    if (visualMode == ShowVisualMode::SoloRT || visualMode == ShowVisualMode::M1Slice60s || visualMode == ShowVisualMode::LegacyM0) {
+        grade = evalActGrade(60.0f);
+    } else if (visualMode == ShowVisualMode::SoloTensor) {
+        grade = evalActGrade(120.0f);
+    } else if (visualMode == ShowVisualMode::SoloNPU) {
+        grade = evalActGrade(175.0f);
+    } else if (visualMode == ShowVisualMode::SoloCUDA) {
+        grade = evalActGrade(220.0f);
+    } else if (visualMode == ShowVisualMode::M2Trilogy180s) {
+        if (exactTimeSec < 60.0f) grade = kGradeShanghai;
+        else if (exactTimeSec < 120.0f) {
+            const float night = std::clamp((exactTimeSec - 72.0f) / 32.0f, 0.0f, 1.0f);
+            grade = blendActGrades(kGradeNeutral, kGradeSignal, night);
+        } else grade = kGradeSanctuary;
+    }
+    const float exploreWeight = ctx.interactive.sunOverride ? 1.0f : std::clamp(ctx.interactive.exploreGradeWeight, 0.0f, 1.0f);
+    grade = blendActGrades(grade, kGradeNeutral, exploreWeight);
+    return grade;
+}
+
+// from src/render/m1_taipei_slice.cpp:1300-1303
+bool isCueSignalHijackAt(ShowVisualMode visualMode, double filmTimeSeconds) noexcept {
+    return visualMode == ShowVisualMode::FullFilm360s &&
+           filmTimeSeconds >= 245.0 && filmTimeSeconds < 275.0;
+}
+
+// from src/render/m1_taipei_slice.cpp:2131-2139, 2276-2277, 3919-4020, 4553-4564
+FilmPostChainConstants buildFilmPostChainConstants(
+    const FrameContext& ctx,
+    const M1CameraState& cam,
+    uint32_t canvasW,
+    uint32_t canvasH,
+    const FilmRasterOptions& options) noexcept {
+    FilmPostChainConstants out{};
+    canvasW = std::max(1u, canvasW);
+    canvasH = std::max(1u, canvasH);
+
+    // from src/render/m1_taipei_slice.cpp:4174, 4553-4564
+    const bool orbital = isOrbitalCutaway(options.visualMode, ctx);
+    M1CameraState compositeCam = cam;
+    if (!options.useRt && compositeCam.rasterFocusDistance > 0.0f) {
+        compositeCam.focusDistance = compositeCam.rasterFocusDistance;
+    }
+    const float postFilmSec = static_cast<float>(double(ctx.samplePosition) / std::max(ctx.sampleRate, 1));
+    const bool exteriorAct0Or1 = !orbital && (
+        (options.visualMode == ShowVisualMode::FullFilm360s &&
+         (shanghaiRiverSample(options.visualMode, ctx) >= 0 || (postFilmSec >= 245.0f && postFilmSec < 275.0f))) ||
+        (options.visualMode == ShowVisualMode::M2Trilogy180s &&
+         std::clamp<int64_t>(ctx.samplePosition / 2880000LL, 0LL, 2LL) < 2LL));
+    const bool allowCaDefocusFade = exteriorAct0Or1 && !options.isBenchmark &&
+        !options.graphicsSwitches.noCaDefocusFix;
+
+    // from src/render/m1_taipei_slice.cpp:2131-2139, 2276-2277
+    const uint32_t bloomCount = std::clamp(bloomLevelsFor(ctx.qualityPreset), 1u, kNumBloomMips);
+    out.bloomCount = bloomCount;
+    for (uint32_t m = 0; m < kNumBloomMips; ++m) {
+        out.bloomWidths[m]  = std::max<uint32_t>(1u, canvasW >> (m + 1u));
+        out.bloomHeights[m] = std::max<uint32_t>(1u, canvasH >> (m + 1u));
+    }
+    out.haloAMip = std::min<uint32_t>(2u, bloomCount - 1u);
+    out.haloBMip = std::min<uint32_t>(3u, bloomCount - 1u);
+
+    // from src/render/m1_taipei_slice.cpp:3933-3974
+    const float prefilterGain = bloomPrefilterGainM(bloomCount);
+    for (uint32_t m = 0; m < bloomCount; ++m) {
+        const uint32_t srcW = (m == 0u) ? canvasW : out.bloomWidths[m - 1u];
+        const uint32_t srcH = (m == 0u) ? canvasH : out.bloomHeights[m - 1u];
+        out.bloomDown[m] = makeM1BloomDownConstants(srcW, srcH, m, prefilterGain);
+    }
+    for (int m = static_cast<int>(bloomCount) - 2; m >= 0; --m) {
+        const uint32_t srcIdx = static_cast<uint32_t>(m) + 1u;
+        out.bloomUp[srcIdx] = makeM1BloomUpConstants(out.bloomWidths[srcIdx], out.bloomHeights[srcIdx], srcIdx);
+    }
+
+    // from src/render/m1_taipei_slice.cpp:3990-4020, 5396
+    const ActGrade grade = evalFrameGrade(options.visualMode, ctx);
+    const uint64_t sampleBucket = static_cast<uint64_t>(std::max<int64_t>(0, ctx.samplePosition) / 800LL);
+    const uint32_t curAov = std::min<uint32_t>(ctx.interactive.aovMode, 7u);
+    const auto ditherSeed = static_cast<uint32_t>((sampleBucket ^ ctx.randomSeed) & 0xFFFFFFFFULL);
+    auto pc = makeM1CompositeConstants(canvasW, canvasH, curAov, bloomCount, ditherSeed, compositeCam.revealOpen01, grade);
+    const bool trilogy = (options.visualMode != ShowVisualMode::M1Slice60s &&
+                          options.visualMode != ShowVisualMode::LegacyM0);
+    // Bits 0..7 = AOV mode; bit8 = autofocus bokeh DoF (M2 linear scene distance), bit9 = lens ghosts + halo.
+    pc.isFirstDownsample |= (ctx.qualityPreset == QualityPresetId::Lite ? 0x400u :
+        (((trilogy && curAov == 0u && ctx.qualityPreset != QualityPresetId::Safe) ? 0x100u : 0u) |
+         ((ctx.reducedFlash || curAov != 0u) ? 0u : 0x200u)));
+    if (ctx.interactive.renderTileEnabled) {
+        pc.isFirstDownsample = ((bloomCount & 0xFu) << 12u) | 0xC00u;
+    }
+    // Bit 17: fade sharp-sampled lateral CA on defocused pixels (strictly Act 0/1 exterior allowlist).
+    if (allowCaDefocusFade && !ctx.interactive.renderTileEnabled && (pc.isFirstDownsample & 0x100u) != 0u) {
+        pc.isFirstDownsample |= 0x20000u;
+    }
+    pc.focusDistance = compositeCam.focusDistance;
+    pc.focusWeight = compositeCam.focusWeight;
+    pc.anamorphicWeight = compositeCam.anamorphicWeight;
+    if (curAov == 0u &&
+        (options.visualMode == ShowVisualMode::SoloNPU ||
+         (options.visualMode == ShowVisualMode::FullFilm360s &&
+          ctx.filmTimeSeconds >= 150.0 && ctx.filmTimeSeconds < 195.0))) {
+        pc.bloomIntensity *= 0.85f + 0.30f * std::clamp(ctx.moodBloomStrength, 0.f, 1.f);
+    }
+
+    const bool allowAudioDrive = (curAov == 0u) && !ctx.interactive.accumulate;
+    const float audioKick = (allowAudioDrive && !ctx.reducedFlash)
+        ? std::clamp(ctx.audioReactive.beat, 0.0f, 1.0f) : 0.0f;
+    pc.bloomThreshold = audioKick; // Composite reads this slot as gAudioKick (m1_taipei_slice.cpp:4018)
+    pc.bloomIntensity *= 1.0f + 0.12f * audioKick +
+        0.06f * (allowAudioDrive ? std::clamp(ctx.audioReactive.low, 0.0f, 1.0f) : 0.0f);
+    out.composite = pc;
+    return out;
+}
+
+// from src/render/m1_taipei_slice.cpp:4732-4816, 4925-4932
+GpuM1PresentConstants buildFilmPresentConstants(
+    const FrameContext& ctx,
+    uint32_t targetWidth,
+    uint32_t targetHeight,
+    uint32_t canvasW,
+    uint32_t canvasH,
+    uint32_t targetBits,
+    bool showOverlay,
+    bool codecHijackActive,
+    const FilmRasterOptions& options) noexcept {
+    targetWidth  = std::max(1u, targetWidth);
+    targetHeight = std::max(1u, targetHeight);
+    canvasW      = std::max(1u, canvasW);
+    canvasH      = std::max(1u, canvasH);
+
+    const LetterboxViewport lb = computeLetterboxViewport16x9(targetWidth, targetHeight);
+    const bool cueCodec = isCueSignalHijackAt(options.visualMode, ctx.filmTimeSeconds);
+    const uint32_t effHudMode = showOverlay ? 0u : 3u;
+
+    GpuM1PresentConstants pc{};
+    pc.swapchainAndCanvas[0] = static_cast<float>(targetWidth);
+    pc.swapchainAndCanvas[1] = static_cast<float>(targetHeight);
+    pc.swapchainAndCanvas[2] = static_cast<float>(canvasW);
+    pc.swapchainAndCanvas[3] = static_cast<float>(canvasH);
+    pc.letterboxRect[0] = lb.x;
+    pc.letterboxRect[1] = lb.y;
+    pc.letterboxRect[2] = lb.width;
+    pc.letterboxRect[3] = lb.height;
+    pc.filmTime = static_cast<float>(ctx.filmTimeSeconds);
+    const double durationSec = static_cast<double>(options.durationSamples) /
+                               static_cast<double>(std::max<int32_t>(1, options.sampleRate));
+    pc.duration = static_cast<float>(std::max(1.0, durationSec));
+    pc.actProgress = ctx.actProgress;
+
+    // from src/render/m1_taipei_slice.cpp:4770-4795
+    uint32_t flags = 0u;
+    if (showOverlay)                      flags |= (1u << 0u);
+    if (ctx.edition == Edition::Midnight) flags |= (1u << 5u);
+    flags |= ((effHudMode & 3u) << 8u);
+    // bit 12: explicit full-screen codec view -> sampleCodecView -> sampleShaderCodecSubstitute (m1_taipei_slice.hlsl:2224, 3080, 3152)
+    if (codecHijackActive)                flags |= (1u << 12u);
+    // bit 18: cue codec broadcast monitor inset during Act 6 [245, 275) s when overlay is shown (m1_taipei_slice.cpp:4787-4788, m1_taipei_slice.hlsl:3162-3175, 3237-3256)
+    if (cueCodec && !codecHijackActive && showOverlay && effHudMode < 2u) {
+        flags |= (1u << 18u);
+    }
+    if (ctx.qualityPreset == QualityPresetId::Lite) flags |= (1u << 22u);
+    pc.hudFlags = flags;
+    pc.swapchainBits = (targetBits >= 10u) ? 10u : 8u;
+
+    // from src/render/m1_taipei_slice.cpp:4925-4932
+    pc.interactiveState[0] = std::clamp(ctx.interactive.abSplitRatio, 0.05f, 0.95f);
+    pc.interactiveState[1] = std::clamp(ctx.interactive.sunElevation01, 0.0f, 1.0f);
+    pc.interactiveState[2] = std::clamp(ctx.interactive.sunAzimuth01, 0.0f, 1.0f);
+    pc.interactiveState[3] = 1.0f;
+    return pc;
+}
+
 } // namespace boo::film
 
 // ============================================================================
@@ -1160,7 +1396,41 @@ bool boo_film_cbuffer_asserts_compiled(void) {
            sizeof(boo::film::GpuM1SceneConstants) == 112u &&
            sizeof(boo::film::GpuRotorWashConstants) == 112u &&
            sizeof(boo::film::GpuLiveParticle) == 32u &&
+           sizeof(boo::film::GpuM1TensorSubConstants) == 16u &&
+           sizeof(boo::GpuM1PostConstants) == 112u &&
            sizeof(boo::film::GpuM1PresentConstants) == 512u;
+}
+
+BooFilmLetterboxViewport boo_film_letterbox_16x9(
+    uint32_t swapchain_width,
+    uint32_t swapchain_height) {
+    const boo::LetterboxViewport lb = boo::computeLetterboxViewport16x9(swapchain_width, swapchain_height);
+    return BooFilmLetterboxViewport{lb.x, lb.y, lb.width, lb.height};
+}
+
+void boo_film_build_present_constants(
+    float film_seconds,
+    uint32_t target_width,
+    uint32_t target_height,
+    uint32_t canvas_width,
+    uint32_t canvas_height,
+    uint32_t target_bits,
+    uint32_t edition,
+    uint64_t seed,
+    bool show_overlay,
+    bool codec_hijack_active,
+    BooFilmPresentConstants* out_present) {
+    if (!out_present) return;
+    boo::film::FilmRasterOptions opts{};
+    opts.width = std::max(1u, canvas_width);
+    opts.height = std::max(1u, canvas_height);
+    opts.edition = (edition == 1u) ? boo::Edition::Midnight : boo::Edition::Family;
+    if (seed != 0ULL) opts.seed = seed;
+    const boo::FrameContext ctx = boo::film::makeFilmFrameContext(film_seconds, opts);
+    const boo::film::GpuM1PresentConstants pc = boo::film::buildFilmPresentConstants(
+        ctx, target_width, target_height, canvas_width, canvas_height, target_bits,
+        show_overlay, codec_hijack_active, opts);
+    std::memcpy(out_present, &pc, sizeof(BooFilmPresentConstants));
 }
 
 void boo_film_evaluate_scene_constants(

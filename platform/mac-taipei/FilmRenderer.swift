@@ -120,6 +120,7 @@ final class FilmRenderer {
     let seed: UInt64
 
     var edition: FilmEdition
+    var enableSignalHijack = false
 
     var durationSeconds: Double {
         Double(durationSamples) / Double(sampleRate)
@@ -308,7 +309,8 @@ final class FilmRenderer {
         to target: MTLRenderPassDescriptor,
         filmSeconds: Float,
         flipVertical: Bool = false,
-        showOverlay: Bool = false
+        showOverlay: Bool = false,
+        codecHijackActive: Bool? = nil
     ) throws -> FilmSceneState {
         let state = sceneState(at: filmSeconds)
         let meshRenderer = try ensureFilmMeshRenderer()
@@ -317,7 +319,9 @@ final class FilmRenderer {
             to: target,
             filmSeconds: Float(state.filmSeconds),
             edition: edition,
-            flipVertical: flipVertical)
+            flipVertical: flipVertical,
+            showPresentOverlay: showOverlay,
+            codecHijackActive: codecHijackActive ?? enableSignalHijack)
         if showOverlay {
             guard let destination = target.colorAttachments[0].texture else {
                 throw PreviewError("The film overlay needs an output texture.")
@@ -327,10 +331,38 @@ final class FilmRenderer {
         return state
     }
 
+    func renderFilmRasterAndWait(
+        to texture: MTLTexture,
+        filmSeconds: Float,
+        codecHijackActive: Bool? = nil
+    ) throws -> (gpuMilliseconds: Double, scene: FilmSceneState) {
+        guard let command = pipeline.queue.makeCommandBuffer() else {
+            throw PreviewError("Could not create the film raster Metal command buffer.")
+        }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = texture
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        let scene = try encodeFilmRaster(
+            command,
+            to: pass,
+            filmSeconds: filmSeconds,
+            flipVertical: false,
+            showOverlay: false,
+            codecHijackActive: codecHijackActive)
+        command.commit()
+        command.waitUntilCompleted()
+        guard command.status == .completed else {
+            throw PreviewError("Metal failed to render film raster frame: \(String(describing: command.error))")
+        }
+        return ((command.gpuEndTime - command.gpuStartTime) * 1000.0, scene)
+    }
+
     func renderFilmRasterCaptureAndWait(
         to texture: MTLTexture,
         filmSeconds: Float,
-        flipVertical: Bool = false
+        flipVertical: Bool = false,
+        codecHijackActive: Bool? = nil
     ) throws -> (gpuMilliseconds: Double, scene: FilmSceneState, hdrNonFiniteComponents: Int) {
         let state = sceneState(at: filmSeconds)
         let meshRenderer = try ensureFilmMeshRenderer()
@@ -338,7 +370,8 @@ final class FilmRenderer {
             to: texture,
             filmSeconds: Float(state.filmSeconds),
             edition: edition,
-            flipVertical: flipVertical)
+            flipVertical: flipVertical,
+            codecHijackActive: codecHijackActive ?? enableSignalHijack)
         return (gpuMs, state, nonFinite)
     }
 

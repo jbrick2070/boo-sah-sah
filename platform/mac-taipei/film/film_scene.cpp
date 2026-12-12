@@ -1559,5 +1559,18 @@ bool boo_film_scene_prepare_frame(
     out_frame->batch_count = static_cast<uint32_t>(s.batches.size());
     out_frame->glass_batches = s.glassBatches.data();
     out_frame->glass_batch_count = static_cast<uint32_t>(s.glassBatches.size());
+
+    // Populate bloom downsample/upsample & composite constants (src/render/m1_taipei_slice.cpp:3919-4020, 4553-4564)
+    const FilmPostChainConstants post = buildFilmPostChainConstants(f, camera, opts.width, opts.height, opts);
+    out_frame->bloom_count = post.bloomCount;
+    for (size_t m = 0; m < kNumBloomMips; ++m) {
+        out_frame->bloom_widths[m]  = post.bloomWidths[m];
+        out_frame->bloom_heights[m] = post.bloomHeights[m];
+        std::memcpy(&out_frame->bloom_down_constants[m], &post.bloomDown[m], sizeof(BooFilmPostConstants));
+        std::memcpy(&out_frame->bloom_up_constants[m],   &post.bloomUp[m],   sizeof(BooFilmPostConstants));
+    }
+    out_frame->halo_a_mip = post.haloAMip;
+    out_frame->halo_b_mip = post.haloBMip;
+    std::memcpy(&out_frame->composite_constants, &post.composite, sizeof(BooFilmPostConstants));
     return true;
 }

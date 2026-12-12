@@ -129,6 +129,16 @@ else:
                 rows.append((label, "FAIL", "structural threshold entry missing ssim"))
                 failures += 1
                 continue
+            if group == "film" and "full" not in entry:
+                rows.append((label, "FAIL", "film threshold entry missing full {psnr, ssim}"))
+                failures += 1
+                continue
+            if "full" in entry:
+                full_cfg = entry["full"]
+                if not isinstance(full_cfg, dict) or "psnr" not in full_cfg or "ssim" not in full_cfg:
+                    rows.append((label, "FAIL", "invalid full threshold sub-object"))
+                    failures += 1
+                    continue
         elif "psnr" not in entry or "ssim" not in entry:
             rows.append((label, "FAIL", "invalid threshold entry"))
             failures += 1
@@ -215,13 +225,107 @@ else:
             passed = (ssim_val >= min_ssim) and (not flip_suspect)
             if min_psnr is not None and psnr_val < min_psnr:
                 passed = False
+            if "hdr_nonfinite=0" not in render.stdout:
+                passed = False
+
+            full_detail = ""
+            if "full" in entry:
+                full_cfg = entry["full"]
+                raw_1440_png = os.path.join(tmp_dir, f"{safe_name}_1440.png")
+                full_960_png = os.path.join(tmp_dir, f"{safe_name}_full960.png")
+                render_full = subprocess.run(
+                    [
+                        bin_path,
+                        "--film-raster",
+                        "--scene",
+                        scene_id,
+                        "--seconds",
+                        t_arg,
+                        "--height",
+                        "1440",
+                        "--out",
+                        raw_1440_png,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                if render_full.returncode != 0 or not os.path.isfile(raw_1440_png):
+                    err = (render_full.stderr.strip() or f"exit {render_full.returncode}").splitlines()[-1]
+                    rows.append((label, "FAIL", f"1440p render failed: {err}"))
+                    failures += 1
+                    continue
+                if "hdr_nonfinite=0" not in render_full.stdout:
+                    rows.append((label, "FAIL", "1440p render missing hdr_nonfinite=0 verification"))
+                    failures += 1
+                    continue
+                scale_full = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-hide_banner",
+                        "-y",
+                        "-i",
+                        raw_1440_png,
+                        "-vf",
+                        "scale=960:540:flags=lanczos",
+                        full_960_png,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                try:
+                    os.remove(raw_1440_png)
+                except OSError:
+                    pass
+                if scale_full.returncode != 0 or not os.path.isfile(full_960_png):
+                    err = (scale_full.stderr.strip() or f"exit {scale_full.returncode}").splitlines()[-1]
+                    rows.append((label, "FAIL", f"1440->960x540 downscale failed: {err}"))
+                    failures += 1
+                    continue
+
+                ff_full = subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-hide_banner",
+                        "-i",
+                        full_960_png,
+                        "-i",
+                        ref_path,
+                        "-lavfi",
+                        "psnr;[0][1]ssim",
+                        "-f",
+                        "null",
+                        "-",
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                ff_full_out = ff_full.stdout + "\n" + ff_full.stderr
+                fpm = re.search(r"PSNR\b.*?\baverage:([0-9.]+|inf)", ff_full_out)
+                fsm = re.search(r"SSIM\b.*?\bAll:([0-9.]+)", ff_full_out)
+                if ff_full.returncode != 0 or not fpm or not fsm:
+                    rows.append((label, "FAIL", f"ffmpeg full metrics failed (exit {ff_full.returncode})"))
+                    failures += 1
+                    continue
+
+                full_psnr_val = float(fpm.group(1))
+                full_ssim_val = float(fsm.group(1))
+                full_psnr_str = "inf" if full_psnr_val == float("inf") else f"{full_psnr_val:.2f}"
+                min_full_psnr = float(full_cfg["psnr"])
+                min_full_ssim = float(full_cfg["ssim"])
+                if full_psnr_val < min_full_psnr or full_ssim_val < min_full_ssim:
+                    passed = False
+                full_detail = (
+                    f" | full 960x540 PSNR {full_psnr_str} (>={min_full_psnr:g}) "
+                    f"SSIM {full_ssim_val:.3f} (>={min_full_ssim:g})"
+                )
+
             status = "PASS" if passed else "FAIL"
             if not passed:
                 failures += 1
-            suspect_note = "  FLIP SUSPECT" if flip_suspect else ""
+            suspect_note = " FLIP SUSPECT" if flip_suspect else ""
             detail = (
-                f"t={t_arg}s  structural 240x135  SSIM {ssim_val:.3f} (>={min_ssim:g})  "
-                f"PSNR {psnr_str}  flip SSIM {flip_ssim_val:.3f} (PSNR {flip_psnr_str}){suspect_note}"
+                f"t={t_arg}s  struct 240x135 SSIM {ssim_val:.3f} (>={min_ssim:g}) "
+                f"PSNR {psnr_str} flip {flip_ssim_val:.3f}{suspect_note}{full_detail}"
             )
             rows.append((label, status, detail))
             continue
