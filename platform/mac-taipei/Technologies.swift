@@ -56,6 +56,9 @@ struct TechnologySnapshot {
     var metalFXEnabled = true
     var m1Slice = false
     var signalHijack = false
+    #if BOO_FILM_CODEC
+    var hardwareCodec: FilmCodec.Status?
+    #endif
     var tensorCaustics = false
     var reducedFlash = false
     var reducedMotion = false
@@ -375,16 +378,35 @@ func technologies(
         evidence: strings.text("mac.tech.ev.openvino_npu", fallback: "Deterministic CPU stage director (OpenVINO NPU is Windows only)")
     )
 
-    let codecLine = TechnologyLine(
-        technology: strings.text("mac.tech.row.nvenc_codec", fallback: "NVENC / H.264 codec & webcam"),
-        status: filmMetallibReady
-            ? appleEquiv("mac.tech.equiv_shader_codec", fallback: "Shader codec substitute")
-            : probeFailedStatus,
-        evidence: filmMetallibReady
-            ? strings.text("mac.tech.ev.nvenc_codec", fallback: "Signal Hijack shader pass (HW H.264 round-trip and webcam are Windows only)")
-            : "Missing bundled film.metallib",
-        failed: !filmMetallibReady
-    )
+    let codecLine: TechnologyLine = {
+        #if BOO_FILM_CODEC
+        if let state = snapshot.hardwareCodec, filmMetallibReady {
+            let name = "Signal Hijack · H.264"
+            switch state {
+            case .hardware:
+                return TechnologyLine(technology: name, status: activeStatus,
+                                      evidence: "VideoToolbox · HW encode → HW decode → Metal · 1280×720")
+            case .idle:
+                return TechnologyLine(technology: name, status: disabledStatus,
+                                      evidence: "V / HUD · 245–275 s")
+            case .fallback, .unavailable:
+                return TechnologyLine(technology: name,
+                    status: fallbackStatus("mac.tech.equiv_shader_codec", fallback: "Shader codec substitute"),
+                    evidence: "VideoToolbox · " + (state == .unavailable ? unavailableStatus : disabledStatus))
+            }
+        }
+        #endif
+        return TechnologyLine(
+            technology: strings.text("mac.tech.row.nvenc_codec", fallback: "NVENC / H.264 codec & webcam"),
+            status: filmMetallibReady
+                ? appleEquiv("mac.tech.equiv_shader_codec", fallback: "Shader codec substitute")
+                : probeFailedStatus,
+            evidence: filmMetallibReady
+                ? strings.text("mac.tech.ev.nvenc_codec", fallback: "Signal Hijack shader pass (HW H.264 round-trip and webcam are Windows only)")
+                : "Missing bundled film.metallib",
+            failed: !filmMetallibReady
+        )
+    }()
 
     let froxelLine = TechnologyLine(
         technology: strings.text("mac.tech.row.froxel_fog", fallback: "Froxel volumetric fog"),

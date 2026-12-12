@@ -143,6 +143,9 @@ private func withOptionalPointer<T, R>(to value: inout T?, _ body: (UnsafePointe
 }
 
 final class FilmMeshRenderer {
+    #if BOO_FILM_CODEC
+    var codec: FilmCodec?
+    #endif
     /// 60 Hz GPU frame-time budget in milliseconds, and the measured-cost MetalFX promotion threshold
     /// (leaves 2.6 ms headroom under 16.6 ms for macOS desktop/thermal variance).
     /// - Apple GPU family 10+ (Metal 4 tensors): starts at native 1440p; steps per-scene to 1080p + MetalFX if p95 > 14.0 ms.
@@ -2361,6 +2364,14 @@ final class FilmMeshRenderer {
                 codecHijackActive,
                 &presentCB)
 
+            #if BOO_FILM_CODEC
+            let decoded = codec?.record(command, clean: presentSrcTex, constants: presentCB,
+                                        scene: sceneID, scaled: activeSpatialFX != nil, live: live)
+            let codecTexture = decoded ?? dummyCodecTex
+            if decoded != nil { presentCB.hud_flags |= 1 << 13 }
+            #else
+            let codecTexture = dummyCodecTex
+            #endif
             guard let presEnc = command.makeRenderCommandEncoder(descriptor: presentPassDesc) else {
                 throw PreviewError("Could not start film present pass.")
             }
@@ -2371,7 +2382,7 @@ final class FilmMeshRenderer {
             presEnc.setFragmentBytes(&presentCB, length: MemoryLayout<BooFilmPresentConstants>.size, index: presPsBufPresent)
             presEnc.setFragmentTexture(presentSrcTex, index: presPsTexClean)
             presEnc.setFragmentTexture(presentSrcTex, index: presPsTexAbCompare)
-            presEnc.setFragmentTexture(dummyCodecTex, index: presPsTexCodec)
+            presEnc.setFragmentTexture(codecTexture, index: presPsTexCodec)
             presEnc.setFragmentTexture(dummyUiTextTex, index: presPsTexUiText)
             presEnc.setFragmentSamplerState(linearClampSampler, index: presPsSampClamp)
             presEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -2413,7 +2424,7 @@ final class FilmMeshRenderer {
     /// attachments, and the opt-in ray counters. Not used by playback.
     struct GateCapture {
         var width = 0, height = 0
-        var output: [UInt8] = []        // BGRA8 clean frame (no overlay), the presented output
+        var output: [UInt8] = []        // BGRA8 presented output before the Swift HUD
         var canvasClean: [UInt32] = []  // RGB10A2 words of targets.canvasClean: the graded graph target before presentation
         var hdr: [UInt16] = []          // RGBA16F bits
         var distance: [UInt32] = []     // R32F bits (linear depth)
@@ -2431,7 +2442,8 @@ final class FilmMeshRenderer {
     }
 
     func gateCapture(width outW: Int, height outH: Int, filmSeconds: Float, sceneID: String, edition: FilmEdition,
-                     capturePreGlass: Bool = false) throws -> GateCapture {
+                     capturePreGlass: Bool = false, showPresentOverlay: Bool = false,
+                     codecHijackActive: Bool = false) throws -> GateCapture {
         gatePreGlassRequested = capturePreGlass
         gatePreGlassRecorded = false
         defer { gatePreGlassRequested = false; gatePreGlassRecorded = false }
@@ -2445,7 +2457,8 @@ final class FilmMeshRenderer {
         pass.colorAttachments[0].texture = output
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
-        let hdr = try encode(command, to: pass, filmSeconds: filmSeconds, sceneID: sceneID, edition: edition)
+        let hdr = try encode(command, to: pass, filmSeconds: filmSeconds, sceneID: sceneID, edition: edition,
+                             showPresentOverlay: showPresentOverlay, codecHijackActive: codecHijackActive)
         if capturePreGlass && !gatePreGlassRecorded {
             throw PreviewError("Gate pre-glass capture requested but this frame recorded no pre-glass snapshot (orbital or non-graph path).")
         }

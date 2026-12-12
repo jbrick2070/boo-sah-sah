@@ -306,7 +306,16 @@ final class FilmRenderer {
         return ((command.gpuEndTime - command.gpuStartTime) * 1000, scene)
     }
 
-    /// Headless receiver-geometry checks only; playback never calls this.
+    #if BOO_FILM_CODEC
+    var codec: FilmCodec? { filmMeshRenderer?.codec }
+
+    func enableHardwareCodec() throws {
+        let mesh = try ensureFilmMeshRenderer()
+        mesh.codec = FilmCodec(function: pipeline.makeFunction(named: "filmCodec709"))
+    }
+    #endif
+
+    /// Headless graph checks only. Playback never calls this.
     func receiverCheckRenderer() throws -> FilmMeshRenderer { try ensureFilmMeshRenderer() }
 
     func preloadFilmRaster() throws {

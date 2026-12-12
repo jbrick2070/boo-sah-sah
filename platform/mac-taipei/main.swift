@@ -221,7 +221,12 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     private let audioDrive = LiveAudioDrive()
 
     /// The next draw renders even if nothing in the frame key changed (window shown again, screen changed...).
-    func invalidateFrame() { lastFrameKey = nil }
+    func invalidateFrame() {
+        lastFrameKey = nil
+        #if BOO_FILM_CODEC
+        filmRenderer.codec?.invalidate()
+        #endif
+    }
 
     /// A snapshot for the Technologies panel; never touches the GPU.
     func liveSnapshot() -> TechnologySnapshot {
@@ -240,6 +245,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         snapshot.metalFXEnabled = useMetalFX
         snapshot.m1Slice = useM1Slice
         snapshot.signalHijack = enableSignalHijack
+        #if BOO_FILM_CODEC
+        snapshot.hardwareCodec = filmRenderer.codec?.status
+        #endif
         snapshot.tensorCaustics = filmRenderer.usesFilmTensorCaustics
         snapshot.reducedFlash = reducedFlash
         snapshot.reducedMotion = reducedMotion
@@ -305,6 +313,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     private func transport(_ action: (FilmTransportClock) -> Void) {
         guard let clock = transportClock else { return }
         action(clock)
+        #if BOO_FILM_CODEC
+        if filmRenderer.codec != nil { invalidateFrame() }
+        #endif
         soundtrack?.apply()
     }
 
@@ -504,6 +515,12 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         guard let clock = transportClock else { return }
         let seconds = clock.currentSeconds
         let live = liveControls(clock: clock, seconds: seconds)
+        #if BOO_FILM_CODEC
+        if let codec = filmRenderer.codec, codec.playing != clock.isPlaying {
+            codec.playing = clock.isPlaying
+            invalidateFrame() // One shader frame while held. No repeated submissions at pause or end.
+        }
+        #endif
         let key = FrameKey(
             sample: Int64((seconds * Double(filmRenderer.sampleRate)).rounded(.down)),
             width: Int(view.drawableSize.width), height: Int(view.drawableSize.height),
@@ -1175,6 +1192,10 @@ func printHelp() {
       Film menu                    Reduce Flashing / Reduce Motion (both off by default)
     """
     print(text)
+    #if BOO_FILM_CODEC
+    print("  --hardware-codec             Try hardware H.264 during live Signal Hijack")
+    print("  --selftest-film-codec        Check clean canvas and hardware delivery offscreen")
+    #endif
 }
 
 func runPreview() throws {
@@ -1372,6 +1393,13 @@ func runPreview() throws {
                                       resourcesURL: resources,
                                       useNeuralCaustics: useNeuralCaustics,
                                       edition: edition)
+    #if BOO_FILM_CODEC
+    if arguments == ["--selftest-film-codec"] {
+        try runFilmCodecGate(renderer.filmRenderer)
+        return
+    }
+    var hardwareCodec = false
+    #endif
     if arguments == ["--technologies"] {
         var snapshot = TechnologySnapshot()
         snapshot.metalFXEnabled = useMetalFX
@@ -1430,6 +1458,11 @@ func runPreview() throws {
             useM1Slice = false
             flipFilmRaster = true
             index += 1
+        #if BOO_FILM_CODEC
+        case "--hardware-codec":
+            hardwareCodec = true
+            index += 1
+        #endif
         case "--enable-signal-hijack":
             enableSignalHijack = true
             index += 1
@@ -1676,6 +1709,9 @@ func runPreview() throws {
         }
         if !useM1Slice {
             try renderer.filmRenderer.preloadFilmRaster()
+            #if BOO_FILM_CODEC
+            if hardwareCodec { try renderer.filmRenderer.enableHardwareCodec() }
+            #endif
         }
         if liveDurationSeconds != nil {
             renderer.trackLiveGpuTimings = true
@@ -1877,6 +1913,19 @@ func runPreview() throws {
                                                object: window, queue: .main) { _ in
             MainActor.assumeIsolated { NSApplication.shared.terminate(nil) }
         }
+        #if BOO_FILM_CODEC
+        if let codec = renderer.filmRenderer.codec {
+            for name in [NSWindow.didMiniaturizeNotification, NSWindow.willCloseNotification] {
+                NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak codec] _ in
+                    codec?.stop()
+                }
+            }
+            NotificationCenter.default.addObserver(forName: NSApplication.didHideNotification,
+                                                   object: nil, queue: .main) { [weak codec] _ in
+                codec?.stop()
+            }
+        }
+        #endif
         // The presented picture can be lost or stale after the window is hidden, shown or moved: draw once more.
         for name in [NSWindow.didChangeOcclusionStateNotification, NSWindow.didDeminiaturizeNotification,
                      NSWindow.didChangeScreenNotification, NSWindow.didEndLiveResizeNotification,

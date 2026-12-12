@@ -50,3 +50,27 @@ MTL_DEBUG_LAYER=1 "$bin" --selftest-ray-split .build/ray-materials/boo-ray-mater
 ```
 
 The split gate compares the four-path High draw, guide buffers, spatial resolve, depth and fallback. It exercises diagnostic scene rendering. It cannot establish a 60 fps presentation rate.
+
+## Optional hardware Signal Hijack preview
+
+With the normal shader cache available, build the separate preview and run its offscreen test.
+
+```sh
+bash build.sh --codec-preview
+codec=".build/Taipei Codec Preview.app/Contents/MacOS/TaipeiPreview"
+"$codec" --selftest-film-codec
+```
+
+For interactive playback use `"$codec" --hardware-codec --seconds 250 --overlay`. The HUD shows the broadcast monitor from 245 s up to 275 s on a canvas at least 640 pixels wide. Press **V** for the full-screen effect. The normal build and a preview launched without `--hardware-codec` keep the original shader effect.
+
+The preview samples the graded RGB10A2 texture after optional MetalFX and before the HUD. Metal writes Rec. 709 video-range NV12 directly into one of two reserved input surfaces. A serial worker requests hardware H.264 encode and decode at 1280×720 and checks both hardware properties for every decoded image. The next presentation can sample an image at most 100 ms old in both film and elapsed time. A seek, content change or resize invalidates previous images. The shader handles startup, paused playback and missing or late images. Command-T reports hardware use only after a GPU command that sampled a verified result completes.
+
+The test compares clean RGB10A2 words and presented BGRA pixels with the original path, checks the decoded image against the full-screen output within the presentation dither, and checks the inset interior separately from its label and border. It also exercises abandoned commands, stale work, missing resources, mode and edition changes, resizing, the cue boundaries and paused playback. The moving test reports distinct decoded images over 60 samples at 1440p output. Its offscreen timings exclude display presentation.
+
+### Apple M6 offscreen checks, 12 December 2026
+
+The sandboxed preview at 250 s measured 31.44 dB RGB PSNR between the clean 720p canvas and the first decoded image. The presented full-screen image matched the decoder to within one 8-bit step. The inset changed 29,562 interior pixels and zero pixels outside the monitor. The clean canvas was byte-identical. The missing-kernel message during the test is intentional.
+
+The 60 moving samples after warmup all used MetalFX for 1440p output. The sandbox run sampled verified hardware on all 60, with 59 distinct decoded images, a maximum film-time delay of 33.34 ms, 9.27 ms worker p95 and 15.46 ms GPU p95. With Metal API Validation enabled, a separate run sampled hardware on all 60 with 58 distinct images and 19.59 ms GPU p95. The GPU and asynchronous worker timings overlap. These are short offscreen tests. Continuous 60 Hz presentation and visible playback still require an unlocked display.
+
+A build without codec support passed the film-core test and reproduced the original `e9531eb` 720p PNGs byte for byte at 250 s with `--overlay` and with `--enable-signal-hijack` separately.
