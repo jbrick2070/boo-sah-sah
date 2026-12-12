@@ -43,6 +43,7 @@ func runReceiverGeometryCheck(renderer: TaipeiRenderer, edition: FilmEdition, ti
     }
     let pipeline = try device.makeComputePipelineState(function: function)
     let atlas = try film.makeReceiverAtlas()
+    let catalogue = try atlas.diagnosticWait(timeout: 600)   // headless only: the draw path never waits
     let cpu = film.receiverCPU
     let geometryCount = Int(film.receiverGeometryCount)
     var failures: [String] = []
@@ -69,7 +70,7 @@ func runReceiverGeometryCheck(renderer: TaipeiRenderer, edition: FilmEdition, ti
     for seconds in times {
         let (view, table) = try film.receiverFrame(filmSeconds: seconds, edition: edition)
         guard let command = queue.makeCommandBuffer() else { throw PreviewError("No command buffer.") }
-        let snap = try atlas.encodeScene(instanceTable: table, count: Int(view.instance_count), command: command)
+        let snap = try atlas.encodeScene(catalogue: catalogue, instanceTable: table, count: Int(view.instance_count), command: command)
         let rows = table.contents()
         func world(_ id: UInt32) -> [Double] {
             let p = rows.advanced(by: Int(id) * 112).assumingMemoryBound(to: Float.self)
@@ -252,9 +253,9 @@ func runReceiverGeometryCheck(renderer: TaipeiRenderer, edition: FilmEdition, ti
                 print("  declined row \(id): mesh \(w.mesh) instanceMaterial \(w.material) geometryMaterial \(cpu.geometry[w.mesh].material) flags \(w.flags & 0xFFFF)")
             }
         }
-        print(String(format: "t=%.2fs table=%d included=%d declined=%d (deformed %d, rasterOnly %d, facade %d, invalid %d, alphaMismatch %d, nonfinite %d) cutouts=%d mask2=%d blasUsed=%d newBLAS=%d tlas=%dB",
+        print(String(format: "t=%.2fs table=%d included=%d declined=%d (deformed %d, rasterOnly %d, facade %d, invalid %d, alphaMismatch %d, nonfinite %d) cutouts=%d mask2=%d blasUsed=%d catalogueBLAS=%d tlas=%dB",
                      seconds, snap.tableCount, snap.included.count, d.total, d.vertexDeformed, d.rasterOnly, 0, d.invalidGeometry,
-                     d.alphaMismatch, d.nonfiniteTransform, snap.cutouts, snap.maskTwo, snap.referenced.count, snap.newBLAS, snap.tlasBytes))
+                     d.alphaMismatch, d.nonfiniteTransform, snap.cutouts, snap.maskTwo, snap.referenced.count, catalogue.builtCount, snap.tlasBytes))
         print("  rays=\(expects.count) agree=\(frameExact) aimedHits=\(frameTargeted)/\(targets.count) misses=\(frameMisses) maskExclusions=\(frameMasks) cutoutCandidateHits=\(frameCutoutHits) gpuTableWalkOK=\(frameWalk)")
     }
     // Decline-path coverage: tables only (no rays), every 10 s of the film.
@@ -264,18 +265,18 @@ func runReceiverGeometryCheck(renderer: TaipeiRenderer, edition: FilmEdition, ti
             sweepEmpty.append("\(Int(seconds))s"); continue  // no instance table (e.g. the orbital insert)
         }
         guard let command = queue.makeCommandBuffer() else { throw PreviewError("No command buffer.") }
-        let snap = try atlas.encodeScene(instanceTable: table, count: Int(view.instance_count), command: command)
+        let snap = try atlas.encodeScene(catalogue: catalogue, instanceTable: table, count: Int(view.instance_count), command: command)
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else { throw PreviewError("Sweep TLAS build failed: \(String(describing: command.error))") }
         sweepFrames += 1; sweepIncluded += snap.included.count; sweepTable += snap.tableCount
         if snap.declined.vertexDeformed > 0 { sweepDeformed.append("\(Int(seconds))s:\(snap.declined.vertexDeformed)") }
-        if snap.declined.invalidGeometry + snap.declined.alphaMismatch + snap.declined.nonfiniteTransform > 0 {
+        if snap.declined.invalidGeometry + snap.declined.alphaMismatch + snap.declined.nonfiniteTransform + snap.declined.sharesDeformedVertex > 0 {
             failures.append("sweep t=\(seconds)s unexpected declines \(snap.declined)")
         }
     }
     print("SWEEP frames=\(sweepFrames) tableRows=\(sweepTable) included=\(sweepIncluded) vertexDeformedDeclined=[\(sweepDeformed.joined(separator: " "))] emptyTables=[\(sweepEmpty.joined(separator: " "))]")
-    print("TOTAL rays=\(totals.rays) agree=\(totals.exact) aimedExact=\(totals.targeted) misses=\(totals.misses) maskExclusions=\(totals.masks) cutoutCandidateHits=\(totals.cutoutHits) gpuTableWalkOK=\(totals.walk) ties=\(totals.tie) failures=\(failures.count) builtBLAS=\(atlas.builtBLASCount)")
+    print("TOTAL rays=\(totals.rays) agree=\(totals.exact) aimedExact=\(totals.targeted) misses=\(totals.misses) maskExclusions=\(totals.masks) cutoutCandidateHits=\(totals.cutoutHits) gpuTableWalkOK=\(totals.walk) ties=\(totals.tie) failures=\(failures.count) builtBLAS=\(catalogue.builtCount) eligible=\(atlas.eligibleCount)/\(atlas.geometryCount) workerSeconds=\(String(format: "%.2f", catalogue.buildSeconds))")
     if !failures.isEmpty {
         for line in failures.prefix(20) { print("FAIL \(line)") }
         throw PreviewError("Receiver geometry check failed (\(failures.count) mismatches).")

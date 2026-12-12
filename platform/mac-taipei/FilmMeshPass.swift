@@ -334,6 +334,8 @@ final class FilmMeshRenderer {
     private let orbitalDepthState: MTLDepthStencilState
 
     private var targets: FilmRasterTargets?
+    /// Non-nil only after an explicit `enableRayLighting`.
+    private(set) var rayLighting: FilmRayLighting?
     private var spatialState: MetalFXSpatialState?
     private var flipScratchTex: MTLTexture?
 
@@ -1132,13 +1134,35 @@ final class FilmMeshRenderer {
     /// Immutable-geometry atlas over the production vertex/index/meshFirstIndices buffers.
     func makeReceiverAtlas() throws -> FilmRayReceiverAtlas {
         try FilmRayReceiverAtlas(
-            device: device, queue: queue, vertexBuffer: vertexBuffer, indexBuffer: indexBuffer,
+            device: device, vertexBuffer: vertexBuffer, indexBuffer: indexBuffer,
             firstIndicesBuffer: firstIndicesBuffer,
             vertexCount: Int(sceneStatic.vertex_count), indexCount: Int(sceneStatic.index_count),
             firstIndices: Array(UnsafeBufferPointer(start: sceneStatic.first_indices, count: Int(sceneStatic.first_index_count))),
             geometry: Array(UnsafeBufferPointer(start: sceneStatic.geometry, count: Int(sceneStatic.first_index_count))),
-            cpuIndices: sceneStatic.indices!)
+            cpuVertices: sceneStatic.vertices!, cpuIndices: sceneStatic.indices!)
     }
+
+    /// Explicit opt-in to ray lighting in the production color pass. Never called by the default app path.
+    /// Loads and verifies the converted material library, builds the three fragment pipelines against the
+    /// production vertex functions, and starts the background BLAS catalogue build. Frames use raster until the
+    /// catalogue is published, and whenever a frame's ray scene is unavailable or inconsistent.
+    @discardableResult
+    func enableRayLighting(libraryURL: URL, conversionURL: URL) throws -> FilmRayLighting {
+        let filmLibrary = try device.makeLibrary(URL: resourcesURL.appendingPathComponent("film.metallib"))
+        var vertexFunctions: [String: MTLFunction] = [:]
+        for name in ["VSMain", "VSSky"] {
+            guard let fn = filmLibrary.makeFunction(name: name) else { throw PreviewError("film.metallib is missing '\(name)'.") }
+            vertexFunctions[name] = fn
+        }
+        let atlas = try makeReceiverAtlas()
+        let ray = try FilmRayLighting.make(device: device, vertexFunctions: vertexFunctions, atlas: atlas,
+                                           libraryURL: libraryURL, conversionURL: conversionURL)
+        atlas.startPreparation()
+        rayLighting = ray
+        return ray
+    }
+
+    func disableRayLighting() { rayLighting = nil }
 
     var receiverGeometryCount: UInt32 { sceneStatic.first_index_count }
 
@@ -1368,6 +1392,61 @@ final class FilmMeshRenderer {
             preBlit.endEncoding()
         }
 
+        // 0.5. Opt-in ray scene for this frame. Ready-only: no wait, no BLAS build, no second scene evaluation.
+        //      Any problem leaves `raySnapshot` nil and the frame renders with the unchanged raster fragments.
+        var raySnapshot: FilmRayReceiverAtlas.Snapshot?
+        var rayReport = FilmRayLighting.FrameReport()
+        if let ray = rayLighting {
+            rayReport.serial = ray.nextSerial()
+            rayReport.tableRows = instCount
+            if frameView.is_orbital {
+                rayReport.fallbackReason = "orbital sky frame has no receiver table"
+            } else if instCount <= 0 {
+                rayReport.fallbackReason = "empty instance table"
+            } else if ray.forceFallback {
+                rayReport.fallbackReason = "forced fallback (test)"
+            } else if let catalogue = ray.atlas.acquire() {
+                do {
+                    let candidate: FilmRayReceiverAtlas.Snapshot
+                    if let offered = ray.snapshotOverride {
+                        candidate = offered
+                    } else {
+                        candidate = try ray.atlas.encodeScene(
+                            catalogue: catalogue, instanceTable: activeInstanceBuffer, count: instCount,
+                            ringSlot: ringSlot, serial: rayReport.serial, command: command)
+                    }
+                    // A TLAS is valid only for the exact frame, ring slot and table it was built for.
+                    if candidate.matches(serial: rayReport.serial, ringSlot: ringSlot, table: activeInstanceBuffer, rows: instCount) {
+                        raySnapshot = candidate
+                        // Keep the TLAS, BLAS, scratch, descriptors and source table alive until the GPU is done.
+                        command.addCompletedHandler { _ in withExtendedLifetime(candidate) {} }
+                    } else {
+                        rayReport.fallbackReason = "stale TLAS refused (serial \(candidate.serial) slot \(candidate.ringSlot) rows \(candidate.tableCount); frame serial \(rayReport.serial) slot \(ringSlot) rows \(instCount))"
+                    }
+                } catch {
+                    raySnapshot = nil
+                    rayReport.fallbackReason = String(describing: error)
+                }
+            } else {
+                rayReport.fallbackReason = "BLAS catalogue not ready"
+            }
+            // Counters are cleared every frame while opted in, so a fallback frame can prove it ran no ray queries.
+            if let clear = command.makeBlitCommandEncoder() {
+                clear.label = "Film ray counters clear"
+                for buffer in ray.verified.values { clear.fill(buffer: buffer, range: 0..<64, value: 0) }
+                clear.endEncoding()
+            }
+            if let snap = raySnapshot {
+                rayReport.usedRay = true
+                rayReport.includedRows = snap.included.count
+                rayReport.declined = snap.declined
+                rayReport.cutoutInstances = snap.cutouts
+                rayReport.tlasBytes = snap.tlasBytes
+                rayReport.referencedBLAS = snap.referenced.count
+                ray.lastSnapshot = snap
+            }
+        }
+
         // 1. Update 320x180 RGBA16F tensorField via 64-layer SIREN network:
         //    Metal 4 cooperative tensors on Apple GPU family 10+, scalar SIREN64 fallback below or with --no-tensor
         //    (from src/render/m1_taipei_slice.cpp:4098-4141 & src/render/live_accelerators.cpp:2301-2308)
@@ -1552,26 +1631,75 @@ final class FilmMeshRenderer {
             colorEnc.setVertexBuffer(activeInstanceBuffer, offset: 0, index: vsBufInstances)
             colorEnc.setVertexBuffer(firstIndicesBuffer, offset: 0, index: vsBufFirstIndices)
 
-            // Fragment buffers, textures & 4 static samplers
-            colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: psBufScene)
-            colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: psBufDraw)
-            colorEnc.setFragmentBuffer(cityLightsBuffer, offset: 0, index: psBufCityLights)
-            colorEnc.setFragmentBuffer(cityLightCellsBuffer, offset: 0, index: psBufCityLightCells)
-            colorEnc.setFragmentBuffer(verifiedBuffer, offset: 0, index: psBufVerified)
+            // Fragment buffers, textures & 4 static samplers (raster fragments). Re-applied whenever the opt-in ray
+            // fragments, whose slots differ, have been bound in between.
+            func bindRasterFragment() {
+                colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: psBufScene)
+                colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: psBufDraw)
+                colorEnc.setFragmentBuffer(cityLightsBuffer, offset: 0, index: psBufCityLights)
+                colorEnc.setFragmentBuffer(cityLightCellsBuffer, offset: 0, index: psBufCityLightCells)
+                colorEnc.setFragmentBuffer(verifiedBuffer, offset: 0, index: psBufVerified)
 
-            colorEnc.setFragmentTexture(tensorFieldTex, index: psTexTensor)
-            colorEnc.setFragmentTexture(albedoAlphaTex, index: psTexAlbedo)
-            colorEnc.setFragmentTexture(normalTex, index: psTexNormal)
-            colorEnc.setFragmentTexture(ormtTex, index: psTexOrmt)
-            colorEnc.setFragmentTexture(envHdrTex, index: psTexEnvHdr)
-            colorEnc.setFragmentTexture(roomFacesTex, index: psTexRoomFaces)
-            colorEnc.setFragmentTexture(msGgxLutTex, index: psTexMsGgxLut)
-            colorEnc.setFragmentTexture(localProbesTex, index: psTexLocalProbes)
+                colorEnc.setFragmentTexture(tensorFieldTex, index: psTexTensor)
+                colorEnc.setFragmentTexture(albedoAlphaTex, index: psTexAlbedo)
+                colorEnc.setFragmentTexture(normalTex, index: psTexNormal)
+                colorEnc.setFragmentTexture(ormtTex, index: psTexOrmt)
+                colorEnc.setFragmentTexture(envHdrTex, index: psTexEnvHdr)
+                colorEnc.setFragmentTexture(roomFacesTex, index: psTexRoomFaces)
+                colorEnc.setFragmentTexture(msGgxLutTex, index: psTexMsGgxLut)
+                colorEnc.setFragmentTexture(localProbesTex, index: psTexLocalProbes)
 
-            colorEnc.setFragmentSamplerState(linearClampSampler, index: psSampLinearClamp)
-            colorEnc.setFragmentSamplerState(anisoWrapSampler, index: psSampAnisoWrap)
-            colorEnc.setFragmentSamplerState(equirectSampler, index: psSampEquirect)
-            colorEnc.setFragmentSamplerState(linearWrapSampler, index: psSampLinearWrap)
+                colorEnc.setFragmentSamplerState(linearClampSampler, index: psSampLinearClamp)
+                colorEnc.setFragmentSamplerState(anisoWrapSampler, index: psSampAnisoWrap)
+                colorEnc.setFragmentSamplerState(equirectSampler, index: psSampEquirect)
+                colorEnc.setFragmentSamplerState(linearWrapSampler, index: psSampLinearWrap)
+            }
+            bindRasterFragment()
+
+            // Opt-in ray fragments: bound from the manifest slots (checked against pipeline reflection at enable time).
+            // `bound` tracks which fragment table is live so raster/ray batches can interleave in source order.
+            enum FragmentTable: Equatable { case raster, ray(FilmRayLighting.Variant) }
+            var bound = FragmentTable.raster
+            if let snap = raySnapshot {
+                snap.declareResidency(colorEnc)
+            }
+            func bindRay(_ variant: FilmRayLighting.Variant, _ snap: FilmRayReceiverAtlas.Snapshot, _ ray: FilmRayLighting) throws {
+                guard bound != .ray(variant) else { return }
+                let t = ray.slots[variant]!
+                colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: try t.buffer("Scene"))
+                colorEnc.setFragmentBuffer(activeInstanceBuffer, offset: 0, index: try t.buffer("sceneInstances"))
+                colorEnc.setFragmentBuffer(firstIndicesBuffer, offset: 0, index: try t.buffer("meshFirstIndices"))
+                colorEnc.setFragmentBuffer(vertexBuffer, offset: 0, index: try t.buffer("vertices"))
+                colorEnc.setFragmentBuffer(indexBuffer, offset: 0, index: try t.buffer("indices"))
+                colorEnc.setFragmentBuffer(ray.verified[variant], offset: 0, index: try t.buffer("verified"))
+                colorEnc.setFragmentAccelerationStructure(snap.scene, bufferIndex: try t.buffer("scene"))
+                colorEnc.setFragmentTexture(tensorFieldTex, index: try t.texture("tensorField"))
+                colorEnc.setFragmentTexture(albedoAlphaTex, index: try t.texture("gAlbedoAlphaTex"))
+                colorEnc.setFragmentTexture(envHdrTex, index: try t.texture("gEnvHdrTex"))
+                colorEnc.setFragmentSamplerState(linearClampSampler, index: try t.sampler("linearClamp"))
+                colorEnc.setFragmentSamplerState(anisoWrapSampler, index: try t.sampler("anisoWrap"))
+                colorEnc.setFragmentSamplerState(equirectSampler, index: try t.sampler("equirectSampler"))
+                if variant != .sky {
+                    colorEnc.setFragmentBuffer(cityLightsBuffer, offset: 0, index: try t.buffer("gCityLights"))
+                    colorEnc.setFragmentBuffer(cityLightCellsBuffer, offset: 0, index: try t.buffer("gCityLightCells"))
+                    colorEnc.setFragmentTexture(normalTex, index: try t.texture("gNormalTex"))
+                    colorEnc.setFragmentTexture(ormtTex, index: try t.texture("gOrmtTex"))
+                    colorEnc.setFragmentTexture(roomFacesTex, index: try t.texture("roomFaces"))
+                    colorEnc.setFragmentTexture(msGgxLutTex, index: try t.texture("gMsGgxLut"))
+                    colorEnc.setFragmentTexture(localProbesTex, index: try t.texture("gLocalProbes"))
+                    colorEnc.setFragmentSamplerState(linearWrapSampler, index: try t.sampler("linearWrap"))
+                }
+                colorEnc.setRenderPipelineState(ray.pipelines[variant]!)
+                bound = .ray(variant)
+            }
+            /// A batch may use the ray fragments only if every table row it draws is in this frame's TLAS.
+            func covered(_ batch: BooFilmDrawBatch) -> Bool {
+                guard let snap = raySnapshot else { return false }
+                let first = Int(batch.first), end = first + Int(batch.count)
+                guard first >= 0, end <= snap.rowCovered.count else { return false }
+                for row in first..<end where !snap.rowCovered[row] { return false }
+                return true
+            }
 
             // 3a. Opaque non-facade mesh pass (FacadeFilter::NonFacade, DepthFunc = EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp:4137)
             colorEnc.setRenderPipelineState(meshOpaquePipeline)
@@ -1579,7 +1707,15 @@ final class FilmMeshRenderer {
             for batch in batches where !batch.cutout && !batch.media_facade {
                 drawCB.instanceBase = batch.first
                 colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
-                colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: psBufDraw)
+                if let snap = raySnapshot, let ray = rayLighting, covered(batch) {
+                    try bindRay(.opaque, snap, ray)
+                    colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: try ray.slots[.opaque]!.buffer("Draw"))
+                    rayReport.opaqueRayBatches += 1
+                } else {
+                    if bound != .raster { bindRasterFragment(); colorEnc.setRenderPipelineState(meshOpaquePipeline); bound = .raster }
+                    colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: psBufDraw)
+                    rayReport.opaqueRasterBatches += 1
+                }
                 colorEnc.drawPrimitives(
                     type: .triangle,
                     vertexStart: 0,
@@ -1589,11 +1725,25 @@ final class FilmMeshRenderer {
 
             // 3b. Alpha cutout mesh pass (FacadeFilter::All, DepthFunc = EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp:4138)
             colorEnc.setRenderPipelineState(meshCutoutPipeline)
+            if bound != .raster { bindRasterFragment(); bound = .raster }
             colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: cutoutPsBufScene)
             for batch in batches where batch.cutout {
                 drawCB.instanceBase = batch.first
                 colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
-                colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: cutoutPsBufDraw)
+                if let snap = raySnapshot, let ray = rayLighting, covered(batch) {
+                    try bindRay(.cutout, snap, ray)
+                    colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: try ray.slots[.cutout]!.buffer("Draw"))
+                    rayReport.cutoutRayBatches += 1
+                } else {
+                    if bound != .raster {
+                        bindRasterFragment()
+                        colorEnc.setRenderPipelineState(meshCutoutPipeline)
+                        colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: cutoutPsBufScene)
+                        bound = .raster
+                    }
+                    colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: cutoutPsBufDraw)
+                    rayReport.cutoutRasterBatches += 1
+                }
                 colorEnc.drawPrimitives(
                     type: .triangle,
                     vertexStart: 0,
@@ -1603,6 +1753,7 @@ final class FilmMeshRenderer {
 
             // 3c. Media facade pass (FacadeFilter::FacadeOnly, DepthFunc = EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp:4139-4145)
             if hasFacadeBatches {
+                if bound != .raster { bindRasterFragment(); bound = .raster }
                 colorEnc.setRenderPipelineState(facadePipeline)
                 colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: facadePsBufScene)
                 for batch in batches where !batch.cutout && batch.media_facade {
@@ -1617,15 +1768,21 @@ final class FilmMeshRenderer {
             }
 
             // 3d. Sky pass last at z = 1.0 (DepthFunc = LESS_EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp:4148)
-            colorEnc.setRenderPipelineState(skyPipeline)
             colorEnc.setDepthStencilState(skyLessEqualDepthState)
-            colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: skyPsBufScene)
-            colorEnc.setFragmentTexture(tensorFieldTex, index: skyPsTexTensor)
-            colorEnc.setFragmentTexture(envHdrTex, index: skyPsTexEnvHdr)
-            colorEnc.setFragmentSamplerState(linearClampSampler, index: skyPsSampLinearClamp)
-            colorEnc.setFragmentSamplerState(equirectSampler, index: skyPsSampEquirect)
+            if let snap = raySnapshot, let ray = rayLighting {
+                try bindRay(.sky, snap, ray)
+                rayReport.skyRay = true
+            } else {
+                colorEnc.setRenderPipelineState(skyPipeline)
+                colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: skyPsBufScene)
+                colorEnc.setFragmentTexture(tensorFieldTex, index: skyPsTexTensor)
+                colorEnc.setFragmentTexture(envHdrTex, index: skyPsTexEnvHdr)
+                colorEnc.setFragmentSamplerState(linearClampSampler, index: skyPsSampLinearClamp)
+                colorEnc.setFragmentSamplerState(equirectSampler, index: skyPsSampEquirect)
+            }
             colorEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             colorEnc.endEncoding()
+            rayLighting?.lastReport = rayReport
 
             // 4. Refractive glass snapshot & glass pass (src/render/trilogy_renderer.cpp:2224-2236, 4151-4191)
             if needGlassPass {
@@ -1958,6 +2115,75 @@ final class FilmMeshRenderer {
         }
 
         return targets.hdr
+    }
+
+    /// Headless gate capture: one production frame plus byte copies of the HDR, linear distance and DoF distance
+    /// attachments, and the opt-in ray counters. Not used by playback.
+    struct GateCapture {
+        var width = 0, height = 0
+        var output: [UInt8] = []        // BGRA8 clean frame (no overlay), the presented output
+        var canvasClean: [UInt32] = []  // RGB10A2 words of targets.canvasClean: the graded graph target before presentation
+        var hdr: [UInt16] = []          // RGBA16F bits
+        var distance: [UInt32] = []     // R32F bits (linear depth)
+        var dofDistance: [UInt32] = []  // R32F bits (focus distance)
+        var gpuMilliseconds = 0.0
+        var report: FilmRayLighting.FrameReport?
+        var counters: [FilmRayLighting.Variant: [UInt32]] = [:]
+    }
+
+    func gateCapture(width outW: Int, height outH: Int, filmSeconds: Float, sceneID: String, edition: FilmEdition) throws -> GateCapture {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: outW, height: outH, mipmapped: false)
+        desc.storageMode = .shared
+        desc.usage = .renderTarget
+        guard let output = device.makeTexture(descriptor: desc), let command = queue.makeCommandBuffer() else {
+            throw PreviewError("Gate capture could not allocate its target.")
+        }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = output
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        let hdr = try encode(command, to: pass, filmSeconds: filmSeconds, sceneID: sceneID, edition: edition)
+        guard let targets, let blit = command.makeBlitCommandEncoder() else { throw PreviewError("Gate capture has no targets.") }
+        func readback(_ tex: MTLTexture, bytesPerPixel: Int) throws -> MTLBuffer {
+            let rowBytes = tex.width * bytesPerPixel
+            guard let buffer = device.makeBuffer(length: rowBytes * tex.height, options: .storageModeShared) else {
+                throw PreviewError("Gate capture readback allocation failed.")
+            }
+            blit.copy(from: tex, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                      sourceSize: MTLSize(width: tex.width, height: tex.height, depth: 1),
+                      to: buffer, destinationOffset: 0, destinationBytesPerRow: rowBytes,
+                      destinationBytesPerImage: rowBytes * tex.height)
+            return buffer
+        }
+        let hdrBuf = try readback(hdr, bytesPerPixel: 8)
+        let distBuf = try readback(targets.distance, bytesPerPixel: 4)
+        let dofBuf = try readback(targets.dofDistance, bytesPerPixel: 4)
+        let cleanBuf = try readback(targets.canvasClean, bytesPerPixel: 4)
+        blit.endEncoding()
+        command.commit()
+        command.waitUntilCompleted()
+        guard command.status == .completed else { throw PreviewError("Gate capture failed: \(String(describing: command.error))") }
+
+        var result = GateCapture()
+        result.width = hdr.width; result.height = hdr.height
+        result.gpuMilliseconds = (command.gpuEndTime - command.gpuStartTime) * 1000
+        result.output = [UInt8](repeating: 0, count: outW * outH * 4)
+        result.output.withUnsafeMutableBytes {
+            output.getBytes($0.baseAddress!, bytesPerRow: outW * 4, from: MTLRegionMake2D(0, 0, outW, outH), mipmapLevel: 0)
+        }
+        let n = hdr.width * hdr.height
+        result.hdr = Array(UnsafeBufferPointer(start: hdrBuf.contents().assumingMemoryBound(to: UInt16.self), count: n * 4))
+        result.distance = Array(UnsafeBufferPointer(start: distBuf.contents().assumingMemoryBound(to: UInt32.self), count: n))
+        result.dofDistance = Array(UnsafeBufferPointer(start: dofBuf.contents().assumingMemoryBound(to: UInt32.self), count: n))
+        result.canvasClean = Array(UnsafeBufferPointer(start: cleanBuf.contents().assumingMemoryBound(to: UInt32.self),
+                                                       count: targets.canvasClean.width * targets.canvasClean.height))
+        if let ray = rayLighting {
+            result.report = ray.lastReport
+            for (variant, buffer) in ray.verified {
+                result.counters[variant] = Array(UnsafeBufferPointer(start: buffer.contents().assumingMemoryBound(to: UInt32.self), count: 16))
+            }
+        }
+        return result
     }
 
     func renderCaptureAndVerify(

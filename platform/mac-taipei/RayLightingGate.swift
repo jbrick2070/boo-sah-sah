@@ -1,0 +1,228 @@
+import AppKit
+import CryptoKit
+import Foundation
+import Metal
+
+/// Headless `--selftest-ray-lighting <materials.metallib> <conversion.json> [--seconds t] [--out dir]`.
+///
+/// Renders the same cue through the production FilmMeshPass path five ways and compares them:
+///   1. raster (ray lighting never enabled), twice, to prove the baseline is deterministic;
+///   2. opted in but the BLAS catalogue is still building (natural not-ready) and with the fallback forced;
+///   3. opted in with a published catalogue (diagnostic wait, off the draw path): the ray frame;
+///   4. the ray frame's own TLAS offered again to the next frame, which must be refused as stale.
+/// It checks the HLSL `verified` counters per fragment variant, the HDR/linear-distance/DoF-distance attachments,
+/// non-finite HDR, and that every fallback frame is byte-identical to raster with zero ray queries.
+/// This proves the wiring of the ray fragments in the real pass at the sampled cue(s). It does not prove scene-wide
+/// lighting parity, timing, or default playback.
+func runRayLightingGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL: URL, conversionURL: URL,
+                        seconds: Float, outDirectory: URL, extraCues: [Float] = [100, 16, 20]) throws {
+    let film = try renderer.filmRenderer.receiverCheckRenderer()
+    guard film.rayLighting == nil else { throw PreviewError("Ray lighting must start disabled.") }
+    try FileManager.default.createDirectory(at: outDirectory, withIntermediateDirectories: true)
+    let width = 640, height = 360
+    var failures: [String] = []
+    var receipt: [String: Any] = [:]
+    func check(_ ok: Bool, _ message: @autoclosure () -> String) { if !ok { failures.append(message()) } }
+    func sha(_ bytes: [UInt8]) -> String { SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() }
+    func diff<T: Equatable>(_ a: [T], _ b: [T]) -> Int { zip(a, b).reduce(0) { $0 + ($1.0 == $1.1 ? 0 : 1) } }
+    func pixelDiff(_ a: [UInt16], _ b: [UInt16]) -> Int {
+        var n = 0
+        for p in 0..<(a.count / 4) where a[4 * p] != b[4 * p] || a[4 * p + 1] != b[4 * p + 1] || a[4 * p + 2] != b[4 * p + 2] { n += 1 }
+        return n
+    }
+    func sameAll(_ a: FilmMeshRenderer.GateCapture, _ b: FilmMeshRenderer.GateCapture) -> Bool {
+        a.output == b.output && a.canvasClean == b.canvasClean && a.hdr == b.hdr && a.distance == b.distance && a.dofDistance == b.dofDistance
+    }
+    func shaWords(_ words: [UInt32]) -> String { words.withUnsafeBytes { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() } }
+    func nonFinite(_ a: [UInt16]) -> Int { a.reduce(0) { $0 + (Float16(bitPattern: $1).isFinite ? 0 : 1) } }
+    func writePNG(_ bgra: [UInt8], _ name: String) throws {
+        var rgba = bgra
+        for p in stride(from: 0, to: rgba.count, by: 4) { rgba.swapAt(p, p + 2) }
+        guard let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
+                                           samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                           bytesPerRow: width * 4, bitsPerPixel: 32), let dst = image.bitmapData else {
+            throw PreviewError("Could not create \(name).")
+        }
+        dst.update(from: rgba, count: rgba.count)
+        guard let png = image.representation(using: .png, properties: [:]) else { throw PreviewError("Could not encode \(name).") }
+        try png.write(to: outDirectory.appendingPathComponent(name))
+    }
+    func capture(_ t: Float) throws -> FilmMeshRenderer.GateCapture {
+        let state = renderer.filmRenderer.sceneState(at: t)
+        return try film.gateCapture(width: width, height: height, filmSeconds: Float(state.filmSeconds), sceneID: state.id, edition: edition)
+    }
+    func counters(_ c: FilmMeshRenderer.GateCapture, _ v: FilmRayLighting.Variant) -> (pixels: UInt32, queries: UInt32, flags: UInt32) {
+        let w = c.counters[v] ?? [0, 0, 0]
+        return (w[0], w[1], w[2])
+    }
+    func queriesTotal(_ c: FilmMeshRenderer.GateCapture) -> UInt64 {
+        FilmRayLighting.Variant.allCases.reduce(0) { $0 + UInt64(counters(c, $1).queries) + UInt64(counters(c, $1).pixels) }
+    }
+
+    // 1. Raster baseline, twice.
+    let r1 = try capture(seconds), r2 = try capture(seconds)
+    check(sameAll(r1, r2),
+          "raster baseline is not deterministic (png \(diff(r1.output, r2.output)) bytes, hdr \(pixelDiff(r1.hdr, r2.hdr)) px)")
+    check(nonFinite(r1.hdr) == 0, "raster HDR has non-finite components")
+    check(r1.report == nil, "raster baseline unexpectedly has a ray report")
+    receipt["evidenceLabels"] = "output/bgra = presented BGRA8 offscreen bytes; canvasClean = graded rgb10a2 graph target before presentation (raw 32-bit words)."
+    receipt["rasterOutputBGRASHA256"] = sha(r1.output)
+    receipt["rasterCanvasCleanSHA256"] = shaWords(r1.canvasClean)
+    try writePNG(r1.output, "raster-\(Int(seconds * 10)).png")
+
+    // 2. Opt in. First frame races the worker (natural not-ready) when the worker is still building.
+    let ray = try film.enableRayLighting(libraryURL: libraryURL, conversionURL: conversionURL)
+    receipt["materialLibrarySHA256"] = ray.libraryDigest
+    let early = try capture(seconds)
+    let earlyReason = early.report?.fallbackReason ?? "ray used (worker already finished)"
+    if early.report?.usedRay == false {
+        check(sameAll(early, r1) && queriesTotal(early) == 0, "natural not-ready frame is not identical raster with zero queries")
+    }
+    receipt["naturalNotReadyFrame"] = earlyReason
+    ray.forceFallback = true
+    let forced = try capture(seconds)
+    ray.forceFallback = false
+    check(forced.report?.usedRay == false && forced.report?.fallbackReason?.hasPrefix("forced") == true, "forced fallback was not reported")
+    check(sameAll(forced, r1),
+          "forced fallback differs from raster in some attachment (output/bgra \(diff(forced.output, r1.output)) bytes)")
+    check(queriesTotal(forced) == 0, "forced fallback ran ray queries")
+
+    // 3. Published catalogue (diagnostic wait is the only wait, and it is outside the draw path).
+    let catalogue = try ray.atlas.diagnosticWait(timeout: 600)
+    receipt["catalogue"] = ["blas": catalogue.builtCount, "eligibleGeometries": ray.atlas.eligibleCount,
+                            "geometries": ray.atlas.geometryCount, "workerSeconds": catalogue.buildSeconds]
+
+    struct CueResult { var cue: Float; var sky: Int; var skyQueries: UInt32; var cutout: UInt32; var opaque: UInt32 }
+    var cueResults: [CueResult] = []
+
+    func evaluate(cue: Float, baseline: FilmMeshRenderer.GateCapture, label: String) throws -> CueResult {
+        let y = try capture(cue)
+        let rep = y.report ?? FilmRayLighting.FrameReport()
+        check(rep.usedRay, "\(label): ray frame fell back: \(rep.fallbackReason ?? "no reason")")
+        let o = counters(y, .opaque), c = counters(y, .cutout), s = counters(y, .sky)
+        check(rep.opaqueRayBatches > 0, "\(label): no opaque batch ran the ray fragment")
+        // verified[0] = coarse sampled any-hit counter (can legitimately be zero for sparse or fully occluded cutout/sky
+        // coverage); verified[1] = ray queries issued. Positive per-variant query counts are the execution proof.
+        check(o.queries > 0, "\(label): PSRay issued no ray queries")
+        check(rep.cutoutRayBatches == 0 || c.queries > 0, "\(label): cutout batches ran but PSRayCutout issued no ray queries")
+        // Sky coverage: pixels the sky fragment owns (distance == kSceneFar, i.e. never covered by geometry). The sky
+        // fragment only traces light shafts when froxel fog is off, so zero sky queries is reported, not failed.
+        var skyPixels = 0, skyHDRDiff = 0
+        for p in 0..<y.distance.count where Float(bitPattern: y.distance[p]) >= 3000 {
+            skyPixels += 1
+            if y.hdr[4 * p] != baseline.hdr[4 * p] || y.hdr[4 * p + 1] != baseline.hdr[4 * p + 1] || y.hdr[4 * p + 2] != baseline.hdr[4 * p + 2] { skyHDRDiff += 1 }
+        }
+        check(!rep.skyRay || skyPixels > 0, "\(label): sky ray draw ran but the frame has no sky pixels")
+        let hdrPixels = pixelDiff(y.hdr, baseline.hdr), pngBytes = diff(y.output, baseline.output)
+        check(hdrPixels > 0 && pngBytes > 0, "\(label): ray output equals raster (no actual output difference)")
+        check(nonFinite(y.hdr) == 0, "\(label): ray HDR has non-finite components")
+        let distDiff = diff(y.distance, baseline.distance), dofDiff = diff(y.dofDistance, baseline.dofDistance)
+        check(distDiff == 0, "\(label): linear distance attachment differs from raster at \(distDiff) pixels")
+        // Authored optical delta, kept as authored: the M2_RT branch of PSMain (assets/shaders/m2_mesh.hlsl, ~4455-4464) gives
+        // mirror materials 12/34 and transmission material 40 their own virtual DoF distance from the traced hit. The
+        // shader is not altered for this gate. Required: exact physical linear distance (above) and finite focus values;
+        // the focus delta itself is measured and reported, not thresholded.
+        var dofChangedLinearMoved = 0, dofNonFinite = 0, dofMaxDelta = 0.0
+        for p in 0..<y.dofDistance.count where y.dofDistance[p] != baseline.dofDistance[p] {
+            let focus = Float(bitPattern: y.dofDistance[p]), was = Float(bitPattern: baseline.dofDistance[p])
+            if y.distance[p] != baseline.distance[p] { dofChangedLinearMoved += 1 }
+            if !focus.isFinite { dofNonFinite += 1 } else if was.isFinite { dofMaxDelta = max(dofMaxDelta, Double(abs(focus - was))) }
+        }
+        check(dofChangedLinearMoved == 0 && dofNonFinite == 0,
+              "\(label): focus changed where linear distance also moved (\(dofChangedLinearMoved)) or became non-finite (\(dofNonFinite))")
+        let cleanDiff = diff(y.canvasClean, baseline.canvasClean)
+        check(cleanDiff > 0, "\(label): ray canvasClean equals raster canvasClean")
+        check(rep.includedRows + rep.declined.total == rep.tableRows, "\(label): included + declined != table rows")
+        let name = "ray-\(Int(cue * 10))"
+        try writePNG(y.output, "\(name).png")
+        var meanDelta = 0.0
+        for p in 0..<(y.hdr.count / 4) {
+            for k in 0..<3 { meanDelta += abs(Double(Float16(bitPattern: y.hdr[4 * p + k])) - Double(Float16(bitPattern: baseline.hdr[4 * p + k]))) }
+        }
+        meanDelta /= Double(y.hdr.count / 4 * 3)
+        receipt["cue\(Int(cue * 10))"] = [
+            "usedRay": rep.usedRay, "serial": rep.serial,
+            "variantsExecuted": ["PSRay": rep.opaqueRayBatches, "PSRayCutout": rep.cutoutRayBatches, "PSRaySky": rep.skyRay ? 1 : 0],
+            "rasterRetainedBatches": ["opaque": rep.opaqueRasterBatches, "cutout": rep.cutoutRasterBatches],
+            "verifiedCountersSampledAnyHitTests_rayQueries_flags": ["PSRay": [o.pixels, o.queries, o.flags], "PSRayCutout": [c.pixels, c.queries, c.flags],
+                                 "PSRaySky": [s.pixels, s.queries, s.flags]],
+            "tableRows": rep.tableRows, "tlasRows": rep.includedRows, "referencedBLAS": rep.referencedBLAS, "tlasBytes": rep.tlasBytes,
+            "declined": ["vertexDeformed": rep.declined.vertexDeformed, "rasterOnly": rep.declined.rasterOnly,
+                         "sharesDeformedVertex": rep.declined.sharesDeformedVertex, "invalid": rep.declined.invalidGeometry,
+                         "alphaMismatch": rep.declined.alphaMismatch, "nonfinite": rep.declined.nonfiniteTransform],
+            "hdrDifferingPixels": hdrPixels, "hdrMeanAbsRGBDelta": meanDelta, "outputBGRADifferingBytes": pngBytes,
+            "distanceDifferingPixels": distDiff, "dofDistanceDifferingPixels": dofDiff, "dofMaxAbsDelta": dofMaxDelta,
+            "dofOpticalDeltaNote": "authored M2_RT virtual DoF distance for mirror 12/34 and transmission 40; measured, not thresholded",
+            "canvasCleanDifferingPixels": cleanDiff, "rasterCanvasCleanSHA256": shaWords(baseline.canvasClean), "rayCanvasCleanSHA256": shaWords(y.canvasClean),
+            "rasterOutputBGRASHA256": sha(baseline.output),
+            "skyPixels": skyPixels, "skyHDRDifferingPixels": skyHDRDiff,
+            "hdrNonFinite": nonFinite(y.hdr), "rayOutputBGRASHA256": sha(y.output), "gpuMs": y.gpuMilliseconds,
+        ] as [String: Any]
+        print(String(format: "cue %.1fs ray: PSRay batches=%d anyHitSamples=%u queries=%u | PSRayCutout batches=%d anyHitSamples=%u queries=%u | PSRaySky draw=%@ anyHitSamples=%u queries=%u skyPx=%d skyHdrDiffPx=%d | raster-retained opaque=%d cutout=%d | tlas=%d/%d rows (declined %d) | hdrDiffPx=%d meanΔ=%.5f | distDiff=%d dofDiff=%d dofMaxΔ=%.4f canvasCleanDiffPx=%d | nonfinite=%d",
+                     cue, rep.opaqueRayBatches, o.pixels, o.queries, rep.cutoutRayBatches, c.pixels, c.queries,
+                     rep.skyRay ? "yes" : "no", s.pixels, s.queries, skyPixels, skyHDRDiff, rep.opaqueRasterBatches, rep.cutoutRasterBatches,
+                     rep.includedRows, rep.tableRows, rep.declined.total, hdrPixels, meanDelta, distDiff, dofDiff, dofMaxDelta, cleanDiff, nonFinite(y.hdr)))
+        return CueResult(cue: cue, sky: skyPixels, skyQueries: s.queries, cutout: c.queries, opaque: o.queries)
+    }
+
+    cueResults.append(try evaluate(cue: seconds, baseline: r1, label: "t=\(seconds)"))
+
+    // 4. Stale-slot guard: offer this frame's TLAS to the next frame; it must be refused with raster output.
+    if let snapshot = ray.lastSnapshot {
+        ray.snapshotOverride = snapshot
+        let stale = try capture(seconds)
+        ray.snapshotOverride = nil
+        let rep = stale.report ?? FilmRayLighting.FrameReport()
+        check(!rep.usedRay && rep.fallbackReason?.hasPrefix("stale TLAS refused") == true, "stale TLAS was not refused (\(rep.fallbackReason ?? "no reason"))")
+        check(sameAll(stale, r1),
+              "stale-refused frame differs from raster in some attachment (output/bgra \(diff(stale.output, r1.output)) bytes)")
+        check(queriesTotal(stale) == 0, "stale-refused frame ran ray queries")
+        receipt["staleGuard"] = rep.fallbackReason ?? "none"
+    } else {
+        failures.append("no snapshot available for the stale-slot guard")
+    }
+
+    // Extra cues only until every claimed variant has been observed (positive query count) at some cue. The default
+    // 154 s cue legitimately has colored sky and zero sky queries (sanctuary branch of rtLightShafts); 100 s reaches PSRaySky.
+    func missing() -> [String] {
+        var m: [String] = []
+        if !cueResults.contains(where: { $0.opaque > 0 }) { m.append("PSRay") }
+        if !cueResults.contains(where: { $0.cutout > 0 }) { m.append("PSRayCutout") }
+        if !cueResults.contains(where: { $0.skyQueries > 0 }) { m.append("PSRaySky") }
+        return m
+    }
+    for cue in extraCues where !missing().isEmpty && cue != seconds {
+        ray.forceFallback = true
+        let base = try capture(cue)
+        ray.forceFallback = false
+        check(base.report?.usedRay == false && queriesTotal(base) == 0, "t=\(cue): fallback baseline ran ray queries")
+        cueResults.append(try evaluate(cue: cue, baseline: base, label: "t=\(cue)"))
+    }
+    var observedAt: [String: Float] = [:]
+    for r in cueResults {
+        if r.opaque > 0 && observedAt["PSRay"] == nil { observedAt["PSRay"] = r.cue }
+        if r.cutout > 0 && observedAt["PSRayCutout"] == nil { observedAt["PSRayCutout"] = r.cue }
+        if r.skyQueries > 0 && observedAt["PSRaySky"] == nil { observedAt["PSRaySky"] = r.cue }
+    }
+    for name in missing() { failures.append("variant \(name) never issued ray queries at any sampled cue (\(cueResults.map { $0.cue }))") }
+    receipt["variantFirstObservedAtCue"] = observedAt
+    receipt["cuesSampled"] = cueResults.map { $0.cue }
+    let skyDraw = cueResults.contains { $0.sky > 0 }, cutoutExercised = cueResults.contains { $0.cutout > 0 }
+    let skyQueries = cueResults.reduce(0) { $0 + UInt64($1.skyQueries) }
+    receipt["skyDrawExecuted"] = skyDraw
+    receipt["skyRayQueries"] = skyQueries
+    receipt["skyRayPathExercised"] = skyQueries > 0
+    receipt["skyRayPathNote"] = "PSRaySky traces only when froxel fog is off AND rtLightShafts takes its marched branch (m2_mesh.hlsl:2954-2995); the sanctuary/tutti and harbor branches add analytic haze with no rays, which also explains sky pixels that differ with zero queries."
+    receipt["cutoutExercised"] = cutoutExercised
+    receipt["failures"] = failures
+    receipt["scope"] = "Wiring of PSRay/PSRayCutout/PSRaySky in the production color pass at the sampled cue(s) only; not scene-wide lighting, timing or default playback."
+    let data = try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys])
+    try data.write(to: outDirectory.appendingPathComponent("ray-lighting-gate.json"))
+    print("variants executed: PSRay=yes PSRayCutout=\(cutoutExercised ? "yes" : "no") PSRaySky draw=\(skyDraw ? "yes" : "no") skyRayQueries=\(skyQueries) skyRayPathExercised=\(skyQueries > 0 ? "yes" : "NO")")
+    print("fallback: natural not-ready=\(earlyReason); forced and stale-refused frames matched raster with zero queries (see failures)")
+    if !failures.isEmpty {
+        for line in failures.prefix(20) { print("FAIL \(line)") }
+        throw PreviewError("Ray lighting gate failed (\(failures.count) problems).")
+    }
+    print("Ray lighting gate passed at sampled cue(s) \(cueResults.map { String($0.cue) }.joined(separator: ", ")) (wiring only; no scene-wide lighting, timing or default-playback claim). Receipt: \(outDirectory.path)/ray-lighting-gate.json")
+}

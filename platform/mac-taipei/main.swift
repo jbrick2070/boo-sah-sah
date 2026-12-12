@@ -1258,6 +1258,7 @@ func runPreview() throws {
     var profileHeights: [Int]?
     var runProfileFilm = false
     var runReceiverCheck = false
+    var rayLightingGate: (library: URL, conversion: URL)?
     var runSandboxTest = false
     var runLiveInputTest = false
     var positional: [String] = []
@@ -1293,6 +1294,12 @@ func runPreview() throws {
         case "--selftest-ray-receivers":
             runReceiverCheck = true
             index += 1
+        case "--selftest-ray-lighting":
+            guard index + 2 < arguments.count else {
+                throw PreviewError("Usage: --selftest-ray-lighting <materials.metallib> <conversion.json> [--seconds t] [--out dir]")
+            }
+            rayLightingGate = (URL(fileURLWithPath: arguments[index + 1]), URL(fileURLWithPath: arguments[index + 2]))
+            index += 3
         case "--selftest-sandbox":
             runSandboxTest = true
             index += 1
@@ -1380,6 +1387,13 @@ func runPreview() throws {
 
     if runSandboxTest {
         try runSandboxSelfTest(renderer: renderer, resourcesURL: resources, edition: edition, muted: muted)
+        return
+    }
+
+    if let gate = rayLightingGate {
+        let out = URL(fileURLWithPath: explicitOutPath ?? ".build/ray-lighting-gate", isDirectory: true)
+        try runRayLightingGate(renderer: renderer, edition: edition, libraryURL: gate.library, conversionURL: gate.conversion,
+                               seconds: explicitSeconds ?? 154.0, outDirectory: out)
         return
     }
 

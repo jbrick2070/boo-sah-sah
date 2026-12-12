@@ -1,0 +1,194 @@
+import CryptoKit
+import Foundation
+import Metal
+
+/// Opt-in ray lighting for the production film color pass. Nothing here is created unless a caller explicitly
+/// hands `FilmMeshRenderer.enableRayLighting` a converted material library and its conversion manifest, so the
+/// default app path never loads, compiles or binds any of it.
+///
+/// Scope: the three converted fragment functions (PSRay, PSRayCutout, PSRaySky) replace the raster fragment
+/// functions per batch in the existing color pass. Depth prepass, glass, particles, bloom, composite, grade and
+/// present stay the production code. Whether a frame used ray lighting is decided per frame; raster is the fallback.
+final class FilmRayLighting {
+    enum Variant: Int, CaseIterable {
+        case opaque, cutout, sky
+        var fragmentName: String { ["PSRay", "PSRayCutout", "PSRaySky"][rawValue] }
+        var vertexName: String { self == .sky ? "VSSky" : "VSMain" }
+    }
+
+    /// Slot table for one variant, read from the generated conversion manifest and then checked against the
+    /// pipeline's own binding reflection.
+    struct Slots {
+        var buffers: [String: Int] = [:]
+        var textures: [String: Int] = [:]
+        var samplers: [String: Int] = [:]
+        func buffer(_ name: String) throws -> Int {
+            guard let i = buffers[name] else { throw PreviewError("Ray manifest has no buffer '\(name)'.") }
+            return i
+        }
+        func texture(_ name: String) throws -> Int {
+            guard let i = textures[name] else { throw PreviewError("Ray manifest has no texture '\(name)'.") }
+            return i
+        }
+        func sampler(_ name: String) throws -> Int {
+            guard let i = samplers[name] else { throw PreviewError("Ray manifest has no sampler '\(name)'.") }
+            return i
+        }
+    }
+
+    /// What the last encoded frame did. Written on the encoding thread; read by headless gates after completion.
+    struct FrameReport {
+        var serial: UInt64 = 0
+        var usedRay = false
+        var fallbackReason: String?
+        var opaqueRayBatches = 0, cutoutRayBatches = 0, skyRay = false
+        var opaqueRasterBatches = 0, cutoutRasterBatches = 0
+        var tableRows = 0, includedRows = 0
+        var declined = FilmRayReceiverAtlas.Declined()
+        var cutoutInstances = 0
+        var tlasBytes = 0, referencedBLAS = 0
+    }
+
+    let atlas: FilmRayReceiverAtlas
+    let pipelines: [Variant: MTLRenderPipelineState]
+    let slots: [Variant: Slots]
+    /// One 64-byte shared counter block per variant (HLSL `verified[0]` = pixels that ran ray queries, `[1]` =
+    /// wave query total, `[2]` = flags). Cleared by a blit at the start of each ray frame.
+    let verified: [Variant: MTLBuffer]
+    let libraryDigest: String
+
+    // Test hooks. Both default to off; neither changes production behavior unless a gate sets them.
+    /// Forces the not-ready path, as if no catalogue had been published.
+    var forceFallback = false
+    /// Offers this (previously built) snapshot instead of building a fresh TLAS; it must be refused as stale.
+    var snapshotOverride: FilmRayReceiverAtlas.Snapshot?
+
+    private(set) var serial: UInt64 = 0
+    var lastReport = FrameReport()
+    var lastSnapshot: FilmRayReceiverAtlas.Snapshot?
+    func nextSerial() -> UInt64 { serial &+= 1; return serial }
+
+    private init(atlas: FilmRayReceiverAtlas, pipelines: [Variant: MTLRenderPipelineState], slots: [Variant: Slots],
+                 verified: [Variant: MTLBuffer], digest: String) {
+        self.atlas = atlas
+        self.pipelines = pipelines
+        self.slots = slots
+        self.verified = verified
+        self.libraryDigest = digest
+    }
+
+    static func make(device: MTLDevice, vertexFunctions: [String: MTLFunction], atlas: FilmRayReceiverAtlas,
+                     libraryURL: URL, conversionURL: URL) throws -> FilmRayLighting {
+        guard device.supportsRaytracingFromRender else {
+            throw PreviewError("This GPU cannot trace rays from render pipelines.")
+        }
+        guard MemoryLayout<BooFilmSceneConstants>.size == 160 else {
+            throw PreviewError("Scene constants are \(MemoryLayout<BooFilmSceneConstants>.size) bytes; the ray fragments expect 160.")
+        }
+        // Manifest and library must agree before anything is compiled.
+        let manifestData = try Data(contentsOf: conversionURL)
+        guard let root = try JSONSerialization.jsonObject(with: manifestData) as? [String: Any],
+              let stages = root["stages"] as? [String: Any],
+              let expectedDigest = root["metallib_sha256"] as? String else {
+            throw PreviewError("Ray conversion manifest is malformed.")
+        }
+        let libraryData = try Data(contentsOf: libraryURL)
+        let digest = SHA256.hash(data: libraryData).map { String(format: "%02x", $0) }.joined()
+        guard digest == expectedDigest else {
+            throw PreviewError("Ray material library digest \(digest) does not match the manifest (\(expectedDigest)).")
+        }
+        let library = try device.makeLibrary(URL: libraryURL)
+        guard Set(library.functionNames) == Set(Variant.allCases.map(\.fragmentName)) else {
+            throw PreviewError("Ray material library has unexpected functions: \(library.functionNames).")
+        }
+
+        var pipelines: [Variant: MTLRenderPipelineState] = [:]
+        var slots: [Variant: Slots] = [:]
+        var verified: [Variant: MTLBuffer] = [:]
+        for variant in Variant.allCases {
+            guard let vs = vertexFunctions[variant.vertexName], let ps = library.makeFunction(name: variant.fragmentName),
+                  let stage = stages[variant.fragmentName] as? [String: Any],
+                  let table = stage["metal_indices_for_render_adapter"] as? [String: [Any]] else {
+                throw PreviewError("Missing function or manifest entry for \(variant.fragmentName).")
+            }
+            var s = Slots()
+            for (name, entry) in table {
+                guard entry.count == 2, let kind = entry[0] as? String, let index = entry[1] as? Int else {
+                    throw PreviewError("Ray manifest slot '\(name)' for \(variant.fragmentName) is malformed.")
+                }
+                switch kind {
+                case "buffer": s.buffers[name] = index
+                case "texture": s.textures[name] = index
+                case "sampler": s.samplers[name] = index
+                default: throw PreviewError("Ray manifest slot '\(name)' has unknown kind '\(kind)'.")
+                }
+            }
+            // Every name the render path binds must exist now, so encoding can never fail half way through an encoder.
+            let need: [String: [String]] = [
+                "buffers": ["Scene", "sceneInstances", "meshFirstIndices", "vertices", "indices", "verified", "scene"]
+                    + (variant == .sky ? [] : ["Draw", "gCityLights", "gCityLightCells"]),
+                "textures": ["tensorField", "gAlbedoAlphaTex", "gEnvHdrTex"]
+                    + (variant == .sky ? [] : ["gNormalTex", "gOrmtTex", "roomFaces", "gMsGgxLut", "gLocalProbes"]),
+                "samplers": ["linearClamp", "anisoWrap", "equirectSampler"] + (variant == .sky ? [] : ["linearWrap"]),
+            ]
+            for name in need["buffers"]! { _ = try s.buffer(name) }
+            for name in need["textures"]! { _ = try s.texture(name) }
+            for name in need["samplers"]! { _ = try s.sampler(name) }
+            // Same attachment contract as the production mesh and sky pipelines (HDR, linear distance, DoF distance, D32F).
+            let desc = MTLRenderPipelineDescriptor()
+            desc.label = "Film ray \(variant.fragmentName)"
+            desc.vertexFunction = vs
+            desc.fragmentFunction = ps
+            desc.vertexDescriptor = nil
+            desc.rasterSampleCount = 1
+            desc.isRasterizationEnabled = true
+            for idx in 0..<8 {
+                desc.colorAttachments[idx].pixelFormat = .invalid
+                desc.colorAttachments[idx].isBlendingEnabled = false
+                desc.colorAttachments[idx].writeMask = []
+            }
+            desc.colorAttachments[0].pixelFormat = .rgba16Float
+            desc.colorAttachments[1].pixelFormat = .r32Float
+            desc.colorAttachments[7].pixelFormat = .r32Float
+            for idx in [0, 1, 7] { desc.colorAttachments[idx].writeMask = .all }
+            desc.depthAttachmentPixelFormat = .depth32Float
+            desc.stencilAttachmentPixelFormat = .invalid
+            var reflection: MTLRenderPipelineReflection?
+            let pso = try device.makeRenderPipelineState(descriptor: desc, options: [.bindingInfo, .bufferTypeInfo], reflection: &reflection)
+            guard let reflection else { throw PreviewError("No pipeline reflection for \(variant.fragmentName).") }
+            let active = reflection.fragmentBindings.filter(\.isUsed)
+            for binding in active {
+                let kind: String, wanted: Int?
+                switch binding.type {
+                case .buffer, .instanceAccelerationStructure: kind = "buffer"; wanted = s.buffers[binding.name]
+                case .texture: kind = "texture"; wanted = s.textures[binding.name]
+                case .sampler: kind = "sampler"; wanted = s.samplers[binding.name]
+                default: throw PreviewError("\(variant.fragmentName): unexpected binding type for '\(binding.name)'.")
+                }
+                guard wanted == binding.index else {
+                    throw PreviewError("\(variant.fragmentName): reflected \(kind) '\(binding.name)' is at \(binding.index), manifest says \(String(describing: wanted)).")
+                }
+            }
+            guard let accel = active.first(where: { $0.name == "scene" }), accel.type == .instanceAccelerationStructure else {
+                throw PreviewError("\(variant.fragmentName) has no active instance acceleration structure.")
+            }
+            let constants = active.compactMap { $0 as? MTLBufferBinding }
+            guard constants.first(where: { $0.name == "Scene" })?.bufferDataSize == 160 else {
+                throw PreviewError("\(variant.fragmentName): Scene constant size is not 160 bytes.")
+            }
+            if variant != .sky {
+                guard constants.first(where: { $0.name == "Draw" })?.bufferDataSize == 32 else {
+                    throw PreviewError("\(variant.fragmentName): Draw constant size is not 32 bytes.")
+                }
+            }
+            guard let counter = device.makeBuffer(length: 64, options: .storageModeShared) else {
+                throw PreviewError("Could not allocate ray counters.")
+            }
+            counter.label = "Film ray verified \(variant.fragmentName)"
+            pipelines[variant] = pso
+            slots[variant] = s
+            verified[variant] = counter
+        }
+        return FilmRayLighting(atlas: atlas, pipelines: pipelines, slots: slots, verified: verified, digest: digest)
+    }
+}
