@@ -1,9 +1,13 @@
 # Mac integration plan: the richest tested app before release
 
-Decided 11 December 2026. Goal: bring the useful work on `origin/mac-native-port` into the shipped app
+Decided 11 December 2026. Goal: bring the useful work on `archive/mac-native-port-ae984f5` into the shipped app
 (`platform/mac-taipei`), test it hard, and send Apple that build instead of 2.4.2 build 4.
 
-## Where things stand
+## Unified source update, 12 December 2026
+
+The [shared main workflow](SOURCE_OF_TRUTH.md) supersedes the former branch instructions. Build 5 stays staged at its audited revision. Later work, including optional ray diagnostics, belongs to a subsequent candidate. Keep one Mac writer and gate changes shared with Windows on both platforms. The remainder records the build 5 plan and historical review status.
+
+## Build 5 starting point
 
 - 2.4.2 **build 4** is waiting for Apple review, set to **manual release**. Do not release it.
 - The new build stays version 2.4.2 and is packaged with `BOO_BUILD_NUMBER=5`.
@@ -13,7 +17,7 @@ Decided 11 December 2026. Goal: bring the useful work on `origin/mac-native-port
 
 **Port by hand, no git merge.** The other branch is about 80 experimental modules built around its own player
 and the old 60-second preview. A merge adds folders without adding features, conflicts in 12 files of
-`platform/mac-taipei`, and changes the Windows renderer. Keep the branch on GitHub for reference; never run its
+`platform/mac-taipei`, and changes the Windows renderer. Keep the archive tag for reference. Never run its
 scripts (some reach other machines).
 
 Claude (Opus or Sonnet) writes the code. One writer at a time: every phase touches the same files.

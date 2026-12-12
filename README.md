@@ -1,6 +1,6 @@
 # BOO SAH SAH — The Glass Orchid Protocol
 
-Windows 11 x64, C++20 / Direct3D 12 noninteractive spy-noir demoscene film and honest multi-engine hardware-orchestra showcase (`Milestones M0–M10`).
+A six-minute spy-noir film for Windows 11 x64 (Direct3D 12) and [Apple Silicon Macs](platform/mac-taipei/README.md) (Metal). Both players build from `main`.
 
 The default presentation (`assets/cues/film_360s.json`) is the **six-minute (`360.000 s`, `17,280,000` samples @ `48 kHz`) seven-act film** spanning Shanghai, Shenzhen, Taipei, the Enamel Microcosm, and the Botanical Glass Orchid Sanctuary, with **Family** and **Midnight** editions, captions, four standalone Hardware Solos (`RT`, `CUDA`, `Tensor`, `NPU`), clean **Spout2** VJ texture sharing, and strictly opt-in **Signal Hijack** video/webcam compression art. The M2 180-second three-city trilogy (`assets/cues/m2_trilogy_180s.json`) and M1 60-second Taipei vertical slice (`assets/cues/m1_taipei_60s.json`) remain directly playable via `--cue`.
 
@@ -13,12 +13,7 @@ This is pure cinema: there is no gameplay, combat, free camera, or picking.
 Prerequisites: Visual Studio 2022 C++ x64 Build Tools, Windows 10/11 SDK (`10.0.26100.0+` with `dxc.exe`), CMake `3.28+`, and Ninja. `BASE_ONLY` builds require **zero** third-party toolkits (no CUDA, cuBLASLt, OpenVINO, NVENC, or Spout SDKs needed to compile or launch).
 
 ```powershell
-# Optional RTX build. Fetch the pinned NVIDIA SDKs before configuring.
-python tools/fetch_dlss.py
-python tools/fetch_streamline.py
-
-# Configure, build, and launch Release
-./scripts/configure.ps1 -Preset x64-base-release
+# Baseline Release, independent of installed NVIDIA SDKs
 ./scripts/build.ps1 -Preset x64-base-release
 ./build/x64-release/boo_sah_sah.exe
 
@@ -30,7 +25,17 @@ python tools/fetch_streamline.py
 
 # Build single-app native Windows installer (build/dist/BooSahSah-Setup-win64.exe) + portable ZIP
 ./scripts/package_release.ps1
+
+# Hardware Release with optional Reflex and Frame Generation
+python tools/fetch_streamline.py
+# Optional DLSS Super Resolution and Ray Reconstruction
+python tools/fetch_dlss.py
+./scripts/build.ps1 -Preset x64-hardware-release
+./build/x64-hardware/boo_sah_sah.exe --reflex on
+./scripts/package_release.ps1 -Preset x64-hardware-release
 ```
+
+Use [Reflex diagnostics](docs/REFLEX_STATUS.md) to check the effective mode. `--no-streamline` starts without the NVIDIA presentation plugins.
 
 > **One App, One Installer (`BooSahSah-Setup-win64.exe`)**: Running `./scripts/package_release.ps1` packs the unified `boo_sah_sah.exe` application (including `--bench` and `--validate-cues`), compiled DXIL shaders, seven `.bmesh` scenes, cues, configs, and (when `.venv` OpenVINO is present) a compact `openvino\` Intel NPU runtime sidecar into a single LZMS-compressed per-user Windows installer (`%LOCALAPPDATA%\Programs\BooSahSah`, zero UAC elevation required, includes `Uninstall-BooSahSah.exe`). When OpenVINO DLLs are absent, playback uses the deterministic `ScriptedDirector`.
 
@@ -157,7 +162,8 @@ The macOS build (`platform/mac-taipei/`) is a native Metal film player for Apple
 ### Build and verify on macOS
 
 ```sh
-# Fetch cross-compiled SPIR-V shaders if .build/*.spv are not present, then build the .app bundle
+# On first build and after shader changes, refresh the verified stages
+bash platform/mac-taipei/fetch-spv.sh
 bash platform/mac-taipei/build.sh
 
 # Run the automated build, technology-label, performance, and reference-frame check

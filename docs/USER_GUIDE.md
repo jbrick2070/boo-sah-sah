@@ -214,7 +214,7 @@ The **Real-time graphics** section sits beneath the five hardware rows in the up
 | DLSS Upscaling | `9` | Quality, Balanced and Performance use progressively fewer scene pixels. DLSS Super Resolution performs the upscale by itself. When Ray Reconstruction is live, one NVIDIA pass handles both reconstruction and upscaling. |
 | Ray Reconstruction | `0` | With DLSS enabled, NVIDIA reconstructs the ray-traced image from lighting, normal, material and motion data. |
 | Frame Generation | `Shift+9` | Cycles Off, Auto and supported multipliers from 2× through 6×. Auto targets the display refresh rate when the driver supports dynamic generation and uses 2× otherwise. Reflex must be enabled. |
-| Reflex | `Shift+8` | On or Boost requests NVIDIA low-latency scheduling of the application's frames. |
+| Reflex | `Shift+8` | Cycles Off, On and Boost on supported hardware. [Check the effective mode](REFLEX_STATUS.md) or start with `--no-streamline` to bypass the runtime. |
 
 `LIVE` indicates that the runtime is doing the work. `IDLE` indicates that the feature is waiting for an eligible scene or presentation condition, `OFF` reflects your choice, and `N/A` indicates unavailable support. A fixed multiplier above the GPU limit appears as a pair, such as `6X/2X` for a 6× request capped at 2×. The full panel also shows Auto's measured multiplier when active. Render FPS counts frames the engine produces. Display FPS counts frames presented to Windows, including frames from Frame Generation. With VSync off, that number can exceed the monitor’s refresh rate. The NPU has its own inference rate in hertz.
 
@@ -295,7 +295,7 @@ Launch options: `--gpu-workout 0` to `10`, `--workout-floor-fps` (24 by default;
 
 ### PhysX suite
 
-The **PhysX** row, under Flock, dials through physics from NVIDIA's PhysX SDK, one genre at a time. Click it, or press `Shift+P`. It is in test-rig builds that include the SDK (`tools/fetch_physx_sdk.py`, then configure with `-DENABLE_PHYSX=ON`); other builds show `N/A`.
+The **PhysX** row, under Flock, dials through physics from NVIDIA's PhysX SDK, one genre at a time. Click it, or press `Shift+P`. It is in test-rig builds that include the SDK (`tools/fetch_physx_sdk.py`, then configure with `-DBASE_ONLY=OFF -DENABLE_PHYSX=ON`); other builds show `N/A`.
 
 | Genre | What you see |
 | --- | --- |
@@ -377,7 +377,8 @@ By default, BOO SAH SAH never accesses user media files, cameras, or microphones
 
 - **Strict Privacy Guarantees**:
   - Audio and microphone streams are unconditionally deselected at the Media Foundation reader boundary.
-  - Whenever a webcam is active, a high-contrast crimson **`LIVE CAMERA`** pill is rendered at top-center of the window—even when the HUD overlay is turned off (`Tab` Mode 3). Press **`[W]`** (outside Explore; in Explore press `F` first) to stop and release the camera hardware immediately.
+  - The player starts capture only after it presents the camera indicator in the foreground. Ctrl+W never opens the camera. Camera EOF or two seconds without fresh frames revokes the feed.
+  - Whenever a webcam is active, a high-contrast crimson **`LIVE CAMERA`** pill is rendered at top-center of the window—even when the HUD overlay is turned off (`Tab` Mode 3). Press **`[W]`** (outside Explore; in Explore press `F` first) to remove the camera image and request device shutdown.
   - No camera picture is ever written to disk or transmitted over a network. In logs and diagnostics, usernames in standard Windows user-home paths are replaced with `<USER_HOME>`; file names and paths outside a user-home folder may remain visible.
   - Unsupported codecs, corrupt files, or `--inject-media-fail` automatically fall back to procedural Signal Hijack without crashing or pausing the soundtrack.
 

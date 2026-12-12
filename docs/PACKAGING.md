@@ -9,6 +9,10 @@ One build, four ways to get BOO SAH SAH. All Windows x64, all from the same stag
 | Microsoft Store (`BooSahSah_<ver>_x64.msix`) | `packaging/msix/make-msix.ps1` | Partner Center upload | The Store signs it |
 | winget and Scoop manifests | `packaging/New-PackageManifests.ps1` | `microsoft/winget-pkgs`, a Scoop bucket | Point at the release files |
 
+## Windows build selection
+
+The baseline preset omits Streamline and NGX. For the Reflex-capable package run `python tools/fetch_streamline.py`, then `./scripts/package_release.ps1 -Preset x64-hardware-release`. The hardware build lives in `build/x64-hardware`. The packager stages the configured runtime files and license notices and checks the executable for hard imports. Use separate `-OutRoot` directories to retain both variants. Check the resulting package with `scripts/verify_store_package.ps1` before distribution.
+
 ## Steps
 
 1. `./scripts/package_release.ps1` builds, validates the cue and asset manifest, and writes the setup and zip to `build/dist`. It also stages `build/dist/boo-sah-sah-win64-app`.

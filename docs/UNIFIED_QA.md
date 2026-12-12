@@ -1,0 +1,36 @@
+# Windows and Mac verification, 12 December 2026
+
+The unified source includes the nine opt-in Mac renderer changes through `f02bccd`, Windows and shader work in `8b034a2`, and Mac playback in `e3cf332`. The staged Mac 2.4.2 build 5 package remains separate.
+
+## Windows
+
+The test PC used an RTX 5080 Laptop GPU with driver 32.0.16.2147 and integrated Intel graphics. Baseline Release built with the SDK installed but excluded. Hardware Release used Streamline 2.14.16. Both passed the PE dependency audit. Six hardware-build unit checks, Results Card, both interactive software tests, seven cues, the WARP benchmark protocol and the hardware integration suite passed during the batch. WARP verifies the protocol only. The media tests used synthetic content and injected failures. No live webcam was opened.
+
+The 1440p Family regression captured 20, 82, 105, 125, 154, 250, 330 and 350 seconds. The initial rendering comparison produced 16 matching RGB10A2 hashes and the exact baseline manifest SHA-256 `3e120fde29d65ffe8712cee6b229f871c3b49f12fc1014a456e8120b8eb53f54`. The baseline was `b01f460`.
+
+### Driver observations
+
+These are separate five-second, 1280×720 windowed launches with Frame Generation off. They are short diagnostic windows, unsuitable for estimating an end-to-end latency reduction.
+
+| Request | Effective | Samples | Simulation start to GPU end, mean | p95 |
+| --- | --- | ---: | ---: | ---: |
+| Off | Off | 59 | 28.47 ms | 30.10 ms |
+| On | On | 60 | 16.70 ms | 20.56 ms |
+| Boost | Boost | 60 | 12.91 ms | 14.44 ms |
+| Legacy Warp | On | 61 | 16.60 ms | 20.95 ms |
+
+The Intel adapter, startup bypass, missing PCL DLL and absent Streamline directory all presented frames and shut down cleanly with Reflex off, no samples and null timings. The 2× Frame Generation request reported supported but idle in that run. No generated frames or Reflex 2 Frame Warp are claimed. Driver failure simulations also covered refused deactivation and rollback. See [Reflex status](REFLEX_STATUS.md) for the build and diagnostic controls.
+
+The hardware packaging script exercised setup, upgrade, rollback and uninstall. The staged base verification passed and the staged NVIDIA DLLs had valid signatures. This is local QA. Strict Store approval remains separate.
+
+## Apple M6
+
+- The shared shader transfer verified 15 inputs and 26 stages. The two-cue Metal API Validation split test passed at 640×360. At 105 s all 233 opaque batches used ray shading. At 250 s 196 used ray shading and 10 retained raster coverage. The four-path marker, clean image, guide, distance, focus and fallback checks passed. High spatial remains opt-in for diagnosis.
+- The transport, soundtrack, captions, film core, 15 baked-physics samples, bird fixtures and 32 image comparisons passed. Each of the 25 Mac languages has 107 keys and matching format tokens. Sandbox tests checked Family in Arabic and Midnight in French with all four songs.
+- The raster profile used 21 samples across seven acts, 60 warm-up and 240 timed frames per sample. At 2560×1440 output with Metal 4 SIREN, five samples were native and 16 used 1080p input with MetalFX. The median of shot medians was 9.74 ms. Worst GPU p95 was 14.07 ms, at 284 s. These are offscreen GPU times.
+- A separate diagnostic copy dispatched Command-T through the AppKit menu and constructed the Technologies panel without ordering it onscreen. Song switching preserved mute and both comfort toggles changed state.
+- An offscreen diagnostic sampled 61 consecutive frames at 60 Hz around each of 8, 75, 105, 150, 154, 195, 197, 250, 294, 330 and 350 s. All 671 frames had finite HDR values and each return seek reproduced the same 640×360 output bytes. The 154 s and 197 s views show the orchid through the columns. The shot changes at 150 s and 195 s are distinct from those times. Sparse, brief changes at 250 s warrant a visible review.
+
+## Remaining release checks
+
+The display was locked for this revision. Verify actual continuous presentation, the song change near 228 s, the opening and closing frames, the reported walls and texture flicker, audible transitions, visible multilingual UI and user-selected files on an unlocked display. The live player still uses raster lighting and shader video effects. Sustained 60 fps High ray rendering, held accumulation, Neural Engine attribution, hardware video round trips in the player and sandboxed clean-texture sharing remain outside this candidate's evidence. The Store package and publishing state were left untouched.
