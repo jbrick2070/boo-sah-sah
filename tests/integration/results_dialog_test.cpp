@@ -339,11 +339,32 @@ void testResetSave(HDESK desktop, DWORD pid, HWND dialog, const std::wstring& ca
         require(PostMessageW(picker,WM_COMMAND,IDOK,reinterpret_cast<LPARAM>(GetDlgItem(picker,IDOK))) != FALSE,
             "Could not accept verified file");
         HWND acknowledgement{};
-        require(until(8s,[&] {
+        const bool confirmed = until(8s,[&] {
             acknowledgement = find(desktop,pid,L"#32770",dialog);
             return !IsWindow(picker) && acknowledgement && textOf(GetDlgItem(acknowledgement,65535))==message &&
                 std::filesystem::is_regular_file(destination);
-        }), "Save As did not confirm the selected file");
+        });
+        if (!confirmed) {
+            // Say which condition failed: the CI runner cannot be inspected by hand.
+            auto narrow = [](const std::wstring& value) {
+                const int size = WideCharToMultiByte(CP_UTF8,0,value.data(),static_cast<int>(value.size()),nullptr,0,nullptr,nullptr);
+                std::string out(static_cast<size_t>(size),'\0');
+                WideCharToMultiByte(CP_UTF8,0,value.data(),static_cast<int>(value.size()),out.data(),size,nullptr,nullptr);
+                return out;
+            };
+            std::cerr << "Save As state: pickerOpen=" << (IsWindow(picker) != FALSE)
+                << " fileExists=" << std::filesystem::is_regular_file(destination)
+                << " wanted=" << narrow(file) << "\n";
+            for (const HWND owner : {dialog, picker}) {
+                const auto popup = find(desktop,pid,L"#32770",owner);
+                if (!popup) continue;
+                std::cerr << "  window owned by " << (owner == dialog ? "results dialog" : "picker") << ": "
+                    << narrow(textOf(popup)) << " / " << narrow(textOf(GetDlgItem(popup,65535))) << "\n";
+            }
+            for (const auto& entry : std::filesystem::directory_iterator(scratch))
+                std::cerr << "  in folder: " << narrow(entry.path().filename().wstring()) << "\n";
+        }
+        require(confirmed, "Save As did not confirm the selected file");
         require(PostMessageW(acknowledgement,WM_CLOSE,0,0) && until(2s,[&] { return !IsWindow(acknowledgement) && IsWindowEnabled(dialog); }),
             "Save confirmation did not close");
     };
