@@ -139,6 +139,8 @@
     "mac.demo.grade": "Elokuvan värimäärittely",
     "mac.demo.shading": "Neuraalinen sävytys",
     "mac.demo.shadingSplit": "Vertaa sävytyksiä",
+    "mac.demo.cache": "Säteilyvälimuisti",
+    "mac.demo.cacheSplit": "Vertaa välimuistia",
     "mac.demo.focus": "Syväterävyys",
     "mac.demo.held": "Tarkenna tauolla",
     "mac.demo.spatial": "Paikkasuodatus",

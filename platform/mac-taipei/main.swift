@@ -312,6 +312,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         snapshot.gradeEnabled = filmRenderer.filmGradeEnabled
         #if BOO_FILM_SHADING
         snapshot.shadingRequest = filmRenderer.demoMesh?.shadingRequest ?? .init()
+        snapshot.cacheRequest = filmRenderer.demoMesh?.cacheRequest ?? .init()
         #endif
         snapshot.focusEnabled = filmRenderer.depthOfFieldEnabled
         snapshot.audioResponse = filmRenderer.reactiveAudioEnabled
@@ -1373,6 +1374,8 @@ func printHelp() {
     #endif
     #if BOO_FILM_SHADING
     print("  --selftest-neural-shading   Check neural HDR grading, PSNR, split and scalar fallback")
+    print("  --selftest-radiance-cache   Check online learning, half-resolution inference and split comparison")
+    print("  --selftest-live-hud         Exercise a muted window, mouse targets, full screen and live effects")
     #endif
     #if BOO_FILM_CODEC
     print("  --hardware-codec             Try hardware H.264 during live Signal Hijack")
@@ -1600,6 +1603,10 @@ func printHelp() {
         try runFilmShadingGate(renderer.filmRenderer)
         return
     }
+    if arguments == ["--selftest-radiance-cache"] {
+        try runFilmRadianceGate(renderer.filmRenderer)
+        return
+    }
     #endif
     if arguments == ["--selftest-tech-hud"] {
         try checkTechnologyHUD(renderer: renderer, strings: strings)
@@ -1640,6 +1647,10 @@ func printHelp() {
         return
     }
 
+    #if BOO_FILM_SHADING
+    let testLiveHUD = arguments == ["--selftest-live-hud"]
+    if testLiveHUD { arguments = ["--muted", "--seconds", "95", "--overlay"] }
+    #endif
     var muted = false
     var showTechnologies = false
     var useM1Slice = false
@@ -2228,6 +2239,22 @@ func printHelp() {
         soundtrack.apply()
         soundtrack.startFollowing()
         app.activate()
+        #if BOO_FILM_SHADING
+        if testLiveHUD {
+            delegate.timedRunPending = true
+            renderer.presentationAudit = FilmPresentationAudit()
+            Task { @MainActor in
+                do {
+                    try await checkLiveHUD(renderer: renderer, hud: hud, view: view, window: window, clock: transportClock)
+                    delegate.timedRunPending = false
+                    app.terminate(nil)
+                } catch {
+                    fputs("\(error)\n", stderr)
+                    exit(1)
+                }
+            }
+        }
+        #endif
         if showTechnologies { technologyPanel.show(nil) }
         if let dur = liveDurationSeconds, let audit = renderer.presentationAudit {
             #if BOO_FILM_CLEAN

@@ -75,7 +75,8 @@ struct TechnologySnapshot {
     var bloomEnabled = true
     var gradeEnabled = true
     #if BOO_FILM_SHADING
-    var shadingRequest = FilmShading.Request()
+    var shadingRequest = FilmNeuralSwitch()
+    var cacheRequest = FilmNeuralSwitch()
     #endif
     var focusEnabled = true
     var audioResponse = true
@@ -552,6 +553,17 @@ func technologies(
     }
     result.append(TechnologyLine(technology: strings.text("mac.demo.shading", fallback: "Neural shading"),
                                  status: gradeStatus, evidence: gradeEvidence, failed: failed))
+    let cache = snapshot.demo?.cache
+    let cacheFailed = snapshot.demo?.cacheFailed == true
+    let cacheStatus = !snapshot.cacheRequest.requested ? disabledStatus : cacheFailed ? unavailableStatus :
+        cache != nil ? activeStatus : strings.text("mac.demo.idle", fallback: "Idle")
+    var cacheEvidence = "9→32→32→3 · Adam FP32 · 16,384"
+    if let cache, snapshot.cacheRequest.requested {
+        cacheEvidence = "Adam #\(cache.step) · \(cache.route) · log RGB \(cache.quality)"
+        if cache.split { cacheEvidence += " · A/B" }
+    }
+    result.append(TechnologyLine(technology: strings.text("mac.demo.cache", fallback: "Radiance cache"),
+                                 status: cacheStatus, evidence: cacheEvidence, failed: cacheFailed))
     #endif
     if rayBundle {
         let panes = snapshot.demo?.glassBatches ?? 0

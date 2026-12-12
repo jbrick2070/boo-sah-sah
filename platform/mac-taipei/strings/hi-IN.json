@@ -139,6 +139,8 @@
     "mac.demo.grade": "फ़िल्म कलर ग्रेडिंग",
     "mac.demo.shading": "न्यूरल शेडिंग",
     "mac.demo.shadingSplit": "शेडिंग की तुलना करें",
+    "mac.demo.cache": "रेडियंस कैश",
+    "mac.demo.cacheSplit": "कैश की तुलना करें",
     "mac.demo.focus": "डेप्थ ऑफ़ फ़ील्ड",
     "mac.demo.held": "विराम पर चित्र सुधारें",
     "mac.demo.spatial": "स्थानिक फ़िल्टर",

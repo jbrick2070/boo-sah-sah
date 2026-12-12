@@ -139,6 +139,8 @@
     "mac.demo.grade": "カラーグレーディング",
     "mac.demo.shading": "ニューラルシェーディング",
     "mac.demo.shadingSplit": "シェーディングを比較",
+    "mac.demo.cache": "放射輝度キャッシュ",
+    "mac.demo.cacheSplit": "キャッシュを比較",
     "mac.demo.focus": "被写界深度",
     "mac.demo.held": "一時停止中に高画質化",
     "mac.demo.spatial": "空間フィルタ",

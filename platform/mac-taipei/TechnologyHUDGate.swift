@@ -302,6 +302,45 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     hud.reset()
     try verifyDemo(try frame(105) == reference && !mesh.shadingRequest.requested, "neural grade reset")
     print("PASS: completed neural grade and comparison, pre-scale PSNR, Technologies, orbital idle and exact restores")
+    func cacheLine() -> TechnologyLine? {
+        let lines = technologies(for: renderer.pipeline, resourcesURL: renderer.resourcesURL, strings: strings,
+                                 snapshot: renderer.liveSnapshot(), runProbes: false)
+        return lines.first { $0.technology == hud.text("cache") }
+    }
+    hud.set(.cache, true)
+    try verifyDemo(cacheLine()?.status != hud.active && renderer.demoFrame == nil, "premature cache report")
+    try verifyDemo(try frame(105) == reference && cacheLine()?.status == hud.active &&
+                   cacheLine()?.evidence.contains("Adam #1") == true, "cache changed normal image or lost count")
+    try verifyDemo(hud.rows.contains { $0.id == .cache && $0.active && $0.detail.contains("dB") }, "cache score")
+    hud.set(.shading, true)
+    try verifyDemo(try frame(105) == graded && renderer.demoFrame?.cache?.step == 2, "grade and cache conflict")
+    hud.set(.shadingSplit, true)
+    try verifyDemo(try frame(105) == compared && renderer.demoFrame?.cache?.step == 3, "grade split and cache")
+    hud.set(.cacheSplit, true)
+    try verifyDemo(!mesh.shadingRequest.split && mesh.shadingRequest.enabled && mesh.cacheRequest.split,
+                   "concurrent split selection")
+    var learning = try frame(105)
+    for _ in 0..<30 { learning = try frame(105) }
+    try verifyDemo(learning != compared && learning != reference && renderer.demoFrame?.cache?.step == 34 &&
+                   renderer.demoFrame?.shading == nil && cacheLine()?.evidence.contains("A/B") == true &&
+                   hud.rows.contains { $0.id == .cacheSplit && $0.active }, "cache comparison evidence")
+    try captureDemo(hud, "cache-split", film: learning)
+    _ = try frame(298)
+    try verifyDemo(cacheLine()?.status != hud.active && renderer.demoFrame?.cache == nil, "orbital cache badge")
+    hud.set(.cacheSplit, false)
+    try verifyDemo(try frame(105) == graded && renderer.demoFrame?.cache?.step == 35, "restore after cache solo")
+    hud.set(.cache, false)
+    hud.set(.shading, false)
+    try verifyDemo(try frame(105) == reference && cacheLine()?.status != hud.active, "cache off")
+    hud.set(.cacheSplit, true)
+    try verifyDemo(try frame(105) != reference && renderer.demoFrame?.cache?.step == 36, "standalone cache solo")
+    hud.set(.shadingSplit, true)
+    try verifyDemo(!mesh.cacheRequest.requested && (try frame(105)) == compared, "switching comparison views")
+    hud.reset()
+    hud.set(.cache, true)
+    try verifyDemo(try frame(105) == reference && renderer.demoFrame?.cache?.step == 1, "reset cache weights")
+    hud.reset()
+    print("PASS: cache training, PSNR and step, exclusive comparisons, restore and reset")
     #endif
     try key(45, "N", .shift)
     try verifyDemo(hud.comparing && !playhead.isPlaying && playhead.currentTime == 105, "Shift-N changed act")

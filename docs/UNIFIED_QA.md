@@ -95,6 +95,38 @@ The table reports whole-frame GPU p95 for 60 moving Family frames per cell after
 | Metal 4 tensor grade, 1080p with MetalFX | 9.726 ms | 9.395 ms |
 | FP32 grade, native | 19.588 ms | 19.801 ms |
 
+## Presented M6 audit at `2e51230`
+
+One uninterrupted, windowed Family run with `--no-overlay --duration 360 --height 1440` reached the end of both the score and the picture. The preview submitted 21,592 commands, all completed. Metal reported 21,590 distinct positive presentation timestamps, one skipped presentation, one duplicate timestamp and zero missing callbacks. The display averaged 59.95 fps with a 16.67 ms p95 gap and 66.67 ms maximum gap. The largest step in the film was 55 ms. GPU median was 13.22 ms, p95 14.59 ms and maximum 35.74 ms. Auto used a 2560×1440 output drawable with variable internal resolution. The window was smaller than the drawable.
+
+The live views near 95, 154 and 197 s showed the original central orchid, open skyline and smaller side planter in the wide shot. No floating duplicate or solid wall obscured the scene in those samples. The 228 s caption and end card appeared. The waterfront still showed bright highlights at 250 s. The sampled views leave temporal flicker and subjective audio quality open. The local log is in `platform/mac-taipei/.build/qa-live-2e51230/`.
+
+## M6 radiance cache
+
+The [radiance cache](../platform/mac-taipei/README.md#radiance-cache) uses the Windows training pattern, multilayer network, four feature grids and optimizer. The background pass leaves the image unchanged. Only the amber comparison replaces the right half of the scene. Tests used Family with Metal API Validation and Midnight under an ad-hoc App Sandbox signature.
+
+- In both editions the first GPU training loss agreed with a CPU evaluation of all 16,384 samples within 0.000001. The first update changed more than 42,000 grid parameters and at least 440 network parameters by more than 0.0001. At 105 s the mean loss over redraws 89–96 was under 1.34% of the mean over redraws 2–9. This is learning on a fixed input.
+- The independent CPU evaluation used the updated parameters to check every predicted pixel at steps 1, 96 and 98. Maximum component error divided by max(1, reference) stayed under 0.0015 for FP16 tensor inference and 0.00047 for FP32. A separate `--no-tensor` launch used FP32. Training always used FP32. No Windows screenshot with this mode enabled was available for comparison.
+- The checks covered odd and even canvas dimensions, the centre stripe, ungraded left side, bilinear reconstruction, alpha and depth. A secondary view left the parameters and prediction unchanged. The cache persisted through cuts, a seek, temporary disable and a resize. Orbital bypass, clean image restoration and explicit reset passed.
+- English and Arabic offscreen HUD checks passed with 20 controls and one expanded panel. The Mac catalogs have 168 matching keys in 25 locales. The two comparisons were mutually exclusive and restored the previous settings. Both editions passed 21 receiver SHA-256 comparisons including background learning, visible comparison and exact restore. The hardware codec checks and the shared neural shading tensor path passed. The sandbox receiver read 60 of 60 moving frames with a 14.21 ms producer p95 in its separate test.
+
+Each cell below reports the whole frame's GPU p95 over 60 moving Family frames after five warmups. Output was 2560×1440 offscreen. The display audit above precedes the cache work.
+
+| Cache mode | Starting at 105 s | Starting at 250 s |
+| --- | ---: | ---: |
+| Training and FP16 inference, native | 13.067 ms | 12.937 ms |
+| FP16 comparison, native | 14.085 ms | 13.668 ms |
+| FP16 comparison, 1080p with MetalFX | 9.784 ms | 9.152 ms |
+| FP32 comparison, native | 14.373 ms | 14.287 ms |
+
+### Live HUD and regression checks
+
+The [muted live check](../platform/mac-taipei/README.md#live-hud-check) passed in English Family and sandboxed Arabic Midnight. The first diagnostic waited for key-window focus even though drawable callbacks can arrive without it. The revised check requires actual positive presentation timestamps and successful control actions. The initial 1920×1080 HUD samples reported 61.03 render and 60.00 presented fps in Family and 60.92 render and 58.95 presented fps in Midnight. These are brief samples during startup.
+
+- AppKit mouse events reached the training and grading rows, both A/B buttons and the 720p ceiling. Switching comparisons and restoring the underlying grade succeeded in both layout directions. The compact, docked and expanded views, Command-T panel, Glass Orchid, resume and native full-screen round trip passed.
+- At 95, 105, 154 and 197 s the selected ray glass path reported 11 glass batches per shot in each edition. Held High refinement reached at least two samples, then resumed moving spatial rendering. Core ML director inference, hardware video in the monitor and full-screen V, O receiver acknowledgement and reset passed. These tests used mute and cannot establish audible quality.
+- The separate standard build omitted both neural libraries and the receiver, passed the 15-control HUD and film core checks, and matched the prior standard PNGs at 154 and 250 s. The parity preview with its experiments off matched the same PNGs. No Windows code or shared assets changed.
+
 ## Remaining release checks
 
-The display was locked for this revision. Verify actual continuous presentation, the song change near 228 s, the opening and closing frames, the reported walls and texture flicker, audible transitions, visible multilingual UI and user-selected files on an unlocked display. Exercise the full, compact and docked HUD, full screen, hardware video, clean output, paused refinement, glass, neural shading, its split and the director in live playback. High ray rendering remains opt-in and exceeds the 60 fps budget. The trainable radiance cache, external texture sharing and matched Windows and Mac image comparisons around refractive glass remain open. The Store package and publishing state were left untouched.
+Check the song change near 228 s, temporal flicker, audible transitions and user-selected files during live playback. High ray rendering remains opt-in and exceeds the 60 fps budget. Froxel fog, external texture sharing, matched Windows and Mac images for the new neural modes and refractive glass, and the separate Store packaging work remain open. The Store package and publishing state were left untouched.

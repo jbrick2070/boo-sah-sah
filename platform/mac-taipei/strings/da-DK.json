@@ -139,6 +139,8 @@
     "mac.demo.grade": "Filmfarver",
     "mac.demo.shading": "Neural skygning",
     "mac.demo.shadingSplit": "Sammenlign skygning",
+    "mac.demo.cache": "Radianscache",
+    "mac.demo.cacheSplit": "Sammenlign cache",
     "mac.demo.focus": "Dybdeskarphed",
     "mac.demo.held": "Forfin ved pause",
     "mac.demo.spatial": "Rumligt filter",

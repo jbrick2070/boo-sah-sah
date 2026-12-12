@@ -139,6 +139,8 @@
     "mac.demo.grade": "تدرّج ألوان الفيلم",
     "mac.demo.shading": "التظليل العصبي",
     "mac.demo.shadingSplit": "مقارنة التظليل",
+    "mac.demo.cache": "ذاكرة الإشعاع المؤقتة",
+    "mac.demo.cacheSplit": "مقارنة الذاكرة المؤقتة",
     "mac.demo.focus": "عمق المجال",
     "mac.demo.held": "تحسين عند الإيقاف المؤقت",
     "mac.demo.spatial": "الترشيح المكاني",

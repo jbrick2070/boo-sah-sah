@@ -319,6 +319,8 @@
     "mac.demo.grade": "Film grade",
     "mac.demo.shading": "Neural shading",
     "mac.demo.shadingSplit": "Compare shading",
+    "mac.demo.cache": "Radiance cache",
+    "mac.demo.cacheSplit": "Compare cache",
     "mac.demo.focus": "Depth of field",
     "mac.demo.held": "Refine on pause",
     "mac.demo.spatial": "Spatial resolve",

@@ -139,6 +139,8 @@
     "mac.demo.grade": "Etalonaje",
     "mac.demo.shading": "Sombreado neuronal",
     "mac.demo.shadingSplit": "Comparar sombreado",
+    "mac.demo.cache": "Caché de radiancia",
+    "mac.demo.cacheSplit": "Comparar caché",
     "mac.demo.focus": "Profundidad de campo",
     "mac.demo.held": "Refinar en pausa",
     "mac.demo.spatial": "Filtro espacial",

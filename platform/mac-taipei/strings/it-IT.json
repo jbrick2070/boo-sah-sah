@@ -139,6 +139,8 @@
     "mac.demo.grade": "Color grading",
     "mac.demo.shading": "Ombreggiatura neurale",
     "mac.demo.shadingSplit": "Confronta ombreggiatura",
+    "mac.demo.cache": "Cache di radianza",
+    "mac.demo.cacheSplit": "Confronta cache",
     "mac.demo.focus": "Profondità di campo",
     "mac.demo.held": "Affina in pausa",
     "mac.demo.spatial": "Filtro spaziale",

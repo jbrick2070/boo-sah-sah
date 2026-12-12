@@ -139,6 +139,8 @@
     "mac.demo.grade": "Gradasi warna film",
     "mac.demo.shading": "Shading neural",
     "mac.demo.shadingSplit": "Bandingkan shading",
+    "mac.demo.cache": "Cache radiansi",
+    "mac.demo.cacheSplit": "Bandingkan cache",
     "mac.demo.focus": "Kedalaman bidang",
     "mac.demo.held": "Perhalus saat jeda",
     "mac.demo.spatial": "Filter spasial",

@@ -139,6 +139,8 @@
     "mac.demo.grade": "Filmfarbgebung",
     "mac.demo.shading": "Neuronales Shading",
     "mac.demo.shadingSplit": "Shading vergleichen",
+    "mac.demo.cache": "Strahldichte-Cache",
+    "mac.demo.cacheSplit": "Cache vergleichen",
     "mac.demo.focus": "Schärfentiefe",
     "mac.demo.held": "Bei Pause verfeinern",
     "mac.demo.spatial": "Räumlicher Filter",

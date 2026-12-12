@@ -25,6 +25,7 @@ if (( director )); then
     swift_sources+=(-D BOO_FILM_DIRECTOR -Xcc -DBOO_FILM_DIRECTOR=1 FilmDirector.swift FilmDirectorGate.swift)
     swift_sources+=(FilmHistoryGate.swift FilmGlassGate.swift)
     swift_sources+=(-D BOO_FILM_SHADING FilmShading.swift FilmShadingGate.swift)
+    swift_sources+=(FilmRadiance.swift FilmRadianceGate.swift FilmRadianceReference.swift FilmLiveHUDGate.swift)
     swift_sources+=(-D BOO_FILM_CLEAN -Xcc -DBOO_FILM_CLEAN=1 FilmCleanFeed.swift FilmCleanGate.swift
                     "$film_objects/FilmCleanOutput.o" -framework IOSurface)
 fi
@@ -39,6 +40,8 @@ if (( director )); then
     python3 -I shader-cache.py --rays
     xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c FilmShading.metal -o "$film_objects/shading.air"
     xcrun metallib "$film_objects/shading.air" -o "$resources/shading.metallib"
+    xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c FilmRadiance.metal -o "$film_objects/radiance.air"
+    xcrun metallib "$film_objects/radiance.air" -o "$resources/radiance.metallib"
     # Bundle a private receiver. Sign nested code first, with no file or network grants.
     receiver="$app/Contents/XPCServices/com.boosahsah.taipei-preview.parity.clean.xpc"
     mkdir -p "$receiver/Contents/MacOS"

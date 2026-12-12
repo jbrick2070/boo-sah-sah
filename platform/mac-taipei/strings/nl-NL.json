@@ -139,6 +139,8 @@
     "mac.demo.grade": "Filmkleurcorrectie",
     "mac.demo.shading": "Neurale shading",
     "mac.demo.shadingSplit": "Shading vergelijken",
+    "mac.demo.cache": "Radiantiecache",
+    "mac.demo.cacheSplit": "Cache vergelijken",
     "mac.demo.focus": "Scherptediepte",
     "mac.demo.held": "Verfijn bij pauze",
     "mac.demo.spatial": "Ruimtelijk filter",

@@ -81,6 +81,19 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
     try compare(capture(cue), cue)
     try checkClean(peer.lastDigest == expected, "clean output did not recover after neural shading")
     print("PASS: neural grade reaches receiver before monitor with exact restore")
+    mesh.configureCache(.init(enabled: true), allowTensor: film.pipeline.usesNeuralCaustics)
+    try compare(capture(cue), cue)
+    try checkClean(mesh.lastCache?.afterCompletion()?.step == 1 && peer.lastDigest == expected,
+                   "background training changed the clean feed")
+    mesh.configureCache(.init(split: true), allowTensor: film.pipeline.usesNeuralCaustics)
+    let cache = try capture(cue, monitor: true)
+    try compare(cache, cue)
+    try checkClean(mesh.lastCache?.afterCompletion()?.split == true && peer.lastDigest != expected,
+                   "cache comparison missing from clean feed")
+    mesh.configureCache(.init())
+    try compare(capture(cue), cue)
+    try checkClean(peer.lastDigest == expected, "cache comparison survived disable")
+    print("PASS: cache training is invisible, comparison reaches receiver, exact off restore")
     #endif
     let target = try cleanTarget(mesh, 1280)
     func encode(_ seconds: Float, hud: Bool = false) throws -> MTLCommandBuffer {

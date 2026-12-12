@@ -139,6 +139,8 @@
     "mac.demo.grade": "การเกรดสีภาพยนตร์",
     "mac.demo.shading": "เชดดิ้งแบบนิวรัล",
     "mac.demo.shadingSplit": "เปรียบเทียบเชดดิ้ง",
+    "mac.demo.cache": "แคชเรเดียนซ์",
+    "mac.demo.cacheSplit": "เปรียบเทียบแคช",
     "mac.demo.focus": "ระยะชัดลึก",
     "mac.demo.held": "ปรับภาพเมื่อหยุดชั่วคราว",
     "mac.demo.spatial": "ตัวกรองเชิงพื้นที่",

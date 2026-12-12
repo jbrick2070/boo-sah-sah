@@ -64,7 +64,7 @@ Double-clicking the parity app starts with the full HUD. **H** switches between 
 
 **I** restores the full Windows-style dashboard with hardware, effects, neural textures, statistics and resolution together. Backtick cycles through full, mini and the docked tab. The bottom bar has previous act, play or pause, next act, mute, song selection, restore defaults and technology details. Select Auto or set a render ceiling of 720p, 900p, 1080p or 1440p. A smaller window still limits the drawable. The resolution readout shows the completed frame’s render size → output size. Display reports the window's pixel area. Auto maintains separate resolution budgets for scalar and tensor caustics. Manual resolutions and ray experiments leave those budgets alone.
 
-Auto tracks each scene, caustics path, neural shading state and output height separately. It warms up for five frames, then uses the most recent 20 to 30 moving GPU samples. A p95 above 14 ms selects a lower internal resolution for that workload. One slow frame cannot trigger the change alone. The Technologies panel reports the completed frame's native, MetalFX or Catmull-Rom route.
+Auto tracks each scene, caustics path, neural shading state, radiance cache state and output height separately. It warms up for five frames, then uses the most recent 20 to 30 moving GPU samples. A p95 above 14 ms selects a lower internal resolution for that workload. One slow frame cannot trigger the change alone. The Technologies panel reports the completed frame's native, MetalFX or Catmull-Rom route.
 
 The last two seconds of samples show completed frames per second, distinct Metal presentation timestamps per second, median CPU encode time, median GPU time and GPU p95. A dash means that a measurement is unavailable. App physical footprint and Metal allocation may overlap on unified memory. The last line lists extra MetalFX device capabilities awaiting integration. Hover there for the complete feature inventory. A LIVE badge on a row identifies activity in the film. A supported feature can remain IDLE until the relevant cue, resolution or effect is selected.
 
@@ -85,17 +85,19 @@ Click a row to switch an effect, including while paused. Clicking an IDLE row di
 | Film grade | Switches the shot grade to neutral without changing the filmic tone map. |
 | Neural shading | Applies the original learned HDR grade before bloom. The row shows the GPU path and the completed frame's quality score. Turning it off also closes the split. |
 | Compare shading | Shows the original on the left and neural shading on the right. Turn comparison off to restore the previous setting. |
+| Radiance cache | Trains on the current HDR frame. The normal picture stays unchanged. The counter shows training steps and the score shows the fit to the input samples. |
+| Compare cache | Displays the original on the left and the learned reconstruction on the right. A new view starts blurry and sharpens as the model learns it. |
 | Madame N | Toggles the original Core ML director and the scripted director. The authored locks stay in effect. |
 | Audio response | Controls how measured frequency bands drive the image, without muting the song. |
 | Signal Hijack | **V** toggles the full-screen broadcast effect. |
 | H.264 | Selects hardware VideoToolbox for Signal Hijack or the HUD monitor at 245–275 s. Enable **V** for an immediate full-screen test while playing. The shader takes over during startup, on pause or when the hardware frame is late. |
 | Clean output · XPC | **O** sends the film texture to the bundled Metal receiver. The row shows its height and acknowledged frame count. **⌘O** still opens a song. |
 
-The lightweight player built with plain `bash build.sh` omits XPC output and neural shading and leaves the optional ray, director and VideoToolbox controls unavailable. The release defaults stay on raster lighting and the scripted director. The original 60-second slice retains its own overlay.
+The lightweight player built with plain `bash build.sh` omits XPC output, neural shading and the radiance cache. It leaves the optional ray, director and VideoToolbox controls unavailable. The release defaults stay on raster lighting and the scripted director. The original 60-second slice retains its own overlay.
 
 ### Neural shading
 
-The parity preview starts with neural shading off. In the expanded dashboard click **Neural shading** or **Compare shading**. Their compact buttons are **MLP** and **A/B**. **H** clears the HUD for a closer look. The split happens in HDR, so subsequent lens effects can spread the centre line. The orbital cutaway skips this stage. **Shift-N** still opens the separate Glass Orchid texture comparison.
+The parity preview starts with neural shading off. In the expanded dashboard click **Neural shading** or its **Compare shading** button. The comparison is the **A/B** button on the right of the row. In the compact view use **MLP** and **M A/B**. **H** clears the HUD for a closer look. The split happens in HDR, so subsequent lens effects can spread the centre line. The orbital cutaway skips this stage. **Shift-N** still opens the separate Glass Orchid texture comparison.
 
 The 16→32→32→3 network uses the Windows weights from `assets/neural/neural_networks.bin`, the linear scene distance and the HDR image after particles. On Apple GPU family 10 the player uses Metal 4 tensor operations with half-precision matrices and FP32 biases. Earlier GPUs, a failed tensor pipeline or `--no-tensor` select FP32 Metal compute. Both paths preserve alpha, depth and the separate shot grade. If the pass cannot initialize or allocate its output, the film keeps the unmodified HDR frame.
 
@@ -106,6 +108,26 @@ preview='.build/Taipei Parity Preview.app/Contents/MacOS/TaipeiPreview'
 "$preview" --selftest-neural-shading
 BOO_SHADING_PROFILE=1 "$preview" --selftest-neural-shading
 ```
+
+### Radiance cache
+
+Select **Radiance cache** to start learning or click the **A/B** button on that row to see the result immediately. The compact controls are **NRC** and **R A/B**. The two neural comparisons share the dashboard and only one split can be visible. The amber line marks the radiance comparison. Switch it off to restore the prior training setting and film grade. **Restore defaults** also clears learned parameters and optimizer state.
+
+The Metal pass learns from the ungraded HDR image and linear depth after particles. Each primary draw samples 16,384 pixels and trains four bilinear feature grids and a 9→32→32→3 network with FP32 Adam. Metal 4 tensor operations or the scalar FP32 fallback predict an image at half the internal width and height. The cache estimates the visible picture. It does not contribute indirect light to the scene.
+
+The dB score is −10 log₁₀ of mean squared error on log₂(1 + HDR) training samples, measured before that frame's update. The player reports the latest completed step. Smaller errors give higher scores. This score uses a different reference from neural shading. **⌘T** identifies the inference path.
+
+As on Windows, the cache learns across cuts and retains its parameters through seeks, resizing, temporary disable and the orbital cutaway. A secondary view can reuse a prediction without an extra training step. Each new primary draw can train, including a paused redraw. An unchanged paused frame stays idle.
+
+```bash
+preview='.build/Taipei Parity Preview.app/Contents/MacOS/TaipeiPreview'
+"$preview" --selftest-radiance-cache
+BOO_CACHE_PROFILE=1 "$preview" --selftest-radiance-cache
+```
+
+### Live HUD check
+
+On an unlocked desktop with no other player running, launch the parity preview with `--selftest-live-hud`. It opens one muted film window, uses AppKit mouse events inside that window to test the network rows, both A/B targets and the resolution control, then exercises the compact, docked and full views. It opens the Technologies panel through the Command-T menu shortcut and enters and exits native full screen. It also checks live frame rates, Glass Orchid, ray-traced glass, paused refinement, Core ML, VideoToolbox and the clean receiver. The window closes at the end. Use `--edition midnight --lang ar-SA --selftest-live-hud` for the right-to-left layout. This test seeks deliberately. Use the [live presentation audit](#live-presentation-audit) to measure continuous playback.
 
 ### Private clean output
 
@@ -181,7 +203,7 @@ Each row measures 21 consecutive 2560×1440 offscreen GPU frames after three war
 
 ### Remaining Windows comparisons
 
-Track [Windows controls and comparisons](../../docs/USER_GUIDE.md) feature by feature. MetalFX temporal scaling, temporal denoising and frame interpolation have capability checks only. Other gaps include the trainable radiance cache, additional scene comparisons, froxel fog and external clean texture sharing in the sandbox. The local clean RGB10A2 stage precedes the HUD. NVIDIA Reflex, DLSS, CUDA and NVENC are specific to Windows builds.
+Track [Windows controls and comparisons](../../docs/USER_GUIDE.md) feature by feature. MetalFX temporal scaling, temporal denoising and frame interpolation have capability checks only. Other gaps include additional scene comparisons, froxel fog and external clean texture sharing in the sandbox. The local clean RGB10A2 stage precedes the HUD. NVIDIA Reflex, DLSS, CUDA and NVENC are specific to Windows builds.
 
 ## Shader provenance and ray diagnostics
 

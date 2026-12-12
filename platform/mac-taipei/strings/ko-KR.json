@@ -139,6 +139,8 @@
     "mac.demo.grade": "색 보정",
     "mac.demo.shading": "뉴럴 셰이딩",
     "mac.demo.shadingSplit": "셰이딩 비교",
+    "mac.demo.cache": "래디언스 캐시",
+    "mac.demo.cacheSplit": "캐시 비교",
     "mac.demo.focus": "피사계 심도",
     "mac.demo.held": "일시 정지 시 화질 개선",
     "mac.demo.spatial": "공간 필터",

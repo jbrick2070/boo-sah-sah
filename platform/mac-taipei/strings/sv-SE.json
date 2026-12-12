@@ -139,6 +139,8 @@
     "mac.demo.grade": "Färggradering",
     "mac.demo.shading": "Neural skuggning",
     "mac.demo.shadingSplit": "Jämför skuggning",
+    "mac.demo.cache": "Radianscache",
+    "mac.demo.cacheSplit": "Jämför cache",
     "mac.demo.focus": "Skärpedjup",
     "mac.demo.held": "Förfina vid paus",
     "mac.demo.spatial": "Rumsligt filter",

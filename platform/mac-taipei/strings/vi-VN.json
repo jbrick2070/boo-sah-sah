@@ -139,6 +139,8 @@
     "mac.demo.grade": "Chỉnh màu phim",
     "mac.demo.shading": "Đổ bóng nơ-ron",
     "mac.demo.shadingSplit": "So sánh đổ bóng",
+    "mac.demo.cache": "Bộ nhớ đệm bức xạ",
+    "mac.demo.cacheSplit": "So sánh bộ nhớ đệm",
     "mac.demo.focus": "Độ sâu trường ảnh",
     "mac.demo.held": "Cải thiện khi tạm dừng",
     "mac.demo.spatial": "Lọc không gian",

@@ -139,6 +139,8 @@
     "mac.demo.grade": "电影调色",
     "mac.demo.shading": "神经着色",
     "mac.demo.shadingSplit": "对比着色效果",
+    "mac.demo.cache": "辐射度缓存",
+    "mac.demo.cacheSplit": "对比缓存效果",
     "mac.demo.focus": "景深",
     "mac.demo.held": "暂停时优化画质",
     "mac.demo.spatial": "空间滤波",

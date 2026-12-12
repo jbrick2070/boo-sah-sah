@@ -18,6 +18,9 @@ struct DemoFrame {
     private var shadingSample: FilmShading.Sample?
     private(set) var shading: FilmShading.Result?
     private(set) var shadingFailed: Bool
+    private var cacheSample: FilmRadiance.Sample?
+    private(set) var cache: FilmRadiance.Result?
+    private(set) var cacheFailed: Bool
     #endif
 
     init(mesh: FilmMeshRenderer?, live: FilmLiveControls) {
@@ -38,6 +41,8 @@ struct DemoFrame {
         #if BOO_FILM_SHADING
         shadingSample = mesh?.lastShading
         shadingFailed = mesh?.shadingFailed == true
+        cacheSample = mesh?.lastCache
+        cacheFailed = mesh?.cacheFailed == true
         #endif
     }
     func timed(_ ms: Double) -> Self {
@@ -49,6 +54,11 @@ struct DemoFrame {
             copy.shadingFailed = copy.shading == nil
             copy.shadingSample = nil
         }
+        if let sample = cacheSample {
+            copy.cache = sample.afterCompletion()
+            copy.cacheFailed = copy.cache == nil
+            copy.cacheSample = nil
+        }
         #endif
         return copy
     }
@@ -57,13 +67,20 @@ struct DemoFrame {
 enum DemoEffect: String, CaseIterable, Identifiable {
     case rays, glass, path, spatial, held, metalFX, caustics, particles, bloom, focus, grade
     #if BOO_FILM_SHADING
-    case shading, shadingSplit
+    case shading, shadingSplit, cache, cacheSplit
     #endif
     case director, reactive, hijack, codec
     #if BOO_FILM_CLEAN
     case clean
     #endif
     var id: Self { self }
+    var comparison: Self? {
+        #if BOO_FILM_SHADING
+        if self == .shading { return .shadingSplit }
+        if self == .cache { return .cacheSplit }
+        #endif
+        return nil
+    }
     var short: String {
         switch self {
         case .rays: return "RT"
@@ -79,7 +96,9 @@ enum DemoEffect: String, CaseIterable, Identifiable {
         case .grade: return "CDL"
         #if BOO_FILM_SHADING
         case .shading: return "MLP"
-        case .shadingSplit: return "A/B"
+        case .shadingSplit: return "M A/B"
+        case .cache: return "NRC"
+        case .cacheSplit: return "R A/B"
         #endif
         case .director: return "ML"
         case .reactive: return "AUDIO"
@@ -111,7 +130,9 @@ struct DashboardLayout {
     init(in size: CGSize) {
         margin = min(16, max(6, size.height * 0.023))
         width = min(440, max(284, size.width * 0.365))
-        contentHeight = 235 + 18 * CGFloat(DemoEffect.allCases.count)
+        // Each comparison shares its network's row in the full dashboard.
+        let inline = DemoEffect.allCases.compactMap(\.comparison).count
+        contentHeight = 235 + 18 * CGFloat(DemoEffect.allCases.count - inline)
         // Keep the complete panel visible at 960×540. Borrow empty space
         // above the transport before scrolling, including on the right.
         let clearance = Self.barHeight(size.width) + Self.barInset(size.height) + 8
@@ -211,6 +232,7 @@ struct DashboardLayout {
         // Prepare the small immutable model and pipeline before the transport
         // starts. Toggling the grade during playback never recompiles them.
         film.demoMesh?.prepareShading(allowTensor: initialTensor)
+        film.demoMesh?.prepareCache(allowTensor: initialTensor)
         #endif
         if renderer.showOverlay { renderer.hudTiming = FilmTiming() }
         view.onToggleOverlay = { [weak self] in self?.toggleHUD() }
@@ -438,6 +460,14 @@ struct DashboardLayout {
             if used, let result = frame?.shading {
                 detail = split ? "A/B · 50/50" : (result.tensor ? "FP16 " : "FP32 ") + result.quality
             } else if on && frame?.shadingFailed == true { detail = unavailable }
+        case .cache, .cacheSplit:
+            let split = effect == .cacheSplit
+            on = split ? s.cacheRequest.split : s.cacheRequest.requested
+            available = film.demoMesh?.radiance != nil
+            used = on && frame?.cache != nil && (!split || frame?.cache?.split == true)
+            if used, let cache = frame?.cache {
+                detail = split ? "50/50" : "#\(cache.step) \(cache.quality)"
+            } else if on && frame?.cacheFailed == true { detail = unavailable }
         #endif
         case .director:
             title = "Madame N"
@@ -525,6 +555,13 @@ struct DashboardLayout {
                 else { request.enabled = enabled; request.split = false }
                 mesh.configureShading(request, allowTensor: initialTensor)
             }
+        case .cache, .cacheSplit:
+            if let mesh = film.demoMesh {
+                var request = mesh.cacheRequest
+                if effect == .cacheSplit { request.split = enabled }
+                else { request.enabled = enabled; request.split = false }
+                mesh.configureCache(request, allowTensor: initialTensor)
+            }
         #endif
         case .focus: film.depthOfFieldEnabled = enabled
         case .reactive: film.reactiveAudioEnabled = enabled
@@ -566,6 +603,8 @@ struct DashboardLayout {
         film.filmGradeEnabled = true
         #if BOO_FILM_SHADING
         film.demoMesh?.configureShading(.init())
+        film.demoMesh?.configureCache(.init())
+        film.demoMesh?.radiance?.reset()
         #endif
         film.reactiveAudioEnabled = true
         #if BOO_FILM_CLEAN
@@ -813,7 +852,7 @@ struct DemoSurface: View {
             }.frame(height: 27)
             engineRows([.rays, .glass, .particles, .caustics, .codec, .director])
             #if BOO_FILM_SHADING
-            engineRows([.shading, .shadingSplit])
+            engineRows([.shading, .cache])
             #endif
             #if BOO_FILM_CLEAN
             engineRows([.clean])
@@ -931,27 +970,42 @@ struct DemoSurface: View {
                 let status = !row.available ? "N/A" : row.active ? hud.strings.text("hud.state_live", fallback: "LIVE")
                     : row.enabled ? hud.strings.text("hud.state_idle", fallback: "IDLE")
                     : hud.strings.text("hud.state_off", fallback: "OFF")
-                Button { hud.set(effect, !row.enabled) } label: {
-                    HStack(spacing: 5) {
-                        Text(row.title).frame(width: 146, alignment: .leading)
-                        Spacer(minLength: 1)
-                        Text(row.detail == hud.active || row.detail == hud.text("idle") ? "" : row.detail)
-                            .foregroundStyle(.white.opacity(0.8))
-                        Text(status)
-                            .foregroundStyle(color).frame(width: 63, height: 15)
-                            .background(color.opacity(0.09))
-                            .overlay(Rectangle().strokeBorder(color.opacity(0.7), lineWidth: 0.7))
+                HStack(spacing: 2) {
+                    Button { hud.set(effect, !row.enabled) } label: {
+                        HStack(spacing: 5) {
+                            Text(row.title).frame(width: effect.comparison == nil ? 146 : 119, alignment: .leading)
+                            Spacer(minLength: 1)
+                            Text(row.detail == hud.active || row.detail == hud.text("idle") ? "" : row.detail)
+                                .foregroundStyle(.white.opacity(0.8))
+                            Text(status)
+                                .foregroundStyle(color).frame(width: 63, height: 15)
+                                .background(color.opacity(0.09))
+                                .overlay(Rectangle().strokeBorder(color.opacity(0.7), lineWidth: 0.7))
+                        }
+                        .padding(.horizontal, 4).frame(height: 18)
+                        .background(row.enabled ? jade.opacity(0.055) : .white.opacity(0.025))
+                        .overlay(alignment: .bottom) { Rectangle().fill(jade.opacity(0.18)).frame(height: 0.5) }
+                        .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 4).frame(height: 18)
-                    .background(row.enabled ? jade.opacity(0.055) : .white.opacity(0.025))
-                    .overlay(alignment: .bottom) { Rectangle().fill(jade.opacity(0.18)).frame(height: 0.5) }
-                    .contentShape(Rectangle())
+                    .disabled(!row.available)
+                    .accessibilityRepresentation {
+                        Toggle(row.title + " " + row.detail, isOn: Binding(get: { row.enabled }, set: { hud.set(effect, $0) }))
+                    }
+                    .help(row.title + "  " + status + "  " + row.detail)
+                    if let id = effect.comparison, let split = hud.rows.first(where: { $0.id == id }) {
+                        let tint = split.active ? jade : split.enabled ? amber : Color.white.opacity(0.7)
+                        Button { hud.set(id, !split.enabled) } label: {
+                            Text("A/B").foregroundStyle(tint).frame(width: 38, height: 18)
+                                .background(tint.opacity(split.enabled ? 0.2 : 0.05))
+                                .overlay(Rectangle().strokeBorder(tint.opacity(0.65)))
+                                .contentShape(Rectangle())
+                        }
+                        .disabled(!split.available)
+                        .help(split.title)
+                        .accessibilityLabel(split.title)
+                        .accessibilityAddTraits(split.enabled ? .isSelected : [])
+                    }
                 }
-                .disabled(!row.available)
-                .accessibilityRepresentation {
-                    Toggle(row.title + " " + row.detail, isOn: Binding(get: { row.enabled }, set: { hud.set(effect, $0) }))
-                }
-                .help(row.title + "  " + status + "  " + row.detail)
             }
         }
     }

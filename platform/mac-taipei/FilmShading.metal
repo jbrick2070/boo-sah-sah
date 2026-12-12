@@ -1,9 +1,4 @@
-#include <metal_stdlib>
-#include <metal_tensor>
-#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
-
-using namespace metal;
-using namespace mpp::tensor_ops;
+#include "FilmDense.h"
 
 // assets/shaders/neural_rendering.hlsl: evalMlp16, filmReference, CSNeuralComposite.
 // The first network in BNRL is W1,b1,W2,b2,W3,b3 in output-major order.
@@ -29,43 +24,6 @@ static float3 scalarGrade(constant Network &n, thread const float *x) {
         for (int i = 0; i < 32; ++i) s += n.w3[o][i] * b[i];
         y[o] = s;
     }
-    return y;
-}
-
-// One SIMD group evaluates 32 pixels. Matrices are transposed once on load.
-// Keep Windows' half products and hidden states, FP32 biases and residual.
-template<int In, int Out>
-static void dense(threadgroup half *src, device half *weights, threadgroup half *dst) {
-    auto x = tensor(src, extents<int, In, 32>{}, array<int, 2>{1, In});
-    auto w = tensor(weights, extents<int, Out, In>{}, array<int, 2>{1, Out});
-    auto y = tensor(dst, extents<int, Out, 32>{}, array<int, 2>{1, Out});
-    constexpr auto op = matmul2d_descriptor(32, Out, In);
-    matmul2d<op, execution_simdgroup> product;
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-    product.run(x, w, y);
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-}
-
-struct Scratch {
-    half a[32 * 32], b[32 * 32];
-};
-
-static float3 tensorGrade(constant Network &n, device half *w, thread const float *x,
-                          threadgroup Scratch &s, uint lane) {
-    for (int i = 0; i < 16; ++i) s.a[16 * lane + i] = half(x[i]);
-    dense<16, 32>(s.a, w, s.b);
-    for (int i = 0; i < 32; ++i) {
-        uint p = lane * 32 + i;
-        s.b[p] = half(max(0.f, float(s.b[p]) + n.b1[i]));
-    }
-    dense<32, 32>(s.b, w + 512, s.a);
-    for (int i = 0; i < 32; ++i) {
-        uint p = lane * 32 + i;
-        s.a[p] = half(max(0.f, float(s.a[p]) + n.b2[i]));
-    }
-    dense<32, 8>(s.a, w + 1536, s.b);
-    float3 y;
-    for (int i = 0; i < 3; ++i) y[i] = float(s.b[8 * lane + i]) + n.b3[i];
     return y;
 }
 
@@ -115,7 +73,8 @@ kernel void filmNeuralGrade(texture2d<float, access::read> hdr [[texture(0)]],
                    uv.x, uv.y, r2, sin(angle.x), cos(angle.x), sin(angle.y), cos(angle.y),
                    sin(2.f * angle.x), sin(2.f * angle.y)};
     threadgroup Scratch scratch[2];
-    float3 residual = useTensor ? tensorGrade(n, w, x, scratch[group], lane) : scalarGrade(n, x);
+    float3 residual = useTensor ? tensorRGB(n.b1, n.b2, n.b3, w, x, scratch[group], lane)
+                                : scalarGrade(n, x);
     float3 pred = clamp(t + residual, 0.f, .999f);
     half3 graded = half3(pred / (1.f - pred));
     if (compare) {

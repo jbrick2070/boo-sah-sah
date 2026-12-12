@@ -215,7 +215,7 @@ final class FilmMeshRenderer {
     var bloomEnabled = true
     var filmGradeEnabled = true
     #if BOO_FILM_SHADING
-    private(set) var shadingRequest = FilmShading.Request()
+    private(set) var shadingRequest = FilmNeuralSwitch()
     private var cachedShading: FilmShading?
     private var shadingPass: FilmShading? { shadingRequest.requested ? cachedShading : nil }
     private(set) var lastShading: FilmShading.Sample?
@@ -229,12 +229,42 @@ final class FilmMeshRenderer {
             NSLog("Neural shading unavailable: %@", String(describing: error))
         }
     }
-    func configureShading(_ request: FilmShading.Request, allowTensor: Bool = true) {
+    func configureShading(_ request: FilmNeuralSwitch, allowTensor: Bool = true) {
+        if request.split && cacheRequest.split {
+            configureCache(.init(enabled: cacheRequest.enabled), allowTensor: allowTensor)
+        }
         shadingRequest = request
         lastShading = nil
         if request.requested { prepareShading(allowTensor: allowTensor) }
         else { cachedShading?.releaseTarget() }
         shadingFailed = request.requested && shadingPass == nil
+    }
+
+    private(set) var cacheRequest = FilmNeuralSwitch()
+    private(set) var radiance: FilmRadiance?
+    private(set) var lastCache: FilmRadiance.Sample?
+    private(set) var cacheFailed = false
+    private var presentationFrame: UInt32 = 0
+
+    func prepareCache(allowTensor: Bool) {
+        guard radiance?.allowTensor != allowTensor else { return }
+        do {
+            radiance = try FilmRadiance(device: device, resources: resourcesURL, allowTensor: allowTensor)
+        } catch {
+            radiance = nil
+            NSLog("Radiance cache unavailable: %@", String(describing: error))
+        }
+    }
+
+    func configureCache(_ request: FilmNeuralSwitch, allowTensor: Bool = true) {
+        if request.split && shadingRequest.split {
+            configureShading(.init(enabled: shadingRequest.enabled), allowTensor: allowTensor)
+        }
+        cacheRequest = request
+        lastCache = nil
+        if request.requested { prepareCache(allowTensor: allowTensor) }
+        else { radiance?.releaseImages() }
+        cacheFailed = request.requested && radiance == nil
     }
     #endif
     var depthOfFieldEnabled = true
@@ -252,14 +282,17 @@ final class FilmMeshRenderer {
         let tensor: Bool
         let outputHeight: Int
         var shading = false
+        var cache = false
     }
     private func budgetKey(_ sceneID: String, _ height: Int) -> BudgetKey {
         #if BOO_FILM_SHADING
         let shading = shadingPass != nil
+        let cache = cacheRequest.requested && radiance != nil
         #else
         let shading = false
+        let cache = false
         #endif
-        return BudgetKey(sceneID: sceneID, tensor: usesMetal4TensorCaustics, outputHeight: height, shading: shading)
+        return BudgetKey(sceneID: sceneID, tensor: usesMetal4TensorCaustics, outputHeight: height, shading: shading, cache: cache)
     }
     private struct AutomaticResolutionBudget {
         private struct Window {
@@ -1194,6 +1227,7 @@ final class FilmMeshRenderer {
         let smaller = BudgetKey(sceneID: "test", tensor: true, outputHeight: 1200)
         let scalar = BudgetKey(sceneID: "test", tensor: false, outputHeight: 1440)
         let shaded = BudgetKey(sceneID: "test", tensor: true, outputHeight: 1440, shading: true)
+        let learning = BudgetKey(sceneID: "test", tensor: true, outputHeight: 1440, cache: true)
         let other = BudgetKey(sceneID: "other", tensor: true, outputHeight: 1440)
 
         // Five cold frames, then at most one spike in any 30-frame window.
@@ -1203,14 +1237,15 @@ final class FilmMeshRenderer {
         }
         // A fresh height and caustics path must each warm up and measure independently.
         for i in 1...30 {
-            for key in [smaller, scalar, shaded] {
+            for key in [smaller, scalar, shaded, learning] {
                 guard budget.record(19, for: key) == (i == 25) else {
                     throw PreviewError("Auto scaled at the wrong sample for \(key)")
                 }
             }
         }
         guard budget.heightCap(for: smaller) == 1080, budget.heightCap(for: scalar) == 900,
-              budget.heightCap(for: shaded) == 1080, budget.heightCap(for: tensor) == 1440 else {
+              budget.heightCap(for: shaded) == 1080, budget.heightCap(for: learning) == 1080,
+              budget.heightCap(for: tensor) == 1440 else {
             throw PreviewError("Auto leaked a cap across output heights, shading or caustics paths")
         }
         // The spike at 35 just aged out. Two new slow frames should now move p95 above 14 ms.
@@ -1218,7 +1253,7 @@ final class FilmMeshRenderer {
               budget.heightCap(for: tensor) == 1080, budget.heightCap(for: other) == 1440 else {
             throw PreviewError("Auto rolling p95 or scene isolation failed")
         }
-        print("PASS: Auto resolution warmup, single spike, sustained load, scene, shading, tensor and output height isolation")
+        print("PASS: Auto resolution warmup, single spike, sustained load, scene, cache, shading, tensor and output height isolation")
     }
 
     func resolutionPlan(outputWidth: Int, outputHeight: Int, sceneID: String) -> InternalResolutionPlan {
@@ -1484,7 +1519,8 @@ final class FilmMeshRenderer {
         flipVertical: Bool = false,
         showPresentOverlay: Bool = false,
         codecHijackActive: Bool = false,
-        live: FilmLiveControls? = nil
+        live: FilmLiveControls? = nil,
+        canonical: Bool = true
     ) throws -> MTLTexture {
         guard let destination = outputPass.colorAttachments[0].texture else {
             throw PreviewError("FilmMeshRenderer requires a destination texture.")
@@ -2419,8 +2455,23 @@ final class FilmMeshRenderer {
         #if BOO_FILM_SHADING
         var postHDR = targets.hdr
         lastShading = nil
+        lastCache = nil
         shadingFailed = shadingRequest.requested && shadingPass == nil
-        if let shadingPass, !frameView.is_orbital, (sceneCB.interFlags >> 8) & 0xF == 0 {
+        cacheFailed = cacheRequest.requested && radiance == nil
+        let beauty = !frameView.is_orbital && (sceneCB.interFlags >> 8) & 0xF == 0
+        // The learned model sees the original scene, before either comparison.
+        // A second view of the same frame must never train it twice.
+        var cacheImage: MTLTexture?
+        if beauty, cacheRequest.requested, let radiance {
+            if let output = radiance.encode(command, hdr: targets.hdr, depth: targets.distance,
+                                            frame: presentationFrame, split: cacheRequest.split, canonical: canonical) {
+                lastCache = output.sample
+                cacheImage = output.image
+            } else if canonical { cacheFailed = true }
+        }
+        if let cacheImage {
+            postHDR = cacheImage
+        } else if let shadingPass, beauty {
             if let (image, sample) = shadingPass.encode(command, source: targets.hdr, depth: targets.distance,
                                                         split: shadingRequest.split) {
                 postHDR = image
@@ -2429,6 +2480,7 @@ final class FilmMeshRenderer {
                 shadingFailed = true
             }
         }
+        if canonical { presentationFrame &+= 1 }
         #else
         let postHDR = targets.hdr
         #endif
@@ -2693,7 +2745,8 @@ final class FilmMeshRenderer {
 
     func gateCapture(width outW: Int, height outH: Int, filmSeconds: Float, sceneID: String, edition: FilmEdition,
                      capturePreGlass: Bool = false, showPresentOverlay: Bool = false,
-                     codecHijackActive: Bool = false, captureScaledClean: Bool = false, held: Bool = false) throws -> GateCapture {
+                     codecHijackActive: Bool = false, captureScaledClean: Bool = false, held: Bool = false,
+                     canonical: Bool = true) throws -> GateCapture {
         gatePreGlassRequested = capturePreGlass
         gatePreGlassRecorded = false
         defer { gatePreGlassRequested = false; gatePreGlassRecorded = false }
@@ -2709,7 +2762,7 @@ final class FilmMeshRenderer {
         pass.colorAttachments[0].storeAction = .store
         let hdr = try encode(command, to: pass, filmSeconds: filmSeconds, sceneID: sceneID, edition: edition,
                              showPresentOverlay: showPresentOverlay, codecHijackActive: codecHijackActive,
-                             live: held ? FilmLiveControls(held: true) : nil)
+                             live: held ? FilmLiveControls(held: true) : nil, canonical: canonical)
         if capturePreGlass && !gatePreGlassRecorded {
             throw PreviewError("Gate pre-glass capture requested but this frame recorded no pre-glass snapshot (orbital or non-graph path).")
         }

@@ -1,15 +1,16 @@
 import Foundation
 import Metal
 
+/// A comparison can run on its own. Closing it restores the underlying switch.
+struct FilmNeuralSwitch: Equatable {
+    var enabled = false
+    var split = false
+    var requested: Bool { enabled || split }
+}
+
 /// Optional, post-particle HDR inference. Keep the source intact for a failed
 /// allocation or encoder. The large HDR target exists only while enabled.
 final class FilmShading {
-    struct Request: Equatable {
-        var enabled = false
-        var split = false
-        var requested: Bool { enabled || split }
-    }
-
     struct Result {
         let tensor, split: Bool
         let pixels: Int

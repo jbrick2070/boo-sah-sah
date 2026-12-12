@@ -139,6 +139,8 @@
     "mac.demo.grade": "Film renk ayarı",
     "mac.demo.shading": "Sinir ağıyla gölgeleme",
     "mac.demo.shadingSplit": "Gölgelemeyi karşılaştır",
+    "mac.demo.cache": "Işınım önbelleği",
+    "mac.demo.cacheSplit": "Önbelleği karşılaştır",
     "mac.demo.focus": "Alan derinliği",
     "mac.demo.held": "Duraklatınca iyileştir",
     "mac.demo.spatial": "Uzamsal filtre",

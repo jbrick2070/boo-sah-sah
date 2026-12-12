@@ -139,6 +139,8 @@
     "mac.demo.grade": "Цветокоррекция",
     "mac.demo.shading": "Нейронный шейдинг",
     "mac.demo.shadingSplit": "Сравнить шейдинг",
+    "mac.demo.cache": "Кэш излучения",
+    "mac.demo.cacheSplit": "Сравнить кэш",
     "mac.demo.focus": "Глубина резкости",
     "mac.demo.held": "Улучшать на паузе",
     "mac.demo.spatial": "Пространственный фильтр",
