@@ -249,7 +249,7 @@ final class FilmRenderer {
 
     @discardableResult
     func encode(_ cmd: MTLCommandBuffer, to target: MTLRenderPassDescriptor,
-                filmSeconds: Float, showOverlay: Bool? = nil) throws -> FilmSceneState {
+                filmSeconds: Float, showOverlay: Bool = false) throws -> FilmSceneState {
         let state = sceneState(at: filmSeconds)
         let m1Period = Float(TaipeiDurationSeconds)
         let isDirectM1 = filmSeconds >= 0 && filmSeconds < m1Period
@@ -265,7 +265,7 @@ final class FilmRenderer {
 
         try pipeline.encode(cmd, to: target, seconds: m1Seconds)
 
-        if showOverlay ?? !isDirectM1 {
+        if showOverlay {
             guard let destination = target.colorAttachments[0].texture else {
                 throw PreviewError("The film overlay needs an output texture.")
             }
@@ -274,7 +274,7 @@ final class FilmRenderer {
         return state
     }
 
-    func renderAndWait(to texture: MTLTexture, filmSeconds: Float) throws -> (gpuMilliseconds: Double, scene: FilmSceneState) {
+    func renderAndWait(to texture: MTLTexture, filmSeconds: Float, showOverlay: Bool = false) throws -> (gpuMilliseconds: Double, scene: FilmSceneState) {
         guard let command = pipeline.queue.makeCommandBuffer() else {
             throw PreviewError("Could not create the Metal command buffer.")
         }
@@ -282,7 +282,7 @@ final class FilmRenderer {
         pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
-        let scene = try encode(command, to: pass, filmSeconds: filmSeconds)
+        let scene = try encode(command, to: pass, filmSeconds: filmSeconds, showOverlay: showOverlay)
         command.commit()
         command.waitUntilCompleted()
         guard command.status == .completed else {
@@ -389,17 +389,23 @@ final class FilmRenderer {
         to texture: MTLTexture,
         filmSeconds: Float,
         flipVertical: Bool = false,
+        showOverlay: Bool = false,
         codecHijackActive: Bool? = nil
     ) throws -> (gpuMilliseconds: Double, scene: FilmSceneState, hdrNonFiniteComponents: Int) {
         let state = sceneState(at: filmSeconds)
         let meshRenderer = try ensureFilmMeshRenderer()
+        let overlayHook: ((MTLCommandBuffer) throws -> Void)? = showOverlay
+            ? { cmd in try self.encodeOverlay(cmd, to: texture, state: state) }
+            : nil
         let (gpuMs, nonFinite) = try meshRenderer.renderCaptureAndVerify(
             to: texture,
             filmSeconds: Float(state.filmSeconds),
             sceneID: state.id,
             edition: edition,
             flipVertical: flipVertical,
-            codecHijackActive: codecHijackActive ?? enableSignalHijack)
+            showPresentOverlay: showOverlay,
+            codecHijackActive: codecHijackActive ?? enableSignalHijack,
+            afterPresent: overlayHook)
         return (gpuMs, state, nonFinite)
     }
 

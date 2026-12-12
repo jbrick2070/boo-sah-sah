@@ -144,8 +144,9 @@ If a WARP device cannot retire its GPU queue safely, the application logs the de
 The macOS build (`platform/mac-taipei/`) is a native Metal film player for Apple Silicon — **not full feature parity** with the Windows application.
 
 - **What ships on Mac:**
-  - The full **360 s (`6`-minute) seven-scene film** (`assets/cues/film_360s.json`) in both **Family** and **Midnight** editions, with playback driven by the `48 kHz` procedural stereo score via CoreAudio.
+  - The full **360 s (`6`-minute) seven-scene film** (`assets/cues/film_360s.json`) in both **Family** and **Midnight** editions, rendered via the unified film raster pipeline for the entire `0–360 s` timeline with playback driven by the `48 kHz` procedural stereo score via CoreAudio.
   - Unified Metal raster pipeline (cross-compiled from the same HLSL sources), 6-level HDR bloom, Sanctuary film compositing and orbital cutaway, **Metal 4 tensors** for the 64-layer SIREN neural caustic field on Apple GPU family 10+ (scalar Metal compute fallback on older GPUs or `--no-tensor`), **MetalFX** spatial upscaling (`1080p`/`900p` → `1440p`) to hold the `60 Hz` budget, HLSL compute particle substitute (`8,192` particles), Signal Hijack shader codec substitute, pre-baked `.bphys` physics playback (`5` tracks), deterministic `ScriptedDirector`, and bit-identical authored bird flights (`src/render/bird_flight.hpp`).
+  - Live controls: `Space` play/pause, `Left`/`Right` scrub `±5 s` (`Shift` `±30 s`), `1`–`7` jump to scene, `H` toggle the HUD overlay (off by default; `--overlay` starts with it on), `V` toggle Signal Hijack, `Cmd-T` Technologies, and `Cmd-Shift-M` mute.
   - Honest **Technologies** panel (`Cmd-T` / `--technologies`) localized in all 25 languages from `assets/strings/*.json`.
 - **Windows only (not in the Mac build):**
   - DXR inline ray tracing, DXR path tracing, and NVIDIA NRD denoising.

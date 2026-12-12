@@ -32,6 +32,7 @@ final class TaipeiView: MTKView {
     var onTogglePlayPause: (() -> Void)?
     var onScrub: ((Double) -> Void)?
     var onJumpToScene: ((Int) -> Void)?
+    var onToggleOverlay: (() -> Void)?
     var onToggleSignalHijack: (() -> Void)?
 
     override var acceptsFirstResponder: Bool { true }
@@ -75,6 +76,13 @@ final class TaipeiView: MTKView {
             return
         }
         if let chars = event.charactersIgnoringModifiers,
+           chars.lowercased() == "h" {
+            if !event.isARepeat {
+                onToggleOverlay?()
+            }
+            return
+        }
+        if let chars = event.charactersIgnoringModifiers,
            chars.lowercased() == "v" {
             if !event.isARepeat {
                 onToggleSignalHijack?()
@@ -101,8 +109,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var transportClock: FilmTransportClock?
     var familyEditionMenuItem: NSMenuItem?
     var midnightEditionMenuItem: NSMenuItem?
-    var useFilmRaster = false
-    var disableLiveFilmRaster = false
+    var useM1Slice = false
+    var showOverlay = false
     var flipFilmRaster = false
     var trackLiveGpuTimings = false
     private let inFlightSemaphore = DispatchSemaphore(value: 3)
@@ -174,6 +182,10 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         transportClock?.jumpToScene(oneBasedIndex)
     }
 
+    func toggleOverlay() {
+        showOverlay.toggle()
+    }
+
     func toggleSignalHijack() {
         enableSignalHijack.toggle()
     }
@@ -196,7 +208,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         let recordTiming = trackLiveGpuTimings
         let filmSeconds = Float(clock.currentSeconds)
         let state = filmRenderer.sceneState(at: filmSeconds)
-        let useRasterThisFrame = useFilmRaster || (!disableLiveFilmRaster && state.filmSeconds >= Double(TaipeiDurationSeconds))
+        let useRasterThisFrame = !useM1Slice
+        let overlayThisFrame = showOverlay
         let outputHeight = pass.colorAttachments[0].texture?.height ?? Int(view.drawableSize.height)
         command.addCompletedHandler { [weak self] cmd in
             if cmd.status == .completed, cmd.gpuEndTime > cmd.gpuStartTime, cmd.gpuStartTime > 0,
@@ -220,9 +233,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         do {
             if useRasterThisFrame {
                 try filmRenderer.encodeFilmRaster(command, to: pass, filmSeconds: filmSeconds,
-                                                  flipVertical: flipFilmRaster, showOverlay: true)
+                                                  flipVertical: flipFilmRaster, showOverlay: overlayThisFrame)
             } else {
-                try filmRenderer.encode(command, to: pass, filmSeconds: filmSeconds, showOverlay: true)
+                try filmRenderer.encode(command, to: pass, filmSeconds: filmSeconds, showOverlay: overlayThisFrame)
             }
             command.present(drawable)
             command.commit()
@@ -247,14 +260,15 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         let gpuMilliseconds: Double
         let scene: FilmSceneState
         var hdrNonFinite = 0
-        if useFilmRaster {
+        let useRaster = !useM1Slice
+        if useRaster {
             let res = try filmRenderer.renderFilmRasterCaptureAndWait(
-                to: output, filmSeconds: seconds, flipVertical: flipFilmRaster)
+                to: output, filmSeconds: seconds, flipVertical: flipFilmRaster, showOverlay: showOverlay)
             gpuMilliseconds = res.gpuMilliseconds
             scene = res.scene
             hdrNonFinite = res.hdrNonFiniteComponents
         } else {
-            let res = try filmRenderer.renderAndWait(to: output, filmSeconds: seconds)
+            let res = try filmRenderer.renderAndWait(to: output, filmSeconds: seconds, showOverlay: showOverlay)
             gpuMilliseconds = res.gpuMilliseconds
             scene = res.scene
         }
@@ -267,7 +281,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         for pixel in stride(from: 0, to: rgba.count, by: 4) { rgba.swapAt(pixel, pixel + 2) }
 
         var lumaNote = ""
-        if useFilmRaster {
+        if useRaster {
             let pixelCount = max(1, width * height)
             var minLuma = 1.0
             var maxLuma = 0.0
@@ -601,8 +615,63 @@ func runBirdsDump(seconds: Float, edition: UInt32) throws {
     }
 }
 
+func printHelp() {
+    let text = """
+    Usage: TaipeiPreview [options] [seconds output.png [height]]
+
+    Default playback and CLI captures use the full 360 s film raster pipeline for all
+    film times (0-360 s) with the HUD overlay off by default.
+
+    Options:
+      -h, --help                   Show this help text and exit
+      --edition family|midnight    Select Family (default) or Midnight edition
+      --overlay                    Start with the HUD overlay enabled (off by default)
+      --m1-slice                   Use the legacy 60 s M1 Taipei slice renderer
+      --film-raster                No-op alias (film raster is now the default)
+      --no-film-raster             Alias for --m1-slice
+      --film-raster-flip           Flip film raster output vertically (diagnostic)
+      --no-tensor, --scalar        Use scalar Metal compute instead of Metal 4 tensors
+      --no-metalfx                 Disable MetalFX spatial upscaling
+      --enable-signal-hijack       Enable Signal Hijack shader codec substitute
+      --lang <tag>                 Override UI language tag (e.g. en-US)
+      --muted                      Start live playback muted
+      --duration <seconds>         Run live playback for <seconds>, report timings, exit
+      --show-technologies          Open the Technologies window at launch
+      --scene <id>                 Start live playback or capture at scene <id>
+      --seconds <t>                Film time in seconds (0-360) for launch or capture
+      --out <path.png>             Render a single PNG frame and exit
+      --height <h>                 Capture height (multiple of 9, 180-2160; default 540)
+
+    Diagnostics & self-tests:
+      --technologies               Print the localized Metal/Windows technology table
+      --timeline                   Print the 7 scenes and durations from film_360s.json
+      --assets                     Verify all bundled .bmesh/.btex assets against manifest
+      --bphys-dump <track> <t>     Dump baked physics transform at <t> s
+      --birds-dump <t>             Dump authored bird poses at <t> s
+      --constants-dump <t>         Dump SceneConstants and active parts at <t> s
+      --selftest-film-core         Run film core layout and part-window self-tests
+      --selftest-transport         Run audio-clock transport self-tests
+      --profile-film               Profile 21 film samples at 1440p against 16.6 ms p95
+      --profile <h>...             Profile render heights (film raster; --m1-slice for M1)
+
+    Live controls:
+      Space                        Play / Pause
+      Left / Right                 Scrub -5 s / +5 s (hold Shift for +/-30 s)
+      1-7                          Jump to scene 1-7
+      H                            Toggle HUD overlay (scene label, progress, mm:ss, edition)
+      V                            Toggle Signal Hijack shader codec substitute
+      Cmd-T                        Open Technologies panel
+      Cmd-Shift-M                  Toggle mute
+    """
+    print(text)
+}
+
 func runPreview() throws {
     let rawArguments = Array(CommandLine.arguments.dropFirst())
+    if rawArguments.contains("--help") || rawArguments.contains("-h") {
+        printHelp()
+        return
+    }
     if rawArguments.count == 2, rawArguments[0] == "--render-score" {
         try writeScore(to: URL(fileURLWithPath: rawArguments[1]))
         return
@@ -744,8 +813,8 @@ func runPreview() throws {
 
     var muted = false
     var showTechnologies = false
-    var useFilmRaster = false
-    var disableLiveFilmRaster = false
+    var useM1Slice = false
+    var showOverlay = false
     var flipFilmRaster = false
     var enableSignalHijack = false
     var startSceneID: String?
@@ -766,14 +835,17 @@ func runPreview() throws {
         case "--show-technologies":
             showTechnologies = true
             index += 1
-        case "--film-raster":
-            useFilmRaster = true
+        case "--overlay":
+            showOverlay = true
             index += 1
-        case "--no-film-raster":
-            disableLiveFilmRaster = true
+        case "--m1-slice", "--no-film-raster":
+            useM1Slice = true
+            index += 1
+        case "--film-raster":
+            useM1Slice = false
             index += 1
         case "--film-raster-flip":
-            useFilmRaster = true
+            useM1Slice = false
             flipFilmRaster = true
             index += 1
         case "--enable-signal-hijack":
@@ -855,8 +927,8 @@ func runPreview() throws {
             }
         }
     }
-    renderer.useFilmRaster = useFilmRaster
-    renderer.disableLiveFilmRaster = disableLiveFilmRaster
+    renderer.useM1Slice = useM1Slice
+    renderer.showOverlay = showOverlay
     renderer.flipFilmRaster = flipFilmRaster
     renderer.enableSignalHijack = enableSignalHijack
     renderer.useMetalFX = useMetalFX
@@ -870,7 +942,7 @@ func runPreview() throws {
     }
 
     if let profileHeights {
-        if useFilmRaster {
+        if !useM1Slice {
             let profSec: Float?
             if let explicitSeconds {
                 profSec = explicitSeconds
@@ -886,7 +958,7 @@ func runPreview() throws {
         return
     }
 
-    let usage = "Usage: TaipeiPreview [--no-tensor|--scalar] [--no-metalfx] [--edition family|midnight] [--film-raster] [--film-raster-flip] [--enable-signal-hijack] [[--muted] [--duration s] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile-film | --profile heights... | seconds output.png [height]]"
+    let usage = "Usage: TaipeiPreview [--help] [--no-tensor|--scalar] [--no-metalfx] [--edition family|midnight] [--overlay] [--m1-slice] [--film-raster] [--film-raster-flip] [--enable-signal-hijack] [[--muted] [--duration s] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --birds-dump <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile-film | --profile heights... | seconds output.png [height]]"
     let filmDuration = Float(renderer.filmRenderer.durationSeconds)
     if let outPath = explicitOutPath {
         guard positional.isEmpty, !muted, !showTechnologies else {
@@ -937,7 +1009,7 @@ func runPreview() throws {
         } else {
             startSeconds = 0.0
         }
-        if !disableLiveFilmRaster {
+        if !useM1Slice {
             try renderer.filmRenderer.preloadFilmRaster()
         }
         if liveDurationSeconds != nil {
@@ -1014,6 +1086,7 @@ func runPreview() throws {
         view.onTogglePlayPause = { [weak renderer] in renderer?.togglePlayPause() }
         view.onScrub = { [weak renderer] delta in renderer?.scrub(by: delta) }
         view.onJumpToScene = { [weak renderer] sceneNumber in renderer?.jumpToScene(sceneNumber) }
+        view.onToggleOverlay = { [weak renderer] in renderer?.toggleOverlay() }
         view.onToggleSignalHijack = { [weak renderer] in renderer?.toggleSignalHijack() }
         window.contentView = view
         window.center()

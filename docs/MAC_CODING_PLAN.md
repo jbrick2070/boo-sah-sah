@@ -162,6 +162,8 @@ Goal: exactly one `boo-sah-sah` folder per machine, outside `C:\fadester` (a dif
 - **Check:** `git status` is clean on both machines at the new roots; the Mac `check.sh` ends with CHECK PASS; on the 5080 `git log -1` equals the Mac's HEAD; `D:\boo-sah-sah` holds only repo files; `dir C:\fadester` shows no `boo-sah-sah`.
 - The Claude project memory folder name for the 5080 (`D--boo-sah-sah`) already matches the new root.
 
+### S1: Film raster for the whole 0-360 s, HUD off by default ✅ done 2026-12-11 (advisor finding: default path below 60 s scored SSIM 0.09; now 0.996, two default-path rows in check.sh)
+
 ### G0: Code review gate before the store (Claude) · S
 - **The user requires this (2026-12-11):** run `/code-review` on branch `mac-port` against release `b01f460` before any App Store Connect upload. Fix every confirmed finding, rerun `check.sh` and W-BUILD, and only then do G1's upload step.
 

@@ -1906,7 +1906,9 @@ final class FilmMeshRenderer {
         sceneID: String,
         edition: FilmEdition,
         flipVertical: Bool,
-        codecHijackActive: Bool = false
+        showPresentOverlay: Bool = false,
+        codecHijackActive: Bool = false,
+        afterPresent: ((MTLCommandBuffer) throws -> Void)? = nil
     ) throws -> (gpuMilliseconds: Double, hdrNonFiniteComponents: Int) {
         guard let command = queue.makeCommandBuffer() else {
             throw PreviewError("Could not create film capture command buffer.")
@@ -1923,8 +1925,11 @@ final class FilmMeshRenderer {
             sceneID: sceneID,
             edition: edition,
             flipVertical: flipVertical,
-            showPresentOverlay: false,
+            showPresentOverlay: showPresentOverlay,
             codecHijackActive: codecHijackActive)
+        if let afterPresent {
+            try afterPresent(command)
+        }
         let rowBytes = hdrTex.width * 4 * MemoryLayout<UInt16>.stride
         let totalBytes = rowBytes * hdrTex.height
         guard let readback = device.makeBuffer(length: totalBytes, options: .storageModeShared),

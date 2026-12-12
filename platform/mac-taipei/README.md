@@ -1,8 +1,8 @@
-# Taipei Metal preview
+# BOO SAH SAH — Mac Metal Film Player
 
-This native macOS prototype loops the 60-second M1 Taipei sequence from Boo Sah Sah 2.4.2.0. It reuses the raster shader, camera path, procedural score, six-level HDR bloom, and Sanctuary film grade. The audio playhead drives playback.
+This native macOS player renders the full 360-second seven-scene film (`assets/cues/film_360s.json`) in both **Family** and **Midnight** editions through the unified Metal raster pipeline across the entire 0–360 s timeline. The 48 kHz procedural stereo score drives playback via CoreAudio, and the HUD overlay is off by default.
 
-On Apple GPU family 10 and later, the caustic field runs the PC version's 64-layer SIREN model using Metal 4 tensor operations. The original scalar caustic shader is available through `--scalar` and serves as the fallback on earlier devices.
+On Apple GPU family 10 and later, the caustic field runs the PC version's 64-layer SIREN model using Metal 4 tensor operations. The scalar Metal compute shader is available through `--no-tensor` / `--scalar` and serves as the fallback on earlier devices.
 
 With Xcode, the Metal toolchain, SPIRV-Cross, and SSH access to the Windows build host available (with matching HLSL on both checkouts), compile and fetch the `.spv` shaders and build:
 
@@ -11,26 +11,24 @@ bash fetch-spv.sh && bash build.sh
 open ".build/Taipei Preview.app"
 ```
 
-Use Command-T to open Technologies and Command-Shift-M to toggle mute. To open the Technologies panel with the score muted:
+Live controls: `Space` play/pause, `Left`/`Right` scrub ±5 s (`Shift` ±30 s), `1`–`7` jump to scene, `H` toggle the HUD overlay (off by default; `--overlay` starts with it on), `V` toggle Signal Hijack, `Cmd-T` open Technologies, and `Cmd-Shift-M` toggle mute. To open the Technologies panel with the score muted:
 
 ```sh
 open ".build/Taipei Preview.app" --args --muted --show-technologies
 ```
 
-The ray-tracing line runs a Metal acceleration-structure hit-and-miss test. The neural line compares GPU caustic samples with a CPU evaluation of the same weights. Rasterization, bloom, and compositing run in the film. The film's ray-traced lighting, path tracing, particles, and NPU-driven effects still have porting work.
-
-To render a PNG at a fixed time in the preview loop, run:
+To render a PNG at a fixed film time (default film raster, HUD off) or check CLI options:
 
 ```sh
-".build/Taipei Preview.app/Contents/MacOS/TaipeiPreview" 4 taipei-04.png
+".build/Taipei Preview.app/Contents/MacOS/TaipeiPreview" --help
+".build/Taipei Preview.app/Contents/MacOS/TaipeiPreview" --scene taipei_intro --seconds 16 --out taipei-16.png
+".build/Taipei Preview.app/Contents/MacOS/TaipeiPreview" --m1-slice 30 m1-30.png 540
 ```
 
-Print the technology report and measure both caustic paths from the command line:
+Print the technology report, profile the 21-sample 1440p budget, and run the automated check:
 
 ```sh
 ".build/Taipei Preview.app/Contents/MacOS/TaipeiPreview" --technologies
-".build/Taipei Preview.app/Contents/MacOS/TaipeiPreview" --profile 1080 1440 2160
-".build/Taipei Preview.app/Contents/MacOS/TaipeiPreview" --scalar --profile 1080 1440 2160
+".build/Taipei Preview.app/Contents/MacOS/TaipeiPreview" --profile-film
+bash check.sh
 ```
-
-The M6 measured 10.54 ms at the 95th percentile for the neural path at 2560×1440, versus 22.05 ms at 3840×2160. Each resolution used 60 measured frames across 12 timeline positions. The window targets 60 fps with a 1440p render ceiling based on those results.

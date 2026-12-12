@@ -160,9 +160,12 @@ elif not isinstance(thresholds, dict):
     failures += 1
 else:
     seen_keys = set()
+    ref_paths_by_key = {}
+    raster_scores = {}
     skipped = 0
     for group, stem, key, ref_path in ref_items:
         seen_keys.add(key)
+        ref_paths_by_key[key] = ref_path
         if key not in thresholds:
             skipped += 1
             continue
@@ -364,6 +367,7 @@ else:
                 min_full_ssim = float(full_cfg["ssim"])
                 if full_psnr_val < min_full_psnr or full_ssim_val < min_full_ssim:
                     passed = False
+                raster_scores[key] = (ssim_val, full_psnr_val, full_ssim_val)
                 full_detail = (
                     f" | full 960x540 PSNR {full_psnr_str} (>={min_full_psnr:g}) "
                     f"SSIM {full_ssim_val:.3f} (>={min_full_ssim:g})"
@@ -408,7 +412,7 @@ else:
                 failures += 1
                 continue
         else:
-            render = subprocess.run([bin_path, t_arg, out_png, "540"], capture_output=True, text=True)
+            render = subprocess.run([bin_path, "--m1-slice", t_arg, out_png, "540"], capture_output=True, text=True)
             if render.returncode != 0 or not os.path.isfile(out_png):
                 err = (render.stderr.strip() or f"exit {render.returncode}").splitlines()[-1]
                 rows.append((label, "FAIL", f"render failed: {err}"))
@@ -461,6 +465,141 @@ else:
         if key not in seen_keys:
             rows.append((f"Ref {key}", "FAIL", "reference PNG not found"))
             failures += 1
+
+    # 3b. Default CLI path rows (no raster flag): verify film raster + HUD-off is the default below 60 s.
+    for def_key in ("film/taipei_intro-16", "film/mirror_intelligence-51"):
+        def_label = f"Default {def_key}"
+        if def_key not in ref_paths_by_key or def_key not in thresholds:
+            rows.append((def_label, "FAIL", "missing reference PNG or threshold entry"))
+            failures += 1
+            continue
+        def_ref = ref_paths_by_key[def_key]
+        def_entry = thresholds[def_key]
+        def_stem = def_key.split("/", 1)[1]
+        m_time = re.match(r"^(.+)-([0-9]+(?:\.[0-9]+)?)$", def_stem)
+        if not m_time or "ssim" not in def_entry or "full" not in def_entry:
+            rows.append((def_label, "FAIL", "invalid default-path reference or threshold"))
+            failures += 1
+            continue
+        scene_id = m_time.group(1)
+        t_val = float(m_time.group(2))
+        t_arg = str(int(t_val)) if t_val.is_integer() else str(t_val)
+        safe_name = "default_" + def_key.replace("/", "_")
+        out_png = os.path.join(tmp_dir, f"{safe_name}.png")
+        raw_1440_png = os.path.join(tmp_dir, f"{safe_name}_1440.png")
+        full_960_png = os.path.join(tmp_dir, f"{safe_name}_full960.png")
+
+        render = subprocess.run(
+            [bin_path, "--scene", scene_id, "--seconds", t_arg, "--out", out_png],
+            capture_output=True,
+            text=True,
+        )
+        if render.returncode != 0 or not os.path.isfile(out_png):
+            err = (render.stderr.strip() or f"exit {render.returncode}").splitlines()[-1]
+            rows.append((def_label, "FAIL", f"default render failed: {err}"))
+            failures += 1
+            continue
+        if "hdr_nonfinite=0" not in render.stdout:
+            rows.append((def_label, "FAIL", "default render did not use film raster with hdr_nonfinite=0"))
+            failures += 1
+            continue
+
+        ff_s = subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-i",
+                out_png,
+                "-i",
+                def_ref,
+                "-lavfi",
+                "[0:v]scale=240:135:flags=area,format=gray,split[a1][a2];"
+                "[1:v]scale=240:135:flags=area,format=gray,split[b1][b2];"
+                "[a1][b1]psnr;[a2][b2]ssim",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        txt = ff_s.stdout + "\n" + ff_s.stderr
+        pm = re.search(r"PSNR\b.*?\baverage:([0-9.]+|inf)", txt)
+        sm = re.search(r"SSIM\b.*?\bAll:([0-9.]+)", txt)
+        if ff_s.returncode != 0 or not pm or not sm:
+            rows.append((def_label, "FAIL", "ffmpeg structural metrics failed"))
+            failures += 1
+            continue
+        psnr_val = float(pm.group(1))
+        ssim_val = float(sm.group(1))
+        psnr_str = "inf" if psnr_val == float("inf") else f"{psnr_val:.2f}"
+
+        render_full = subprocess.run(
+            [bin_path, "--scene", scene_id, "--seconds", t_arg, "--height", "1440", "--out", raw_1440_png],
+            capture_output=True,
+            text=True,
+        )
+        if render_full.returncode != 0 or not os.path.isfile(raw_1440_png):
+            err = (render_full.stderr.strip() or f"exit {render_full.returncode}").splitlines()[-1]
+            rows.append((def_label, "FAIL", f"default 1440p render failed: {err}"))
+            failures += 1
+            continue
+        if "hdr_nonfinite=0" not in render_full.stdout:
+            rows.append((def_label, "FAIL", "default 1440p render missing hdr_nonfinite=0"))
+            failures += 1
+            continue
+        scale_full = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-y", "-i", raw_1440_png, "-vf", "scale=960:540:flags=lanczos", full_960_png],
+            capture_output=True,
+            text=True,
+        )
+        try:
+            os.remove(raw_1440_png)
+        except OSError:
+            pass
+        if scale_full.returncode != 0 or not os.path.isfile(full_960_png):
+            err = (scale_full.stderr.strip() or f"exit {scale_full.returncode}").splitlines()[-1]
+            rows.append((def_label, "FAIL", f"default 1440->960x540 downscale failed: {err}"))
+            failures += 1
+            continue
+        ff_full = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-i", full_960_png, "-i", def_ref, "-lavfi", "psnr;[0][1]ssim", "-f", "null", "-"],
+            capture_output=True,
+            text=True,
+        )
+        ff_full_out = ff_full.stdout + "\n" + ff_full.stderr
+        fpm = re.search(r"PSNR\b.*?\baverage:([0-9.]+|inf)", ff_full_out)
+        fsm = re.search(r"SSIM\b.*?\bAll:([0-9.]+)", ff_full_out)
+        if ff_full.returncode != 0 or not fpm or not fsm:
+            rows.append((def_label, "FAIL", f"ffmpeg full metrics failed (exit {ff_full.returncode})"))
+            failures += 1
+            continue
+
+        full_psnr_val = float(fpm.group(1))
+        full_ssim_val = float(fsm.group(1))
+        full_psnr_str = "inf" if full_psnr_val == float("inf") else f"{full_psnr_val:.2f}"
+        min_ssim = float(def_entry["ssim"])
+        full_cfg = def_entry["full"]
+        min_full_psnr = float(full_cfg["psnr"])
+        min_full_ssim = float(full_cfg["ssim"])
+
+        drift_note = ""
+        passed = (ssim_val >= min_ssim) and (full_psnr_val >= min_full_psnr) and (full_ssim_val >= min_full_ssim)
+        if def_key in raster_scores:
+            ref_s, ref_fp, ref_fs = raster_scores[def_key]
+            psnr_match = (full_psnr_val == ref_fp) or (abs(full_psnr_val - ref_fp) <= 0.05)
+            if abs(ssim_val - ref_s) > 0.001 or abs(full_ssim_val - ref_fs) > 0.001 or not psnr_match:
+                passed = False
+                drift_note = f" DRIFT vs --film-raster (struct {ref_s:.3f}, full {ref_fp:.2f}/{ref_fs:.3f})"
+
+        status = "PASS" if passed else "FAIL"
+        if not passed:
+            failures += 1
+        detail = (
+            f"t={t_arg}s  struct 240x135 SSIM {ssim_val:.3f} (>={min_ssim:g}) PSNR {psnr_str} | "
+            f"full 960x540 PSNR {full_psnr_str} (>={min_full_psnr:g}) SSIM {full_ssim_val:.3f} (>={min_full_ssim:g}){drift_note}"
+        )
+        rows.append((def_label, status, detail))
 
     if skipped > 0:
         rows.append(("References", "skip", f"{skipped} skipped"))
