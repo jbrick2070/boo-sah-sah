@@ -1,6 +1,7 @@
 #include "boo/cues.hpp"
 #include "boo/clock.hpp"
 #include "boo/json.hpp"
+#include "cue_seed.hpp"
 
 #include <algorithm>
 #include <array>
@@ -57,14 +58,6 @@ bool isValidPreferredEngine(std::string_view eng) {
            eng == "CUDA" || eng == "Codec" || eng == "Raster" || eng == "Combined";
 }
 
-uint64_t mixDeterministicSeed(uint64_t baseSeed, std::string_view sceneId, size_t index) {
-    uint64_t h = baseSeed ^ (0x9E3779B97F4A7C15ULL * (index + 1));
-    for (unsigned char c : sceneId) {
-        h ^= static_cast<uint64_t>(c);
-        h *= 0x100000001B3ULL;
-    }
-    return h;
-}
 } // namespace
 
 bool loadCueSheetFromString(std::string_view jsonText, CueSheet& outSheet, ValidationReport& outReport) {

@@ -1,5 +1,6 @@
 #include "boo/live_accelerators.hpp"
 #include "boo/logging.hpp"
+#include "siren_weights.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -46,23 +47,6 @@ std::string wideToUtf8(const wchar_t* w) {
     return out;
 }
 
-uint16_t floatToFp16Bits(float value) noexcept {
-    uint32_t fbits = 0;
-    std::memcpy(&fbits, &value, sizeof(uint32_t));
-    const uint32_t sign = (fbits >> 16u) & 0x8000u;
-    int32_t exp = static_cast<int32_t>((fbits >> 23u) & 0xFFu) - 127 + 15;
-    uint32_t mant = fbits & 0x007FFFFFu;
-    if (exp <= 0) {
-        if (exp < -10) return static_cast<uint16_t>(sign);
-        mant = (mant | 0x00800000u) >> static_cast<uint32_t>(1 - exp);
-        return static_cast<uint16_t>(sign | ((mant + 0x00001000u) >> 13u));
-    }
-    if (exp >= 31) {
-        return static_cast<uint16_t>(sign | 0x7C00u);
-    }
-    return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10u) | ((mant + 0x00001000u) >> 13u));
-}
-
 float fp16BitsToFloat(uint16_t h) noexcept {
     const uint32_t sign = (static_cast<uint32_t>(h & 0x8000u)) << 16u;
     const uint32_t exp  = (h >> 10u) & 0x1Fu;
@@ -89,11 +73,6 @@ float fp16BitsToFloat(uint16_t h) noexcept {
     float res = 0.0f;
     std::memcpy(&res, &outBits, sizeof(float));
     return res;
-}
-
-uint32_t packHalf2Bits(float lo, float hi) noexcept {
-    return static_cast<uint32_t>(floatToFp16Bits(lo)) |
-           (static_cast<uint32_t>(floatToFp16Bits(hi)) << 16u);
 }
 
 // ============================================================================
@@ -788,41 +767,6 @@ DONE_TENSOR:
     ret;
 }
 )PTX";
-
-// Builds deterministic, orthogonal-like subtle residual SIREN weights so 64 layers produce
-// rich multi-scale caustic interference ridges without exploding or vanishing gradients.
-std::vector<uint32_t> buildDeterministicTensorWeights() {
-    // 64 layers * 8 matrices/layer * 32 lanes * 2 uint32_t/lane = 32,768 uint32_t (128 KB)
-    constexpr size_t kTotalWords = 64u * 8u * 32u * 2u;
-    std::vector<uint32_t> words(kTotalWords, 0u);
-    uint32_t state = 0x266203A5u;
-    auto nextFloatSigned = [&]() noexcept -> float {
-        state ^= state << 13u;
-        state ^= state >> 17u;
-        state ^= state << 5u;
-        return (static_cast<float>(state & 0xFFFFu) / 32768.0f) - 1.0f;
-    };
-
-    for (size_t layer = 0; layer < 64u; ++layer) {
-        for (size_t mat = 0; mat < 8u; ++mat) {
-            // Expansion matrices (0..3) use larger SIREN frequency weights (~0.42);
-            // Residual projection matrices (4..7) use gentle residual step (~0.048) so 64 layers evolve smoothly!
-            const float scale = (mat < 4u)
-                                    ? ((layer == 0u) ? 0.85f : 0.44f)
-                                    : 0.048f;
-            for (size_t lane = 0; lane < 32u; ++lane) {
-                const size_t base = ((layer * 8u + mat) * 32u + lane) * 2u;
-                const float w0 = nextFloatSigned() * scale;
-                const float w1 = nextFloatSigned() * scale;
-                const float w2 = nextFloatSigned() * scale;
-                const float w3 = nextFloatSigned() * scale;
-                words[base + 0u] = packHalf2Bits(w0, w1);
-                words[base + 1u] = packHalf2Bits(w2, w3);
-            }
-        }
-    }
-    return words;
-}
 
 // ============================================================================
 // Live Hardware H.264 Encoder -> Decoder Round-Trip Pipeline (Media Foundation)
@@ -2085,7 +2029,8 @@ void LiveAcceleratorOrchestra::initializeCore(
                     loadCudaModuleWithLog(impl_->cuda, &impl_->tensorMod, kLiveTensorCausticPtx, "boo_live_tensor_caustics") &&
                     impl_->cuda.cuModuleGetFunction(&impl_->tensorFn, impl_->tensorMod, "boo_live_tensor_caustics") == 0) {
                     const size_t outBytes = static_cast<size_t>(kTensorWidth) * kTensorHeight * sizeof(uint16_t) * 4u;
-                    const auto weights = buildDeterministicTensorWeights();
+                    static_assert(kTensorLayers == siren::kLayers);
+                    const auto weights = siren::buildDeterministicTensorWeights();
                     const size_t weightBytes = weights.size() * sizeof(uint32_t);
 
                     if (impl_->cuda.cuMemAlloc(&impl_->dTensorOut, outBytes) == 0 &&

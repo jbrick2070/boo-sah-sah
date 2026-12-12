@@ -1,0 +1,444 @@
+{
+    "entryPoints" : [
+        {
+            "name" : "PSMain",
+            "mode" : "frag"
+        }
+    ],
+    "types" : {
+        "_18" : {
+            "name" : "type.Scene",
+            "members" : [
+                {
+                    "name" : "eye",
+                    "type" : "vec3",
+                    "offset" : 0
+                },
+                {
+                    "name" : "fov",
+                    "type" : "float",
+                    "offset" : 12
+                },
+                {
+                    "name" : "right",
+                    "type" : "vec3",
+                    "offset" : 16
+                },
+                {
+                    "name" : "aspect",
+                    "type" : "float",
+                    "offset" : 28
+                },
+                {
+                    "name" : "up",
+                    "type" : "vec3",
+                    "offset" : 32
+                },
+                {
+                    "name" : "time",
+                    "type" : "float",
+                    "offset" : 44
+                },
+                {
+                    "name" : "forward",
+                    "type" : "vec3",
+                    "offset" : 48
+                },
+                {
+                    "name" : "reveal",
+                    "type" : "float",
+                    "offset" : 60
+                },
+                {
+                    "name" : "width",
+                    "type" : "uint",
+                    "offset" : 64
+                },
+                {
+                    "name" : "height",
+                    "type" : "uint",
+                    "offset" : 68
+                },
+                {
+                    "name" : "act",
+                    "type" : "uint",
+                    "offset" : 72
+                },
+                {
+                    "name" : "canonical",
+                    "type" : "uint",
+                    "offset" : 76
+                },
+                {
+                    "name" : "daylight",
+                    "type" : "float",
+                    "offset" : 80
+                },
+                {
+                    "name" : "pulse",
+                    "type" : "float",
+                    "offset" : 84
+                },
+                {
+                    "name" : "showFlags",
+                    "type" : "uint",
+                    "offset" : 88
+                },
+                {
+                    "name" : "moodAccent",
+                    "type" : "float",
+                    "offset" : 92
+                },
+                {
+                    "name" : "moodBloom",
+                    "type" : "float",
+                    "offset" : 96
+                },
+                {
+                    "name" : "moodLight",
+                    "type" : "float",
+                    "offset" : 100
+                },
+                {
+                    "name" : "moodCut",
+                    "type" : "float",
+                    "offset" : 104
+                },
+                {
+                    "name" : "audioPacked",
+                    "type" : "uint",
+                    "offset" : 108
+                },
+                {
+                    "name" : "sunOverrideDir",
+                    "type" : "vec3",
+                    "offset" : 112
+                },
+                {
+                    "name" : "sunOverrideScale",
+                    "type" : "float",
+                    "offset" : 124
+                },
+                {
+                    "name" : "accumFrame",
+                    "type" : "uint",
+                    "offset" : 128
+                },
+                {
+                    "name" : "interFlags",
+                    "type" : "uint",
+                    "offset" : 132
+                },
+                {
+                    "name" : "jitterNdc",
+                    "type" : "vec2",
+                    "offset" : 136
+                },
+                {
+                    "name" : "courierLamp",
+                    "type" : "vec4",
+                    "offset" : 144
+                }
+            ]
+        },
+        "_20" : {
+            "name" : "type.Draw",
+            "members" : [
+                {
+                    "name" : "taipeiKit",
+                    "type" : "vec4",
+                    "offset" : 0
+                },
+                {
+                    "name" : "instanceBase",
+                    "type" : "uint",
+                    "offset" : 16
+                }
+            ]
+        },
+        "_22" : {
+            "name" : "type.StructuredBuffer.uint",
+            "members" : [
+                {
+                    "name" : "_m0",
+                    "type" : "uint",
+                    "array" : [
+                        0
+                    ],
+                    "array_size_is_literal" : [
+                        true
+                    ],
+                    "offset" : 0,
+                    "array_stride" : 4
+                }
+            ]
+        },
+        "_23" : {
+            "name" : "type.RWStructuredBuffer.uint",
+            "members" : [
+                {
+                    "name" : "_m0",
+                    "type" : "uint",
+                    "array" : [
+                        0
+                    ],
+                    "array_size_is_literal" : [
+                        true
+                    ],
+                    "offset" : 0,
+                    "array_stride" : 4
+                }
+            ]
+        },
+        "_36" : {
+            "name" : "CityPracticalLight",
+            "members" : [
+                {
+                    "name" : "posA",
+                    "type" : "vec3",
+                    "offset" : 0
+                },
+                {
+                    "name" : "radius",
+                    "type" : "float",
+                    "offset" : 12
+                },
+                {
+                    "name" : "posB",
+                    "type" : "vec3",
+                    "offset" : 16
+                },
+                {
+                    "name" : "range",
+                    "type" : "float",
+                    "offset" : 28
+                },
+                {
+                    "name" : "color",
+                    "type" : "vec3",
+                    "offset" : 32
+                },
+                {
+                    "name" : "flags",
+                    "type" : "uint",
+                    "offset" : 44
+                }
+            ]
+        },
+        "_35" : {
+            "name" : "type.StructuredBuffer.CityPracticalLight",
+            "members" : [
+                {
+                    "name" : "_m0",
+                    "type" : "_36",
+                    "array" : [
+                        0
+                    ],
+                    "array_size_is_literal" : [
+                        true
+                    ],
+                    "offset" : 0,
+                    "array_stride" : 48
+                }
+            ]
+        }
+    },
+    "inputs" : [
+        {
+            "type" : "vec3",
+            "name" : "in.var.TEXCOORD0",
+            "location" : 0
+        },
+        {
+            "type" : "vec3",
+            "name" : "in.var.TEXCOORD1",
+            "location" : 1
+        },
+        {
+            "type" : "vec4",
+            "name" : "in.var.TEXCOORD2",
+            "location" : 2
+        },
+        {
+            "type" : "uint",
+            "name" : "in.var.TEXCOORD3",
+            "location" : 3
+        },
+        {
+            "type" : "vec4",
+            "name" : "in.var.TEXCOORD4",
+            "location" : 4
+        },
+        {
+            "type" : "uint",
+            "name" : "in.var.TEXCOORD5",
+            "location" : 5
+        },
+        {
+            "type" : "uint",
+            "name" : "in.var.TEXCOORD6",
+            "location" : 6
+        },
+        {
+            "type" : "float",
+            "name" : "in.var.TEXCOORD7",
+            "location" : 7
+        },
+        {
+            "type" : "vec2",
+            "name" : "in.var.TEXCOORD8",
+            "location" : 8
+        },
+        {
+            "type" : "vec3",
+            "name" : "in.var.TEXCOORD9",
+            "location" : 9
+        }
+    ],
+    "outputs" : [
+        {
+            "type" : "vec4",
+            "name" : "out.var.SV_Target0",
+            "location" : 0
+        },
+        {
+            "type" : "float",
+            "name" : "out.var.SV_Target1",
+            "location" : 1
+        },
+        {
+            "type" : "float",
+            "name" : "out.var.SV_Target7",
+            "location" : 7
+        }
+    ],
+    "separate_images" : [
+        {
+            "type" : "texture2D",
+            "name" : "tensorField",
+            "set" : 0,
+            "binding" : 35
+        },
+        {
+            "type" : "texture2DArray",
+            "name" : "gAlbedoAlphaTex",
+            "set" : 0,
+            "binding" : 36
+        },
+        {
+            "type" : "texture2DArray",
+            "name" : "gNormalTex",
+            "set" : 0,
+            "binding" : 37
+        },
+        {
+            "type" : "texture2DArray",
+            "name" : "gOrmtTex",
+            "set" : 0,
+            "binding" : 38
+        },
+        {
+            "type" : "texture2DArray",
+            "name" : "gEnvHdrTex",
+            "set" : 0,
+            "binding" : 39
+        },
+        {
+            "type" : "texture2DArray",
+            "name" : "roomFaces",
+            "set" : 0,
+            "binding" : 42
+        },
+        {
+            "type" : "texture2D",
+            "name" : "gSceneColorCopy",
+            "set" : 0,
+            "binding" : 45
+        },
+        {
+            "type" : "texture2D",
+            "name" : "gSceneDepthCopy",
+            "set" : 0,
+            "binding" : 46
+        },
+        {
+            "type" : "texture2D",
+            "name" : "gMsGgxLut",
+            "set" : 0,
+            "binding" : 49
+        },
+        {
+            "type" : "textureCubeArray",
+            "name" : "gLocalProbes",
+            "set" : 0,
+            "binding" : 50
+        }
+    ],
+    "separate_samplers" : [
+        {
+            "type" : "sampler",
+            "name" : "linearClamp",
+            "set" : 0,
+            "binding" : 64
+        },
+        {
+            "type" : "sampler",
+            "name" : "anisoWrap",
+            "set" : 0,
+            "binding" : 65
+        },
+        {
+            "type" : "sampler",
+            "name" : "equirectSampler",
+            "set" : 0,
+            "binding" : 66
+        },
+        {
+            "type" : "sampler",
+            "name" : "linearWrap",
+            "set" : 0,
+            "binding" : 67
+        }
+    ],
+    "ssbos" : [
+        {
+            "type" : "_23",
+            "name" : "verified",
+            "block_size" : 0,
+            "set" : 0,
+            "binding" : 96
+        },
+        {
+            "type" : "_35",
+            "name" : "gCityLights",
+            "readonly" : true,
+            "block_size" : 0,
+            "set" : 0,
+            "binding" : 47
+        },
+        {
+            "type" : "_22",
+            "name" : "gCityLightCells",
+            "readonly" : true,
+            "block_size" : 0,
+            "set" : 0,
+            "binding" : 48
+        }
+    ],
+    "ubos" : [
+        {
+            "type" : "_18",
+            "name" : "type.Scene",
+            "block_size" : 160,
+            "set" : 0,
+            "binding" : 0
+        },
+        {
+            "type" : "_20",
+            "name" : "type.Draw",
+            "block_size" : 20,
+            "set" : 0,
+            "binding" : 1
+        }
+    ]
+}

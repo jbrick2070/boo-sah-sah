@@ -1,0 +1,253 @@
+{
+  "language": "en-US",
+  "name": "English",
+  "strings": {
+    "mac.window_title": {
+      "text": "BOO SAH SAH — Mac Film Player",
+      "note": "Window title for the native macOS film player."
+    },
+    "mac.menu.technologies": {
+      "text": "Technologies…",
+      "note": "App menu item that opens the Technologies window."
+    },
+    "mac.menu.toggle_mute": {
+      "text": "Toggle Mute",
+      "note": "App menu item to mute or unmute the film score."
+    },
+    "mac.menu.hide": "Hide BOO SAH SAH",
+    "mac.menu.hide_others": "Hide Others",
+    "mac.menu.show_all": "Show All",
+    "mac.menu.window": "Window",
+    "mac.menu.minimize": "Minimize",
+    "mac.menu.zoom": "Zoom",
+    "mac.menu.close": "Close",
+    "mac.menu.quit": {
+      "text": "Quit BOO SAH SAH",
+      "note": "App menu item to quit the macOS application."
+    },
+    "mac.menu.view": {
+      "text": "View",
+      "note": "View menu title in the macOS menu bar."
+    },
+    "mac.menu.edition_family": {
+      "text": "Family Edition",
+      "note": "View menu item selecting the Family edition."
+    },
+    "mac.menu.edition_midnight": {
+      "text": "Midnight Edition",
+      "note": "View menu item selecting the Midnight edition."
+    },
+    "mac.tech.title": {
+      "text": "BOO SAH SAH Technologies",
+      "note": "Title of the macOS Technologies panel."
+    },
+    "mac.tech.col_technology": {
+      "text": "Technology",
+      "note": "Column heading: engine technology name."
+    },
+    "mac.tech.col_status": {
+      "text": "Status",
+      "note": "Column heading: Active, Apple equivalent, or Windows only."
+    },
+    "mac.tech.col_evidence": {
+      "text": "Evidence",
+      "note": "Column heading: runtime verification or platform explanation."
+    },
+    "mac.tech.status_active": {
+      "text": "Active",
+      "note": "Status: genuinely running on the Mac build."
+    },
+    "mac.tech.status_apple_equiv": {
+      "text": "Apple equivalent: {what}",
+      "note": "Status: Mac runs an Apple or cross-compiled equivalent; keep {what}."
+    },
+    "mac.tech.status_windows_only": {
+      "text": "Windows only",
+      "note": "Status: feature exists only in the Windows build."
+    },
+    "mac.tech.status_probe_failed": {
+      "text": "Probe failed",
+      "note": "Status: runtime GPU verification probe failed."
+    },
+    "mac.tech.equiv_metal_raster": {
+      "text": "Metal rasterization",
+      "note": "Apple equivalent label for the Direct3D 12 raster pipeline."
+    },
+    "mac.tech.equiv_metalfx_spatial": {
+      "text": "MetalFX spatial upscaling",
+      "note": "Apple equivalent label for DLSS Super Resolution."
+    },
+    "mac.tech.equiv_metal4_tensors": {
+      "text": "Metal 4 tensors",
+      "note": "Apple equivalent label for Tensor Core neural caustics."
+    },
+    "mac.tech.equiv_scalar_compute": {
+      "text": "Scalar Metal compute",
+      "note": "Apple equivalent label for neural caustics on pre-family-10 GPUs or --no-tensor."
+    },
+    "mac.tech.equiv_hlsl_particles": {
+      "text": "HLSL particle substitute",
+      "note": "Apple equivalent label for CUDA particles."
+    },
+    "mac.tech.equiv_baked_physics": {
+      "text": "Baked physics (.bphys)",
+      "note": "Apple equivalent label for live PhysX GPU and NvFlow."
+    },
+    "mac.tech.equiv_scripted_director": {
+      "text": "ScriptedDirector",
+      "note": "Apple equivalent label for the OpenVINO NPU director."
+    },
+    "mac.tech.equiv_shader_codec": {
+      "text": "Shader codec substitute",
+      "note": "Apple equivalent label for NVENC / H.264 codec Signal Hijack."
+    },
+    "mac.tech.row.d3d12": {
+      "text": "Direct3D 12 renderer",
+      "note": "Technology row: Windows Direct3D 12 raster renderer."
+    },
+    "mac.tech.row.hdr_bloom": {
+      "text": "HDR bloom",
+      "note": "Technology row: six-level HDR bloom pass."
+    },
+    "mac.tech.row.compositing": {
+      "text": "Film compositing",
+      "note": "Technology row: Sanctuary grade, halation, grain, and orbital cutaway."
+    },
+    "mac.tech.row.audio_clock": {
+      "text": "48 kHz procedural audio clock",
+      "note": "Technology row: 48 kHz procedural score driving playback."
+    },
+    "mac.tech.row.dxr": {
+      "text": "DXR ray tracing",
+      "note": "Technology row: DirectX Raytracing inline RayQuery."
+    },
+    "mac.tech.row.path_tracing": {
+      "text": "Path tracing & NRD denoising",
+      "note": "Technology row: Windows DXR path tracing and NVIDIA NRD denoiser."
+    },
+    "mac.tech.row.dlss": {
+      "text": "DLSS Super Resolution",
+      "note": "Technology row: NVIDIA DLSS Super Resolution and Ray Reconstruction."
+    },
+    "mac.tech.row.frame_gen": {
+      "text": "Streamline frame generation",
+      "note": "Technology row: NVIDIA Streamline DLSS-G frame generation."
+    },
+    "mac.tech.row.reflex": {
+      "text": "NVIDIA Reflex",
+      "note": "Technology row: NVIDIA Reflex Low Latency and Frame Warp."
+    },
+    "mac.tech.row.tensor_caustics": {
+      "text": "Tensor Core neural caustics",
+      "note": "Technology row: 64-layer SIREN neural caustic field."
+    },
+    "mac.tech.row.cuda_particles": {
+      "text": "CUDA particles",
+      "note": "Technology row: CUDA PTX 3D curl-vortex particle simulation."
+    },
+    "mac.tech.row.physx_flow": {
+      "text": "CUDA PhysX & NvFlow",
+      "note": "Technology row: live NVIDIA PhysX GPU and NvFlow smoke."
+    },
+    "mac.tech.row.openvino_npu": {
+      "text": "OpenVINO NPU director",
+      "note": "Technology row: Intel OpenVINO NPU Madame N stage director."
+    },
+    "mac.tech.row.nvenc_codec": {
+      "text": "NVENC / H.264 codec & webcam",
+      "note": "Technology row: hardware H.264 MFT/NVENC Signal Hijack and opt-in webcam."
+    },
+    "mac.tech.row.froxel_fog": {
+      "text": "Froxel volumetric fog",
+      "note": "Technology row: D3D12 3D compute froxel fog grid."
+    },
+    "mac.tech.row.spout2": {
+      "text": "Spout2 clean texture sharing",
+      "note": "Technology row: Windows Spout2 VJ clean-feed texture sender."
+    },
+    "mac.tech.row.msix_tools": {
+      "text": "MSIX / Store & Windows tools",
+      "note": "Technology row: MSIX/Store packaging, Explore studio, benchmark suite, XInput."
+    },
+    "mac.tech.ev.d3d12": {
+      "text": "Metal raster frame completed on GPU",
+      "note": "Evidence: Metal raster probe rendered successfully."
+    },
+    "mac.tech.ev.hdr_bloom": {
+      "text": "Six-level downsample and additive upsample on Metal",
+      "note": "Evidence: HDR bloom runs natively on Metal."
+    },
+    "mac.tech.ev.compositing": {
+      "text": "Sanctuary grade, halation, grain, and orbital cutaway",
+      "note": "Evidence: film compositing runs natively on Metal."
+    },
+    "mac.tech.ev.audio_clock": {
+      "text": "Original stereo score drives the 360 s CoreAudio timeline",
+      "note": "Evidence: 48 kHz procedural score drives playback."
+    },
+    "mac.tech.ev.dxr_with_probe": {
+      "text": "Film uses Metal raster fallback (standalone Metal RT probe hit at {d} u)",
+      "note": "Evidence for DXR when hardware Metal RT probe passes; keep {d}."
+    },
+    "mac.tech.ev.dxr_no_probe": {
+      "text": "Film uses Metal raster fallback (no hardware RT on this GPU)",
+      "note": "Evidence for DXR on GPUs without hardware ray tracing."
+    },
+    "mac.tech.ev.path_tracing": {
+      "text": "Windows DXR path tracer and NVIDIA NRD denoiser",
+      "note": "Evidence for Windows-only path tracing and NRD."
+    },
+    "mac.tech.ev.dlss_metalfx": {
+      "text": "1080p/900p to 1440p spatial scaling for 60 Hz budget (DLSS RR is Windows only)",
+      "note": "Evidence when MetalFX spatial scaling is supported."
+    },
+    "mac.tech.ev.dlss_unsupported": {
+      "text": "NVIDIA NGX DLSS / Ray Reconstruction (MetalFX unavailable on this GPU)",
+      "note": "Evidence when MetalFX spatial scaling is unavailable."
+    },
+    "mac.tech.ev.frame_gen": {
+      "text": "NVIDIA Streamline DLSS-G (Mac uses native 60 Hz Metal pacing)",
+      "note": "Evidence for Windows-only Streamline frame generation."
+    },
+    "mac.tech.ev.reflex": {
+      "text": "NVIDIA Reflex Low Latency SDK",
+      "note": "Evidence for Windows-only NVIDIA Reflex."
+    },
+    "mac.tech.ev.siren_tensor": {
+      "text": "{n}-layer SIREN field, CPU reference error <= {err}",
+      "note": "Evidence for verified Metal 4 tensor SIREN caustics; keep {n} and {err}."
+    },
+    "mac.tech.ev.siren_scalar": {
+      "text": "Scalar Metal compute caustic fallback",
+      "note": "Evidence when running scalar caustic compute fallback."
+    },
+    "mac.tech.ev.cuda_particles": {
+      "text": "8,192 Metal compute particles cross-compiled from HLSL",
+      "note": "Evidence for HLSL particle substitute on Metal."
+    },
+    "mac.tech.ev.physx_flow": {
+      "text": "5 pre-baked .bphys tracks; live PhysX GPU and NvFlow are Windows only",
+      "note": "Evidence for baked physics playback."
+    },
+    "mac.tech.ev.openvino_npu": {
+      "text": "Deterministic CPU stage director (OpenVINO NPU is Windows only)",
+      "note": "Evidence for ScriptedDirector on Mac."
+    },
+    "mac.tech.ev.nvenc_codec": {
+      "text": "Signal Hijack shader pass (HW H.264 round-trip and webcam are Windows only)",
+      "note": "Evidence for shader codec substitute."
+    },
+    "mac.tech.ev.froxel_fog": {
+      "text": "D3D12 3D compute fog grid (Mac uses analytic shader fog)",
+      "note": "Evidence for Windows-only froxel volumetric fog."
+    },
+    "mac.tech.ev.spout2": {
+      "text": "Windows D3D12/D3D11 VJ texture sharing (no Syphon on Mac)",
+      "note": "Evidence for Windows-only Spout2 clean feed."
+    },
+    "mac.tech.ev.msix_tools": {
+      "text": "Native macOS .app player (no Explore, benchmark UI, or MSIX)",
+      "note": "Evidence for Windows-only MSIX/Store and desktop tools."
+    }
+  }
+}

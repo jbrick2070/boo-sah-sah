@@ -1,0 +1,47 @@
+EXE USED
+D:\boo-sah-sah\mac-port-regression-20261208\Release\boo_integration_tests.exe
+(companion test/capture executable built alongside D:\boo-sah-sah\mac-port-regression-20261208\Release\boo_sah_sah.exe)
+
+EXACT COMMAND LINES
+1) Capture (CWD: D:\boo-sah-sah):
+D:\boo-sah-sah\mac-port-regression-20261208\Release\boo_integration_tests.exe --film-captures --no-activate --capture-dir D:\boo-sah-sah\mac-ref-out\_raw --film-capture-seconds 5,16,27,38,51,64,78,92,105,118,130,143,155,166,177,188,200,213,225,238,248,256,263,271,284,305,326,347
+
+2) Select the 28 *_raster.png frames, downscale 2560x1440 -> 960x540 (Pillow 12.2.0 Image.Resampling.LANCZOS RGB PNG), rename to <scene-id>-<seconds>.png, and remove _raw:
+python - (read _raw\manifest.json, resize each rt_disabled==true frame from 2560x1440 to 960x540 with Image.Resampling.LANCZOS, save to D:\boo-sah-sah\mac-ref-out\<scene>-<seconds>.png, delete _raw)
+
+PNGS (28 files, all 960x540)
+taipei_intro-5.png 960x540
+taipei_intro-16.png 960x540
+taipei_intro-27.png 960x540
+taipei_intro-38.png 960x540
+mirror_intelligence-51.png 960x540
+mirror_intelligence-64.png 960x540
+mirror_intelligence-78.png 960x540
+mirror_intelligence-92.png 960x540
+neural_velvet-105.png 960x540
+neural_velvet-118.png 960x540
+neural_velvet-130.png 960x540
+neural_velvet-143.png 960x540
+madame_n-155.png 960x540
+madame_n-166.png 960x540
+madame_n-177.png 960x540
+madame_n-188.png 960x540
+particle_mutiny-200.png 960x540
+particle_mutiny-213.png 960x540
+particle_mutiny-225.png 960x540
+particle_mutiny-238.png 960x540
+signal_hijack-248.png 960x540
+signal_hijack-256.png 960x540
+signal_hijack-263.png 960x540
+signal_hijack-271.png 960x540
+silicon_rebellion-284.png 960x540
+silicon_rebellion-305.png 960x540
+silicon_rebellion-326.png 960x540
+silicon_rebellion-347.png 960x540
+
+NOTES
+- boo_sah_sah.exe has no CLI capture flag (only interactive F12 BMP); boo_integration_tests.exe --film-captures --film-capture-seconds is the deterministic fixed-time PNG capture path (Family edition, fixed seed 266203 from film_360s.json, ScriptedDirector, zero audio drive, CanvasClean no-HUD).
+- Grain and dither off is not supported by any CLI flag; frames retain the renderer's sample-deterministic film grain and 10-bit triangular IGN dither.
+- Native 960x540 capture is not supported by --film-captures (hardcoded to Showcase 2560x1440); the 28 _raster.png frames (D3D12_Raster_Safe_M1, rt_disabled=true, rt_status=Substituted, seek_repeat_equal=true, hdr_nonfinite_components=0) were Lanczos-downscaled to 960x540.
+- --film-capture-seconds accepts whole integers only, so fractional 10%/35%/60%/85% sample-range timestamps (.25/.5/.75) were rounded half-up to the nearest integer second within each scene.
+- Captured on NVIDIA GeForce RTX 5080 Laptop GPU (driver 32.0.16.2147); Showcase raster fallback disables DXR (Substituted) while keeping Showcase post/CUDA/Tensor defaults (no Lite preset flag on --film-captures).
