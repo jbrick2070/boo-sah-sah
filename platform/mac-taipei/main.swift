@@ -1261,6 +1261,7 @@ func runPreview() throws {
     var rayLightingGate: (library: URL, conversion: URL)?
     var rayDeformGate: (library: URL, conversion: URL)?
     var rayHighPathGate: (library: URL, conversion: URL)?
+    var raySplitGate: (library: URL, conversion: URL, history: URL)?
     var rayCityGate: (library: URL, conversion: URL)?
     var runSandboxTest = false
     var runLiveInputTest = false
@@ -1315,6 +1316,12 @@ func runPreview() throws {
             }
             rayHighPathGate = (URL(fileURLWithPath: arguments[index + 1]), URL(fileURLWithPath: arguments[index + 2]))
             index += 3
+        case "--selftest-ray-split":
+            guard index + 3 < arguments.count else {
+                throw PreviewError("Usage: --selftest-ray-split <materials.metallib> <conversion.json> <history-dir> [--seconds t] [--out dir]")
+            }
+            raySplitGate = (URL(fileURLWithPath: arguments[index + 1]), URL(fileURLWithPath: arguments[index + 2]), URL(fileURLWithPath: arguments[index + 3], isDirectory: true))
+            index += 4
         case "--selftest-ray-deform":
             guard index + 2 < arguments.count else {
                 throw PreviewError("Usage: --selftest-ray-deform <materials.metallib> <conversion.json> [--out dir]")
@@ -1415,6 +1422,13 @@ func runPreview() throws {
         let out = URL(fileURLWithPath: explicitOutPath ?? ".build/ray-city-gate", isDirectory: true)
         try runRayCityGate(renderer: renderer, edition: edition, libraryURL: gate.library, conversionURL: gate.conversion,
                            seconds: explicitSeconds ?? 250.0, outDirectory: out)
+        return
+    }
+
+    if let gate = raySplitGate {
+        let out = URL(fileURLWithPath: explicitOutPath ?? ".build/ray-split-gate", isDirectory: true)
+        try runRaySplitGate(renderer: renderer, edition: edition, libraryURL: gate.library, conversionURL: gate.conversion,
+                            historyDirectory: gate.history, seconds: explicitSeconds ?? 105.0, outDirectory: out)
         return
     }
 

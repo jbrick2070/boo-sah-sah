@@ -347,3 +347,213 @@ func runRayHighPathGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryU
     }
     print("Ray High path gate passed at \(seconds) s (integrator wiring only). Receipt: \(outDirectory.path)/ray-high-path-gate.json")
 }
+
+/// Headless `--selftest-ray-split <materials.metallib> <conversion.json> <history-dir> [--seconds t] [--out dir]` (default 105 s).
+///
+/// Opt-in source split guides + authored 16-tap spatial resolve on the High opaque draw. One cue, Metal API validation required.
+///   raster; ordinary ray; unsplit High (U); split at spatial scale 0 (S0); split at the authored scale 1 (S1);
+///   split requested with a failed preflight (must equal U); split off again (must equal U);
+///   split without High (must equal ordinary); forced fallback with High+split requested (must equal raster).
+/// Scale 0 must recombine to U within half-float rounding; the recombination errors are measured in half ULPs, never against a
+/// loose threshold. Scale 1 must change eligible pixels, reach the graded output, and leave distance, focus and every uncovered or
+/// ineligible pixel exactly as U.
+func runRaySplitGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL: URL, conversionURL: URL, historyDirectory: URL,
+                     seconds: Float, outDirectory: URL) throws {
+    guard ProcessInfo.processInfo.environment["MTL_DEBUG_LAYER"] == "1" else {
+        throw PreviewError("The split gate must run with Metal API validation (MTL_DEBUG_LAYER=1).")
+    }
+    let film = try renderer.filmRenderer.receiverCheckRenderer()
+    guard film.rayLighting == nil else { throw PreviewError("Ray lighting must start disabled.") }
+    try FileManager.default.createDirectory(at: outDirectory, withIntermediateDirectories: true)
+    let width = 640, height = 360
+    var failures: [String] = []
+    func check(_ ok: Bool, _ message: @autoclosure () -> String) { if !ok { failures.append(message()) } }
+    func sha(_ bytes: [UInt8]) -> String { SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() }
+    func shaWords(_ words: [UInt32]) -> String { words.withUnsafeBytes { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() } }
+    func diff<T: Equatable>(_ a: [T], _ b: [T]) -> Int { zip(a, b).reduce(0) { $0 + ($1.0 == $1.1 ? 0 : 1) } }
+    func nonFinite(_ a: [UInt16]) -> Int { a.reduce(0) { $0 + (Float16(bitPattern: $1).isFinite ? 0 : 1) } }
+    func sameAll(_ a: FilmMeshRenderer.GateCapture, _ b: FilmMeshRenderer.GateCapture) -> Bool {
+        a.output == b.output && a.canvasClean == b.canvasClean && a.hdr == b.hdr && a.distance == b.distance && a.dofDistance == b.dofDistance
+    }
+    func pixelDiff(_ a: [UInt16], _ b: [UInt16]) -> Int {
+        var n = 0
+        for p in 0..<(a.count / 4) where a[4 * p] != b[4 * p] || a[4 * p + 1] != b[4 * p + 1] || a[4 * p + 2] != b[4 * p + 2] || a[4 * p + 3] != b[4 * p + 3] { n += 1 }
+        return n
+    }
+    /// Half-float ordered integer key: adjacent representable values differ by exactly 1.
+    func key(_ bits: UInt16) -> Int { bits & 0x8000 != 0 ? 0x8000 - Int(bits & 0x7FFF) : 0x8000 + Int(bits) }
+    func capture() throws -> FilmMeshRenderer.GateCapture {
+        let state = renderer.filmRenderer.sceneState(at: seconds)
+        return try film.gateCapture(width: width, height: height, filmSeconds: Float(state.filmSeconds), sceneID: state.id, edition: edition,
+                                    capturePreGlass: true)
+    }
+    func opaque(_ c: FilmMeshRenderer.GateCapture) -> (pixels: UInt32, queries: UInt32, flags: UInt32) {
+        let w = c.counters[.opaque] ?? [0, 0, 0]
+        return (w[0], w[1], w[2])
+    }
+    func totalQueries(_ c: FilmMeshRenderer.GateCapture) -> UInt64 {
+        FilmRayLighting.Variant.allCases.reduce(0) { $0 + UInt64((c.counters[$1] ?? [0, 0, 0])[1]) }
+    }
+
+    let raster = try capture()
+    check(raster.report == nil && nonFinite(raster.hdr) == 0, "raster baseline unexpectedly has a ray report or non-finite HDR")
+    let ray = try film.enableRayLighting(libraryURL: libraryURL, conversionURL: conversionURL)
+    check(!ray.splitGuides && ray.splitResolve == nil, "split opt-in must default to Off")
+    _ = try ray.atlas.diagnosticWait(timeout: 600)
+    ray.diagnosticFourPathMarker = true
+    let ordinary = try capture()
+    ray.highDiffusePath = true
+    let unsplit = try capture()
+
+    // A bad history directory must be refused without disturbing ray or High lighting.
+    var badRefused = false
+    do { try ray.enableSplitResolve(device: film.device, historyDirectory: outDirectory) } catch { badRefused = true }
+    check(badRefused && ray.splitResolve == nil, "an unverified history directory was accepted")
+    try ray.enableSplitResolve(device: film.device, historyDirectory: historyDirectory)
+    guard let resolve = ray.splitResolve else { throw PreviewError("Split resolve was not enabled.") }
+    resolve.captureForGate = true
+
+    ray.splitGuides = true
+    resolve.spatialScale = 0; resolve.centerClamp = false
+    let s0 = try capture()
+    resolve.spatialScale = 1; resolve.centerClamp = true
+    let s1 = try capture()
+    ray.forceSplitPreflightFailure = true
+    let failedPreflight = try capture()
+    ray.forceSplitPreflightFailure = false
+    ray.splitGuides = false
+    let splitOff = try capture()
+    ray.highDiffusePath = false
+    ray.splitGuides = true
+    let noHigh = try capture()
+    ray.highDiffusePath = true
+    ray.forceFallback = true
+    let forced = try capture()
+    ray.forceFallback = false
+    ray.splitGuides = false; ray.highDiffusePath = false; ray.diagnosticFourPathMarker = false
+
+    let uRep = unsplit.report ?? FilmRayLighting.FrameReport()
+    check(uRep.usedRay && uRep.highPathLevel == 3 && !uRep.splitRequested && !uRep.splitApplied, "unsplit High reference is not a plain High frame")
+    check(opaque(unsplit).flags & 1 == 1, "unsplit High reference lacks the four-path marker")
+
+    struct Stats { var covered = 0, uncovered = 0, eligible = 0, ineligible = 0
+        var uncoveredDiff = 0, uncoveredGuideBad = 0, ineligibleDiff = 0, eligibleChanged = 0
+        var meanAbs = 0.0, maxAbs = 0.0, maxULP = 0, meanULP = 0.0 }
+    /// Compares a split capture to U over the private-base coverage classes. Coverage and eligibility come from the exact
+    /// split draw's own base alpha and packed view depth.
+    func classify(_ c: FilmMeshRenderer.GateCapture, against ref: FilmMeshRenderer.GateCapture) -> Stats {
+        var st = Stats()
+        var sumAbs = 0.0, sumULP = 0.0, channels = 0
+        for p in 0..<(width * height) {
+            let covered = c.splitBase[4 * p + 3] != 0
+            let viewZ = Float(bitPattern: c.splitModulation[4 * p + 3])
+            // Exactness classes use the pre-glass snapshot: refractive glass legitimately samples changed neighbours.
+            let same = (0..<4).allSatisfy { c.preGlassHDR[4 * p + $0] == ref.preGlassHDR[4 * p + $0] }
+            if !covered {
+                st.uncovered += 1
+                if !same { st.uncoveredDiff += 1 }
+                if c.splitModulation[4 * p + 3] != FilmRaySplitResolve.farViewDepthBits || c.splitModulation[4 * p] != 0 || c.splitModulation[4 * p + 1] != 0 || c.splitModulation[4 * p + 2] != 0 { st.uncoveredGuideBad += 1 }
+                continue
+            }
+            st.covered += 1
+            if viewZ < 500 {
+                st.eligible += 1
+                if !same { st.eligibleChanged += 1 }
+                for k in 0..<3 {
+                    let a = Float16(bitPattern: c.preGlassHDR[4 * p + k]), b = Float16(bitPattern: ref.preGlassHDR[4 * p + k])
+                    let e = abs(Double(a) - Double(b)), u = abs(key(c.preGlassHDR[4 * p + k]) - key(ref.preGlassHDR[4 * p + k]))
+                    sumAbs += e; sumULP += Double(u); channels += 1
+                    st.maxAbs = max(st.maxAbs, e); st.maxULP = max(st.maxULP, u)
+                }
+            } else {
+                st.ineligible += 1
+                if !same { st.ineligibleDiff += 1 }
+            }
+        }
+        st.meanAbs = channels > 0 ? sumAbs / Double(channels) : 0
+        st.meanULP = channels > 0 ? sumULP / Double(channels) : 0
+        return st
+    }
+    for (name, c) in [("S0", s0), ("S1", s1)] {
+        let r = c.report ?? FilmRayLighting.FrameReport()
+        check(r.usedRay && r.splitRequested && r.splitApplied && r.splitSkipped == nil && r.splitBatches > 0, "\(name): split was not applied (\(r.splitSkipped ?? "no reason"))")
+        check(r.opaqueRasterBatches == 0 && r.opaqueRayBatches == r.splitBatches, "\(name): opaque coverage is not full (raster fallback \(r.opaqueRasterBatches), ray \(r.opaqueRayBatches), split \(r.splitBatches))")
+        check(c.splitBase.count == width * height * 4 && c.splitModulation.count == width * height * 4, "\(name): no private target readback")
+        check(c.splitCounters.count == 16 && c.splitCounters[1] > 0 && c.splitCounters[2] & 1 == 1, "\(name): exact split draw shows no ray queries or four-path marker (\(c.splitCounters.prefix(3)))")
+        check(nonFinite(c.hdr) == 0, "\(name): non-finite HDR")
+        check(c.distance == unsplit.distance && c.dofDistance == unsplit.dofDistance,
+              "\(name): physical distance/focus differ from unsplit High (dist \(diff(c.distance, unsplit.distance)) px, focus \(diff(c.dofDistance, unsplit.dofDistance)) px)")
+    }
+    let readbackCount = width * height * 4
+    guard s0.splitBase.count == readbackCount, s1.splitBase.count == readbackCount,
+          s0.splitModulation.count == readbackCount, s1.splitModulation.count == readbackCount,
+          s0.preGlassHDR.count == readbackCount, s1.preGlassHDR.count == readbackCount, unsplit.preGlassHDR.count == readbackCount
+    else { throw PreviewError("Missing private or pre-glass readback.") }
+    let z = classify(s0, against: unsplit), n = classify(s1, against: unsplit), moved = classify(s1, against: s0)
+    check(z.eligible > 0 && z.covered > z.eligible && z.uncovered > 0, "scene lacks eligible/ineligible/uncovered classes (eligible \(z.eligible), covered \(z.covered), uncovered \(z.uncovered))")
+    check(z.uncoveredDiff == 0 && n.uncoveredDiff == 0, "uncovered pixels differ from unsplit High (S0 \(z.uncoveredDiff), S1 \(n.uncoveredDiff))")
+    check(z.uncoveredGuideBad == 0 && n.uncoveredGuideBad == 0, "uncovered guides are not the far sentinel (\(z.uncoveredGuideBad))")
+    check(z.ineligibleDiff == 0 && n.ineligibleDiff == 0, "covered ineligible pixels differ from unsplit High (S0 \(z.ineligibleDiff), S1 \(n.ineligibleDiff))")
+    // Half-float rationale (bound derived, not tuned): every term of the recombination is non-negative, and the split path
+    // rounds the base, each guide, each packed modulation and the final add to half (u = 2^-11 relative each) where unsplit
+    // rounds once: diffuse and specular terms carry <= 2u apiece and the base and blend add <= u apiece, so the total relative
+    // error is <= 4u = 2^-9. One half ULP is between 2^-11 and 2^-10 of the value, so the bound is at most 8 ULP.
+    let ulpBound = 8
+    check(z.maxULP <= ulpBound, "zero-radius recombination exceeds the half-precision bound: max \(z.maxULP) ULP > \(ulpBound)")
+    check(n.eligibleChanged > 0 && moved.eligibleChanged > 0, "authored spatial scale changed no eligible pixel (vs U \(n.eligibleChanged), vs S0 \(moved.eligibleChanged))")
+    let cleanS1vsU = diff(s1.canvasClean, unsplit.canvasClean), cleanS1vsS0 = diff(s1.canvasClean, s0.canvasClean), cleanS0vsU = diff(s0.canvasClean, unsplit.canvasClean)
+    check(cleanS1vsS0 > 0 && cleanS1vsU > 0 && diff(s1.output, s0.output) > 0, "spatial filter did not reach the graded clean output (S1 vs S0 \(cleanS1vsS0), S1 vs U \(cleanS1vsU))")
+
+    let fRep = failedPreflight.report ?? FilmRayLighting.FrameReport()
+    check(fRep.splitRequested && !fRep.splitApplied && fRep.splitSkipped?.hasPrefix("forced split preflight") == true, "failed preflight was not reported")
+    check(sameAll(failedPreflight, unsplit), "failed split preflight differs from unsplit High (bgra \(diff(failedPreflight.output, unsplit.output)) bytes)")
+    check(sameAll(splitOff, unsplit), "opt-in off frame differs from unsplit High")
+    let nRep = noHigh.report ?? FilmRayLighting.FrameReport()
+    check(nRep.splitRequested && !nRep.splitApplied && sameAll(noHigh, ordinary), "split without High did not leave the ordinary ray frame (\(nRep.splitSkipped ?? "none"))")
+    let fb = forced.report ?? FilmRayLighting.FrameReport()
+    check(!fb.usedRay && !fb.splitApplied && totalQueries(forced) == 0 && forced.splitCounters.isEmpty && sameAll(forced, raster), "forced fallback with High+split differs from raster or ran ray work")
+
+    func caps(_ c: FilmMeshRenderer.GateCapture) -> [String: Any] {
+        let r = c.report ?? FilmRayLighting.FrameReport()
+        return ["gpuMs": c.gpuMilliseconds, "opaquePassQueries": opaque(c).queries, "opaquePassMarker": opaque(c).flags & 1 == 1,
+                "splitBatches": r.splitBatches, "splitDrawQueries": c.splitCounters.count == 16 ? c.splitCounters[1] : 0,
+                "splitDrawMarker": c.splitCounters.count == 16 ? c.splitCounters[2] & 1 == 1 : false,
+                "outputBGRASHA256": sha(c.output), "canvasCleanSHA256": shaWords(c.canvasClean)]
+    }
+    func st(_ s: Stats) -> [String: Any] {
+        ["covered": s.covered, "uncovered": s.uncovered, "eligible": s.eligible, "ineligible": s.ineligible,
+         "uncoveredHDRDiff": s.uncoveredDiff, "uncoveredGuideNotFar": s.uncoveredGuideBad, "ineligibleHDRDiff": s.ineligibleDiff,
+         "eligibleChangedPixels": s.eligibleChanged, "eligibleMeanAbsRGB": s.meanAbs, "eligibleMaxAbsRGB": s.maxAbs,
+         "eligibleMeanULP": s.meanULP, "eligibleMaxULP": s.maxULP]
+    }
+    let receipt: [String: Any] = [
+        "cue": seconds, "size": "\(width)x\(height)", "metalAPIValidation": true, "materialLibrarySHA256": ray.libraryDigest,
+        "historyLibrarySHA256": resolve.libraryDigest, "unverifiedHistoryRefused": badRefused,
+        "unsplitHigh": caps(unsplit), "split0": caps(s0), "split1": caps(s1),
+        "scale0VsUnsplit": st(z), "authoredScaleVsUnsplit": st(n), "authoredScaleVsScale0": st(moved),
+        "halfULPBound": ulpBound,
+        "ulpRationale": "non-negative terms; base, guide, packed modulation and final add each round to half (u=2^-11): <=4u relative = 2^-9 <= 8 half ULP",
+        "hdrNonFiniteS0": nonFinite(s0.hdr), "hdrNonFiniteS1": nonFinite(s1.hdr),
+        "distanceDiffS0": diff(s0.distance, unsplit.distance), "distanceDiffS1": diff(s1.distance, unsplit.distance),
+        "focusDiffS0": diff(s0.dofDistance, unsplit.dofDistance), "focusDiffS1": diff(s1.dofDistance, unsplit.dofDistance),
+        "hdrDifferingPixelsS1VsU": pixelDiff(s1.hdr, unsplit.hdr), "hdrDifferingPixelsS0VsU": pixelDiff(s0.hdr, unsplit.hdr),
+        "canvasCleanDiffS0VsU": cleanS0vsU, "canvasCleanDiffS1VsU": cleanS1vsU, "canvasCleanDiffS1VsS0": cleanS1vsS0,
+        "failedPreflightEqualsUnsplit": sameAll(failedPreflight, unsplit), "failedPreflightReason": fRep.splitSkipped ?? "",
+        "opaqueRasterFallbackBatchesS0": (s0.report?.opaqueRasterBatches ?? -1), "opaqueRasterFallbackBatchesS1": (s1.report?.opaqueRasterBatches ?? -1),
+        "opaqueRayBatchesS1": (s1.report?.opaqueRayBatches ?? -1),
+        "splitOffEqualsUnsplit": sameAll(splitOff, unsplit), "splitWithoutHighEqualsOrdinary": sameAll(noHigh, ordinary),
+        "forcedFallbackEqualsRaster": sameAll(forced, raster), "failures": failures,
+        "duplicatedWork": "each covered opaque batch is shaded twice per split frame: once unsplit in the normal color pass, once split into private targets (see opaquePassQueries vs splitDrawQueries)",
+        "scope": "One cue, spatial resolve only; no held accumulation/history, no default or UI change. Depth is not read back directly: unchanged distance, focus and uncovered pixels prove it indirectly.",
+    ]
+    try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys])
+        .write(to: outDirectory.appendingPathComponent("ray-split-gate.json"))
+    print(String(format: "cue %.1fs eligible=%d covered=%d uncovered=%d | S0 vs U: max %.6f mean %.7f maxULP=%d meanULP=%.4f | S1 changed eligible=%d graded px S1vsU=%d S1vsS0=%d | split queries %u (+%u unsplit pass) marker=%@",
+                 seconds, z.eligible, z.covered, z.uncovered, z.maxAbs, z.meanAbs, z.maxULP, z.meanULP, n.eligibleChanged, cleanS1vsU, cleanS1vsS0,
+                 s1.splitCounters.count == 16 ? s1.splitCounters[1] : 0, opaque(s1).queries, (s1.splitCounters.count == 16 && s1.splitCounters[2] & 1 == 1) ? "yes" : "NO"))
+    if !failures.isEmpty {
+        for line in failures.prefix(20) { print("FAIL \(line)") }
+        throw PreviewError("Ray split gate failed (\(failures.count) problems).")
+    }
+    print("Ray split gate passed at \(seconds) s. Receipt: \(outDirectory.path)/ray-split-gate.json")
+}

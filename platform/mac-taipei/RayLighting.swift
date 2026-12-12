@@ -58,6 +58,11 @@ final class FilmRayLighting {
         /// Source diffuse path level written into the opaque ray fragment's Scene constants this frame (0 = ordinary, 3 = High).
         var highPathLevel = 0
         var highPathSkipped: String?
+        /// Opt-in source split guides + spatial resolve: whether this frame split its color pass, or why it did not.
+        var splitRequested = false
+        var splitApplied = false
+        var splitSkipped: String?
+        var splitBatches = 0
         var diagnosticMarkerRequested = false
         var cutoutInstances = 0
         var tlasBytes = 0, referencedBLAS = 0
@@ -85,6 +90,20 @@ final class FilmRayLighting {
     /// source four-path execution. Changes no shading.
     var diagnosticFourPathMarker = false
 
+    /// Explicit opt-in: split guides and the authored spatial resolve on the High opaque draw (source interFlags bit 4). Only
+    /// takes effect with `highDiffusePath`, a ready exact-frame TLAS and a successfully enabled `splitResolve`; any failed
+    /// preflight leaves the ordinary single color pass untouched. Off by default; never set by the app.
+    var splitGuides = false
+    /// Test hook: fails the split preflight as if a resource were unavailable.
+    var forceSplitPreflightFailure = false
+    private(set) var splitResolve: FilmRaySplitResolve?
+    private(set) var splitOpaque: MTLRenderPipelineState?
+    /// Command-local counters of the exact split draw (same layout as `verified`), cleared every ray frame.
+    private(set) var splitVerified: MTLBuffer?
+    private let materialLibrary: MTLLibrary
+    private let vertexMain: MTLFunction
+    private let shaderTree: String
+
     // Test hooks. Both default to off; neither changes production behavior unless a gate sets them.
     /// Forces the not-ready path, as if no catalogue had been published.
     var forceFallback = false
@@ -104,7 +123,10 @@ final class FilmRayLighting {
     func nextSerial() -> UInt64 { serial &+= 1; return serial }
 
     private init(atlas: FilmRayReceiverAtlas, pipelines: [Variant: MTLRenderPipelineState], slots: [Variant: Slots],
-                 verified: [Variant: MTLBuffer], digest: String) {
+                 verified: [Variant: MTLBuffer], digest: String, library: MTLLibrary, vertexMain: MTLFunction, shaderTree: String) {
+        self.materialLibrary = library
+        self.vertexMain = vertexMain
+        self.shaderTree = shaderTree
         self.atlas = atlas
         self.pipelines = pipelines
         self.slots = slots
@@ -224,6 +246,53 @@ final class FilmRayLighting {
             slots[variant] = s
             verified[variant] = counter
         }
-        return FilmRayLighting(atlas: atlas, pipelines: pipelines, slots: slots, verified: verified, digest: digest)
+        guard let vsMain = vertexFunctions["VSMain"], let tree = root["shader_tree"] as? String else {
+            throw PreviewError("Ray conversion manifest has no shader tree.")
+        }
+        return FilmRayLighting(atlas: atlas, pipelines: pipelines, slots: slots, verified: verified, digest: digest,
+                               library: library, vertexMain: vsMain, shaderTree: tree)
+    }
+
+    /// Builds everything the split path needs: the verified history stages and the opaque ray pipeline whose targets are
+    /// the private base and the four guides. Optional; a failure leaves ordinary and High ray lighting untouched.
+    func enableSplitResolve(device: MTLDevice, historyDirectory: URL) throws {
+        let resolve = try FilmRaySplitResolve(device: device, directory: historyDirectory, rayShaderTree: shaderTree)
+        guard let ps = materialLibrary.makeFunction(name: Variant.opaque.fragmentName) else { throw PreviewError("No PSRay for split.") }
+        let desc = MTLRenderPipelineDescriptor()
+        desc.label = "Film ray PSRay split guides"
+        desc.vertexFunction = vertexMain
+        desc.fragmentFunction = ps
+        desc.vertexDescriptor = nil
+        desc.rasterSampleCount = 1
+        desc.isRasterizationEnabled = true
+        for idx in 0..<8 {
+            desc.colorAttachments[idx].pixelFormat = .invalid
+            desc.colorAttachments[idx].isBlendingEnabled = false
+            desc.colorAttachments[idx].writeMask = []
+        }
+        // Source split layout: 0 base, 2 normal/roughness, 3 diffuse/hit, 4 specular/hit, 5 packed modulation/view depth.
+        // Linear distance (1) and focus (7) stay owned by the normal graph pass.
+        for idx in [0, 2, 3, 4] { desc.colorAttachments[idx].pixelFormat = .rgba16Float }
+        desc.colorAttachments[5].pixelFormat = .rgba32Uint
+        for idx in [0, 2, 3, 4, 5] { desc.colorAttachments[idx].writeMask = .all }
+        desc.depthAttachmentPixelFormat = .depth32Float
+        var reflection: MTLRenderPipelineReflection?
+        let pso = try device.makeRenderPipelineState(descriptor: desc, options: [.bindingInfo, .bufferTypeInfo], reflection: &reflection)
+        guard let table = slots[.opaque], let reflection else { throw PreviewError("No split reflection.") }
+        for binding in reflection.fragmentBindings.filter(\.isUsed) {
+            let wanted: Int?
+            switch binding.type {
+            case .buffer, .instanceAccelerationStructure: wanted = table.buffers[binding.name]
+            case .texture: wanted = table.textures[binding.name]
+            case .sampler: wanted = table.samplers[binding.name]
+            default: wanted = nil
+            }
+            guard wanted == binding.index else { throw PreviewError("Split PSRay binding '\(binding.name)' disagrees with the ray manifest.") }
+        }
+        guard let counter = device.makeBuffer(length: 64, options: .storageModeShared) else { throw PreviewError("No split counters.") }
+        counter.label = "Film ray verified split PSRay"
+        splitResolve = resolve
+        splitOpaque = pso
+        splitVerified = counter
     }
 }

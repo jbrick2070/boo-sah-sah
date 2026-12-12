@@ -336,6 +336,11 @@ final class FilmMeshRenderer {
     private var targets: FilmRasterTargets?
     /// Non-nil only after an explicit `enableRayLighting`.
     private(set) var rayLighting: FilmRayLighting?
+    /// Gate-only diagnostic (default off, set by `gateCapture(capturePreGlass:)` for one call): record the graph HDR after sky and
+    /// before glass/particles into `targets.glassColor` even when the frame has no glass draws. `gatePreGlassRecorded` reports
+    /// whether this frame's graph actually wrote that snapshot (the orbital path never does).
+    private var gatePreGlassRequested = false
+    private var gatePreGlassRecorded = false
     private var spatialState: MetalFXSpatialState?
     private var flipScratchTex: MTLTexture?
 
@@ -1468,6 +1473,7 @@ final class FilmMeshRenderer {
             if let clear = command.makeBlitCommandEncoder() {
                 clear.label = "Film ray counters clear"
                 for buffer in ray.verified.values { clear.fill(buffer: buffer, range: 0..<64, value: 0) }
+                if let split = ray.splitVerified { clear.fill(buffer: split, range: 0..<64, value: 0) }
                 clear.endEncoding()
             }
             if let snap = raySnapshot {
@@ -1576,6 +1582,36 @@ final class FilmMeshRenderer {
                 }
             }
         }
+        // Opt-in source split guides + spatial resolve. Every optional resource is checked here, before the first write to
+        // the graph HDR; any failure keeps the ordinary single color pass (unsplit High or plain ray lighting) unchanged.
+        // Source interFlags bit 4 is set only on the copy of the opaque Scene constants used by the private split draw.
+        var splitCB = rayOpaqueCB
+        var splitTargets: FilmRaySplitResolve.Targets?
+        if let ray = rayLighting, ray.splitGuides {
+            rayReport.splitRequested = true
+            ray.splitResolve?.lastCapture = nil
+            func coveredRow(_ batch: BooFilmDrawBatch) -> Bool {
+                guard let snap = raySnapshot else { return false }
+                let first = Int(batch.first), end = first + Int(batch.count)
+                guard first >= 0, end <= snap.rowCovered.count else { return false }
+                return !(first..<end).contains { !snap.rowCovered[$0] }
+            }
+            if raySnapshot == nil { rayReport.splitSkipped = "no ready ray frame" }
+            else if rayReport.highPathLevel != 3 { rayReport.splitSkipped = "High path not applied" }
+            else if ray.splitResolve == nil || ray.splitOpaque == nil || ray.splitVerified == nil { rayReport.splitSkipped = "split resolve not enabled" }
+            else if sceneCB.interFlags & (1 << 4) != 0 { rayReport.splitSkipped = "split bit already set" }
+            else if ray.forceSplitPreflightFailure { rayReport.splitSkipped = "forced split preflight failure (test)" }
+            else if !batches.contains(where: { !$0.cutout && !$0.media_facade }) { rayReport.splitSkipped = "no opaque batch" }
+            else if batches.contains(where: { !$0.cutout && !$0.media_facade && !coveredRow($0) }) {
+                // The private overlay would paint over an uncovered raster batch at equal depth if that batch were the later winner.
+                let opaque = batches.filter { !$0.cutout && !$0.media_facade }
+                rayReport.splitSkipped = "mixed opaque coverage: \(opaque.filter { !coveredRow($0) }.count) of \(opaque.count) opaque batches have uncovered TLAS rows"
+            }
+            else if let t = ray.splitResolve?.prepare(width: width, height: height) {
+                splitTargets = t
+                splitCB.interFlags |= 1 << 4
+            } else { rayReport.splitSkipped = "private split targets unavailable" }
+        }
         var drawCB = FilmMetalDrawUniforms(frameView.draw_constants)
 
         if frameView.is_orbital {
@@ -1681,20 +1717,24 @@ final class FilmMeshRenderer {
             colorPass.depthAttachment.texture = targets.depth
             colorPass.depthAttachment.loadAction = .load
             // Must .store depth on Apple Silicon TBDR whenever the refractive glass pass follows the snapshot blit!
-            colorPass.depthAttachment.storeAction = needGlassPass ? .store : .dontCare
+            // The split path resumes this pass after its private draw, so depth must survive it.
+            colorPass.depthAttachment.storeAction = (needGlassPass || splitTargets != nil) ? .store : .dontCare
 
-            guard let colorEnc = command.makeRenderCommandEncoder(descriptor: colorPass) else {
+            guard var colorEnc = command.makeRenderCommandEncoder(descriptor: colorPass) else {
                 throw PreviewError("Could not start film mesh & sky color pass.")
             }
             colorEnc.label = "Film mesh, facade & sky pass"
             configureRasterizer(colorEnc)
 
-            // Vertex resources
-            colorEnc.setVertexBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: vsBufScene)
-            colorEnc.setVertexBuffer(vertexBuffer, offset: 0, index: vsBufVertices)
-            colorEnc.setVertexBuffer(indexBuffer, offset: 0, index: vsBufIndices)
-            colorEnc.setVertexBuffer(activeInstanceBuffer, offset: 0, index: vsBufInstances)
-            colorEnc.setVertexBuffer(firstIndicesBuffer, offset: 0, index: vsBufFirstIndices)
+            // Vertex resources (re-applied on every encoder of this stage, including the split path's private draw)
+            func bindVertexResources() {
+                colorEnc.setVertexBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: vsBufScene)
+                colorEnc.setVertexBuffer(vertexBuffer, offset: 0, index: vsBufVertices)
+                colorEnc.setVertexBuffer(indexBuffer, offset: 0, index: vsBufIndices)
+                colorEnc.setVertexBuffer(activeInstanceBuffer, offset: 0, index: vsBufInstances)
+                colorEnc.setVertexBuffer(firstIndicesBuffer, offset: 0, index: vsBufFirstIndices)
+            }
+            bindVertexResources()
 
             // Fragment buffers, textures & 4 static samplers (raster fragments). Re-applied whenever the opt-in ray
             // fragments, whose slots differ, have been bound in between.
@@ -1725,13 +1765,18 @@ final class FilmMeshRenderer {
             // `bound` tracks which fragment table is live so raster/ray batches can interleave in source order.
             enum FragmentTable: Equatable { case raster, ray(FilmRayLighting.Variant) }
             var bound = FragmentTable.raster
+            // True only while the private split draw is encoding: the opaque ray fragment then uses the bit-4 constants,
+            // its own counters and the split-target pipeline.
+            var splitEncoding = false
             if let snap = raySnapshot {
                 snap.declareResidency(colorEnc)
             }
             func bindRay(_ variant: FilmRayLighting.Variant, _ snap: FilmRayReceiverAtlas.Snapshot, _ ray: FilmRayLighting) throws {
                 guard bound != .ray(variant) else { return }
                 let t = ray.slots[variant]!
-                if variant == .opaque {
+                if variant == .opaque && splitEncoding {
+                    colorEnc.setFragmentBytes(&splitCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: try t.buffer("Scene"))
+                } else if variant == .opaque {
                     colorEnc.setFragmentBytes(&rayOpaqueCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: try t.buffer("Scene"))
                 } else {
                     colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: try t.buffer("Scene"))
@@ -1740,7 +1785,7 @@ final class FilmMeshRenderer {
                 colorEnc.setFragmentBuffer(firstIndicesBuffer, offset: 0, index: try t.buffer("meshFirstIndices"))
                 colorEnc.setFragmentBuffer(vertexBuffer, offset: 0, index: try t.buffer("vertices"))
                 colorEnc.setFragmentBuffer(indexBuffer, offset: 0, index: try t.buffer("indices"))
-                colorEnc.setFragmentBuffer(ray.verified[variant], offset: 0, index: try t.buffer("verified"))
+                colorEnc.setFragmentBuffer((variant == .opaque && splitEncoding) ? ray.splitVerified : ray.verified[variant], offset: 0, index: try t.buffer("verified"))
                 colorEnc.setFragmentAccelerationStructure(snap.scene, bufferIndex: try t.buffer("scene"))
                 colorEnc.setFragmentTexture(tensorFieldTex, index: try t.texture("tensorField"))
                 colorEnc.setFragmentTexture(albedoAlphaTex, index: try t.texture("gAlbedoAlphaTex"))
@@ -1758,7 +1803,7 @@ final class FilmMeshRenderer {
                     colorEnc.setFragmentTexture(localProbesTex, index: try t.texture("gLocalProbes"))
                     colorEnc.setFragmentSamplerState(linearWrapSampler, index: try t.sampler("linearWrap"))
                 }
-                colorEnc.setRenderPipelineState(ray.pipelines[variant]!)
+                colorEnc.setRenderPipelineState((variant == .opaque && splitEncoding) ? ray.splitOpaque! : ray.pipelines[variant]!)
                 bound = .ray(variant)
             }
             /// A batch may use the ray fragments only if every table row it draws is in this frame's TLAS.
@@ -1790,6 +1835,61 @@ final class FilmMeshRenderer {
                     vertexStart: 0,
                     vertexCount: Int(batch.index_count),
                     instanceCount: Int(batch.count))
+            }
+
+            // 3a'. Opt-in source split guides. The ordinary opaque draws above (unsplit High) have already written the graph's
+            //      HDR, linear distance, focus and depth. End that pass, redraw exactly the opaque ray batches into PRIVATE
+            //      targets (source bit 4, EQUAL depth, no depth write, no distance/focus attachments), resolve spatially into the
+            //      private base, copy covered pixels into the graph HDR, then resume cutout, facade and sky on loaded attachments.
+            //      Duplicated GPU work: every covered opaque batch is shaded twice (once unsplit, once split).
+            if let split = splitTargets, let snap = raySnapshot, let ray = rayLighting, let resolve = ray.splitResolve {
+                colorEnc.endEncoding()
+                guard let splitEnc = command.makeRenderCommandEncoder(descriptor: resolve.splitPass(split, depth: targets.depth)) else {
+                    throw PreviewError("Could not start film split guide pass.")
+                }
+                splitEnc.label = "Film ray opaque split guides (private)"
+                colorEnc = splitEnc
+                configureRasterizer(colorEnc)
+                bindVertexResources()
+                bindRasterFragment()
+                bound = .raster
+                snap.declareResidency(colorEnc)
+                colorEnc.setDepthStencilState(meshEqualDepthState)
+                splitEncoding = true
+                for batch in batches where !batch.cutout && !batch.media_facade && covered(batch) {
+                    drawCB.instanceBase = batch.first
+                    colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
+                    try bindRay(.opaque, snap, ray)
+                    colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: try ray.slots[.opaque]!.buffer("Draw"))
+                    colorEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Int(batch.index_count), instanceCount: Int(batch.count))
+                    rayReport.splitBatches += 1
+                }
+                splitEncoding = false
+                colorEnc.endEncoding()
+                try resolve.encodeResolve(command, into: targets.hdr)
+                rayReport.splitApplied = true
+
+                let resumePass = MTLRenderPassDescriptor()
+                for index in [0, 1, 7] {
+                    let tex = index == 0 ? targets.hdr : (index == 1 ? targets.distance : targets.dofDistance)
+                    resumePass.colorAttachments[index].texture = tex
+                    resumePass.colorAttachments[index].loadAction = .load
+                    resumePass.colorAttachments[index].storeAction = .store
+                }
+                resumePass.depthAttachment.texture = targets.depth
+                resumePass.depthAttachment.loadAction = .load
+                resumePass.depthAttachment.storeAction = needGlassPass ? .store : .dontCare
+                guard let resumed = command.makeRenderCommandEncoder(descriptor: resumePass) else {
+                    throw PreviewError("Could not resume film mesh & sky color pass.")
+                }
+                resumed.label = "Film mesh, facade & sky pass (after split)"
+                colorEnc = resumed
+                configureRasterizer(colorEnc)
+                bindVertexResources()
+                bindRasterFragment()
+                bound = .raster
+                snap.declareResidency(colorEnc)
+                colorEnc.setDepthStencilState(meshEqualDepthState)
             }
 
             // 3b. Alpha cutout mesh pass (FacadeFilter::All, DepthFunc = EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp:4138)
@@ -1854,7 +1954,8 @@ final class FilmMeshRenderer {
             rayLighting?.lastReport = rayReport
 
             // 4. Refractive glass snapshot & glass pass (src/render/trilogy_renderer.cpp:2224-2236, 4151-4191)
-            if needGlassPass {
+            // The snapshot blit also runs for a gate's explicit pre-glass diagnostic request, even with no glass draws.
+            if needGlassPass || gatePreGlassRequested {
                 guard let snapBlit = command.makeBlitCommandEncoder() else {
                     throw PreviewError("Could not start film glass snapshot blit pass.")
                 }
@@ -1868,7 +1969,9 @@ final class FilmMeshRenderer {
                     from: targets.distance, sourceSlice: 0, sourceLevel: 0, sourceOrigin: zeroOrigin, sourceSize: fullSize,
                     to: targets.glassDistance, destinationSlice: 0, destinationLevel: 0, destinationOrigin: zeroOrigin)
                 snapBlit.endEncoding()
-
+                gatePreGlassRecorded = true
+            }
+            if needGlassPass {
                 let glassPass = MTLRenderPassDescriptor()
                 glassPass.colorAttachments[0].texture = targets.hdr
                 glassPass.colorAttachments[0].loadAction = .load
@@ -2205,9 +2308,20 @@ final class FilmMeshRenderer {
         var gpuMilliseconds = 0.0
         var report: FilmRayLighting.FrameReport?
         var counters: [FilmRayLighting.Variant: [UInt32]] = [:]
+        /// Counters of the exact split draw (same layout as `counters`) and, when the gate asked, a readback of the private
+        /// base after the spatial add and the packed modulation guide. Empty/nil unless the frame split.
+        var splitCounters: [UInt32] = []
+        var splitBase: [UInt16] = []
+        var splitModulation: [UInt32] = []
+        /// RGBA16F of `targets.glassColor`: the graph HDR right after opaque, cutout, facade and sky and before glass/particles.
+        var preGlassHDR: [UInt16] = []
     }
 
-    func gateCapture(width outW: Int, height outH: Int, filmSeconds: Float, sceneID: String, edition: FilmEdition) throws -> GateCapture {
+    func gateCapture(width outW: Int, height outH: Int, filmSeconds: Float, sceneID: String, edition: FilmEdition,
+                     capturePreGlass: Bool = false) throws -> GateCapture {
+        gatePreGlassRequested = capturePreGlass
+        gatePreGlassRecorded = false
+        defer { gatePreGlassRequested = false; gatePreGlassRecorded = false }
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: outW, height: outH, mipmapped: false)
         desc.storageMode = .shared
         desc.usage = .renderTarget
@@ -2219,6 +2333,9 @@ final class FilmMeshRenderer {
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
         let hdr = try encode(command, to: pass, filmSeconds: filmSeconds, sceneID: sceneID, edition: edition)
+        if capturePreGlass && !gatePreGlassRecorded {
+            throw PreviewError("Gate pre-glass capture requested but this frame recorded no pre-glass snapshot (orbital or non-graph path).")
+        }
         guard let targets, let blit = command.makeBlitCommandEncoder() else { throw PreviewError("Gate capture has no targets.") }
         func readback(_ tex: MTLTexture, bytesPerPixel: Int) throws -> MTLBuffer {
             let rowBytes = tex.width * bytesPerPixel
@@ -2235,6 +2352,8 @@ final class FilmMeshRenderer {
         let distBuf = try readback(targets.distance, bytesPerPixel: 4)
         let dofBuf = try readback(targets.dofDistance, bytesPerPixel: 4)
         let cleanBuf = try readback(targets.canvasClean, bytesPerPixel: 4)
+        let glassBuf = capturePreGlass ? try readback(targets.glassColor, bytesPerPixel: 8) : nil
+        let glassCount = targets.glassColor.width * targets.glassColor.height * 4
         blit.endEncoding()
         command.commit()
         command.waitUntilCompleted()
@@ -2251,12 +2370,22 @@ final class FilmMeshRenderer {
         result.hdr = Array(UnsafeBufferPointer(start: hdrBuf.contents().assumingMemoryBound(to: UInt16.self), count: n * 4))
         result.distance = Array(UnsafeBufferPointer(start: distBuf.contents().assumingMemoryBound(to: UInt32.self), count: n))
         result.dofDistance = Array(UnsafeBufferPointer(start: dofBuf.contents().assumingMemoryBound(to: UInt32.self), count: n))
+        if let glassBuf {
+            result.preGlassHDR = Array(UnsafeBufferPointer(start: glassBuf.contents().assumingMemoryBound(to: UInt16.self), count: glassCount))
+        }
         result.canvasClean = Array(UnsafeBufferPointer(start: cleanBuf.contents().assumingMemoryBound(to: UInt32.self),
                                                        count: targets.canvasClean.width * targets.canvasClean.height))
         if let ray = rayLighting {
             result.report = ray.lastReport
             for (variant, buffer) in ray.verified {
                 result.counters[variant] = Array(UnsafeBufferPointer(start: buffer.contents().assumingMemoryBound(to: UInt32.self), count: 16))
+            }
+            if ray.lastReport.splitApplied, let split = ray.splitVerified {
+                result.splitCounters = Array(UnsafeBufferPointer(start: split.contents().assumingMemoryBound(to: UInt32.self), count: 16))
+                if let cap = ray.splitResolve?.lastCapture {
+                    result.splitBase = Array(UnsafeBufferPointer(start: cap.base.contents().assumingMemoryBound(to: UInt16.self), count: cap.width * cap.height * 4))
+                    result.splitModulation = Array(UnsafeBufferPointer(start: cap.modulation.contents().assumingMemoryBound(to: UInt32.self), count: cap.width * cap.height * 4))
+                }
             }
         }
         return result
