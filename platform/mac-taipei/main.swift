@@ -1260,6 +1260,7 @@ func runPreview() throws {
     var runReceiverCheck = false
     var rayLightingGate: (library: URL, conversion: URL)?
     var rayDeformGate: (library: URL, conversion: URL)?
+    var rayCityGate: (library: URL, conversion: URL)?
     var runSandboxTest = false
     var runLiveInputTest = false
     var positional: [String] = []
@@ -1300,6 +1301,12 @@ func runPreview() throws {
                 throw PreviewError("Usage: --selftest-ray-lighting <materials.metallib> <conversion.json> [--seconds t] [--out dir]")
             }
             rayLightingGate = (URL(fileURLWithPath: arguments[index + 1]), URL(fileURLWithPath: arguments[index + 2]))
+            index += 3
+        case "--selftest-ray-city":
+            guard index + 2 < arguments.count else {
+                throw PreviewError("Usage: --selftest-ray-city <materials.metallib> <conversion.json> [--seconds t] [--out dir]")
+            }
+            rayCityGate = (URL(fileURLWithPath: arguments[index + 1]), URL(fileURLWithPath: arguments[index + 2]))
             index += 3
         case "--selftest-ray-deform":
             guard index + 2 < arguments.count else {
@@ -1394,6 +1401,13 @@ func runPreview() throws {
 
     if runSandboxTest {
         try runSandboxSelfTest(renderer: renderer, resourcesURL: resources, edition: edition, muted: muted)
+        return
+    }
+
+    if let gate = rayCityGate {
+        let out = URL(fileURLWithPath: explicitOutPath ?? ".build/ray-city-gate", isDirectory: true)
+        try runRayCityGate(renderer: renderer, edition: edition, libraryURL: gate.library, conversionURL: gate.conversion,
+                           seconds: explicitSeconds ?? 250.0, outDirectory: out)
         return
     }
 

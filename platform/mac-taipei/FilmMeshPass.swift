@@ -1173,9 +1173,9 @@ final class FilmMeshRenderer {
     }
 
     /// The exact instance table the raster path would upload for this film time, in a fresh shared buffer.
-    func receiverFrame(filmSeconds: Float, edition: FilmEdition, width: Int = 1920, height: Int = 1080)
+    func receiverFrame(filmSeconds: Float, edition: FilmEdition, width: Int = 1920, height: Int = 1080, rayOnly: Bool = false)
         throws -> (view: BooFilmFrameView, instances: MTLBuffer) {
-        let view = try prepareFrameView(filmSeconds: filmSeconds, width: width, height: height, edition: edition)
+        let view = try prepareFrameView(filmSeconds: filmSeconds, width: width, height: height, edition: edition, rayOnly: rayOnly)
         guard view.instance_stride == 112, view.instance_count > 0, let table = view.instances,
               let buffer = device.makeBuffer(bytes: table, length: Int(view.instance_count) * 112,
                                              options: .storageModeShared) else {
@@ -1187,7 +1187,7 @@ final class FilmMeshRenderer {
 
     /// Evaluates the baked physics and the production film scene for one film time. The returned view's
     /// pointers (instances, batches, deform patches) stay valid only until the next prepare call.
-    private func prepareFrameView(filmSeconds: Float, width: Int, height: Int, edition: FilmEdition) throws -> BooFilmFrameView {
+    private func prepareFrameView(filmSeconds: Float, width: Int, height: Int, edition: FilmEdition, rayOnly: Bool = false) throws -> BooFilmFrameView {
         let editionCode: UInt32 = (edition == .midnight) ? 1 : 0
         let moodIris = boo_film_evaluate_mood_iris(filmSeconds, editionCode, filmSeed)
         let bakedFrame = try bakedEvaluator.evaluateFrame(
@@ -1239,7 +1239,7 @@ final class FilmMeshRenderer {
                 inputs.canopy_cloth_active = bakedFrame.canopyClothActive
 
                 // Card R-c: full raster passes including glass (include_glass=true) and media facades (include_facade=true)
-                return boo_film_scene_prepare_frame(
+                return boo_film_scene_prepare_frame_rays(
                     sceneHandle,
                     filmSeconds,
                     UInt32(width),
@@ -1248,6 +1248,7 @@ final class FilmMeshRenderer {
                     filmSeed,
                     true,
                     true,
+                    rayOnly,
                     &inputs,
                     &frameView)
             }
@@ -1312,7 +1313,13 @@ final class FilmMeshRenderer {
         }
 
         let editionCode: UInt32 = (edition == .midnight) ? 1 : 0
-        var frameView = try prepareFrameView(filmSeconds: filmSeconds, width: width, height: height, edition: edition)
+        // Opt-in ray path only: acquire the published immutable catalogue once for this frame. The same value is used at
+        // TLAS encoding, so the table is expanded with offscreen city rows only when the ray path can actually use them.
+        // Nothing here runs unless `enableRayLighting` was called.
+        let frameCatalogue = rayLighting?.atlas.acquire()
+        let expandOffscreen = frameCatalogue != nil && rayLighting?.offscreenCityRows == true
+        var frameView = try prepareFrameView(filmSeconds: filmSeconds, width: width, height: height, edition: edition,
+                                             rayOnly: expandOffscreen)
 
         let ringSlot = frameRingIndex % Self.frameRingSlots
         frameRingIndex &+= 1
@@ -1415,13 +1422,22 @@ final class FilmMeshRenderer {
         if let ray = rayLighting {
             rayReport.serial = ray.nextSerial()
             rayReport.tableRows = instCount
+            rayReport.expandedOffscreen = expandOffscreen
+            rayReport.cityPlacements = Int(frameView.city_placement_count)
+            rayReport.cityVisiblePlacements = Int(frameView.city_visible_placement_count)
+            rayReport.cityRayOnlyPlacements = Int(frameView.city_ray_only_placement_count)
+            rayReport.rayOnlyRowCount = Int(frameView.ray_only_row_count)
+            if ray.captureCityRows, let rows = frameView.ray_only_rows, let places = frameView.ray_only_placements, frameView.ray_only_row_count > 0 {
+                rayReport.rayOnlyRows = Array(UnsafeBufferPointer(start: rows, count: Int(frameView.ray_only_row_count)))
+                rayReport.rayOnlyPlacements = Array(UnsafeBufferPointer(start: places, count: Int(frameView.ray_only_row_count)))
+            }
             if frameView.is_orbital {
                 rayReport.fallbackReason = "orbital sky frame has no receiver table"
             } else if instCount <= 0 {
                 rayReport.fallbackReason = "empty instance table"
             } else if ray.forceFallback {
                 rayReport.fallbackReason = "forced fallback (test)"
-            } else if let catalogue = ray.atlas.acquire() {
+            } else if let catalogue = frameCatalogue {
                 do {
                     let candidate: FilmRayReceiverAtlas.Snapshot
                     if let offered = ray.snapshotOverride {
@@ -1529,6 +1545,13 @@ final class FilmMeshRenderer {
             glassBatches = UnsafeBufferPointer(start: nil, count: 0)
         }
         let hasFacadeBatches = batches.contains(where: { !$0.cutout && $0.media_facade })
+        if rayLighting?.captureCityRows == true, !rayReport.rayOnlyRows.isEmpty {
+            // Every draw list (depth prepass, color, facade, glass) comes from these two arrays. Count ray-only rows inside them.
+            let rayOnly = Set(rayReport.rayOnlyRows)
+            for batch in Array(batches) + Array(glassBatches) {
+                for row in batch.first..<(batch.first + batch.count) where rayOnly.contains(row) { rayReport.rayOnlyRowsInDrawRanges += 1 }
+            }
+        }
 
         var sceneCB = frameView.scene_constants
         var drawCB = FilmMetalDrawUniforms(frameView.draw_constants)

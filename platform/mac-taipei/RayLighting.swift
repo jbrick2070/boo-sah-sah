@@ -44,6 +44,16 @@ final class FilmRayLighting {
         var opaqueRayBatches = 0, cutoutRayBatches = 0, skyRay = false
         var opaqueRasterBatches = 0, cutoutRasterBatches = 0
         var tableRows = 0, includedRows = 0
+        /// Offscreen city rows (opt-in): whether this frame's table was expanded, the rows written without a draw batch
+        /// and their placements, selection accounting, and how many of those rows fall inside any draw range (must be 0).
+        var expandedOffscreen = false
+        var rayOnlyRows: [UInt32] = []
+        var rayOnlyPlacements: [UInt32] = []
+        var cityPlacements = 0, cityVisiblePlacements = 0, cityRayOnlyPlacements = 0
+        /// Cheap count of ray-only rows (always set on ray frames). The arrays above and `rayOnlyRowsInDrawRanges` are
+        /// filled only when `captureCityRows` is set by a headless gate.
+        var rayOnlyRowCount = 0
+        var rayOnlyRowsInDrawRanges = 0
         var declined = FilmRayReceiverAtlas.Declined()
         var cutoutInstances = 0
         var tlasBytes = 0, referencedBLAS = 0
@@ -67,6 +77,11 @@ final class FilmRayLighting {
     // Test hooks. Both default to off; neither changes production behavior unless a gate sets them.
     /// Forces the not-ready path, as if no catalogue had been published.
     var forceFallback = false
+    /// Offscreen city rows are prepared for the ready ray path (default). A gate clears this to measure the unexpanded table.
+    var offscreenCityRows = true
+    /// Copies the offscreen row and placement arrays into the frame report and scans the draw ranges for them. Default off;
+    /// only the city gate sets it. Ordinary ray frames keep the counts only.
+    var captureCityRows = false
     /// Offers this (previously built) snapshot instead of building a fresh TLAS; it must be refused as stale.
     var snapshotOverride: FilmRayReceiverAtlas.Snapshot?
     /// Copies each blitted deform patch's source vertices into the frame report so a gate can build a CPU reference.

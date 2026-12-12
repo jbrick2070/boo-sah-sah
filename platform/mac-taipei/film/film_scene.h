@@ -108,6 +108,16 @@ typedef struct BooFilmFrameView {
     uint32_t particle_dispatch_count;
     uint32_t particle_draw_instances;
     bool particle_draw_active;
+    // Offscreen city rows (appended last: earlier offsets unchanged). Only the ray-only fields (ray_only_row_count,
+    // ray_only_rows, ray_only_placements, city_ray_only_placement_count) are zero/null unless the ray-only variant of
+    // prepare_frame was asked for; those table rows have no entry in `batches` or `glass_batches`. The ordinary placement
+    // statistics (city_placement_count, city_visible_placement_count) are filled on the raster path too.
+    uint32_t ray_only_row_count;
+    const uint32_t* ray_only_rows;       // table row IDs, ascending
+    const uint32_t* ray_only_placements; // city placement index behind each ray-only row
+    uint32_t city_placement_count;       // placements in the active kit (before any culling)
+    uint32_t city_visible_placement_count;
+    uint32_t city_ray_only_placement_count;
 } BooFilmFrameView;
 
 // Expected mesh order (8 committed .bmesh assets verified by AssetCatalog in Assets.swift):
@@ -143,6 +153,21 @@ bool boo_film_scene_prepare_frame(
     uint64_t seed,
     bool include_glass,
     bool include_facade,
+    const BooFilmBakedFrameInputs* baked_inputs,
+    BooFilmFrameView* out_frame);
+
+// Same evaluation, plus the explicit opt-in expansion: city placements within 256 scene units of the frustum
+// but outside it are written as table rows with no draw batch (ray scene only).
+bool boo_film_scene_prepare_frame_rays(
+    BooFilmSceneHandle* handle,
+    float film_seconds,
+    uint32_t width,
+    uint32_t height,
+    uint32_t edition,
+    uint64_t seed,
+    bool include_glass,
+    bool include_facade,
+    bool include_ray_only,
     const BooFilmBakedFrameInputs* baked_inputs,
     BooFilmFrameView* out_frame);
 

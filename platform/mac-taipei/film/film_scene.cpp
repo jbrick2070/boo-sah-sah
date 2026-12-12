@@ -224,6 +224,10 @@ struct BooFilmSceneHandle {
     std::vector<InstanceData> frameInstances;
     std::vector<BooFilmDrawBatch> batches;
     std::vector<BooFilmDrawBatch> glassBatches;
+    // Opt-in offscreen city rows: table row IDs written without a draw batch, and the placement each came from.
+    std::vector<uint32_t> rayOnlyRows;
+    std::vector<uint32_t> rayOnlyPlacements;
+    struct CitySelectionStats { uint32_t placements = 0, visible = 0, rayOnly = 0; } citySelection;
 
     // from src/render/trilogy_renderer.cpp:682-698
     void configureDeformingSurfaces() {
@@ -493,11 +497,14 @@ struct BooFilmSceneHandle {
     }
 
     // from src/render/trilogy_renderer.cpp:1004-1058
-    void selectCity(const M1CameraState& camera, float aspect, uint32_t activeKit, const DrawConstants& kit) {
+    // `trace` is the explicit opt-in ray path only. It adds the Windows 256-unit expansion for chunks and placements that
+    // fail the ordinary frustum; those go to `rayOnly`. The ordinary frustum still decides `visible` exactly as before.
+    void selectCity(const M1CameraState& camera, float aspect, uint32_t activeKit, const DrawConstants& kit, bool trace) {
         for (auto& group : selectedModules) {
             group.visible.clear();
             group.rayOnly.clear();
         }
+        citySelection = {};
         float forward[3], right[3], up[3];
         for (int a = 0; a < 3; ++a) forward[a] = camera.target[a] - camera.eye[a];
         boo::film::normalize(forward);
@@ -521,25 +528,31 @@ struct BooFilmSceneHandle {
                    std::abs(project(right)) <= z * tanX + r * sideX &&
                    std::abs(project(up))    <= z * tanY + r * sideY;
         };
+        // The longest reflected/transmitted segment is 180 world units, plus a secondary shadow segment.
+        constexpr float rayReach = 256.f;
         for (const auto& chunk : chunks) {
             if (chunk.kit != activeKit) continue;
+            citySelection.placements += static_cast<uint32_t>(chunk.placements.size());
             auto center = eyeRelative(chunk.center);
             const float radius = chunk.radius * kitScale;
-            if (!inFrustum(center, radius + .1f)) continue;
+            const bool directChunk = inFrustum(center, radius + .1f);
+            if (!directChunk && (!trace || !inFrustum(center, radius + rayReach))) continue;
             for (auto id : chunk.placements) {
                 const auto& placement = city.placements[id];
                 auto offset = eyeRelative(placement.center);
                 const float bounds = placement.radius * kitScale;
-                if (!inFrustum(offset, bounds + .1f)) continue;
+                const bool direct = directChunk && inFrustum(offset, bounds + .1f);
+                if (!direct && (!trace || !inFrustum(offset, bounds + rayReach))) continue;
                 const float distance = std::max(0.f, std::hypot(offset[0], offset[1], offset[2]) - bounds);
                 const auto unitsPerMeter = activeKit == 2u ? kitScale : .08f;
                 const auto lod = selectCityModuleLod(distance, unitsPerMeter, placement.seed);
                 auto& group = selectedModules[placement.modules[lod]];
-                group.visible.push_back({id, {
+                (direct ? group.visible : group.rayOnly).push_back({id, {
                     1.f,
                     cityDetailScale(distance, unitsPerMeter, placement.seed, 1u),
                     cityDetailScale(distance, unitsPerMeter, placement.seed, 2u)
                 }});
+                if (direct) ++citySelection.visible; else ++citySelection.rayOnly;
             }
         }
     }
@@ -875,6 +888,22 @@ bool boo_film_scene_prepare_frame(
     bool include_facade,
     const BooFilmBakedFrameInputs* baked_inputs,
     BooFilmFrameView* out_frame) {
+    return boo_film_scene_prepare_frame_rays(handle, film_seconds, width, height, edition, seed, include_glass,
+                                             include_facade, false, baked_inputs, out_frame);
+}
+
+bool boo_film_scene_prepare_frame_rays(
+    BooFilmSceneHandle* handle,
+    float film_seconds,
+    uint32_t width,
+    uint32_t height,
+    uint32_t edition,
+    uint64_t seed,
+    bool include_glass,
+    bool include_facade,
+    bool include_ray_only,
+    const BooFilmBakedFrameInputs* baked_inputs,
+    BooFilmFrameView* out_frame) {
     if (!handle || !out_frame || !std::isfinite(film_seconds)) return false;
 
     auto& s = *handle;
@@ -927,6 +956,9 @@ bool boo_film_scene_prepare_frame(
     s.frameInstances.clear();
     s.batches.clear();
     s.glassBatches.clear();
+    s.rayOnlyRows.clear();
+    s.rayOnlyPlacements.clear();
+    s.citySelection = {};
 
     // Glass frustum culling helper (from src/render/trilogy_renderer.cpp:2816-2818, 2870-2890)
     float glassForward[3]{}, glassRight[3]{}, glassUp[3]{};
@@ -1093,15 +1125,16 @@ bool boo_film_scene_prepare_frame(
     if (!orbital && (act == 1u || act == 2u)) {
         kitPart.kit = act;
         const auto kit = boo::film::transform(kitPart, f, sceneTime, false, opts.visualMode, nullptr);
-        s.selectCity(camera, float(opts.width) / float(opts.height), act, kit);
+        s.selectCity(camera, float(opts.width) / float(opts.height), act, kit, include_ray_only);
         for (size_t m = 0; m < s.moduleParts.size(); ++m) {
             const auto& group = s.selectedModules[m];
             for (const auto& part : s.moduleParts[m]) {
-                for (const auto& placement : group.visible) {
+                // One emitter for both lists (Windows order: per part, visible placements then ray-only placements).
+                auto emit = [&](const BooFilmSceneHandle::SelectedPlacement& placement, bool visible) {
                     const auto& location = s.city.placements[placement.id];
                     const uint32_t tier = part.sub.part >> 16;
                     const float fade = placement.detailScale[tier];
-                    if (fade <= .001f) continue;
+                    if (fade <= .001f) return;
                     DrawConstants dc{};
                     boo::film::composeAffine(kit.rows, location.rows.data(), dc.rows);
                     if (fade < 1.f) {
@@ -1116,8 +1149,15 @@ bool boo_film_scene_prepare_frame(
                     dc.mat = part.sub.material;
                     dc.part = part.sub.part & 0xffffu;
                     if (m != location.modules[2]) dc.part |= 1u << 24;
-                    append(part, dc, location.seed, true);
-                }
+                    const size_t before = s.frameInstances.size();
+                    append(part, dc, location.seed, visible);
+                    if (!visible && s.frameInstances.size() > before) {
+                        s.rayOnlyRows.push_back(static_cast<uint32_t>(before));
+                        s.rayOnlyPlacements.push_back(placement.id);
+                    }
+                };
+                for (const auto& placement : group.visible) emit(placement, true);
+                for (const auto& placement : group.rayOnly) emit(placement, false);
             }
         }
     }
@@ -1533,6 +1573,12 @@ bool boo_film_scene_prepare_frame(
     out_frame->batch_count = static_cast<uint32_t>(s.batches.size());
     out_frame->glass_batches = s.glassBatches.data();
     out_frame->glass_batch_count = static_cast<uint32_t>(s.glassBatches.size());
+    out_frame->ray_only_row_count = static_cast<uint32_t>(s.rayOnlyRows.size());
+    out_frame->ray_only_rows = s.rayOnlyRows.data();
+    out_frame->ray_only_placements = s.rayOnlyPlacements.data();
+    out_frame->city_placement_count = s.citySelection.placements;
+    out_frame->city_visible_placement_count = s.citySelection.visible;
+    out_frame->city_ray_only_placement_count = s.citySelection.rayOnly;
 
     // Populate bloom downsample/upsample & composite constants (src/render/m1_taipei_slice.cpp:3919-4020, 4553-4564)
     const FilmPostChainConstants post = buildFilmPostChainConstants(f, camera, opts.width, opts.height, opts);
