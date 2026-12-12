@@ -98,6 +98,8 @@ final class FilmTransportClock {
     // Last position seen while audibly playing, used to tell a natural end from an interruption.
     private var lastSeenSeconds = 0.0
     private var lastSeenUptime = 0.0
+    // Drawing may stop while the window is hidden, so keep the position fresh without it.
+    private var positionTimer: Timer?
     private var playerDelegate: AudioPlayerDelegateBridge?
 
     init(playhead: AudioPlayhead, sampleRate: Int32, durationSamples: Int64) {
@@ -112,9 +114,13 @@ final class FilmTransportClock {
         self.reachedEnd = !playhead.isPlaying && self.durationSeconds > 0 && playhead.currentTime >= self.durationSeconds - eps
         attachDelegateIfNeeded(for: playhead)
         if playhead.isPlaying { notePosition() }
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.syncEndStateIfNeeded() }
+        RunLoop.main.add(timer, forMode: .common)
+        positionTimer = timer
     }
 
     deinit {
+        positionTimer?.invalidate()
         detachDelegateIfNeeded(from: playhead)
     }
 
