@@ -152,6 +152,8 @@
     "mac.demo.timing": "Ostatnie 2 s",
     "mac.demo.predictions": "Predykcje",
     "mac.demo.motion": "Obliczona fizyka",
+    "mac.demo.clean": "Wyjście bez HUD",
+    "mac.demo.receiver": "Wbudowany odbiornik",
     "mac.demo.canvas": "Obraz bez HUD",
     "mac.demo.caps": "Obsługa sprzętu",
     "mac.demo.audio": "Ścieżka dźwiękowa",

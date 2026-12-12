@@ -152,6 +152,8 @@
     "mac.demo.timing": "Poslední 2 s",
     "mac.demo.predictions": "Predikce",
     "mac.demo.motion": "Předpočítaná fyzika",
+    "mac.demo.clean": "Výstup bez HUD",
+    "mac.demo.receiver": "Vestavěný přijímač",
     "mac.demo.canvas": "Obraz bez HUD",
     "mac.demo.caps": "Podpora zařízení",
     "mac.demo.audio": "Soundtrack",

@@ -152,6 +152,8 @@
     "mac.demo.timing": "Viimeiset 2 s",
     "mac.demo.predictions": "Ennusteet",
     "mac.demo.motion": "Esilaskettu fysiikka",
+    "mac.demo.clean": "Lähtö ilman HUDia",
+    "mac.demo.receiver": "Sisäinen vastaanotin",
     "mac.demo.canvas": "Kuva ilman HUDia",
     "mac.demo.caps": "Laitetuki",
     "mac.demo.audio": "Ääniraita",

@@ -152,6 +152,8 @@
     "mac.demo.timing": "2 วินาทีล่าสุด",
     "mac.demo.predictions": "การคาดการณ์",
     "mac.demo.motion": "ฟิสิกส์ที่คำนวณล่วงหน้า",
+    "mac.demo.clean": "เอาต์พุตไม่มี HUD",
+    "mac.demo.receiver": "ตัวรับในแอป",
     "mac.demo.canvas": "ภาพไม่มี HUD",
     "mac.demo.caps": "การรองรับของอุปกรณ์",
     "mac.demo.audio": "เพลงประกอบ",

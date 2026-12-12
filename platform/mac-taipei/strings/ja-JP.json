@@ -152,6 +152,8 @@
     "mac.demo.timing": "直近 2 秒",
     "mac.demo.predictions": "予測回数",
     "mac.demo.motion": "ベイク済み物理",
+    "mac.demo.clean": "HUD なしで出力",
+    "mac.demo.receiver": "内蔵レシーバー",
     "mac.demo.canvas": "HUD なしの映像",
     "mac.demo.caps": "デバイスの対応状況",
     "mac.demo.audio": "サウンドトラック",

@@ -152,6 +152,8 @@
     "mac.demo.timing": "Son 2 saniye",
     "mac.demo.predictions": "Tahminler",
     "mac.demo.motion": "Ön hesaplı fizik",
+    "mac.demo.clean": "HUD’suz çıkış",
+    "mac.demo.receiver": "Dahili alıcı",
     "mac.demo.canvas": "HUD’suz görüntü",
     "mac.demo.caps": "Aygıt desteği",
     "mac.demo.audio": "Film Müzikleri",

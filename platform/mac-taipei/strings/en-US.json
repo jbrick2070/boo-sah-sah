@@ -332,6 +332,8 @@
     "mac.demo.timing": "Last 2 seconds",
     "mac.demo.predictions": "Predictions",
     "mac.demo.motion": "Baked physics",
+    "mac.demo.clean": "Clean output",
+    "mac.demo.receiver": "Bundled receiver",
     "mac.demo.canvas": "Clean canvas",
     "mac.demo.caps": "Device support",
     "mac.demo.audio": "Soundtrack",

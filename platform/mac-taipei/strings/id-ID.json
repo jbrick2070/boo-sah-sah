@@ -152,6 +152,8 @@
     "mac.demo.timing": "2 detik terakhir",
     "mac.demo.predictions": "Prediksi",
     "mac.demo.motion": "Fisika prahitung",
+    "mac.demo.clean": "Keluaran tanpa HUD",
+    "mac.demo.receiver": "Penerima bawaan",
     "mac.demo.canvas": "Gambar tanpa HUD",
     "mac.demo.caps": "Dukungan perangkat",
     "mac.demo.audio": "Musik Latar",

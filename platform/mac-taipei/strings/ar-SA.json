@@ -152,6 +152,8 @@
     "mac.demo.timing": "آخر ثانيتين",
     "mac.demo.predictions": "التنبؤات",
     "mac.demo.motion": "فيزياء محسوبة مسبقًا",
+    "mac.demo.clean": "إخراج بلا واجهة",
+    "mac.demo.receiver": "المستقبِل المدمج",
     "mac.demo.canvas": "صورة بلا واجهة",
     "mac.demo.caps": "دعم الجهاز",
     "mac.demo.audio": "الموسيقى التصويرية",

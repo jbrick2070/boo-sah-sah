@@ -152,6 +152,8 @@
     "mac.demo.timing": "최근 2초",
     "mac.demo.predictions": "예측 횟수",
     "mac.demo.motion": "베이크된 물리",
+    "mac.demo.clean": "HUD 없이 출력",
+    "mac.demo.receiver": "내장 수신기",
     "mac.demo.canvas": "HUD 없는 화면",
     "mac.demo.caps": "기기 지원",
     "mac.demo.audio": "사운드트랙",

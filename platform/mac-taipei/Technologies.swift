@@ -56,6 +56,9 @@ struct TechnologySnapshot {
     var metalFXEnabled = true
     var m1Slice = false
     var signalHijack = false
+    #if BOO_FILM_CLEAN
+    var clean: FilmCleanFeed.Status?
+    #endif
     #if BOO_FILM_CODEC
     var hardwareCodec: FilmCodec.Status?
     #endif
@@ -501,6 +504,19 @@ func technologies(
         spoutLine,
         msixLine,
     ]
+    #if BOO_FILM_CLEAN
+    let receiver = strings.text("mac.demo.receiver", fallback: "Bundled receiver")
+    let clean = snapshot.clean
+    let status = clean?.failure != nil ? unavailableStatus : clean == nil ? disabledStatus
+        : clean?.active == true ? activeStatus : strings.text("mac.demo.idle", fallback: "Idle")
+    var evidence = "\(receiver) · IOSurface · RGB10A2"
+    if let clean {
+        if let reason = clean.failure { evidence += " · \(reason)" }
+        else if clean.width > 0 { evidence += " · \(clean.width)×\(clean.height) · \(clean.received) ACK" }
+    }
+    result.append(TechnologyLine(technology: strings.text("mac.demo.clean", fallback: "Clean output") + " · XPC",
+                                 status: status, evidence: evidence, failed: clean?.failure != nil))
+    #endif
     let textureReady = ["OrchidDecoder.mlmodelc", "neural_networks.bin"].allSatisfy {
         FileManager.default.fileExists(atPath: resourcesURL.appendingPathComponent($0).path)
     }

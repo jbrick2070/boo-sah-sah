@@ -37,6 +37,9 @@ struct DemoFrame {
 enum DemoEffect: String, CaseIterable, Identifiable {
     case rays, path, spatial, metalFX, caustics, particles, bloom, focus, grade
     case director, reactive, hijack, codec
+    #if BOO_FILM_CLEAN
+    case clean
+    #endif
     var id: Self { self }
     var short: String {
         switch self {
@@ -53,6 +56,9 @@ enum DemoEffect: String, CaseIterable, Identifiable {
         case .reactive: return "AUDIO"
         case .hijack: return "V"
         case .codec: return "H.264"
+        #if BOO_FILM_CLEAN
+        case .clean: return "XPC"
+        #endif
         }
     }
 }
@@ -154,6 +160,12 @@ enum HUDLevel { case full, compact, tab }
         }
         view.onShowStatistics = { [weak self] in self?.showFullHUD() }
         view.onToggleNeuralTextures = { [weak self] in self?.toggleComparison() }
+        #if BOO_FILM_CLEAN
+        view.onToggleCleanOutput = { [weak self] in
+            guard let self else { return }
+            self.set(.clean, self.film.demoMesh?.cleanFeed == nil)
+        }
+        #endif
         view.onDismissHUD = { [weak self] in
             guard let self, self.comparing || self.renderer.showOverlay else { return false }
             self.toggleHUD()
@@ -349,6 +361,18 @@ enum HUDLevel { case full, compact, tab }
             on = renderer.enableSignalHijack
             used = on && frame != nil
             detail = "V"
+        #if BOO_FILM_CLEAN
+        case .clean:
+            title += " · XPC"
+            on = s.clean != nil
+            detail = "O"
+            if let clean = s.clean {
+                used = clean.active
+                if clean.failure != nil { detail = unavailable }
+                else if used { detail = "\(clean.height)p · \(clean.received)" }
+                else { detail = clean.connected ? text("idle") : text("loading") }
+            }
+        #endif
         case .codec:
             title = "VideoToolbox H.264"
             #if BOO_FILM_CODEC
@@ -402,6 +426,9 @@ enum HUDLevel { case full, compact, tab }
         case .focus: film.depthOfFieldEnabled = enabled
         case .reactive: film.reactiveAudioEnabled = enabled
         case .hijack: renderer.enableSignalHijack = enabled
+        #if BOO_FILM_CLEAN
+        case .clean: film.demoMesh?.cleanFeed = enabled ? FilmCleanFeed() : nil
+        #endif
         case .director:
             #if BOO_FILM_DIRECTOR
             film.director = enabled ? FilmDirector(url: renderer.resourcesURL.appendingPathComponent("MadameN.mlmodelc"),
@@ -431,6 +458,9 @@ enum HUDLevel { case full, compact, tab }
         film.depthOfFieldEnabled = true
         film.filmGradeEnabled = true
         film.reactiveAudioEnabled = true
+        #if BOO_FILM_CLEAN
+        film.demoMesh?.cleanFeed = nil
+        #endif
         #if BOO_FILM_CODEC
         film.disableHardwareCodec()
         #endif
@@ -655,7 +685,8 @@ struct DemoSurface: View {
     // One dashboard, in the same reading order as the Windows film. The
     // small-window fallback scrolls the same content without hiding a section.
     private func dashboard(width: CGFloat, height: CGFloat) -> some View {
-        let factor = min(width / 360, max(0.83, height / 468))
+        let panelHeight = 235 + 18 * CGFloat(DemoEffect.allCases.count)
+        let factor = min(width / 360, max(0.83, height / panelHeight))
         let content = VStack(spacing: 0) {
             HStack(spacing: 7) {
                 Text(hud.text("hardware").uppercased()).foregroundStyle(jade).tracking(0.8)
@@ -664,6 +695,9 @@ struct DemoSurface: View {
                 tools
             }.frame(height: 27)
             engineRows([.rays, .particles, .caustics, .codec, .director])
+            #if BOO_FILM_CLEAN
+            engineRows([.clean])
+            #endif
             HStack {
                 Text(hud.text("effects").uppercased()).tracking(0.8)
                 Spacer()
@@ -729,13 +763,13 @@ struct DemoSurface: View {
         .padding(.horizontal, 8)
         .font(.system(size: 11.8, weight: .medium, design: .monospaced))
         .lineLimit(1).minimumScaleFactor(0.67)
-        .frame(width: 360, height: 468)
+        .frame(width: 360, height: panelHeight)
         .scaleEffect(factor)
-        .frame(width: 360 * factor, height: 468 * factor)
+        .frame(width: 360 * factor, height: panelHeight * factor)
         return ViewThatFits(in: .vertical) {
             content.fixedSize()
             ScrollView { content }
-        }.frame(width: 360 * factor, height: min(468 * factor, height))
+        }.frame(width: 360 * factor, height: min(panelHeight * factor, height))
     }
 
     private var orchidDevices: String {

@@ -152,6 +152,8 @@
     "mac.demo.timing": "2 giây qua",
     "mac.demo.predictions": "Dự đoán",
     "mac.demo.motion": "Vật lý tính sẵn",
+    "mac.demo.clean": "Đầu ra không HUD",
+    "mac.demo.receiver": "Bộ nhận tích hợp",
     "mac.demo.canvas": "Ảnh không HUD",
     "mac.demo.caps": "Hỗ trợ thiết bị",
     "mac.demo.audio": "Nhạc phim",

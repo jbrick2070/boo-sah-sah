@@ -152,6 +152,8 @@
     "mac.demo.timing": "最近 2 秒",
     "mac.demo.predictions": "预测次数",
     "mac.demo.motion": "烘焙物理",
+    "mac.demo.clean": "无 HUD 输出",
+    "mac.demo.receiver": "内置接收器",
     "mac.demo.canvas": "无 HUD 画面",
     "mac.demo.caps": "设备支持",
     "mac.demo.audio": "原声带",

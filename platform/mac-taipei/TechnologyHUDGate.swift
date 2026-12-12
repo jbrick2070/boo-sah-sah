@@ -80,10 +80,10 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     hud.attach(to: view)
     let menu = NSMenu()
     hud.addMenuItems(to: menu)
-    func key(_ code: UInt16, _ chars: String, _ flags: NSEvent.ModifierFlags = []) throws {
+    func key(_ code: UInt16, _ chars: String, _ flags: NSEvent.ModifierFlags = [], repeating: Bool = false) throws {
         guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
               timestamp: 1, windowNumber: 0, context: nil, characters: chars, charactersIgnoringModifiers: chars,
-              isARepeat: false, keyCode: code) else { throw PreviewError("Missing key event") }
+              isARepeat: repeating, keyCode: code) else { throw PreviewError("Missing key event") }
         view.keyDown(with: event)
     }
     try key(4, "h")
@@ -135,9 +135,33 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
                    "offscreen measurement is not presentation")
     try verifyDemo(try frame(105) == reference, "progress contaminated the clean frame")
     try captureDemo(hud, "hud", film: dashboard)
+    #if BOO_FILM_CLEAN
+    try key(31, "o")
+    try key(31, "o", repeating: true)
+    guard let feed = mesh.cleanFeed else { throw PreviewError("O did not enable clean output") }
+    try verifyDemo(hud.rows.contains { $0.id == .clean && $0.enabled && !$0.active }, "premature XPC badge")
+    try verifyDemo(try frame(105, progress: true) == dashboard, "XPC changed the displayed film")
+    try settleDemo { feed.status.failure != nil || feed.needsHeldFrame || feed.status.active }
+    if feed.needsHeldFrame { _ = try frame(105, progress: true) }
+    try settleDemo { feed.status.failure != nil || feed.status.active }
+    hud.refresh()
+    try verifyDemo(hud.rows.contains { $0.id == .clean && $0.active }, feed.status.failure ?? "missing XPC badge")
+    let report = technologies(for: renderer.pipeline, resourcesURL: renderer.resourcesURL, strings: strings,
+                              snapshot: renderer.liveSnapshot(), runProbes: false)
+    try verifyDemo(report.contains { $0.technology.hasSuffix("XPC") && $0.status == hud.active &&
+        $0.evidence.contains("960×540") && $0.evidence.contains("ACK") }, "missing Technologies evidence")
+    try key(31, "o")
+    try verifyDemo(mesh.cleanFeed == nil && feed.publisher == nil, "clean output still attached")
+    print("PASS: O, key repeat, XPC acknowledgement, Technologies and unchanged HUD pixels")
+    #endif
     try key(48, "\t")
     try verifyDemo(hud.level == .compact && renderer.hudMinimized, "compact HUD")
     try captureDemo(hud, "compact", film: reference)
+    #if BOO_FILM_CLEAN
+    hud.set(.clean, true)
+    hud.reset()
+    try verifyDemo(mesh.cleanFeed == nil && hud.rows.contains { $0.id == .clean && !$0.enabled }, "reset XPC")
+    #endif
     hud.onRight = true
     try key(48, "\t")
     try verifyDemo(hud.level == .tab && renderer.hudMinimized, "nested tab")

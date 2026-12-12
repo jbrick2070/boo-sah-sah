@@ -152,6 +152,8 @@
     "mac.demo.timing": "Siste 2 sek.",
     "mac.demo.predictions": "Prediksjoner",
     "mac.demo.motion": "Forhåndsberegnet fysikk",
+    "mac.demo.clean": "Utgang uten HUD",
+    "mac.demo.receiver": "Innebygd mottaker",
     "mac.demo.canvas": "Bilde uten HUD",
     "mac.demo.caps": "Enhetsstøtte",
     "mac.demo.audio": "Lydspor",

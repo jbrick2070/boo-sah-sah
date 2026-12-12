@@ -152,6 +152,8 @@
     "mac.demo.timing": "Seneste 2 sek.",
     "mac.demo.predictions": "Forudsigelser",
     "mac.demo.motion": "Forberegnet fysik",
+    "mac.demo.clean": "Output uden HUD",
+    "mac.demo.receiver": "Indbygget modtager",
     "mac.demo.canvas": "Billede uden HUD",
     "mac.demo.caps": "Enhedsunderstøttelse",
     "mac.demo.audio": "Soundtrack",

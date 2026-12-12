@@ -58,6 +58,9 @@ final class TaipeiView: MTKView {
     var onShowStatistics: (() -> Void)?
     var onDismissHUD: (() -> Bool)?
     var onToggleSignalHijack: (() -> Void)?
+    #if BOO_FILM_CLEAN
+    var onToggleCleanOutput: (() -> Void)?
+    #endif
     var onChangeTrack: ((Bool) -> Void)?
     var onToggleCaptions: (() -> Void)?
     var onFilmKey: ((Selector) -> Void)?
@@ -94,7 +97,7 @@ final class TaipeiView: MTKView {
     static func commandCharacter(typed: String?, keyCode: UInt16) -> String {
         let typed = typed?.lowercased() ?? ""
         if typed.first?.isASCII == true { return typed }
-        let positions: [UInt16: String] = [3: "f", 4: "h", 6: "z", 9: "v", 15: "r", 34: "i", 35: "p", 40: "k", 43: ",", 45: "n", 47: "."]
+        let positions: [UInt16: String] = [3: "f", 4: "h", 6: "z", 9: "v", 15: "r", 31: "o", 34: "i", 35: "p", 40: "k", 43: ",", 45: "n", 47: "."]
         return positions[keyCode] ?? typed
     }
 
@@ -179,6 +182,12 @@ final class TaipeiView: MTKView {
             }
             return
         }
+        #if BOO_FILM_CLEAN
+        if character == "o" {
+            if !event.isARepeat { onToggleCleanOutput?() }
+            return
+        }
+        #endif
         if character == "v" {
             if !event.isARepeat {
                 onToggleSignalHijack?()
@@ -288,6 +297,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         snapshot.gradeEnabled = filmRenderer.filmGradeEnabled
         snapshot.focusEnabled = filmRenderer.depthOfFieldEnabled
         snapshot.audioResponse = filmRenderer.reactiveAudioEnabled
+        #if BOO_FILM_CLEAN
+        snapshot.clean = filmRenderer.demoMesh?.cleanFeed?.status
+        #endif
         #if BOO_FILM_CODEC
         snapshot.hardwareCodec = filmRenderer.codec?.status
         #endif
@@ -513,6 +525,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     func resetDemoEvidence() {
         demoRevision &+= 1
         demoFrame = nil
+        #if BOO_FILM_CLEAN
+        filmRenderer.demoMesh?.cleanFeed?.invalidate()
+        #endif
         if hudTiming != nil { hudTiming = FilmTiming() }
         invalidateFrame()
     }
@@ -558,6 +573,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     /// film score and the song, report once, and make a timed run fail.
     private func handleRenderFailure(_ error: Error, view: MTKView?) {
         lastFrameKey = nil
+        #if BOO_FILM_CLEAN
+        filmRenderer.demoMesh?.cleanFeed?.stop()
+        #endif
         liveTimingLock.lock()
         if liveCommandFailure == nil { liveCommandFailure = String(describing: error) }
         liveTimingLock.unlock()
@@ -600,6 +618,16 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             m1Slice: useM1Slice, metalFX: useMetalFX, flip: flipFilmRaster, live: live)
         // Paused, finished or otherwise unchanged: the presented frame is still right. Captions and the volume
         // notice are views, updated above.
+        #if BOO_FILM_CLEAN
+        if let mesh = filmRenderer.demoMesh, let feed = mesh.cleanFeed {
+            let suspended = view.inLiveResize || view.window?.isMiniaturized == true || NSApp.isHidden
+            if mesh.suspendCleanFeed != suspended {
+                mesh.suspendCleanFeed = suspended
+                if !suspended { lastFrameKey = nil }
+            }
+            if feed.needsHeldFrame { lastFrameKey = nil }
+        }
+        #endif
         if key == lastFrameKey { return }
         guard inFlightSemaphore.wait(timeout: .now()) == .success else { return }
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
@@ -1286,6 +1314,10 @@ func printHelp() {
     """
     print(text)
     print("  --selftest-tech-hud          Check demo switches, fallback, film frames and neural texture quality")
+    #if BOO_FILM_CLEAN
+    print("  --clean-output               Send clean RGB10A2 to the bundled XPC receiver (O toggles)")
+    print("  --selftest-clean-output      Verify receiver hashes, resets, HUD and codec isolation")
+    #endif
     print("  --trace-orchid               Profile Glass Orchid and the CPU control in Instruments")
     #if BOO_FILM_DIRECTOR
     print("  --coreml-director           Enable the Madame N director for live playback")
@@ -1496,6 +1528,13 @@ func printHelp() {
                                       resourcesURL: resources,
                                       useNeuralCaustics: useNeuralCaustics,
                                       edition: edition)
+    #if BOO_FILM_CLEAN
+    if arguments == ["--selftest-clean-output"] {
+        try runFilmCleanGate(renderer.filmRenderer)
+        return
+    }
+    var cleanOutput = false
+    #endif
     if arguments == ["--selftest-tech-hud"] {
         try checkTechnologyHUD(renderer: renderer, strings: strings)
         return
@@ -1575,6 +1614,11 @@ func printHelp() {
             useM1Slice = false
             flipFilmRaster = true
             index += 1
+        #if BOO_FILM_CLEAN
+        case "--clean-output":
+            cleanOutput = true
+            index += 1
+        #endif
         #if BOO_FILM_CODEC
         case "--hardware-codec":
             hardwareCodec = true
@@ -1708,6 +1752,13 @@ func printHelp() {
     renderer.flipFilmRaster = flipFilmRaster
     renderer.enableSignalHijack = enableSignalHijack
     renderer.useMetalFX = useMetalFX
+    #if BOO_FILM_CLEAN
+    if cleanOutput && (useM1Slice || !positional.isEmpty || explicitOutPath != nil || runSandboxTest ||
+                       runProfileFilm || profileHeights != nil || runReceiverCheck || rayCityGate != nil ||
+                       raySplitGate != nil || rayHighPathGate != nil || rayDeformGate != nil || rayLightingGate != nil) {
+        throw PreviewError("--clean-output requires live film playback. Use --selftest-clean-output for offscreen tests.")
+    }
+    #endif
 
     if runSandboxTest {
         try runSandboxSelfTest(renderer: renderer, resourcesURL: resources, edition: edition, muted: muted)
@@ -1831,6 +1882,9 @@ func printHelp() {
         }
         if !useM1Slice {
             try renderer.filmRenderer.preloadFilmRaster()
+            #if BOO_FILM_CLEAN
+            if cleanOutput { renderer.filmRenderer.demoMesh?.cleanFeed = FilmCleanFeed() }
+            #endif
             #if BOO_FILM_DIRECTOR
             // Make the HUD discoverable on a regular double-click of the demo.
             // CLI captures, timed audits and the standard player keep their defaults.
@@ -2052,13 +2106,20 @@ func printHelp() {
                                                object: window, queue: .main) { _ in
             MainActor.assumeIsolated { NSApplication.shared.terminate(nil) }
         }
-        #if BOO_FILM_CODEC
-        // Look up the current codec. It may have been toggled after launch.
-        let stopCodec: @MainActor @Sendable () -> Void = { [weak renderer] in renderer?.filmRenderer.codec?.stop() }
+        #if BOO_FILM_CODEC || BOO_FILM_CLEAN
+        // Look up the current outputs. Either may have been toggled after launch.
+        let stopOutputs: @MainActor @Sendable () -> Void = { [weak renderer] in
+            #if BOO_FILM_CODEC
+            renderer?.filmRenderer.codec?.stop()
+            #endif
+            #if BOO_FILM_CLEAN
+            renderer?.filmRenderer.demoMesh?.cleanFeed?.stop()
+            #endif
+        }
         for name in [NSWindow.didMiniaturizeNotification, NSWindow.willCloseNotification, NSApplication.didHideNotification] {
             NotificationCenter.default.addObserver(forName: name, object: name == NSApplication.didHideNotification ? nil : window,
                                                    queue: .main) { _ in
-                MainActor.assumeIsolated { stopCodec() }
+                MainActor.assumeIsolated { stopOutputs() }
             }
         }
         #endif
@@ -2085,6 +2146,9 @@ func printHelp() {
         app.activate()
         if showTechnologies { technologyPanel.show(nil) }
         if let dur = liveDurationSeconds {
+            #if BOO_FILM_CLEAN
+            let checkCleanOutput = cleanOutput
+            #endif
             if runLiveInputTest {
                 let jumpDelay = min(5.0, max(1.0, dur * 0.15))
                 let scrubDelay = min(10.0, max(jumpDelay + 2.0, dur * 0.30))
@@ -2148,6 +2212,16 @@ func printHelp() {
                         fputs("Live dry-run completed with 0 rendered frames.\n", stderr)
                         exit(1)
                     }
+                    #if BOO_FILM_CLEAN
+                    if checkCleanOutput {
+                        let status = renderer?.filmRenderer.demoMesh?.cleanFeed?.status
+                        guard let clean = status, clean.connected, clean.failure == nil, clean.received > 0 else {
+                            fputs("Clean output dry-run failed: \(status?.failure ?? "no receiver acknowledgement")\n", stderr)
+                            exit(1)
+                        }
+                        print("Clean output | \(clean.width)×\(clean.height) RGB10A2 | \(clean.received) ACKs at this size")
+                    }
+                    #endif
                     let median = timings[timings.count / 2]
                     let p95 = timings[(timings.count * 95 + 99) / 100 - 1]
                     let maxMs = timings[timings.count - 1]

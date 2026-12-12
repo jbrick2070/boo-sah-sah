@@ -152,6 +152,8 @@
     "mac.demo.timing": "Останні 2 с",
     "mac.demo.predictions": "Прогнози",
     "mac.demo.motion": "Запечена фізика",
+    "mac.demo.clean": "Вивід без HUD",
+    "mac.demo.receiver": "Вбудований приймач",
     "mac.demo.canvas": "Кадр без HUD",
     "mac.demo.caps": "Підтримка пристрою",
     "mac.demo.audio": "Саундтрек",

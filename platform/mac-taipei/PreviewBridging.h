@@ -7,3 +7,6 @@
 #include "post.h"
 #include "score.h"
 #include "timeline.h"
+#if BOO_FILM_CLEAN
+#import "FilmCleanOutput.h"
+#endif

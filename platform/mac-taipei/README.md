@@ -70,8 +70,23 @@ Click a row to switch an effect, including while paused. Clicking an IDLE row di
 | Audio response | Controls how measured frequency bands drive the image, without muting the song. |
 | Signal Hijack | **V** toggles the full-screen broadcast effect. |
 | H.264 | Selects hardware VideoToolbox for Signal Hijack or the HUD monitor at 245–275 s. Enable **V** for an immediate full-screen test while playing. The shader takes over during startup, on pause or when the hardware frame is late. |
+| Clean output · XPC | **O** sends the film texture to the bundled Metal receiver. The row shows its height and acknowledged frame count. **⌘O** still opens a song. |
 
-The lightweight player built with plain `bash build.sh` leaves the optional ray, director and VideoToolbox controls unavailable. The release defaults stay on raster lighting and the scripted director. The original 60-second slice retains its own overlay.
+The lightweight player built with plain `bash build.sh` omits XPC output and leaves the optional ray, director and VideoToolbox controls unavailable. The release defaults stay on raster lighting and the scripted director. The original 60-second slice retains its own overlay.
+
+### Private clean output
+
+Enable the **Clean output** row or launch the parity preview with `--clean-output`. The player copies the graded RGB10A2 canvas after any MetalFX upscaling and before H.264, Signal Hijack, letterboxing, dithering, captions and HUD. With Catmull-Rom presentation the receiver gets the smaller source canvas. **⌘T** identifies the bundled receiver separately from Windows Spout2. This demo has no external discovery, Syphon or third-party receiver support.
+
+The player sends a private [IOSurface](https://developer.apple.com/documentation/iosurface/iosurfacecreatexpcobject(_:)) to its [bundled XPC service](https://developer.apple.com/documentation/xpc/creating-xpc-services). Both processes create [Metal textures](https://developer.apple.com/documentation/metal/mtldevice/maketexture(descriptor:iosurface:plane:)) on the same device with the same explicit pixel format. One surface can be in flight. The producer signals only after its GPU copy finishes. The receiver acknowledges only after its own GPU read. A busy slot drops an input, and a skipped held picture gets another chance when the slot is ready. Seeks clear the current acknowledgement. A size change retires the surface. A failure or three-second timeout closes the connection and leaves the film playing. Toggle off and on to retry.
+
+```sh
+bin=".build/Taipei Parity Preview.app/Contents/MacOS/TaipeiPreview"
+MTL_DEBUG_LAYER=1 "$bin" --selftest-clean-output
+"$bin" --edition midnight --lang ar-SA --selftest-tech-hud
+```
+
+The offscreen gate compares SHA-256 over every packed row independently on each side, including a padded-width frame, native 1440p and MetalFX 1080p → 1440p. In a separate moving test the production receiver reads into private GPU memory with no CPU hash. Both the Metal validation run and the ad-hoc App Sandbox run on M6 delivered 60 of 60 moving samples at 250 s. Producer GPU p95 was 17.40 ms with validation and 14.59 ms in the sandbox. A previous sandbox trial delivered 59 of 60. These short runs measure GPU work and receiver acknowledgements. Display cadence and sustained output still need a live run.
 
 ### Glass Orchid and the Neural Engine
 

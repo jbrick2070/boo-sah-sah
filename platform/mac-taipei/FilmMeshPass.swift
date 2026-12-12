@@ -161,6 +161,14 @@ private func withOptionalPointer<T, R>(to value: inout T?, _ body: (UnsafePointe
 }
 
 final class FilmMeshRenderer {
+    #if BOO_FILM_CLEAN
+    var cleanFeed: FilmCleanFeed? {
+        didSet { oldValue?.stop() }
+    }
+    var suspendCleanFeed = false {
+        didSet { if suspendCleanFeed && !oldValue { cleanFeed?.stop() } }
+    }
+    #endif
     #if BOO_FILM_CODEC
     var codec: FilmCodec?
     #endif
@@ -2398,6 +2406,15 @@ final class FilmMeshRenderer {
             presentSrcHeight = height
         }
 
+        // At this point the canvas includes the grade and any MetalFX pass.
+        // The codec, dither, letterbox, HUD and captions are downstream.
+        #if BOO_FILM_CLEAN
+        if !suspendCleanFeed {
+            cleanFeed?.record(command, clean: presentSrcTex, seconds: filmSeconds, scene: sceneID,
+                              edition: edition, scaled: activeSpatialFX != nil, live: live)
+        }
+        #endif
+
         // 7. Pass 4: Swapchain / Capture 16:9 Letterbox Catmull-Rom Blit + Codec Substitute + 8-bit IGN Dither
         //    (from src/render/m1_taipei_slice.cpp:4712-5021, 5346-5353; assets/shaders/m1_taipei_slice.hlsl:2224-2254, 3080-3180, 5238-5275)
         let presentPassDesc: MTLRenderPassDescriptor
@@ -2507,6 +2524,7 @@ final class FilmMeshRenderer {
         var width = 0, height = 0
         var output: [UInt8] = []        // BGRA8 presented output before the Swift HUD
         var canvasClean: [UInt32] = []  // RGB10A2 words of targets.canvasClean: the graded graph target before presentation
+        var scaledClean: [UInt32] = []  // optional independent read of the MetalFX result
         var hdr: [UInt16] = []          // RGBA16F bits
         var distance: [UInt32] = []     // R32F bits (linear depth)
         var dofDistance: [UInt32] = []  // R32F bits (focus distance)
@@ -2524,7 +2542,7 @@ final class FilmMeshRenderer {
 
     func gateCapture(width outW: Int, height outH: Int, filmSeconds: Float, sceneID: String, edition: FilmEdition,
                      capturePreGlass: Bool = false, showPresentOverlay: Bool = false,
-                     codecHijackActive: Bool = false) throws -> GateCapture {
+                     codecHijackActive: Bool = false, captureScaledClean: Bool = false) throws -> GateCapture {
         gatePreGlassRequested = capturePreGlass
         gatePreGlassRecorded = false
         defer { gatePreGlassRequested = false; gatePreGlassRecorded = false }
@@ -2559,6 +2577,8 @@ final class FilmMeshRenderer {
         let distBuf = try readback(targets.distance, bytesPerPixel: 4)
         let dofBuf = try readback(targets.dofDistance, bytesPerPixel: 4)
         let cleanBuf = try readback(targets.canvasClean, bytesPerPixel: 4)
+        let scaledBuf = try (captureScaledClean && lastFrameScaled ? spatialState?.outputTexture : nil)
+            .map { try readback($0, bytesPerPixel: 4) }
         let glassBuf = capturePreGlass ? try readback(targets.glassColor, bytesPerPixel: 8) : nil
         let glassCount = targets.glassColor.width * targets.glassColor.height * 4
         blit.endEncoding()
@@ -2582,6 +2602,10 @@ final class FilmMeshRenderer {
         }
         result.canvasClean = Array(UnsafeBufferPointer(start: cleanBuf.contents().assumingMemoryBound(to: UInt32.self),
                                                        count: targets.canvasClean.width * targets.canvasClean.height))
+        if let scaledBuf {
+            result.scaledClean = Array(UnsafeBufferPointer(start: scaledBuf.contents().assumingMemoryBound(to: UInt32.self),
+                                                          count: scaledBuf.length / 4))
+        }
         if let ray = rayLighting {
             result.report = ray.lastReport
             for (variant, buffer) in ray.verified {

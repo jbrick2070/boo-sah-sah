@@ -152,6 +152,8 @@
     "mac.demo.timing": "पिछले 2 सेकंड",
     "mac.demo.predictions": "पूर्वानुमान",
     "mac.demo.motion": "पूर्व-गणित भौतिकी",
+    "mac.demo.clean": "HUD रहित आउटपुट",
+    "mac.demo.receiver": "अंतर्निहित रिसीवर",
     "mac.demo.canvas": "HUD रहित चित्र",
     "mac.demo.caps": "डिवाइस समर्थन",
     "mac.demo.audio": "साउंडट्रैक",

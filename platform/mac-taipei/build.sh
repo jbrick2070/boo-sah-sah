@@ -23,6 +23,8 @@ if (( director )); then
     film_objects="$build/parity"
     mkdir -p "$film_objects"
     swift_sources+=(-D BOO_FILM_DIRECTOR -Xcc -DBOO_FILM_DIRECTOR=1 FilmDirector.swift FilmDirectorGate.swift)
+    swift_sources+=(-D BOO_FILM_CLEAN -Xcc -DBOO_FILM_CLEAN=1 FilmCleanFeed.swift FilmCleanGate.swift
+                    "$film_objects/FilmCleanOutput.o" -framework IOSurface)
 fi
 binary="$app/Contents/MacOS"
 resources="$app/Contents/Resources"
@@ -33,6 +35,15 @@ python3 -I shader-cache.py || exit 1
 # unverified shader conversions or silently leave the corresponding controls out.
 if (( director )); then
     python3 -I shader-cache.py --rays
+    # Bundle a private receiver. Sign nested code first, with no file or network grants.
+    receiver="$app/Contents/XPCServices/com.boosahsah.taipei-preview.parity.clean.xpc"
+    mkdir -p "$receiver/Contents/MacOS"
+    cp FilmCleanReceiver.plist "$receiver/Contents/Info.plist"
+    objc=(xcrun clang -target "$target_triple" -fobjc-arc -O2 -Wall -Wextra)
+    "${objc[@]}" -c FilmCleanOutput.m -o "$film_objects/FilmCleanOutput.o"
+    "${objc[@]}" FilmCleanReceiver.m -framework Foundation -framework Metal -framework IOSurface \
+        -o "$receiver/Contents/MacOS/FilmCleanReceiver"
+    codesign --force --sign - --entitlements FilmCleanReceiver.entitlements "$receiver"
     mkdir -p "$resources/ray-materials" "$resources/ray-history"
     cp "$build"/ray-materials/{boo-ray-materials.metallib,conversion.json} "$resources/ray-materials/"
     cp "$build"/ray-history/{history.metallib,bindings.json,translation.json} "$resources/ray-history/"
