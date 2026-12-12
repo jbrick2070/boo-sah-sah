@@ -56,6 +56,26 @@ Around 250 s a diagnostic build held only the six Shenzhen rotor angles at frame
 
 The original 360p peak of 947 pixels ending at frame 14,985 fell to 19. The center image matched exactly in both runs. The experiment isolates rapid blade motion as the main source of that local peak. It leaves other highlights and reported flicker elsewhere unresolved. Production rotor motion and filtering remain unchanged.
 
+## Full moving-frame QA on M6
+
+Two isolated Family test builds rendered all 21,600 frames at 1/60 s spacing and an additional end frame at sample 17,280,000. A simulated playhead supplied time and the bundled score supplied the reactive bands. The test checked the active scene against the cue manifest, a one-sample tolerance on time conversion, command completion, GPU timing and output dimensions. It read 11 horizontal strips of each 2560×1440 image. Neither run contained a repeated or black strip set. This sparse test cannot detect every artifact. It does not play audio or present to a monitor.
+
+| Automatic resolution | Native 1440p | 1080p → 1440p | GPU median | GPU p95 | GPU p99 | GPU maximum |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before, `f5e4a85` | 6,120 | 15,480 | 9.335 ms | 12.554 ms | 13.184 ms | 23.286 ms |
+| Warmed measurements per output height | 11,610 | 9,990 | 10.461 ms | 13.122 ms | 13.760 ms | 17.858 ms |
+
+In both runs only frame zero exceeded 16.67 ms of GPU time. The second run kept 5,490 more native frames. A single cold frame no longer reduces the whole scene's resolution. Exact counts can vary with GPU load. These offscreen measurements exclude display waits, window compositing and CPU time. The revised test used the same renderer and Auto policy as the candidate, before the final paused-frame retry reset and expanded layout assertions.
+
+The [live presentation audit](../platform/mac-taipei/README.md#live-presentation-audit) records drawable presentation timestamps separately from GPU completions, including in clean playback. Automated tests cover missing, invalid, duplicate and out-of-order timestamps, a one-second gap, a rewind and the final sample. Physical display cadence still requires the unlocked desktop.
+
+### Regression checks on the revised player
+
+- The separately built standard app passed all 32 image checks. It matched the previous 960×540 PNGs at 154 and 250 s byte for byte. At 118 s the largest difference between tensor and scalar SIREN output was 6/255 against the 10/255 limit. No shared film or Windows files changed since the tested Windows baseline at `e9531eb`. Windows results above are from that earlier run.
+- The original H.264 test sampled hardware on 58 of 60 frames when Auto switched to MetalFX during measurement. A controlled switch at constant 720p output reproduced the lost frame. The codec now keys its input on the clean texture and output dimensions. Native → MetalFX → native retained hardware video. A changed output size, seek, content change, expiry or missing kernel still triggered fallback. The moving 1440p retest sampled hardware on 60 of 60 frames with 58 distinct decoded images, a maximum age of 33.34 ms and 14.97 ms GPU p95. The clean receiver completed 60 of 60 reads at 14.55 ms producer p95.
+- The English Metal validation and sandboxed Arabic Midnight HUD tests exercised all 16 controls. AppKit measured all 23 caption strings in 25 languages, four window sizes and both panel positions. The tests also checked restored centering, delayed presentation accounting, native resolution, MetalFX, Catmull-Rom fallback, and the fixed 1440p timed drawable. The sandbox test exercised all four songs, a jump and a scrub. The 154 s diagnostic flip matched the vertically reversed reference exactly. CLI capture at 360 s stayed in the last scene.
+- The 11-cue glass test, held-frame restarts across all acts, transport checks, score and song checks and both director routes passed. Sixty moving 1440p frames used director predictions with 14.81 ms GPU p95. The director's Neural Engine status remains unverified.
+
 ## Remaining release checks
 
 The display was locked for this revision. Verify actual continuous presentation, the song change near 228 s, the opening and closing frames, the reported walls and texture flicker, audible transitions, visible multilingual UI and user-selected files on an unlocked display. Exercise the full, compact and docked HUD, full screen, hardware video, clean output, paused refinement, glass and director in live playback. High ray rendering remains opt-in and exceeds the 60 fps budget. External texture sharing and matched Windows and Mac image comparisons around refractive glass remain open. The Store package and publishing state were left untouched.

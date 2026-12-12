@@ -8,7 +8,7 @@ final class FilmCodec {
         let scene: String
         let width, height, outputWidth, outputHeight: Int
         let flags: UInt32
-        let scaled, reducedFlash, reducedMotion: Bool
+        let reducedFlash, reducedMotion: Bool
     }
 
     struct Frame {
@@ -135,7 +135,7 @@ final class FilmCodec {
     }
 
     func record(_ command: MTLCommandBuffer, clean: MTLTexture, constants: BooFilmPresentConstants,
-                scene: String, scaled: Bool, live: FilmLiveControls?) -> MTLTexture? {
+                scene: String, live: FilmLiveControls?) -> MTLTexture? {
         let flags = constants.hud_flags
         let full = flags & (1 << 12) != 0
         let inset = flags & (1 << 18) != 0 && constants.letterbox_rect.2 >= 640
@@ -146,9 +146,11 @@ final class FilmCodec {
         }
         active = true
         let size = constants.swapchain_and_canvas
+        // MetalFX runs before the handoff. Auto can change internal resolution
+        // while both the clean input and the destination keep the same size.
         let key = Route(scene: scene, width: clean.width, height: clean.height,
                         outputWidth: Int(size.0), outputHeight: Int(size.1), flags: flags,
-                        scaled: scaled, reducedFlash: live?.reducedFlash ?? false,
+                        reducedFlash: live?.reducedFlash ?? false,
                         reducedMotion: live?.reducedMotion ?? false)
         let seconds = constants.film_time
         if route != key || seconds < previousSeconds || seconds - previousSeconds > 0.1 {

@@ -1,6 +1,6 @@
 # BOO SAH SAH — Mac Metal Film Player
 
-This native macOS player renders the full 360-second seven-scene film (`assets/cues/film_360s.json`) in both **Family** and **Midnight** editions through the unified Metal raster pipeline across the entire 0–360 s timeline. Separate 48 kHz procedural stereo scores (`TaipeiScore-family.wav` and `TaipeiScore-midnight.wav`) are rendered at build time and bundled; CoreAudio drives playback once from `0:00` to `6:00` (stopping on the last frame, where `Space` restarts from `0:00` and scrubbing/jumping remain active), swapping to the matching score at the current film time when switching editions. The standard player starts with a clean picture. For the interactive hardware demo use the [parity preview](#full-technology-demo). See [`docs/EDITIONS_TODO.md`](../../docs/EDITIONS_TODO.md) for the full Mac vs Windows edition breakdown (real-time 12 ms WASAPI crossfade, froxel volumetric fog, per-edition film subtitles, CUDA particle seed XOR, and legacy `--m1-slice` edition flags remain Windows-only).
+This native macOS player renders all seven scenes of the 360-second film (`assets/cues/film_360s.json`) in **Family** and **Midnight** editions. The build bundles separate 48 kHz procedural stereo scores (`TaipeiScore-family.wav` and `TaipeiScore-midnight.wav`). Core Audio drives playback once from `0:00` to `6:00`. At the last frame, `Space` restarts from `0:00` and the seek controls remain active. Switching editions changes the score and captions at the current film time. The standard player starts with a clean picture. For the interactive hardware demo use the [parity preview](#full-technology-demo).
 
 On Apple GPU family 10 and later, the caustic field runs the PC version's 64-layer SIREN model using Metal 4 tensor operations. The scalar Metal compute shader is available through `--no-tensor` / `--scalar` and serves as the fallback on earlier devices.
 
@@ -37,6 +37,19 @@ bash check.sh
 
 Third-party attributions and credits appear in **About BOO SAH SAH** (app menu), at the bottom of the **Technologies** panel (`Cmd-T`), and via `TaipeiPreview --credits`.
 
+## Live presentation audit
+
+On an unlocked desktop with no second player running, run the following from this directory after building the parity preview.
+
+```sh
+bin=".build/Taipei Parity Preview.app/Contents/MacOS/TaipeiPreview"
+"$bin" --no-overlay --duration 360 --height 1440
+```
+
+During a timed run, `--height` fixes the drawable size independently of window size. A 1440p drawable is 2560×1440. The physical window can be smaller and Auto can use a lower internal resolution. Omit `--height` to follow window size. Live starts must be earlier than 360 s. Use `--seconds 360 --out end.png` for an endpoint capture.
+
+The display report counts distinct positive drawable timestamps, skipped and duplicate timestamps, missing callbacks, display gaps and the film times those frames carried. It stays active when the HUD is hidden. A full audit waits for the score and final presented frame, then drains pending work with bounded timeouts. An interrupted run, absent timestamps, outstanding callbacks, a rewind or a gap of a second or more in film coverage fails the audit. The input test deliberately seeks and skips the linear coverage check. GPU times and actual display cadence are reported separately. Check both the frame rate and the longest gap before claiming sustained 60 fps.
+
 ## Full technology demo
 
 The Mac parity preview has one player and one HUD. Build it from this directory with the verified ray cache. If the cache needs refreshing, run `bash fetch-spv.sh --rays` on the wired development setup first.
@@ -50,6 +63,8 @@ open ".build/Taipei Parity Preview.app" --args --overlay
 Double-clicking the parity app starts with the full HUD. **H** switches between the full panel and clean cinema. **Tab** or **F1** cycles through the panel, a compact strip with clickable abbreviations, a docked **+ HUD** tab and a clean picture. Minus collapses a level, plus restores the panel and the sidebar button switches sides. **F**, **Control-Command-F**, or the diagonal arrows enter or leave native macOS full screen. The View menu includes the HUD, neural comparison and full-screen commands. Start the parity player with `--no-overlay` for clean playback. Timed runs and CLI captures keep their original defaults.
 
 **I** restores the full Windows-style dashboard with hardware, effects, neural textures, statistics and resolution together. Backtick cycles through full, mini and the docked tab. The bottom bar has previous act, play or pause, next act, mute, song selection, restore defaults and technology details. Select Auto or set a render ceiling of 720p, 900p, 1080p or 1440p. A smaller window still limits the drawable. The resolution readout shows the completed frame’s render size → output size. Display reports the window's pixel area. Auto maintains separate resolution budgets for scalar and tensor caustics. Manual resolutions and ray experiments leave those budgets alone.
+
+Auto tracks each scene, caustics path and output height separately. It warms up for five frames, then uses the most recent 20 to 30 moving GPU samples. A p95 above 14 ms selects a lower internal resolution for that workload. One slow frame cannot trigger the change alone. The Technologies panel reports the completed frame's native, MetalFX or Catmull-Rom route.
 
 The last two seconds of samples show completed frames per second, distinct Metal presentation timestamps per second, median CPU encode time, median GPU time and GPU p95. A dash means that a measurement is unavailable. App physical footprint and Metal allocation may overlap on unified memory. The last line lists extra MetalFX device capabilities awaiting integration. Hover there for the complete feature inventory. A LIVE badge on a row identifies activity in the film. A supported feature can remain IDLE until the relevant cue, resolution or effect is selected.
 
@@ -178,7 +193,7 @@ codec=".build/Taipei Codec Preview.app/Contents/MacOS/TaipeiPreview"
 
 For interactive playback use `"$codec" --hardware-codec --seconds 250 --overlay`. The HUD shows the broadcast monitor from 245 s up to 275 s on a canvas at least 640 pixels wide. Press **V** for the full-screen effect. The normal build and a preview launched without `--hardware-codec` keep the original shader effect.
 
-The preview samples the graded RGB10A2 texture after optional MetalFX and before the HUD. Metal writes Rec. 709 video-range NV12 directly into one of two reserved input surfaces. A serial worker requests hardware H.264 encode and decode at 1280×720 and checks both hardware properties for every decoded image. The next presentation can sample an image at most 100 ms old in both film and elapsed time. A seek, content change or resize invalidates previous images. The shader handles startup, paused playback and missing or late images. Command-T reports hardware use only after a GPU command that sampled a verified result completes.
+The preview samples the graded RGB10A2 texture after optional MetalFX and before the HUD. Metal writes Rec. 709 video-range NV12 directly into one of two reserved input surfaces. A serial worker requests hardware H.264 encode and decode at 1280×720 and checks both hardware properties for every decoded image. The next presentation can sample an image at most 100 ms old in both film and elapsed time. A seek, content change or resize of the clean texture or output invalidates previous images. Automatic changes to the internal resolution preserve the decoder when the clean and output dimensions stay the same. The shader handles startup, paused playback and missing or late images. Command-T reports hardware use only after a GPU command that sampled a verified result completes.
 
 The test compares clean RGB10A2 words and presented BGRA pixels with the original path, checks the decoded image against the full-screen output within the presentation dither, and checks the inset interior separately from its label and border. It also exercises abandoned commands, stale work, missing resources, mode and edition changes, resizing, the cue boundaries and paused playback. The moving test reports distinct decoded images over 60 samples at 1440p output. Its offscreen timings exclude display presentation.
 

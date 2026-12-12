@@ -368,7 +368,18 @@ final class FilmRenderer {
         neuralCausticsEnabled && tensorCausticsSupported
     }
 
-    /// nil until the first film frame has created the raster renderer.
+    /// Use the same completed command as the HUD. The playhead, drawable
+    /// size and automatic budget may already belong to the next frame.
+    func completedFilmState(_ frame: DemoFrame?) -> LiveFilmState? {
+        guard let frame, let size = frame.resolution, let mesh = filmMeshRenderer else { return nil }
+        let resized = size.width != size.outputWidth || size.height != size.outputHeight
+        return LiveFilmState(internalHeight: size.height, outputHeight: size.outputHeight,
+                             scaledWithMetalFX: frame.scaled, scaledWithoutMetalFX: resized && !frame.scaled,
+                             metalFXSupported: mesh.supportsMetalFXSpatial,
+                             particlesDrawn: frame.particles, rotorWash: frame.rotorWash)
+    }
+
+    /// Offscreen diagnostics can also inspect the plan for a requested canvas.
     func liveFilmState(outputWidth: Int, outputHeight: Int, filmSeconds: Float) -> LiveFilmState? {
         guard let mesh = filmMeshRenderer, outputWidth > 0, outputHeight > 0 else { return nil }
         let plan = mesh.resolutionPlan(outputWidth: outputWidth, outputHeight: outputHeight,

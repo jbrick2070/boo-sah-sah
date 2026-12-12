@@ -131,3 +131,115 @@ final class FilmTiming: Sendable {
         }
     }
 }
+
+/// Timed runs need a record for the whole film even when H hides the HUD.
+/// Keep source time paired with its drawable. Callbacks may arrive out of order
+/// and a skipped drawable can report zero even after successful GPU completion.
+final class FilmPresentationAudit: Sendable {
+    private struct Frame: Sendable {
+        let film: Double
+        var presented: Double?
+    }
+    private struct State: Sendable {
+        var frames = [Frame]()
+        var callbacks = 0
+        var completed = 0
+        var lastFilmTime = -1.0
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func submit(film: Double) -> Int {
+        state.withLock {
+            $0.frames.append(Frame(film: film))
+            return $0.frames.count - 1
+        }
+    }
+
+    func complete() { state.withLock { $0.completed += 1 } }
+
+    func present(_ ticket: Int, at seconds: Double) {
+        state.withLock { s in
+            guard s.frames[ticket].presented == nil else { return }
+            let t = seconds.isFinite && seconds > 0 ? seconds : 0
+            s.frames[ticket].presented = t
+            s.callbacks += 1
+            if t > 0 { s.lastFilmTime = max(s.lastFilmTime, s.frames[ticket].film) }
+        }
+    }
+
+    var drained: Bool {
+        state.withLock { $0.completed == $0.frames.count && $0.callbacks == $0.frames.count }
+    }
+
+    func reached(_ end: Double) -> Bool { state.withLock { $0.lastFilmTime >= end } }
+
+    struct Report {
+        let submitted, completed, missing, skipped, duplicates, distinct: Int
+        let fps, maxGap, p95Gap, firstFilm, lastFilm, largestFilmGap: Double
+        let rewound: Bool
+
+        func issue(from start: Double, through end: Double?, requireEnd: Bool) -> String? {
+            if completed != submitted || missing > 0 { return "Timed out waiting for Metal completions or presentation callbacks." }
+            if distinct == 0 { return "No positive drawable presentation timestamp." }
+            // Input simulations intentionally jump the playhead.
+            if let end {
+                if firstFilm - start >= 1 || end - lastFilm >= 1 || largestFilmGap >= 1 || rewound {
+                    return "Presented film coverage was discontinuous or stopped early."
+                }
+                if requireEnd && lastFilm < end { return "The end frame was never presented." }
+            }
+            return nil
+        }
+    }
+
+    func report() -> Report {
+        let s = state.withLock { $0 }
+        let shown = s.frames.filter { ($0.presented ?? 0) > 0 }.sorted {
+            if $0.presented == $1.presented { return $0.film < $1.film }
+            return $0.presented! < $1.presented!
+        }
+        var gaps = [Double](), filmGap = 0.0, rewound = false
+        var last = 0.0, previousFilm = shown.first?.film ?? 0
+        for frame in shown {
+            guard let t = frame.presented, t != last else { continue }
+            if last > 0 { gaps.append(t - last) }
+            let delta = frame.film - previousFilm
+            filmGap = max(filmGap, delta)
+            if delta < -0.001 { rewound = true }
+            previousFilm = frame.film
+            last = t
+        }
+        gaps.sort()
+        let span = last - (shown.first?.presented ?? 0)
+        let distinct = shown.isEmpty ? 0 : gaps.count + 1
+        return Report(submitted: s.frames.count, completed: s.completed, missing: s.frames.count - s.callbacks,
+                      skipped: s.callbacks - shown.count, duplicates: shown.count - distinct, distinct: distinct,
+                      fps: span > 0 ? Double(gaps.count) / span : 0, maxGap: gaps.last ?? 0,
+                      p95Gap: gaps.isEmpty ? 0 : gaps[(gaps.count * 95 + 99) / 100 - 1],
+                      firstFilm: shown.first?.film ?? 0, lastFilm: previousFilm, largestFilmGap: filmGap, rewound: rewound)
+    }
+
+    static func selfTest() -> Bool {
+        let a = FilmPresentationAudit()
+        func add(_ t: Double) -> Int { let ticket = a.submit(film: t); a.complete(); return ticket }
+        func issue() -> String? { a.report().issue(from: 0, through: 1, requireEnd: true) }
+        let start = add(0)
+        guard !a.drained, issue() != nil else { return false }
+        a.present(start, at: 0)
+        guard a.drained, issue() != nil else { return false }
+        let first = add(0), middle = add(0.5)
+        a.present(middle, at: 5.5)
+        a.present(first, at: 5)
+        a.present(add(0.5), at: 5.5)
+        a.present(add(1), at: .nan)
+        guard issue() != nil, !a.reached(1) else { return false }
+        a.present(add(1), at: 6)
+        let r = a.report()
+        guard issue() == nil, a.drained, a.reached(1), r.distinct == 3, r.skipped == 2, r.duplicates == 1,
+              r.fps == 2, r.p95Gap == 0.5, r.maxGap == 0.5 else { return false }
+        a.present(add(2.5), at: 7.5)
+        guard a.report().issue(from: 0, through: 2.5, requireEnd: true) != nil else { return false }
+        a.present(add(0), at: 8)
+        return a.report().rewound
+    }
+}

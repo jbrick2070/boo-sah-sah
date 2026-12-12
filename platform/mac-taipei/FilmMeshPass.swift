@@ -179,8 +179,10 @@ final class FilmMeshRenderer {
     /// - Below family 10 / --no-tensor (scalar caustics): starts at 1080p ceiling + MetalFX; steps per-scene to 900p + MetalFX if 1080p p95 > 14.0 ms.
     static let frameBudgetMs: Double = 16.6
     static let metalFXPromotionMs: Double = 14.0
+    private static let measuredCostWarmupFrames = 5
     private static let measuredCostWindowFrames = 30
-    private static let measuredCostMinSamples = 15
+    // Nearest-rank p95 excludes the single worst frame starting at 20 samples.
+    private static let measuredCostMinSamples = 20
 
     enum InternalResolutionPlan {
         case native(width: Int, height: Int)
@@ -220,15 +222,49 @@ final class FilmMeshRenderer {
     private(set) var lastFrameFocus = false
     private(set) var lastFrameScaled = false
     private(set) var lastFrameResolution: (width: Int, height: Int, outputWidth: Int, outputHeight: Int)?
-    // The scalar path can step down to 900p. Returning to tensors must restore
-    // that path's own measured cap and timing window.
+    // Resizing or toggling caustics changes the cost of the same scene. Keep
+    // both the measurement window and the learned cap local to that workload.
     private struct BudgetKey: Hashable {
         let sceneID: String
         let tensor: Bool
+        let outputHeight: Int
+    }
+    private struct AutomaticResolutionBudget {
+        private struct Window {
+            var warmupRemaining = FilmMeshRenderer.measuredCostWarmupFrames
+            var samples: [Double] = []
+            var scaled = false
+
+            mutating func record(_ gpuMs: Double) -> Bool {
+                guard !scaled else { return false }
+                if warmupRemaining > 0 {
+                    warmupRemaining -= 1
+                    return false
+                }
+                samples.append(gpuMs)
+                if samples.count > FilmMeshRenderer.measuredCostWindowFrames { samples.removeFirst() }
+                guard samples.count >= FilmMeshRenderer.measuredCostMinSamples else { return false }
+                let p95 = samples.sorted()[(samples.count * 95 + 99) / 100 - 1]
+                guard p95 > FilmMeshRenderer.metalFXPromotionMs else { return false }
+                scaled = true
+                samples = []
+                return true
+            }
+        }
+        private var windows: [BudgetKey: Window] = [:]
+
+        mutating func record(_ gpuMs: Double, for key: BudgetKey) -> Bool {
+            guard key.outputHeight > 1080, gpuMs.isFinite, gpuMs > 0 else { return false }
+            return windows[key, default: Window()].record(gpuMs)
+        }
+
+        func heightCap(for key: BudgetKey) -> Int {
+            if windows[key]?.scaled == true { return key.tensor ? 1080 : 900 }
+            return key.tensor ? key.outputHeight : min(key.outputHeight, 1080)
+        }
     }
     private let budgetLock = NSLock()
-    private var sceneInternalHeightCap: [BudgetKey: Int] = [:]
-    private var sceneGpuSamples: [BudgetKey: [Double]] = [:]
+    private var automaticBudget = AutomaticResolutionBudget()
 
     var supportsMetal4TensorCaustics: Bool { sirenTensorPipeline != nil }
     var usesMetal4TensorCaustics: Bool {
@@ -1105,45 +1141,51 @@ final class FilmMeshRenderer {
     /// Returns true if this call newly stepped down `sceneID`.
     @discardableResult
     func recordMeasuredGpuTime(sceneID: String, outputHeight: Int, gpuMs: Double) -> Bool {
-        guard renderHeightLimit == nil, gpuMs.isFinite, gpuMs > 0, outputHeight > 1080,
-              useMetalFX, supportsMetalFXSpatial else {
-            return false
-        }
-        let key = BudgetKey(sceneID: sceneID, tensor: usesMetal4TensorCaustics)
-        let defaultCap = key.tensor ? outputHeight : 1080
-        let minCap = key.tensor ? 1080 : 900
-
+        guard renderHeightLimit == nil, useMetalFX, supportsMetalFXSpatial else { return false }
+        let key = BudgetKey(sceneID: sceneID, tensor: usesMetal4TensorCaustics, outputHeight: outputHeight)
         budgetLock.lock()
         defer { budgetLock.unlock() }
-        let currentCap = sceneInternalHeightCap[key] ?? defaultCap
-        if currentCap <= minCap {
-            return false
-        }
-        var window = sceneGpuSamples[key] ?? []
-        window.append(gpuMs)
-        if window.count > Self.measuredCostWindowFrames {
-            window.removeFirst(window.count - Self.measuredCostWindowFrames)
-        }
-        sceneGpuSamples[key] = window
-        guard window.count >= Self.measuredCostMinSamples else {
-            return false
-        }
-        let sorted = window.sorted()
-        let p95 = sorted[(sorted.count * 95 + 99) / 100 - 1]
-        if p95 > Self.metalFXPromotionMs {
-            sceneInternalHeightCap[key] = minCap
-            sceneGpuSamples.removeValue(forKey: key)
-            return true
-        }
-        return false
+        return automaticBudget.record(gpuMs, for: key)
     }
 
     private func internalHeightCap(for sceneID: String, outputHeight: Int) -> Int {
-        let key = BudgetKey(sceneID: sceneID, tensor: usesMetal4TensorCaustics)
-        let defaultCap = key.tensor ? outputHeight : min(outputHeight, 1080)
+        let key = BudgetKey(sceneID: sceneID, tensor: usesMetal4TensorCaustics, outputHeight: outputHeight)
         budgetLock.lock()
         defer { budgetLock.unlock() }
-        return min(defaultCap, sceneInternalHeightCap[key] ?? defaultCap)
+        return automaticBudget.heightCap(for: key)
+    }
+
+    /// Exercise the live policy without changing the preview's measured caps.
+    static func verifyAutomaticResolutionBudget() throws {
+        var budget = AutomaticResolutionBudget()
+        let tensor = BudgetKey(sceneID: "test", tensor: true, outputHeight: 1440)
+        let smaller = BudgetKey(sceneID: "test", tensor: true, outputHeight: 1200)
+        let scalar = BudgetKey(sceneID: "test", tensor: false, outputHeight: 1440)
+        let other = BudgetKey(sceneID: "other", tensor: true, outputHeight: 1440)
+
+        // Five cold frames, then at most one spike in any 30-frame window.
+        for i in 0..<65 {
+            let ms = i <= 5 || i == 35 ? 80.0 : 14.0
+            guard !budget.record(ms, for: tensor) else { throw PreviewError("Auto scaled on a single spike") }
+        }
+        // A fresh height and caustics path must each warm up and measure independently.
+        for i in 1...30 {
+            for key in [smaller, scalar] {
+                guard budget.record(19, for: key) == (i == 25) else {
+                    throw PreviewError("Auto scaled at the wrong sample for \(key)")
+                }
+            }
+        }
+        guard budget.heightCap(for: smaller) == 1080, budget.heightCap(for: scalar) == 900,
+              budget.heightCap(for: tensor) == 1440 else {
+            throw PreviewError("Auto leaked a cap across output heights or caustics paths")
+        }
+        // The spike at 35 just aged out. Two new slow frames should now move p95 above 14 ms.
+        guard !budget.record(19, for: tensor), budget.record(19, for: tensor),
+              budget.heightCap(for: tensor) == 1080, budget.heightCap(for: other) == 1440 else {
+            throw PreviewError("Auto rolling p95 or scene isolation failed")
+        }
+        print("PASS: Auto resolution warmup, single spike, sustained load, scene, tensor and output height isolation")
     }
 
     func resolutionPlan(outputWidth: Int, outputHeight: Int, sceneID: String) -> InternalResolutionPlan {
@@ -2519,7 +2561,7 @@ final class FilmMeshRenderer {
 
             #if BOO_FILM_CODEC
             let decoded = codec?.record(command, clean: presentSrcTex, constants: presentCB,
-                                        scene: sceneID, scaled: activeSpatialFX != nil, live: live)
+                                        scene: sceneID, live: live)
             let codecTexture = decoded ?? blackTexture
             if decoded != nil { presentCB.hud_flags |= 1 << 13 }
             #else

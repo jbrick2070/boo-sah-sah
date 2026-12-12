@@ -261,7 +261,8 @@ func technologies(
         evidence: strings.text("mac.tech.ev.path_tracing", fallback: "Windows DXR path tracer and NVIDIA NRD denoiser")
     )
 
-    // MetalFX: what the film is really doing (native, scaled, disabled), not only what the GPU supports.
+    // Report the route recorded by the completed film command, including
+    // scaler rejection on hardware that supports MetalFX in general.
     let supportsMetalFXSpatial = MTLFXSpatialScalerDescriptor.supportsDevice(pipeline.device)
     let dlssName = strings.text("mac.tech.row.dlss", fallback: "DLSS Super Resolution")
     func sizes(_ live: LiveFilmState) -> [String: String] {
@@ -282,6 +283,8 @@ func technologies(
                 ? strings.format("mac.tech.ev.metalfx_disabled_scaled",
                                  fallback: "MetalFX is off; {in}p internal image scaled to {out}p with Catmull-Rom", sizes(live))
                 : strings.format("mac.tech.ev.metalfx_disabled", fallback: "MetalFX is off; rendering natively at {out}p", sizes(live))
+        } else if snapshot.liveFilm {
+            evidence = strings.text("mac.tech.ev.render_waiting", fallback: "Waiting for the first film frame")
         } else {
             evidence = strings.text("mac.tech.ev.metalfx_disabled_cli", fallback: "MetalFX spatial scaling turned off (--no-metalfx)")
         }
@@ -292,11 +295,20 @@ func technologies(
                 technology: dlssName,
                 status: appleEquiv("mac.tech.equiv_metalfx_spatial", fallback: "MetalFX spatial upscaling"),
                 evidence: strings.format("mac.tech.ev.metalfx_scaled", fallback: "Rendering {in}p, scaled to {out}p by MetalFX", sizes(live)))
+        } else if live.scaledWithoutMetalFX {
+            dlssLine = TechnologyLine(
+                technology: dlssName,
+                status: strings.format("mac.tech.status_fallback", fallback: "Fallback · {what}", ["what": "Catmull-Rom"]),
+                evidence: strings.format("mac.tech.ev.metalfx_unavailable_scaled",
+                                         fallback: "Catmull-Rom scaled the {in}p image to {out}p", sizes(live)))
         } else {
             dlssLine = TechnologyLine(
                 technology: dlssName, status: supportedStatus,
                 evidence: strings.format("mac.tech.ev.metalfx_native", fallback: "Rendering natively at {out}p; no scaling needed at this size", sizes(live)))
         }
+    } else if snapshot.liveFilm && !snapshot.m1Slice {
+        dlssLine = TechnologyLine(technology: dlssName, status: supportedStatus,
+                                  evidence: strings.text("mac.tech.ev.render_waiting", fallback: "Waiting for the first film frame"))
     } else {
         dlssLine = TechnologyLine(
             technology: dlssName, status: supportedStatus,
@@ -558,7 +570,7 @@ final class TechnologyPanel: NSObject {
     }
 
     /// Rebuilt on every show so the statuses describe the film as it is now. No GPU probes run here:
-    /// the rows come from the player's own counters and the scaling plan in use.
+    /// the rows come from the player's counters and completed frames.
     @objc func show(_ sender: Any?) {
         let (scrollView, size) = makeContent()
         if let panel {

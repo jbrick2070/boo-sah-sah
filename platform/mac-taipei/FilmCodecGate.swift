@@ -138,6 +138,20 @@ func runFilmCodecGate(_ film: FilmRenderer) throws {
     try checkCodec(codec.status == .hardware && full.canvasClean == baseline.canvasClean && full.output != baseline.output, "V clean isolation")
     try checkFullFrame(requireSample(), full)
     try settle()
+    if mesh.supportsMetalFXSpatial {
+        // A 720p clean texture stays 720p when only the internal workload
+        // changes. No discontinuity or explicit user setting change here.
+        let prior = film.renderHeightLimit
+        defer { film.renderHeightLimit = prior }
+        for height in [540, 720] {
+            film.renderHeightLimit = height
+            _ = try capture(cue)
+            try checkCodec(mesh.lastFrameScaled == (height == 540) && codec.sampledHardware,
+                           "lost hardware after internal change to \(height)p with constant 720p clean output")
+            try settle()
+        }
+        print("PASS: native → MetalFX → native kept a verified hardware frame at fixed output size")
+    }
     Thread.sleep(forTimeInterval: 0.12)
     let expired = try capture(cue)
     try checkCodec(expired.output == baseline.output && codec.status == .fallback, "expired decoded result")
@@ -179,17 +193,17 @@ private func movingCodecGate(_ film: FilmRenderer, _ codec: FilmCodec) throws {
     var timings = [Double](), costs = [Double](), age = 0.0
     var sampled = 0, scaled = 0
     var lastTime: Float = -1
-    for index in 0..<84 {
+    for index in 0..<90 {
         try autoreleasepool {
             let seconds = 250 + Float(index) / 60
             let begin = ProcessInfo.processInfo.systemUptime
             let result = try film.renderFilmRasterAndWait(to: target, filmSeconds: seconds, codecHijackActive: true)
-            let state = film.liveFilmState(outputWidth: 2560, outputHeight: 1440, filmSeconds: seconds)
+            let usedScale = film.demoMesh?.lastFrameScaled == true
             film.recordFilmGpuTime(sceneID: result.scene.id, outputHeight: 1440, gpuMs: result.gpuMilliseconds)
             if let failure = codec.failure { throw PreviewError(failure) }
-            if index >= 24 {
+            if index >= 30 {
                 timings.append(result.gpuMilliseconds)
-                if state?.scaledWithMetalFX == true { scaled += 1 }
+                if usedScale { scaled += 1 }
                 if let frame = codec.selected, codec.sampledHardware {
                     sampled += 1
                     let delta = Double(seconds - frame.seconds)

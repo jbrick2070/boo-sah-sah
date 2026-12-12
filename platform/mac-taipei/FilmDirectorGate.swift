@@ -220,7 +220,7 @@ private func checkMovingDirector(_ film: FilmRenderer, director: FilmDirector) t
             if i >= 30 {
                 timings.append(ms)
                 if director.status == .active { active += 1 }
-                if film.liveFilmState(outputWidth: 2560, outputHeight: 1440, filmSeconds: seconds)?.scaledWithMetalFX == true {
+                if film.demoMesh?.lastFrameScaled == true {
                     scaled += 1
                 }
             }

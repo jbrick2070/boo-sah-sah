@@ -10,7 +10,7 @@ enum DemoRayMode: Int, Comparable {
 /// Copy scalar evidence during encoding. Publish it only after that same command
 /// completes, and only if it still belongs to the selected settings.
 struct DemoFrame {
-    let rays, paths, spatial, particles, audio, focus, scaled: Bool
+    let rays, paths, spatial, particles, rotorWash, audio, focus, scaled: Bool
     let batches, glassBatches, rasterPanes, historySamples: Int
     let resolution: (width: Int, height: Int, outputWidth: Int, outputHeight: Int)?
     var gpuMS: Double = 0
@@ -25,7 +25,8 @@ struct DemoFrame {
         paths = rays && batches > 0 && report?.highPathLevel == 3
         spatial = paths && report?.splitApplied == true
         historySamples = spatial ? mesh?.historySamples ?? 0 : 0
-        particles = mesh?.lastFrameDrewParticles == true || mesh?.lastFrameRotorWash == true
+        rotorWash = mesh?.lastFrameRotorWash == true
+        particles = rotorWash || mesh?.lastFrameDrewParticles == true
         audio = live.audioLevel > 0 || live.audioBeat > 0
         focus = mesh?.lastFrameFocus == true
         scaled = mesh?.lastFrameScaled == true
@@ -76,6 +77,27 @@ struct DemoRow: Identifiable {
 
 enum HUDLevel { case full, compact, tab }
 
+/// The SwiftUI dashboard and the AppKit captions need the same bounds, including
+/// the scroll viewport when the full dashboard is taller than the window.
+struct DashboardLayout {
+    let margin, width, scale, contentHeight: CGFloat
+    let panelSize: CGSize
+
+    init(in size: CGSize) {
+        margin = min(16, max(6, size.height * 0.023))
+        width = min(440, max(284, size.width * 0.365))
+        let height = max(0, size.height * 0.84 - margin)
+        contentHeight = 235 + 18 * CGFloat(DemoEffect.allCases.count)
+        scale = min(width / 360, max(0.83, height / contentHeight))
+        panelSize = CGSize(width: 360 * scale, height: min(contentHeight * scale, height))
+    }
+
+    func frame(in bounds: CGRect, right: Bool) -> CGRect {
+        CGRect(x: right ? bounds.maxX - margin - panelSize.width : bounds.minX + margin,
+               y: bounds.maxY - margin - panelSize.height, width: panelSize.width, height: panelSize.height)
+    }
+}
+
 /// The player owns the switches. The view only mirrors actual player state,
 /// including changes made by V, the menu, a scene cut or a late codec result.
 @MainActor final class TechnologyHUD: NSObject, ObservableObject {
@@ -86,7 +108,7 @@ enum HUDLevel { case full, compact, tab }
     private var host: NSHostingView<DemoSurface>?
     private var ticker: Timer?
     @Published private(set) var level: HUDLevel = .full
-    @Published var onRight = false
+    @Published var onRight = false { didSet { positionCaptions() } }
     @Published private(set) var statistics = [(String, String)]()
     @Published private(set) var hardware = [(name: String, supported: Bool, implemented: Bool)]()
     private var scanning = false
@@ -205,6 +227,7 @@ enum HUDLevel { case full, compact, tab }
     func resize(_ new: HUDLevel) {
         level = new
         renderer.hudMinimized = new != .full
+        positionCaptions()
         renderer.invalidateFrame()
         view?.window?.makeFirstResponder(view)
     }
@@ -245,8 +268,15 @@ enum HUDLevel { case full, compact, tab }
         }
     }
 
+    private func positionCaptions() {
+        let full = renderer.showOverlay && !renderer.useM1Slice && !comparing && level == .full
+        // SwiftUI uses leading/trailing alignment. AppKit needs the physical edge.
+        view?.captionView.dashboardOnRight = full ? (onRight != strings.isRightToLeft) : nil
+    }
+
     private func updateHost() {
         guard let view else { return }
+        positionCaptions()
         ticker?.invalidate()
         ticker = nil
         guard comparing || (renderer.showOverlay && !renderer.useM1Slice) else {
@@ -628,13 +658,12 @@ struct DemoSurface: View {
             if hud.comparing {
                 comparison(proxy.size)
             } else {
-                let margin = min(16, max(6, proxy.size.height * 0.023))
-                let width = min(440, max(284, proxy.size.width * 0.365))
+                let layout = DashboardLayout(in: proxy.size)
                 Group {
                     switch hud.level {
                     case .full:
-                        dashboard(width: width, height: proxy.size.height * 0.84 - margin)
-                    case .compact: compact.frame(width: width)
+                        dashboard(layout)
+                    case .compact: compact.frame(width: layout.width)
                     case .tab:
                         Button { hud.resize(.full) } label: {
                             Label("HUD", systemImage: "plus").font(.system(size: 12, weight: .bold))
@@ -644,11 +673,11 @@ struct DemoSurface: View {
                 }
                 .background(Color(red: 0.01, green: 0.022, blue: 0.046).opacity(0.91))
                 .overlay(Rectangle().strokeBorder(jade.opacity(0.68), lineWidth: 1))
-                .padding(margin)
+                .padding(layout.margin)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: hud.onRight ? .topTrailing : .topLeading)
                 if hud.level == .full {
                     transportBar(width: proxy.size.width)
-                        .padding(.trailing, margin).padding(.bottom, proxy.size.height * 0.036)
+                        .padding(.trailing, layout.margin).padding(.bottom, proxy.size.height * 0.036)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                         .environment(\.layoutDirection, .leftToRight)
                 }
@@ -718,9 +747,7 @@ struct DemoSurface: View {
 
     // One dashboard, in the same reading order as the Windows film. The
     // small-window fallback scrolls the same content without hiding a section.
-    private func dashboard(width: CGFloat, height: CGFloat) -> some View {
-        let panelHeight = 235 + 18 * CGFloat(DemoEffect.allCases.count)
-        let factor = min(width / 360, max(0.83, height / panelHeight))
+    private func dashboard(_ layout: DashboardLayout) -> some View {
         let content = VStack(spacing: 0) {
             HStack(spacing: 7) {
                 Text(hud.text("hardware").uppercased()).foregroundStyle(jade).tracking(0.8)
@@ -797,13 +824,13 @@ struct DemoSurface: View {
         .padding(.horizontal, 8)
         .font(.system(size: 11.8, weight: .medium, design: .monospaced))
         .lineLimit(1).minimumScaleFactor(0.67)
-        .frame(width: 360, height: panelHeight)
-        .scaleEffect(factor)
-        .frame(width: 360 * factor, height: panelHeight * factor)
+        .frame(width: 360, height: layout.contentHeight)
+        .scaleEffect(layout.scale)
+        .frame(width: layout.panelSize.width, height: layout.contentHeight * layout.scale)
         return ViewThatFits(in: .vertical) {
             content.fixedSize()
             ScrollView { content }
-        }.frame(width: 360 * factor, height: min(panelHeight * factor, height))
+        }.frame(width: layout.panelSize.width, height: layout.panelSize.height)
     }
 
     private var orchidDevices: String {

@@ -64,7 +64,11 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
 
 @MainActor func checkTechnologyHUD(renderer: TaipeiRenderer, strings: UiStringsCatalog) throws {
     _ = NSApplication.shared
+    try CaptionView.verifyHUDLayout(resourcesURL: renderer.resourcesURL)
+    try FilmMeshRenderer.verifyAutomaticResolutionBudget()
     try verifyDemo(FilmTiming.selfTest(), "frame timing, expiry or missing display timestamps")
+    try verifyDemo(FilmPresentationAudit.selfTest(), "timed presentation accounting")
+    print("PASS: missing, skipped, duplicate, delayed and out-of-order presentation timestamps, gaps and end frame")
     let film = renderer.filmRenderer
     try film.preloadFilmRaster()
     guard let mesh = film.demoMesh else { throw PreviewError("Missing film mesh") }
@@ -74,6 +78,11 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     let view = TaipeiView(frame: NSRect(x: 0, y: 0, width: 960, height: 540), device: device)
     view.isPaused = true
     view.autoResizeDrawable = false
+    view.auditHeight = 1440
+    view.needsLayout = true
+    view.layoutSubtreeIfNeeded()
+    try verifyDemo(view.drawableSize == CGSize(width: 2560, height: 1440), "timed output height")
+    view.auditHeight = nil
     view.drawableSize = CGSize(width: 960, height: 540)
     renderer.liveView = view
     let hud = TechnologyHUD(renderer: renderer, strings: strings, details: {})
@@ -89,6 +98,10 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     try key(4, "h")
     try verifyDemo(renderer.showOverlay && hud.rows.count == DemoEffect.allCases.count && view.subviews.count == 1,
                    "HUD did not open")
+    try verifyDemo(view.captionView.dashboardOnRight == strings.isRightToLeft, "initial caption side")
+    hud.onRight = true
+    try verifyDemo(view.captionView.dashboardOnRight == !strings.isRightToLeft, "caption side change")
+    hud.onRight = false
     let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 960, height: 540, mipmapped: false)
     desc.usage = .renderTarget
     desc.storageMode = .shared
@@ -156,6 +169,7 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     #endif
     try key(48, "\t")
     try verifyDemo(hud.level == .compact && renderer.hudMinimized, "compact HUD")
+    try verifyDemo(view.captionView.dashboardOnRight == nil, "caption area after minimizing HUD")
     _ = try frame(105)
     try captureDemo(hud, "compact", film: reference)
     #if BOO_FILM_CLEAN
@@ -175,18 +189,65 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     output1440.storageMode = .private
     output1440.usage = .renderTarget
     guard let canvas = device.makeTexture(descriptor: output1440) else { throw PreviewError("Resolution test") }
-    for height in TechnologyHUD.heights {
-        hud.setLimit(height)
-        _ = try film.renderFilmRasterAndWait(to: canvas, filmSeconds: 105)
-        let dims = mesh.lastFrameResolution
+    func scaleLine() throws -> TechnologyLine {
+        let lines = technologies(for: renderer.pipeline, resourcesURL: renderer.resourcesURL, strings: strings,
+                                 snapshot: renderer.liveSnapshot(), runProbes: false)
+        let title = strings.text("mac.tech.row.dlss", fallback: "DLSS Super Resolution")
+        guard let line = lines.first(where: { $0.technology == title }) else { throw PreviewError("Missing scaler evidence") }
+        return line
+    }
+    func resolutionFrame(_ height: Int) throws {
+        let result = try film.renderFilmRasterAndWait(to: canvas, filmSeconds: 105)
+        renderer.demoFrame = DemoFrame(mesh: mesh, live: FilmLiveControls()).timed(result.gpuMilliseconds)
+        hud.refresh()
+        let dims = renderer.demoFrame?.resolution
         try verifyDemo(dims?.height == height && dims?.width == height * 16 / 9 && dims?.outputHeight == 1440
                        && dims?.outputWidth == 2560, "resolution \(height)")
+        // The attached view is still 960×540. Reporting its plan would lose
+        // the completed command's 1440p output and the true scaling route.
+        let live = renderer.liveSnapshot().live
+        let fx = mesh.lastFrameScaled
+        let fallback = height < 1440 && !fx
+        try verifyDemo(live?.internalHeight == height && live?.outputHeight == 1440 &&
+                       live?.scaledWithMetalFX == fx && live?.scaledWithoutMetalFX == fallback,
+                       "completed resolution \(height)")
+        try verifyDemo(hud.rows.contains { $0.id == .metalFX && $0.active == fx }, "HUD scaler activity")
+        if mesh.supportsMetalFXSpatial {
+            let line = try scaleLine()
+            let key: String
+            if !film.useMetalFX {
+                key = fallback ? "disabled_scaled" : "disabled"
+                try verifyDemo(!fx && line.status == strings.text("mac.tech.status_disabled", fallback: "Disabled"),
+                               "disabled scaler status")
+            } else if fallback {
+                key = "unavailable_scaled"
+                try verifyDemo(line.status.contains("Catmull-Rom"), "missing Catmull-Rom fallback")
+            } else {
+                key = fx ? "scaled" : "native"
+            }
+            let expected = strings.format("mac.tech.ev.metalfx_" + key, fallback: "",
+                                          ["in": String(height), "out": "1440"])
+            try verifyDemo(!expected.isEmpty && line.evidence == expected, "Technologies scaler \(key)")
+        }
+    }
+    for height in TechnologyHUD.heights {
+        hud.setLimit(height)
+        try verifyDemo(renderer.liveSnapshot().live == nil, "resolution published before completion")
+        if mesh.supportsMetalFXSpatial {
+            let waiting = strings.text("mac.tech.ev.render_waiting", fallback: "Waiting for the first film frame")
+            try verifyDemo(try scaleLine().evidence == waiting, "stale scaler report after a resolution change")
+        }
+        try resolutionFrame(height)
         print("Resolution \(height * 16 / 9)×\(height) → 2560×1440 | MetalFX \(mesh.lastFrameScaled)")
-        if height == 720 {
+        if height == 720 && mesh.supportsMetalFXSpatial {
             hud.set(.metalFX, false)
-            _ = try film.renderFilmRasterAndWait(to: canvas, filmSeconds: 105)
-            try verifyDemo(!mesh.lastFrameScaled && mesh.lastFrameResolution?.height == 720, "spatial fallback")
+            try resolutionFrame(720)
             hud.set(.metalFX, true)
+            // Exercise the actual >2× rejection in resolutionPlan without
+            // disabling MetalFX or injecting a synthetic frame report.
+            film.renderHeightLimit = 540
+            try resolutionFrame(540)
+            try verifyDemo(!mesh.lastFrameScaled && film.useMetalFX, "invalid scaling ratio accepted")
         }
     }
     _ = try frame(105)

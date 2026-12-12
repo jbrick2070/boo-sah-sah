@@ -27,6 +27,13 @@ struct PreviewError: Error, CustomStringConvertible {
 }
 
 final class PreviewAppDelegate: NSObject, NSApplicationDelegate {
+    var timedRunPending = false
+    func applicationWillTerminate(_ notification: Notification) {
+        if timedRunPending {
+            fputs("Timed playback ended before the presentation audit finished.\n", stderr)
+            exit(1)
+        }
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     @objc func showAboutPanel(_ sender: Any?) {
@@ -48,6 +55,8 @@ final class PreviewAppDelegate: NSObject, NSApplicationDelegate {
 }
 
 final class TaipeiView: MTKView {
+    /// Timed diagnostics can target a fixed output independent of the window backing size.
+    var auditHeight: Int?
     var onTogglePlayPause: (() -> Void)?
     var onScrub: ((Double) -> Void)?
     var onJumpToScene: ((Int) -> Void)?
@@ -200,7 +209,7 @@ final class TaipeiView: MTKView {
     private func resizeDrawable() {
         let backing = convertToBacking(bounds).size
         // 1440p leaves GPU headroom for 60 Hz on the M6 with caustics enabled.
-        let height = Int(min(1440, backing.height, backing.width * 9 / 16)) / 9 * 9
+        let height = auditHeight ?? Int(min(1440, backing.height, backing.width * 9 / 16)) / 9 * 9
         guard height > 0 else { return }
         let size = CGSize(width: height * 16 / 9, height: height)
         if drawableSize != size { drawableSize = size }
@@ -226,7 +235,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var hudTiming: FilmTiming?
     private var showProgress: Bool { showOverlay && !hudMinimized }
     var flipFilmRaster = false
-    var trackLiveGpuTimings = false
+    var presentationAudit: FilmPresentationAudit?
+    private var submissionSerial: UInt64 = 0
+    private var heldRetries = 0
     var isMuted = false
     var demoRevision = 0
     var demoFrame: DemoFrame?
@@ -268,6 +279,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     /// The next draw renders even if nothing in the frame key changed (window shown again, screen changed...).
     func invalidateFrame() {
         lastFrameKey = nil
+        heldRetries = 0
         #if BOO_FILM_CODEC
         filmRenderer.codec?.invalidate()
         #endif
@@ -312,12 +324,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         snapshot.tensorCaustics = filmRenderer.usesFilmTensorCaustics
         snapshot.reducedFlash = reducedFlash
         snapshot.reducedMotion = reducedMotion
-        if let clock = transportClock, let view = liveView {
-            let size = view.drawableSize
-            snapshot.live = filmRenderer.liveFilmState(
-                outputWidth: Int(size.width), outputHeight: Int(size.height),
-                filmSeconds: Float(clock.currentSeconds))
-        }
+        snapshot.live = filmRenderer.completedFilmState(demoFrame)
         return snapshot
     }
     weak var liveView: MTKView?
@@ -591,7 +598,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         transportClock?.pause()
         soundtrack?.apply()
         fputs("\(error)\n", stderr)
-        if trackLiveGpuTimings {
+        if presentationAudit != nil {
             exit(1)
         }
         if !hasShownRenderErrorAlert {
@@ -650,7 +657,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             return
         }
         let sem = inFlightSemaphore
-        let recordTiming = trackLiveGpuTimings
+        let audit = presentationAudit
+        let moving = clock.isPlaying
+        let sampleBudget = moving && !view.inLiveResize
         let filmSeconds = Float(seconds)
         let state = filmRenderer.sceneState(at: filmSeconds)
         let useRasterThisFrame = !useM1Slice
@@ -669,8 +678,28 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             let revision = demoRevision
             let evidence = DemoFrame(mesh: useRasterThisFrame ? filmRenderer.demoMesh : nil, live: live)
             let cpuMS = timing == nil ? 0 : (ProcessInfo.processInfo.systemUptime - cpuStart) * 1000
-            if let timing {
-                drawable.addPresentedHandler { timing.present($0.presentedTime) }
+            submissionSerial &+= 1
+            let serial = submissionSerial
+            if moving { heldRetries = 0 }
+            let ticket = audit?.submit(film: seconds)
+            if timing != nil || audit != nil || !moving {
+                drawable.addPresentedHandler { [weak self, weak view] shown in
+                    let t = shown.presentedTime
+                    timing?.present(t)
+                    if let ticket { audit?.present(ticket, at: t) }
+                    // A discarded last drawable must not strand a paused or
+                    // final image. Never invalidate a newer frame or seek.
+                    if !moving && !(t > 0 && t.isFinite) {
+                        DispatchQueue.main.async {
+                            guard let self, let view, self.submissionSerial == serial,
+                                  self.demoRevision == revision, self.heldRetries < 2,
+                                  self.transportClock?.isPlaying == false, !view.isPaused,
+                                  view.window?.occlusionState.contains(.visible) == true else { return }
+                            self.heldRetries += 1
+                            self.lastFrameKey = nil
+                        }
+                    }
+                }
             }
             command.addCompletedHandler { [weak self, weak view] cmd in
                 let failure: Error? = cmd.status == .error
@@ -678,7 +707,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
                 if cmd.status == .completed, let self {
                     self.liveTimingLock.lock()
                     self.completedLiveFrames += 1
-                    if recordTiming, cmd.gpuEndTime > cmd.gpuStartTime, cmd.gpuStartTime > 0 {
+                    if audit != nil, cmd.gpuEndTime > cmd.gpuStartTime, cmd.gpuStartTime > 0 {
                         let completedNanos = DispatchTime.now().uptimeNanoseconds
                         if self.firstLiveFrameNanos == nil {
                             self.firstLiveFrameNanos = completedNanos
@@ -695,12 +724,13 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
                             guard let self, revision == self.demoRevision else { return }
                             self.demoFrame = evidence.timed(ms)
                             // Keep the optional ray workload out of the raster resolution budget.
-                            if self.demoRayMode == .raster && ms > 0 {
+                            if sampleBudget && self.demoRayMode == .raster && ms > 0 {
                                 self.filmRenderer.recordFilmGpuTime(sceneID: state.id, outputHeight: outputHeight, gpuMs: ms)
                             }
                         }
                     }
                 }
+                if cmd.status == .completed { audit?.complete() }
                 sem.signal()
                 if let failure {
                     DispatchQueue.main.async { [weak self] in self?.handleRenderFailure(failure, view: view) }
@@ -918,10 +948,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             }
             let remainingWarmup = (idx == 0) ? max(0, warmupFrames - 1) : warmupFrames
             var switchedToMetalFX = false
-            for w in 0..<remainingWarmup {
+            for _ in 0..<remainingWarmup {
                 let res = try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: sample.seconds)
-                // Ignore the first 5 cold-start warm-up frames before evaluating measured-cost MetalFX promotion.
-                if w >= 5 && filmRenderer.recordFilmGpuTime(sceneID: sample.scene, outputHeight: height, gpuMs: res.gpuMilliseconds) {
+                if filmRenderer.recordFilmGpuTime(sceneID: sample.scene, outputHeight: height, gpuMs: res.gpuMilliseconds) {
                     switchedToMetalFX = true
                 }
             }
@@ -1286,12 +1315,12 @@ func printHelp() {
       --enable-signal-hijack       Enable Signal Hijack shader codec substitute
       --lang <tag>                 Override UI language tag (e.g. en-US)
       --muted                      Start live playback muted
-      --duration <seconds>         Run live playback for <seconds>, report timings, exit
+      --duration <seconds>         Audit live GPU and display timings, fail on missing presentation, exit
       --show-technologies          Open the Technologies window at launch
       --scene <id>                 Start live playback or capture at scene <id>
-      --seconds <t>                Film time in seconds (0-360) for launch or capture
+      --seconds <t>                Film time (0 to <360 for launch, 0 to 360 for capture)
       --out <path.png>             Render a single PNG frame and exit
-      --height <h>                 Capture height (multiple of 9, 180-2160; default 540)
+      --height <h>                 PNG height (180-2160) or timed output (180-1440), multiple of 9
 
     Diagnostics & self-tests:
       --credits                    Print third-party credits and attributions and exit
@@ -1343,6 +1372,15 @@ func printHelp() {
     print("  --hardware-codec             Try hardware H.264 during live Signal Hijack")
     print("  --selftest-film-codec        Check clean canvas and hardware delivery offscreen")
     #endif
+}
+
+/// Keep the application loop servicing presentation callbacks during shutdown.
+@MainActor private func awaitFilmEvents(until deadline: DispatchTime, ready: @escaping @MainActor () -> Bool,
+                                        then finish: @escaping @MainActor () -> Void) {
+    if ready() || DispatchTime.now() >= deadline { finish(); return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+        awaitFilmEvents(until: deadline, ready: ready, then: finish)
+    }
 }
 
 @MainActor func runPreview() throws {
@@ -1904,6 +1942,12 @@ func printHelp() {
         } else {
             startSeconds = 0.0
         }
+        guard startSeconds >= 0, startSeconds < renderer.filmRenderer.durationSeconds else {
+            throw PreviewError("Live playback starts from 0 to less than 360 seconds. Use --out to capture the endpoint.")
+        }
+        if let height = explicitHeight, liveDurationSeconds == nil || height > 1440 {
+            throw PreviewError("Use --height with --out or a timed run (--duration, maximum output height 1440).")
+        }
         if !useM1Slice {
             try renderer.filmRenderer.preloadFilmRaster()
             #if BOO_FILM_CLEAN
@@ -1927,7 +1971,7 @@ func printHelp() {
             #endif
         }
         if liveDurationSeconds != nil {
-            renderer.trackLiveGpuTimings = true
+            renderer.presentationAudit = FilmPresentationAudit()
         }
         let expectedDuration = renderer.filmRenderer.durationSeconds
         let score = try loadScorePlayer(
@@ -1957,6 +2001,7 @@ func printHelp() {
         soundtrack.select(1)
         let app = NSApplication.shared
         let delegate = PreviewAppDelegate()
+        delegate.timedRunPending = liveDurationSeconds != nil
         let technologyPanel = TechnologyPanel(pipeline: renderer.pipeline,
                                               resourcesURL: resources,
                                               strings: strings,
@@ -2104,6 +2149,9 @@ func printHelp() {
         window.collectionBehavior.insert(.fullScreenPrimary)
         let view = TaipeiView(frame: window.contentLayoutRect, device: renderer.pipeline.device)
         view.autoResizeDrawable = false
+        view.auditHeight = explicitHeight
+        // Vertical flip ends with a blit into the drawable.
+        view.framebufferOnly = !(flipFilmRaster && !useM1Slice)
         view.wantsLayer = true
         view.layer?.contentsGravity = .resizeAspect
         view.layer?.backgroundColor = NSColor.black.cgColor
@@ -2169,7 +2217,7 @@ func printHelp() {
         soundtrack.startFollowing()
         app.activate()
         if showTechnologies { technologyPanel.show(nil) }
-        if let dur = liveDurationSeconds {
+        if let dur = liveDurationSeconds, let audit = renderer.presentationAudit {
             #if BOO_FILM_CLEAN
             let checkCleanOutput = cleanOutput
             #endif
@@ -2220,43 +2268,66 @@ func printHelp() {
                     fflush(stdout)
                 }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + dur) { [weak view, weak renderer] in
-                view?.isPaused = true
-                renderer?.transportClock?.pause()
-                renderer?.score?.stop()
-                renderer?.soundtrack?.apply()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                    if let failure = renderer?.recordedLiveCommandFailure() {
-                        fputs("Live dry-run had a failed Metal command buffer: \(failure)\n", stderr)
-                        exit(1)
+            let requiredThrough = runLiveInputTest ? nil : min(startSeconds + dur, expectedDuration)
+            let requireEnd = requiredThrough == expectedDuration
+            DispatchQueue.main.asyncAfter(deadline: .now() + dur) {
+                awaitFilmEvents(until: .now() + 2, ready: {
+                    !requireEnd || (transportClock.isAtEnd && audit.reached(expectedDuration))
+                }) {
+                    let ended = transportClock.isAtEnd
+                    view.isPaused = true
+                    transportClock.pause()
+                    renderer.score?.stop()
+                    renderer.soundtrack?.apply()
+                    awaitFilmEvents(until: .now() + 2, ready: { audit.drained }) {
+                        finishAudit(ended)
                     }
-                    let recorded = renderer?.recordedLiveGpuTimings() ?? (timings: [], firstFrameNanos: nil)
-                    let timings = recorded.timings.sorted()
-                    if timings.isEmpty {
-                        fputs("Live dry-run completed with 0 rendered frames.\n", stderr)
-                        exit(1)
-                    }
-                    #if BOO_FILM_CLEAN
-                    if checkCleanOutput {
-                        let status = renderer?.filmRenderer.demoMesh?.cleanFeed?.status
-                        guard let clean = status, clean.connected, clean.failure == nil, clean.received > 0 else {
-                            fputs("Clean output dry-run failed: \(status?.failure ?? "no receiver acknowledgement")\n", stderr)
-                            exit(1)
-                        }
-                        print("Clean output | \(clean.width)×\(clean.height) RGB10A2 | \(clean.received) ACKs at this size")
-                    }
-                    #endif
-                    let median = timings[timings.count / 2]
-                    let p95 = timings[(timings.count * 95 + 99) / 100 - 1]
-                    let maxMs = timings[timings.count - 1]
-                    let drawableSize = view?.drawableSize ?? .zero
-                    let launchMs = recorded.firstFrameNanos.map { Double($0 &- processLaunchNanos) / 1_000_000.0 } ?? 0.0
-                    let mem = processMemoryFootprintMB()
-                    print(String(format: "live dry-run | %.1fs | %dx%d | %d frames | median %.2f ms | p95 %.2f ms | max %.2f ms | launch-to-first-frame %.1f ms | footprint %.1f MB (peak %.1f MB)",
-                                 dur, Int(drawableSize.width), Int(drawableSize.height), timings.count, median, p95, maxMs, launchMs, mem.currentMB, mem.peakMB))
-                    fflush(stdout)
-                    NSApplication.shared.terminate(nil)
                 }
+            }
+            @MainActor func finishAudit(_ ended: Bool) {
+                if let failure = renderer.recordedLiveCommandFailure() {
+                    fputs("Live dry-run had a failed Metal command buffer: \(failure)\n", stderr)
+                    exit(1)
+                }
+                let stats = audit.report()
+                print(String(format: "Display | %d submitted, %d completed, %d distinct presentations | %d skipped, %d duplicates, %d missing | %.2f fps | p95 gap %.2f ms, max %.2f ms | film %.3f–%.3f s, largest step %.3f s",
+                             stats.submitted, stats.completed, stats.distinct, stats.skipped, stats.duplicates, stats.missing,
+                             stats.fps, stats.p95Gap * 1000, stats.maxGap * 1000, stats.firstFilm, stats.lastFilm, stats.largestFilmGap))
+                if let issue = stats.issue(from: startSeconds, through: requiredThrough, requireEnd: requireEnd) {
+                    fputs("Live playback failed: \(issue)\n", stderr)
+                    exit(1)
+                }
+                if requireEnd && !ended {
+                    fputs("Live playback failed: score never reached its end.\n", stderr)
+                    exit(1)
+                }
+                let recorded = renderer.recordedLiveGpuTimings()
+                let timings = recorded.timings.sorted()
+                if timings.isEmpty {
+                    fputs("Live dry-run completed with 0 rendered frames.\n", stderr)
+                    exit(1)
+                }
+                #if BOO_FILM_CLEAN
+                if checkCleanOutput {
+                    let status = renderer.filmRenderer.demoMesh?.cleanFeed?.status
+                    guard let clean = status, clean.connected, clean.failure == nil, clean.received > 0 else {
+                        fputs("Clean output dry-run failed: \(status?.failure ?? "no receiver acknowledgement")\n", stderr)
+                        exit(1)
+                    }
+                    print("Clean output | \(clean.width)×\(clean.height) RGB10A2 | \(clean.received) ACKs at this size")
+                }
+                #endif
+                let median = timings[timings.count / 2]
+                let p95 = timings[(timings.count * 95 + 99) / 100 - 1]
+                let maxMs = timings[timings.count - 1]
+                let drawableSize = view.drawableSize
+                let launchMs = recorded.firstFrameNanos.map { Double($0 &- processLaunchNanos) / 1_000_000.0 } ?? 0.0
+                let mem = processMemoryFootprintMB()
+                print(String(format: "live dry-run | %.1fs | %dx%d | %d GPU timings | median %.2f ms | p95 %.2f ms | max %.2f ms | launch-to-first-GPU-completion %.1f ms | footprint %.1f MB (peak %.1f MB)",
+                             dur, Int(drawableSize.width), Int(drawableSize.height), timings.count, median, p95, maxMs, launchMs, mem.currentMB, mem.peakMB))
+                fflush(stdout)
+                delegate.timedRunPending = false
+                NSApplication.shared.terminate(nil)
             }
         }
         withExtendedLifetime((delegate, technologyPanel, hud, window, renderer)) { app.run() }

@@ -42,6 +42,10 @@ final class CaptionView: NSView {
     private var text = ""
     /// The H info card occupies the bottom left of the picture.
     var raised = false { didSet { if raised != oldValue { layoutCaption() } } }
+    /// Physical edge of the expanded dashboard. Compact and hidden modes leave the caption lane clear.
+    var dashboardOnRight: Bool? {
+        didSet { if dashboardOnRight != oldValue { layoutCaption() } }
+    }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -73,17 +77,72 @@ final class CaptionView: NSView {
         guard let bounds = superview?.bounds, !text.isEmpty else { return }
         let height = min(bounds.height, bounds.width * 9 / 16)
         let width = height * 16 / 9
-        let pictureBottom = (bounds.height - height) / 2
+        guard height > 0 else { return }
+        let picture = NSRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2,
+                             width: width, height: height)
         label.font = .systemFont(ofSize: max(13, (height * 0.033).rounded()), weight: .semibold)
-        label.preferredMaxLayoutWidth = width * 0.84
-        let size = label.sizeThatFits(NSSize(width: width * 0.84, height: height))
         let padding = max(6, height * 0.012)
-        let boxWidth = size.width + padding * 3
-        let boxHeight = size.height + padding * 2
-        frame = NSRect(x: ((bounds.width - boxWidth) / 2).rounded(),
-                       y: (pictureBottom + height * (raised ? 0.165 : 0.055)).rounded(),
-                       width: boxWidth.rounded(), height: boxHeight.rounded())
-        label.frame = NSRect(x: padding * 1.5, y: padding, width: size.width, height: size.height)
+        let bottom = (picture.minY + height * (raised || dashboardOnRight != nil ? 0.165 : 0.055)).rounded()
+        func measure(center: CGFloat, maxWidth: CGFloat) -> NSRect {
+            let limit = max(1, floor(maxWidth))
+            label.preferredMaxLayoutWidth = limit
+            let size = label.sizeThatFits(NSSize(width: limit, height: height))
+            let boxWidth = min(limit, ceil(size.width)) + padding * 3
+            return NSRect(x: (center - boxWidth / 2).rounded(), y: bottom,
+                          width: boxWidth, height: ceil(size.height) + padding * 2)
+        }
+        var box = measure(center: picture.midX, maxWidth: width * 0.84)
+        if let right = dashboardOnRight {
+            let panel = DashboardLayout(in: bounds.size).frame(in: bounds, right: right)
+            if panel.insetBy(dx: -padding, dy: -padding).intersects(box) {
+                // Wrap in the visible part of the film, accounting for letterboxing in full screen.
+                let leftEdge = right ? picture.minX : panel.maxX
+                let rightEdge = right ? panel.minX : picture.maxX
+                box = measure(center: (leftEdge + rightEdge) / 2,
+                              maxWidth: min(width * 0.84, rightEdge - leftEdge - padding * 5))
+            }
+        }
+        frame = box
+        label.frame = self.bounds.insetBy(dx: padding * 1.5, dy: padding)
+    }
+
+    /// Exercise the actual wrapping label offscreen. The SwiftUI HUD captures omit this sibling view.
+    static func verifyHUDLayout(resourcesURL: URL) throws {
+        let parent = NSView(frame: .zero)
+        let caption = CaptionView(frame: .zero)
+        parent.addSubview(caption)
+        let directory = resourcesURL.appendingPathComponent("assets/strings")
+        let languages = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+        guard !languages.isEmpty else { throw PreviewError("Missing caption catalogs") }
+        let sizes = [NSSize(width: 480, height: 270), NSSize(width: 960, height: 540),
+                     NSSize(width: 1440, height: 900), NSSize(width: 2560, height: 1080)]
+        let keys = FilmCaptions.cues.flatMap { [$0.family, $0.midnight] } + [FilmCaptions.endCardKey]
+        for language in languages {
+            let tag = language.deletingPathExtension().lastPathComponent
+            let strings = UiStringsCatalog(resourcesURL: resourcesURL, preferredLanguage: tag)
+            for key in keys {
+                caption.show(strings.text(key, fallback: ""), alpha: 1)
+                for size in sizes {
+                    parent.setFrameSize(size)
+                    caption.raised = true
+                    for right in [false, true] {
+                        caption.dashboardOnRight = right
+                        let panel = DashboardLayout(in: size).frame(in: parent.bounds, right: right)
+                        guard !caption.isHidden, !caption.frame.isEmpty, parent.bounds.contains(caption.frame),
+                              !caption.frame.intersects(panel), caption.frame.minY > size.height * 0.14 else {
+                            throw PreviewError("Caption overlap \(tag) \(key) \(size) right=\(right)")
+                        }
+                    }
+                    caption.dashboardOnRight = nil
+                    caption.raised = false
+                    guard abs(caption.frame.midX - parent.bounds.midX) <= 1 else {
+                        throw PreviewError("Caption did not recenter \(tag) \(key) \(size)")
+                    }
+                }
+            }
+        }
+        print("PASS: \(keys.count) captions including end card, \(languages.count) locales, both HUD sides, \(sizes.count) sizes and restore")
     }
 }
 
