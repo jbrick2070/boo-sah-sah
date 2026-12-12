@@ -1554,6 +1554,28 @@ final class FilmMeshRenderer {
         }
 
         var sceneCB = frameView.scene_constants
+        // Ray-only Scene constants for the authored opaque ray fragment. The raster, depth, cutout, sky and glass stages keep
+        // `sceneCB` untouched. High diffuse (source level 3 in interFlags bits 15-16) needs the same exact frame/TLAS readiness
+        // as every other ray batch, a non-orbital beauty frame, and a non-Lite quality preset. Bit 17 (history seed) stays clear,
+        // so the authored fixed per-pixel seed is used. Bit 19 is the source benchmark marker bit, set only by a headless gate.
+        var rayOpaqueCB = sceneCB
+        if let ray = rayLighting, raySnapshot != nil {
+            let flags = sceneCB.interFlags
+            if ray.diagnosticFourPathMarker {
+                rayOpaqueCB.interFlags |= 1 << 19
+                rayReport.diagnosticMarkerRequested = true
+            }
+            if ray.highDiffusePath {
+                if frameView.is_orbital { rayReport.highPathSkipped = "orbital" }
+                else if (flags >> 8) & 0xF != 0 { rayReport.highPathSkipped = "non-beauty AOV" }
+                else if flags & (1 << 20) != 0 { rayReport.highPathSkipped = "Lite quality" }
+                else if flags & (3 << 15) != 0 || flags & (1 << 17) != 0 { rayReport.highPathSkipped = "path bits already set" }
+                else {
+                    rayOpaqueCB.interFlags |= 3 << 15
+                    rayReport.highPathLevel = 3
+                }
+            }
+        }
         var drawCB = FilmMetalDrawUniforms(frameView.draw_constants)
 
         if frameView.is_orbital {
@@ -1709,7 +1731,11 @@ final class FilmMeshRenderer {
             func bindRay(_ variant: FilmRayLighting.Variant, _ snap: FilmRayReceiverAtlas.Snapshot, _ ray: FilmRayLighting) throws {
                 guard bound != .ray(variant) else { return }
                 let t = ray.slots[variant]!
-                colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: try t.buffer("Scene"))
+                if variant == .opaque {
+                    colorEnc.setFragmentBytes(&rayOpaqueCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: try t.buffer("Scene"))
+                } else {
+                    colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: try t.buffer("Scene"))
+                }
                 colorEnc.setFragmentBuffer(activeInstanceBuffer, offset: 0, index: try t.buffer("sceneInstances"))
                 colorEnc.setFragmentBuffer(firstIndicesBuffer, offset: 0, index: try t.buffer("meshFirstIndices"))
                 colorEnc.setFragmentBuffer(vertexBuffer, offset: 0, index: try t.buffer("vertices"))

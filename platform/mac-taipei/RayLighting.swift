@@ -55,6 +55,10 @@ final class FilmRayLighting {
         var rayOnlyRowCount = 0
         var rayOnlyRowsInDrawRanges = 0
         var declined = FilmRayReceiverAtlas.Declined()
+        /// Source diffuse path level written into the opaque ray fragment's Scene constants this frame (0 = ordinary, 3 = High).
+        var highPathLevel = 0
+        var highPathSkipped: String?
+        var diagnosticMarkerRequested = false
         var cutoutInstances = 0
         var tlasBytes = 0, referencedBLAS = 0
         /// Deformed rows included through a current-pose BLAS this frame, and the meshIds that were rebuilt.
@@ -73,6 +77,13 @@ final class FilmRayLighting {
     /// wave query total, `[2]` = flags). Cleared by a blit at the start of each ray frame.
     let verified: [Variant: MTLBuffer]
     let libraryDigest: String
+
+    /// Explicit opt-in: the authored High four-sample diffuse path in the opaque ray fragment. Off by default and never set by
+    /// the app; only affects frames that already use the ray scene (same readiness, exclusions, lighting and fixed seed).
+    var highDiffusePath = false
+    /// Gate-only: sets the original benchmark bit 19 in the opaque ray Scene constants so `verified[2]` bit 0 reports the
+    /// source four-path execution. Changes no shading.
+    var diagnosticFourPathMarker = false
 
     // Test hooks. Both default to off; neither changes production behavior unless a gate sets them.
     /// Forces the not-ready path, as if no catalogue had been published.

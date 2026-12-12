@@ -226,3 +226,124 @@ func runRayLightingGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryU
     }
     print("Ray lighting gate passed at sampled cue(s) \(cueResults.map { String($0.cue) }.joined(separator: ", ")) (wiring only; no scene-wide lighting, timing or default-playback claim). Receipt: \(outDirectory.path)/ray-lighting-gate.json")
 }
+
+/// Headless `--selftest-ray-high-path <materials.metallib> <conversion.json> [--seconds t] [--out dir]` (default 105 s).
+///
+/// Paired same-frame check of the opt-in authored High four-sample diffuse path (source level 3 in the opaque ray fragment's
+/// Scene interFlags bits 15-16). Every capture uses the same cue and frame inputs; the diagnostic benchmark bit 19 is set on
+/// the ordinary and High ray captures so `verified[2]` bit 0 (the source four-path marker) is a meaningful on/off signal.
+///   raster baseline; ordinary ray; High; opt-in Off again (must equal ordinary, no marker); forced fallback with High
+///   requested (must equal raster, zero queries, no marker).
+/// Run with Metal API validation (`MTL_DEBUG_LAYER=1`); the gate refuses to run without it. It proves the integrator wiring at
+/// this cue only: not denoising, split guides, timing, or any default.
+func runRayHighPathGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL: URL, conversionURL: URL,
+                        seconds: Float, outDirectory: URL) throws {
+    guard ProcessInfo.processInfo.environment["MTL_DEBUG_LAYER"] == "1" else {
+        throw PreviewError("The High path gate must run with Metal API validation (MTL_DEBUG_LAYER=1).")
+    }
+    let film = try renderer.filmRenderer.receiverCheckRenderer()
+    guard film.rayLighting == nil else { throw PreviewError("Ray lighting must start disabled.") }
+    try FileManager.default.createDirectory(at: outDirectory, withIntermediateDirectories: true)
+    let width = 640, height = 360
+    var failures: [String] = []
+    func check(_ ok: Bool, _ message: @autoclosure () -> String) { if !ok { failures.append(message()) } }
+    func sha(_ bytes: [UInt8]) -> String { SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() }
+    func shaWords(_ words: [UInt32]) -> String { words.withUnsafeBytes { SHA256.hash(data: $0).map { String(format: "%02x", $0) }.joined() } }
+    func diff<T: Equatable>(_ a: [T], _ b: [T]) -> Int { zip(a, b).reduce(0) { $0 + ($1.0 == $1.1 ? 0 : 1) } }
+    func pixelDiff(_ a: [UInt16], _ b: [UInt16]) -> Int {
+        var n = 0
+        for p in 0..<(a.count / 4) where a[4 * p] != b[4 * p] || a[4 * p + 1] != b[4 * p + 1] || a[4 * p + 2] != b[4 * p + 2] { n += 1 }
+        return n
+    }
+    func nonFinite(_ a: [UInt16]) -> Int { a.reduce(0) { $0 + (Float16(bitPattern: $1).isFinite ? 0 : 1) } }
+    func sameAll(_ a: FilmMeshRenderer.GateCapture, _ b: FilmMeshRenderer.GateCapture) -> Bool {
+        a.output == b.output && a.canvasClean == b.canvasClean && a.hdr == b.hdr && a.distance == b.distance && a.dofDistance == b.dofDistance
+    }
+    func capture() throws -> FilmMeshRenderer.GateCapture {
+        let state = renderer.filmRenderer.sceneState(at: seconds)
+        return try film.gateCapture(width: width, height: height, filmSeconds: Float(state.filmSeconds), sceneID: state.id, edition: edition)
+    }
+    func opaque(_ c: FilmMeshRenderer.GateCapture) -> (pixels: UInt32, queries: UInt32, flags: UInt32) {
+        let w = c.counters[.opaque] ?? [0, 0, 0]
+        return (w[0], w[1], w[2])
+    }
+    func totalQueries(_ c: FilmMeshRenderer.GateCapture) -> UInt64 {
+        FilmRayLighting.Variant.allCases.reduce(0) { $0 + UInt64((c.counters[$1] ?? [0, 0, 0])[1]) }
+    }
+
+    let raster = try capture()
+    check(raster.report == nil && nonFinite(raster.hdr) == 0, "raster baseline unexpectedly has a ray report or non-finite HDR")
+    let ray = try film.enableRayLighting(libraryURL: libraryURL, conversionURL: conversionURL)
+    check(!ray.highDiffusePath && !ray.diagnosticFourPathMarker, "opt-in High path must default to Off")
+    _ = try ray.atlas.diagnosticWait(timeout: 600)
+    ray.diagnosticFourPathMarker = true
+
+    let ordinary = try capture()
+    ray.highDiffusePath = true
+    let high = try capture()
+    ray.highDiffusePath = false
+    let optOff = try capture()
+    ray.highDiffusePath = true
+    ray.forceFallback = true
+    let forced = try capture()
+    ray.forceFallback = false
+    ray.highDiffusePath = false
+    ray.diagnosticFourPathMarker = false
+
+    let oRep = ordinary.report ?? FilmRayLighting.FrameReport(), hRep = high.report ?? FilmRayLighting.FrameReport()
+    let oq = opaque(ordinary), hq = opaque(high)
+    check(oRep.usedRay && oRep.opaqueRayBatches > 0 && oq.queries > 0, "ordinary ray frame did not run opaque ray queries (\(oRep.fallbackReason ?? "ray used"))")
+    check(oRep.highPathLevel == 0 && oq.flags & 1 == 0, "ordinary ray frame shows the four-path marker or level (level \(oRep.highPathLevel), flags \(oq.flags))")
+    check(hRep.usedRay && hRep.opaqueRayBatches > 0 && hq.queries > 0, "High frame did not run opaque ray queries (\(hRep.fallbackReason ?? "ray used"))")
+    check(hRep.highPathLevel == 3 && hRep.highPathSkipped == nil, "High level was not applied (\(hRep.highPathSkipped ?? "no reason"))")
+    check(hq.flags & 1 == 1, "High frame did not report the source four-path marker (verified[2]=\(hq.flags))")
+    check(hq.queries > oq.queries, "High opaque ray queries (\(hq.queries)) did not exceed ordinary (\(oq.queries))")
+    check(nonFinite(high.hdr) == 0 && nonFinite(ordinary.hdr) == 0, "ray HDR has non-finite components")
+    let hdrPixels = pixelDiff(high.hdr, ordinary.hdr), cleanDiff = diff(high.canvasClean, ordinary.canvasClean), pngBytes = diff(high.output, ordinary.output)
+    check(hdrPixels > 0 && cleanDiff > 0 && pngBytes > 0, "High equals ordinary ray (HDR \(hdrPixels) px, graded \(cleanDiff) px, bgra \(pngBytes) bytes)")
+    let distDiff = diff(high.distance, ordinary.distance), dofDiff = diff(high.dofDistance, ordinary.dofDistance)
+    check(distDiff == 0, "physical linear distance differs between ordinary and High at \(distDiff) pixels")
+    var dofMoved = 0, dofNonFinite = 0
+    for p in 0..<high.dofDistance.count where high.dofDistance[p] != ordinary.dofDistance[p] {
+        if high.distance[p] != ordinary.distance[p] { dofMoved += 1 }
+        if !Float(bitPattern: high.dofDistance[p]).isFinite { dofNonFinite += 1 }
+    }
+    check(dofMoved == 0 && dofNonFinite == 0, "focus distance moved with physical distance (\(dofMoved)) or became non-finite (\(dofNonFinite))")
+
+    let offRep = optOff.report ?? FilmRayLighting.FrameReport()
+    check(offRep.usedRay && offRep.highPathLevel == 0 && opaque(optOff).flags & 1 == 0, "opt-in Off frame produced the High level or marker")
+    check(sameAll(optOff, ordinary), "opt-in Off frame differs from the ordinary ray frame (bgra \(diff(optOff.output, ordinary.output)) bytes)")
+    let fRep = forced.report ?? FilmRayLighting.FrameReport()
+    check(!fRep.usedRay && fRep.fallbackReason?.hasPrefix("forced") == true && fRep.highPathLevel == 0, "forced fallback did not report a plain raster frame")
+    check(opaque(forced).flags & 1 == 0 && totalQueries(forced) == 0, "forced fallback ran ray queries or produced the High marker")
+    check(sameAll(forced, raster), "forced fallback with High requested differs from raster (bgra \(diff(forced.output, raster.output)) bytes)")
+
+    var meanDelta = 0.0
+    for p in 0..<(high.hdr.count / 4) {
+        for k in 0..<3 { meanDelta += abs(Double(Float16(bitPattern: high.hdr[4 * p + k])) - Double(Float16(bitPattern: ordinary.hdr[4 * p + k]))) }
+    }
+    meanDelta /= Double(high.hdr.count / 4 * 3)
+    let receipt: [String: Any] = [
+        "cue": seconds, "metalAPIValidation": true, "materialLibrarySHA256": ray.libraryDigest,
+        "ordinary": ["serial": oRep.serial, "opaqueBatches": oRep.opaqueRayBatches, "opaqueRayQueries": oq.queries, "verified2": oq.flags,
+                     "outputBGRASHA256": sha(ordinary.output), "canvasCleanSHA256": shaWords(ordinary.canvasClean), "gpuMs": ordinary.gpuMilliseconds],
+        "high": ["serial": hRep.serial, "level": hRep.highPathLevel, "opaqueBatches": hRep.opaqueRayBatches, "opaqueRayQueries": hq.queries,
+                 "verified2": hq.flags, "fourPathMarker": hq.flags & 1 == 1,
+                 "outputBGRASHA256": sha(high.output), "canvasCleanSHA256": shaWords(high.canvasClean), "gpuMs": high.gpuMilliseconds],
+        "hdrDifferingPixels": hdrPixels, "hdrMeanAbsRGBDelta": meanDelta, "canvasCleanDifferingPixels": cleanDiff, "outputBGRADifferingBytes": pngBytes,
+        "hdrNonFinite": nonFinite(high.hdr), "distanceDifferingPixels": distDiff, "dofDistanceDifferingPixels": dofDiff,
+        "optInOffEqualsOrdinary": sameAll(optOff, ordinary), "forcedFallbackEqualsRaster": sameAll(forced, raster),
+        "forcedFallbackQueries": totalQueries(forced), "failures": failures,
+        "scope": "Original unsplit High diffuse integrator wiring at one cue; not denoising, split guides, timing or default playback.",
+    ]
+    try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys])
+        .write(to: outDirectory.appendingPathComponent("ray-high-path-gate.json"))
+    print(String(format: "cue %.1fs opaque queries ordinary=%u High=%u | marker verified[2] ordinary=%u High=%u | hdrDiffPx=%d meanΔ=%.5f canvasCleanDiffPx=%d | distDiff=%d dofDiff=%d | optOff==ordinary %@ forced==raster %@",
+                 seconds, oq.queries, hq.queries, oq.flags, hq.flags, hdrPixels, meanDelta, cleanDiff, distDiff, dofDiff,
+                 sameAll(optOff, ordinary) ? "yes" : "NO", sameAll(forced, raster) ? "yes" : "NO"))
+    if !failures.isEmpty {
+        for line in failures.prefix(20) { print("FAIL \(line)") }
+        throw PreviewError("Ray High path gate failed (\(failures.count) problems).")
+    }
+    print("Ray High path gate passed at \(seconds) s (integrator wiring only). Receipt: \(outDirectory.path)/ray-high-path-gate.json")
+}
