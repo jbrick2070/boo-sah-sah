@@ -164,10 +164,10 @@ Goal: exactly one `boo-sah-sah` folder per machine, outside `C:\fadester` (a dif
 
 ### S1: Film raster for the whole 0-360 s, HUD off by default ✅ done 2026-12-11 (advisor finding: default path below 60 s scored SSIM 0.09; now 0.996, two default-path rows in check.sh)
 
-### G0: Code review gate before the store (Claude) · S
+### G0: Code review gate before the store (Claude) · S · ✅ done 2026-12-11 (docs/G0_NOTE.md; findings 5 and 6 need the user's decision before any push)
 - **The user requires this (2026-12-11):** run `/code-review` on branch `mac-port` against release `b01f460` before any App Store Connect upload. Fix every confirmed finding, rerun `check.sh` and W-BUILD, and only then do G1's upload step.
 
-### G1: Mac App Store build and submission (Mac; user steps marked) · M
+### G1: Mac App Store build and submission (Mac; user steps marked) · M · ✅ credential-free part done 2026-12-11 (ad-hoc sandboxed package builds and runs; signing, validation and upload wait for the user, see docs/G1_STORE_HANDOFF.md)
 - **Target: Mac App Store** (the user decided this 2026-12-11).
 - **New file** `platform/mac-taipei/BooSahSah.entitlements`: `com.apple.security.app-sandbox` true. No network, camera or file entitlements unless a feature needs one. Audio output needs no entitlement.
 - **Edit** `Info.plist`: a real bundle id under the user's team, `CFBundleShortVersionString` 2.4.2, `CFBundleVersion` the build number, `LSApplicationCategoryType` `public.app-category.entertainment`, `LSMinimumSystemVersion` (26.0 if Metal 4 is required at launch; otherwise lower with the scalar fallback), `ITSAppUsesNonExemptEncryption` false. Add an AppIcon `.icns` from `assets/icons`.

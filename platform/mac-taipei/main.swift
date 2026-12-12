@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Darwin
 import Metal
+import MetalFX
 import MetalKit
 
 let processLaunchNanos: UInt64 = DispatchTime.now().uptimeNanoseconds
@@ -686,6 +687,127 @@ func runBirdsDump(seconds: Float, edition: UInt32) throws {
     }
 }
 
+func runSandboxSelfTest(renderer: TaipeiRenderer, resourcesURL: URL, edition: FilmEdition, muted: Bool) throws {
+    let sandboxContainer = ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"]
+    let sandboxTag = (sandboxContainer?.isEmpty == false) ? "active" : "inactive"
+
+    // 1. Verify bundled localized strings across all 24+ languages.
+    let stringsDir = resourcesURL.appendingPathComponent("assets/strings", isDirectory: true)
+    let langFiles = try FileManager.default.contentsOfDirectory(
+        at: stringsDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+    ).filter { $0.pathExtension.lowercased() == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+    guard langFiles.count >= 24 else {
+        throw PreviewError("Sandbox self-test expected >= 24 language files, found \(langFiles.count).")
+    }
+    for file in langFiles {
+        let tag = file.deletingPathExtension().lastPathComponent
+        let catalog = UiStringsCatalog(resourcesURL: resourcesURL, preferredLanguage: tag)
+        let title = catalog.text("mac.window_title", fallback: "")
+        guard !title.isEmpty else {
+            throw PreviewError("Sandbox self-test failed to load mac.window_title for language '\(tag)'.")
+        }
+    }
+
+    // 2. Verify all bundled manifest assets (SHA-256) and load the full Metal film raster pipeline.
+    let catalog = try AssetCatalog(resourcesURL: resourcesURL, device: renderer.pipeline.device, queue: renderer.pipeline.queue)
+    var verifiedAssets = 0
+    for entry in catalog.manifest.assets {
+        let candidate = resourcesURL.appendingPathComponent(entry.path)
+        if FileManager.default.fileExists(atPath: candidate.path) {
+            let check = try catalog.verifySHA256(relativePath: entry.path, fileURL: candidate)
+            guard check.matched else {
+                throw PreviewError("Sandbox self-test SHA-256 mismatch for \(entry.path).")
+            }
+            verifiedAssets += 1
+        }
+    }
+    guard verifiedAssets >= 21 else {
+        throw PreviewError("Sandbox self-test expected >= 21 verified bundled assets, got \(verifiedAssets).")
+    }
+    try renderer.filmRenderer.preloadFilmRaster()
+
+    // 3. Verify MetalFX spatial scaler creation inside the sandbox when supported by the GPU.
+    let supportsMetalFX = MTLFXSpatialScalerDescriptor.supportsDevice(renderer.pipeline.device)
+    if supportsMetalFX {
+        let fxDesc = MTLFXSpatialScalerDescriptor()
+        fxDesc.inputWidth = 1920
+        fxDesc.inputHeight = 1080
+        fxDesc.outputWidth = 2560
+        fxDesc.outputHeight = 1440
+        fxDesc.colorTextureFormat = .rgba16Float
+        fxDesc.outputTextureFormat = .rgba16Float
+        fxDesc.colorProcessingMode = .hdr
+        guard fxDesc.makeSpatialScaler(device: renderer.pipeline.device) != nil else {
+            throw PreviewError("Sandbox self-test could not create MTLFXSpatialScaler.")
+        }
+    }
+
+    // 4. Render 3 representative film frames in-memory (no external filesystem writes).
+    let width = 1280
+    let height = 720
+    let texDesc = MTLTextureDescriptor.texture2DDescriptor(
+        pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
+    )
+    texDesc.storageMode = .private
+    texDesc.usage = .renderTarget
+    guard let target = renderer.pipeline.device.makeTexture(descriptor: texDesc) else {
+        throw PreviewError("Sandbox self-test could not allocate render target.")
+    }
+    let testMoments: [Float] = [16.0, 118.0, 298.0]
+    var frameTimesMs: [Double] = []
+    for t in testMoments {
+        let res = try renderer.filmRenderer.renderFilmRasterAndWait(to: target, filmSeconds: t)
+        frameTimesMs.append(res.gpuMilliseconds)
+    }
+
+    // 5. Initialize AVAudioPlayer, play >= 2 s of audio, and exercise scene jump (key 4) + scrub (+5 s).
+    let score = try loadScorePlayer(
+        for: edition,
+        resourcesURL: resourcesURL,
+        expectedDuration: renderer.filmRenderer.durationSeconds,
+        volume: muted ? 0 : 1
+    )
+    let clock = FilmTransportClock(
+        playhead: score,
+        sampleRate: renderer.filmRenderer.sampleRate,
+        durationSamples: renderer.filmRenderer.durationSamples
+    )
+    guard clock.resume() else {
+        throw PreviewError("Sandbox self-test could not start AVAudioPlayer.")
+    }
+    Thread.sleep(forTimeInterval: 1.0)
+    guard score.isPlaying else {
+        throw PreviewError("Sandbox self-test AVAudioPlayer stopped unexpectedly before jump.")
+    }
+    clock.jumpToScene(4)
+    let afterJump = clock.currentSeconds
+    Thread.sleep(forTimeInterval: 0.5)
+    clock.seek(by: 5.0)
+    let afterScrub = clock.currentSeconds
+    Thread.sleep(forTimeInterval: 0.7)
+    let finalTime = clock.currentSeconds
+    let stillPlaying = score.isPlaying
+    clock.pause()
+    score.stop()
+
+    guard stillPlaying, afterJump >= 145.0, afterScrub >= afterJump + 4.5, finalTime >= afterScrub + 0.3 else {
+        throw PreviewError(String(
+            format: "Sandbox self-test transport/audio mismatch (playing=%@, jump=%.2f, scrub=%.2f, final=%.2f).",
+            String(stillPlaying), afterJump, afterScrub, finalTime
+        ))
+    }
+
+    let causticsTag = renderer.filmRenderer.usesFilmTensorCaustics ? "Metal 4 tensor" : "scalar"
+    let fxTag = supportsMetalFX ? "MetalFX OK" : "MetalFX N/A"
+    print(String(
+        format: "sandbox=%@ | assets=%d | languages=%d | %@ | %@ | 3 frames (%.2f, %.2f, %.2f ms) | audio 2.2s jump4=%.1fs scrub+5=%.1fs final=%.1fs",
+        sandboxTag, verifiedAssets, langFiles.count, causticsTag, fxTag,
+        frameTimesMs[0], frameTimesMs[1], frameTimesMs[2], afterJump, afterScrub, finalTime
+    ))
+    print("SANDBOX OK")
+    fflush(stdout)
+}
+
 func printHelp() {
     let text = """
     Usage: TaipeiPreview [options] [seconds output.png [height]]
@@ -722,6 +844,8 @@ func printHelp() {
       --constants-dump <t>         Dump SceneConstants and active parts at <t> s
       --selftest-film-core         Run film core layout and part-window self-tests
       --selftest-transport         Run audio-clock transport self-tests
+      --selftest-sandbox           Verify assets, languages, Metal/MetalFX, 3 frames, 2s audio
+      --selftest-live-input        With --duration, dispatch scene jump (4) and +5s scrub keys
       --profile-film               Profile 21 film samples at 1440p against 16.6 ms p95
       --profile <h>...             Profile render heights (film raster; --m1-slice for M1)
 
@@ -835,9 +959,13 @@ func runPreview() throws {
         }
     }
 
-    let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-    let contents = executable.deletingLastPathComponent().deletingLastPathComponent()
-    let resources = contents.appendingPathComponent("Resources")
+    let resources: URL
+    if let bundleResources = Bundle.main.resourceURL {
+        resources = bundleResources
+    } else {
+        let executable = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).standardizedFileURL
+        resources = executable.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources")
+    }
     let timelineURL = resources.appendingPathComponent("film_360s.json")
     guard boo_timeline_load(timelineURL.path) else {
         throw PreviewError("Could not load cue timeline at \(timelineURL.path).")
@@ -936,6 +1064,8 @@ func runPreview() throws {
     var liveDurationSeconds: Double?
     var profileHeights: [Int]?
     var runProfileFilm = false
+    var runSandboxTest = false
+    var runLiveInputTest = false
     var positional: [String] = []
     var index = 0
     while index < arguments.count {
@@ -965,6 +1095,12 @@ func runPreview() throws {
             index += 1
         case "--profile-film":
             runProfileFilm = true
+            index += 1
+        case "--selftest-sandbox":
+            runSandboxTest = true
+            index += 1
+        case "--selftest-live-input":
+            runLiveInputTest = true
             index += 1
         case "--duration":
             guard index + 1 < arguments.count,
@@ -1044,6 +1180,11 @@ func runPreview() throws {
     renderer.flipFilmRaster = flipFilmRaster
     renderer.enableSignalHijack = enableSignalHijack
     renderer.useMetalFX = useMetalFX
+
+    if runSandboxTest {
+        try runSandboxSelfTest(renderer: renderer, resourcesURL: resources, edition: edition, muted: muted)
+        return
+    }
 
     if runProfileFilm {
         let passed = try renderer.profileFilmBudget(launchStartNanos: processLaunchNanos)
@@ -1209,6 +1350,53 @@ func runPreview() throws {
         app.activate()
         if showTechnologies { technologyPanel.show(nil) }
         if let dur = liveDurationSeconds {
+            if runLiveInputTest {
+                let jumpDelay = min(5.0, max(1.0, dur * 0.15))
+                let scrubDelay = min(10.0, max(jumpDelay + 2.0, dur * 0.30))
+                DispatchQueue.main.asyncAfter(deadline: .now() + jumpDelay) { [weak view, weak window, weak renderer] in
+                    guard let view, let window else { return }
+                    if let ev = NSEvent.keyEvent(
+                        with: .keyDown,
+                        location: .zero,
+                        modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber,
+                        context: nil,
+                        characters: "4",
+                        charactersIgnoringModifiers: "4",
+                        isARepeat: false,
+                        keyCode: 21
+                    ) {
+                        view.keyDown(with: ev)
+                    }
+                    let t = renderer?.transportClock?.currentSeconds ?? -1
+                    let sceneID = renderer?.filmRenderer.sceneState(at: Float(max(0, t))).id ?? "unknown"
+                    print(String(format: "live input | key 4 -> scene=%@ t=%.2fs", sceneID, t))
+                    fflush(stdout)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + scrubDelay) { [weak view, weak window, weak renderer] in
+                    guard let view, let window else { return }
+                    let rightChar = String(UnicodeScalar(NSRightArrowFunctionKey)!)
+                    if let ev = NSEvent.keyEvent(
+                        with: .keyDown,
+                        location: .zero,
+                        modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber,
+                        context: nil,
+                        characters: rightChar,
+                        charactersIgnoringModifiers: rightChar,
+                        isARepeat: false,
+                        keyCode: 124
+                    ) {
+                        view.keyDown(with: ev)
+                    }
+                    let t = renderer?.transportClock?.currentSeconds ?? -1
+                    let sceneID = renderer?.filmRenderer.sceneState(at: Float(max(0, t))).id ?? "unknown"
+                    print(String(format: "live input | key Right (+5s) -> scene=%@ t=%.2fs", sceneID, t))
+                    fflush(stdout)
+                }
+            }
             DispatchQueue.main.asyncAfter(deadline: .now() + dur) { [weak view, weak renderer] in
                 view?.isPaused = true
                 renderer?.transportClock?.pause()

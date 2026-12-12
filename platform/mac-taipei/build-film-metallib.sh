@@ -12,6 +12,7 @@ for arg in "$@"; do
 done
 
 build=".build"
+macos_min="26.0"
 mkdir -p "$build"
 
 stages=(
@@ -213,7 +214,7 @@ for stage in "${stages[@]}"; do
             ;;
     esac
 
-    if ! timeout 300 xcrun metal -std=metal4.0 -c "$msl" -o "$air" >"$tmp_log" 2>&1; then
+    if ! timeout 300 xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c "$msl" -o "$air" >"$tmp_log" 2>&1; then
         rc=$?
         if [[ $rc -eq 124 ]]; then
             echo "$stage: FAIL metal compile timed out (300s)"
@@ -230,7 +231,7 @@ for stage in "${stages[@]}"; do
     air_files+=("$air")
 done
 
-if ! timeout 300 xcrun metal -std=metal4.0 -c "SirenCaustics.metal" -o "$build/film-siren.air" >"$tmp_log" 2>&1; then
+if ! timeout 300 xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c "SirenCaustics.metal" -o "$build/film-siren.air" >"$tmp_log" 2>&1; then
     rc=$?
     if [[ $rc -eq 124 ]]; then
         echo "siren: FAIL metal compile timed out (300s)"
