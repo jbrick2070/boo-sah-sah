@@ -53,12 +53,15 @@ final class TaipeiView: MTKView {
     var onToggleOverlay: (() -> Void)?
     var onToggleSignalHijack: (() -> Void)?
     var onChangeTrack: ((Bool) -> Void)?
+    var onToggleCaptions: (() -> Void)?
+    let captionView = CaptionView(frame: .zero)
 
     override var acceptsFirstResponder: Bool { true }
 
     override func layout() {
         super.layout()
         resizeDrawable()
+        captionView.layoutCaption()
     }
 
     override func viewDidChangeBackingProperties() {
@@ -102,6 +105,13 @@ final class TaipeiView: MTKView {
             return
         }
         if let chars = event.charactersIgnoringModifiers,
+           chars.lowercased() == "k" {
+            if !event.isARepeat {
+                onToggleCaptions?()
+            }
+            return
+        }
+        if let chars = event.charactersIgnoringModifiers,
            chars.lowercased() == "z" {
             if !event.isARepeat {
                 onChangeTrack?(!event.modifierFlags.contains(.shift))
@@ -134,6 +144,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var pipeline: TaipeiPipeline { filmRenderer.pipeline }
     var score: AVAudioPlayer?
     var soundtrack: SoundtrackDeck?
+    var captionStrings: UiStringsCatalog?
+    var showCaptions = true
     var transportClock: FilmTransportClock?
     var familyEditionMenuItem: NSMenuItem?
     var midnightEditionMenuItem: NSMenuItem?
@@ -194,6 +206,18 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         change(soundtrack)
     }
 
+    @objc func toggleCaptions(_ sender: Any?) {
+        showCaptions.toggle()
+    }
+
+    private func updateCaption(in view: MTKView) {
+        guard let view = view as? TaipeiView, let captionStrings, let transportClock else { return }
+        let caption = FilmCaptions.evaluate(seconds: transportClock.currentSeconds,
+                                            midnight: edition == .midnight, enabled: showCaptions)
+        view.captionView.show(caption.map { captionStrings.text($0.key, fallback: "") } ?? "",
+                              alpha: caption?.alpha ?? 0)
+    }
+
     @objc func nextTrack(_ sender: Any?) { changeTrack { $0.next() } }
     @objc func previousTrack(_ sender: Any?) { changeTrack { $0.previous() } }
     @objc func selectTrack(_ sender: NSMenuItem) { changeTrack { $0.select(sender.tag) } }
@@ -236,6 +260,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             menuItem.state = (edition == .midnight) ? .on : .off
         } else if menuItem.action == #selector(selectTrack(_:)) {
             menuItem.state = (soundtrack?.slot == menuItem.tag) ? .on : .off
+        } else if menuItem.action == #selector(toggleCaptions(_:)) {
+            menuItem.state = showCaptions ? .on : .off
         }
         return true
     }
@@ -267,6 +293,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     }
 
     func draw(in view: MTKView) {
+        updateCaption(in: view)
         guard let clock = transportClock else { return }
         guard inFlightSemaphore.wait(timeout: .now()) == .success else { return }
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
@@ -908,6 +935,7 @@ func printHelp() {
       --selftest-film-core         Run film core layout and part-window self-tests
       --selftest-transport         Run audio-clock transport self-tests
       --selftest-soundtrack        Run silent checks of the bundled songs
+      --selftest-captions          Run checks of caption timing and translations
       --selftest-sandbox           Verify assets, languages, Metal/MetalFX, 3 frames, 2s audio
       --selftest-live-input        With --duration, dispatch scene jump (4) and +5s scrub keys
       --profile-film               Profile 21 film samples at 1440p against 16.6 ms p95
@@ -1037,6 +1065,11 @@ func runPreview() throws {
     let timelineURL = resources.appendingPathComponent("film_360s.json")
     guard boo_timeline_load(timelineURL.path) else {
         throw PreviewError("Could not load cue timeline at \(timelineURL.path).")
+    }
+    if arguments == ["--selftest-captions"] {
+        guard let resourcesURL = Bundle.main.resourceURL else { throw PreviewError("No app resources.") }
+        try runCaptionSelfTest(resourcesURL: resourcesURL)
+        return
     }
     if arguments == ["--selftest-soundtrack"] {
         guard let resourcesURL = Bundle.main.resourceURL else { throw PreviewError("No app resources.") }
@@ -1365,6 +1398,7 @@ func runPreview() throws {
             return (clock.isPlaying, clock.durationSeconds - clock.currentSeconds)
         }
         renderer.soundtrack = soundtrack
+        renderer.captionStrings = strings
         soundtrack.select(1)
         let app = NSApplication.shared
         let delegate = PreviewAppDelegate()
@@ -1386,6 +1420,10 @@ func runPreview() throws {
                                        action: #selector(TaipeiRenderer.toggleMute(_:)), keyEquivalent: "m")
         muteItem.target = renderer
         muteItem.keyEquivalentModifierMask = [.command, .shift]
+        let captionsItem = appMenu.addItem(withTitle: strings.text("mac.menu.captions", fallback: "Captions"),
+                                           action: #selector(TaipeiRenderer.toggleCaptions(_:)), keyEquivalent: "k")
+        captionsItem.keyEquivalentModifierMask = []
+        captionsItem.target = renderer
         let technologyItem = appMenu.addItem(withTitle: strings.text("mac.menu.technologies", fallback: "Technologies…"),
                                              action: #selector(TechnologyPanel.show(_:)),
                                              keyEquivalent: "t")
@@ -1480,6 +1518,8 @@ func runPreview() throws {
         view.onChangeTrack = { [weak renderer] forward in
             if forward { renderer?.nextTrack(nil) } else { renderer?.previousTrack(nil) }
         }
+        view.addSubview(view.captionView)
+        view.onToggleCaptions = { [weak renderer] in renderer?.toggleCaptions(nil) }
         window.contentView = view
         // Closing the film window quits, even if the Technologies panel is still open.
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification,

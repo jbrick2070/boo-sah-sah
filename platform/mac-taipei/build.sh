@@ -50,7 +50,7 @@ cxx=(xcrun clang++ -target "$target_triple" -std=c++20 -O2)
 "${cxx[@]}" -I../../include -I../../src/render birds_ref.cpp \
     "$build/m1_scene.o" "$build/city_modules.o" \
     -Wl,-dead_strip -o "$build/birds_ref"
-xcrun swiftc -target "$target_triple" -O -import-objc-header PreviewBridging.h main.swift Assets.swift BakedPhysics.swift FilmMeshPass.swift FilmRenderer.swift Transport.swift Soundtrack.swift TaipeiPipeline.swift RayProbe.swift Strings.swift Technologies.swift \
+xcrun swiftc -target "$target_triple" -O -import-objc-header PreviewBridging.h main.swift Assets.swift BakedPhysics.swift FilmMeshPass.swift FilmRenderer.swift Transport.swift Soundtrack.swift Captions.swift TaipeiPipeline.swift RayProbe.swift Strings.swift Technologies.swift \
     "$build/camera.o" "$build/caustics.o" "$build/m1_scene.o" "$build/post.o" "$build/audio_engine.o" "$build/score.o" \
     "$build/json.o" "$build/timeline.o" "$build/bmesh.o" "$build/btex.o" "$build/AssetsBridge.o" \
     "$build/baked_physics.o" "$build/city_modules.o" "$build/scripted_director.o" "$build/film_core.o" "$build/film_scene.o" "$build/BakedBridge.o" \

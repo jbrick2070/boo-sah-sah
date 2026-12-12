@@ -11,7 +11,7 @@ bash fetch-spv.sh && bash build.sh
 open ".build/Taipei Preview.app"
 ```
 
-Live controls: `Space` play/pause, `Left`/`Right` scrub ±5 s (`Shift` ±30 s), `1`–`7` jump to scene, `Z` / `Shift-Z` next / previous soundtrack (four songs, then the generated film score; also in the Soundtrack menu), `H` toggle the HUD overlay (off by default; `--overlay` starts with it on), `V` toggle Signal Hijack, `Cmd-T` open Technologies, and `Cmd-Shift-M` toggle mute. To open the Technologies panel with the score muted:
+Live controls: `Space` play/pause, `Left`/`Right` scrub ±5 s (`Shift` ±30 s), `1`–`7` jump to scene, `K` captions (on by default; the closing card always shows), `Z` / `Shift-Z` next / previous soundtrack (four songs, then the generated film score; also in the Soundtrack menu), `H` toggle the HUD overlay (off by default; `--overlay` starts with it on), `V` toggle Signal Hijack, `Cmd-T` open Technologies, and `Cmd-Shift-M` toggle mute. To open the Technologies panel with the score muted:
 
 ```sh
 open ".build/Taipei Preview.app" --args --muted --show-technologies
