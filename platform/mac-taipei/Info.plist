@@ -10,6 +10,8 @@
 	<string>TaipeiPreview</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.boosahsah.taipei-preview</string>
 	<key>CFBundleInfoDictionaryVersion</key>
