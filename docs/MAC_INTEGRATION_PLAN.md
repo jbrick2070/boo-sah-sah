@@ -30,8 +30,11 @@ Keep all changes inside `platform/mac-taipei`, so the Windows app is not affecte
    `src/core/cues.cpp`. Translate through `platform/mac-taipei/strings/`, never `assets/strings`.
 4. **Keys:** next/previous act (N/P), restart (R), paused frame step (comma, period), app volume. Keep the
    shipped ±5 / ±30 s seek. Every new command gets a menu item.
-5. **Custom song import** (adds the read-only user-selected-file entitlement) and the **hardware H.264** version
-   of the Signal Hijack effect. Each ships only if it passes; otherwise it is left out.
+5. **Custom song import** (adds the read-only user-selected-file entitlement).
+
+**Result (11 December):** phases 1 to 5 are in build 5. The hardware H.264 version of Signal Hijack was left
+out: it only changes a small monitor picture in one scene, and the shader version already ships. Not yet checked
+by a person: how the songs and switching sound, and picking a file in the song picker.
 
 **Left out:** ray and path tracing (incomplete, switched on by environment variables), Syphon (fails under App
 Sandbox), XPC output, probes, the experimental player, and the Windows cloth refactor.
