@@ -2,6 +2,33 @@ import AppKit
 import AVFoundation
 import MetalFX
 
+enum AppCredits {
+    static let text = [
+        "BOO SAH SAH. Film, soundtrack, code and procedural assets by Jeffrey A Brick.",
+        "Taipei map data © OpenStreetMap contributors, available under the Open Database License (openstreetmap.org/copyright).",
+        "Terrain: SRTM data courtesy of the U.S. Geological Survey, via Mapzen Terrain Tiles.",
+        "Textures, plants and sky: Poly Haven (polyhaven.com), CC0 public domain: Jenelle van Heerden, Charlotte Baglioni, Amal Kumar, Rob Tuytel, Rico Cilliers, colormass, Sergej Majboroda, James Ray Cock, Greg Zaal, Jarod Guest.",
+        "BOO SAH SAH is an independent production and is not affiliated with Taipei 101 or its architects, C.Y. Lee & Partners.",
+    ].joined(separator: "\n\n")
+
+    static func attributedText() -> NSAttributedString {
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.lineSpacing = 2
+        return NSAttributedString(
+            string: text,
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 11),
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraphStyle,
+            ]
+        )
+    }
+}
+
+private final class FlippedDocumentView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 struct TechnologyLine {
     let technology: String
     let status: String
@@ -285,24 +312,78 @@ final class TechnologyPanel: NSObject {
         grid.rowSpacing = 8
         grid.columnSpacing = 22
         for index in 0..<grid.numberOfColumns { grid.column(at: index).xPlacement = .leading }
-        let container = NSView()
         if strings.isRightToLeft {
-            container.userInterfaceLayoutDirection = .rightToLeft
             grid.userInterfaceLayoutDirection = .rightToLeft
         }
-        container.addSubview(grid)
-        grid.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            grid.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 20),
-            grid.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -20),
-            grid.topAnchor.constraint(equalTo: container.topAnchor, constant: 18),
-            grid.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -18),
-        ])
         let gridSize = grid.fittingSize
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: gridSize.width + 40, height: gridSize.height + 36),
-                            styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
+        let contentWidth = ceil(max(gridSize.width, 520))
+
+        let separator = NSBox()
+        separator.boxType = .separator
+
+        let creditsHeading = label("Credits", heading: true)
+        creditsHeading.userInterfaceLayoutDirection = .leftToRight
+        creditsHeading.alignment = .left
+
+        let creditsBody = NSTextField(wrappingLabelWithString: AppCredits.text)
+        creditsBody.font = .systemFont(ofSize: 12)
+        creditsBody.textColor = .labelColor
+        creditsBody.isEditable = false
+        creditsBody.isSelectable = true
+        creditsBody.lineBreakMode = .byWordWrapping
+        creditsBody.usesSingleLineMode = false
+        creditsBody.maximumNumberOfLines = 0
+        creditsBody.preferredMaxLayoutWidth = contentWidth
+        creditsBody.userInterfaceLayoutDirection = .leftToRight
+        creditsBody.alignment = .left
+
+        let documentView = FlippedDocumentView(frame: NSRect(x: 0, y: 0, width: contentWidth + 40, height: 800))
+        if strings.isRightToLeft {
+            documentView.userInterfaceLayoutDirection = .rightToLeft
+        }
+        for subview in [grid, separator, creditsHeading, creditsBody] as [NSView] {
+            subview.translatesAutoresizingMaskIntoConstraints = false
+            documentView.addSubview(subview)
+        }
+        NSLayoutConstraint.activate([
+            grid.leadingAnchor.constraint(equalTo: documentView.leadingAnchor, constant: 20),
+            grid.trailingAnchor.constraint(equalTo: documentView.trailingAnchor, constant: -20),
+            grid.topAnchor.constraint(equalTo: documentView.topAnchor, constant: 18),
+
+            separator.leadingAnchor.constraint(equalTo: documentView.leadingAnchor, constant: 20),
+            separator.trailingAnchor.constraint(equalTo: documentView.trailingAnchor, constant: -20),
+            separator.topAnchor.constraint(equalTo: grid.bottomAnchor, constant: 16),
+
+            creditsHeading.leadingAnchor.constraint(equalTo: documentView.leadingAnchor, constant: 20),
+            creditsHeading.trailingAnchor.constraint(equalTo: documentView.trailingAnchor, constant: -20),
+            creditsHeading.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: 14),
+
+            creditsBody.leadingAnchor.constraint(equalTo: documentView.leadingAnchor, constant: 20),
+            creditsBody.trailingAnchor.constraint(equalTo: documentView.trailingAnchor, constant: -20),
+            creditsBody.topAnchor.constraint(equalTo: creditsHeading.bottomAnchor, constant: 8),
+            creditsBody.bottomAnchor.constraint(equalTo: documentView.bottomAnchor, constant: -18),
+        ])
+        documentView.layoutSubtreeIfNeeded()
+        let fittedHeight = ceil(documentView.fittingSize.height)
+        let docWidth = ceil(max(contentWidth + 40, documentView.fittingSize.width))
+        documentView.frame = NSRect(x: 0, y: 0, width: docWidth, height: fittedHeight)
+
+        let maxPanelHeight = floor((NSScreen.main?.visibleFrame.height ?? 800) * 0.85)
+        let panelHeight = min(fittedHeight, max(320, maxPanelHeight))
+
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: docWidth, height: panelHeight))
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.documentView = documentView
+        documentView.scroll(.zero)
+
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: docWidth, height: panelHeight),
+                            styleMask: [.titled, .closable, .resizable, .utilityWindow], backing: .buffered, defer: false)
         panel.title = strings.text("mac.tech.title", fallback: "BOO SAH SAH Technologies")
-        panel.contentView = container
+        panel.minSize = NSSize(width: min(docWidth, 560), height: 320)
+        panel.contentView = scrollView
         panel.isReleasedWhenClosed = false
         panel.center()
         panel.makeKeyAndOrderFront(sender)

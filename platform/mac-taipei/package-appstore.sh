@@ -85,8 +85,34 @@ while IFS= read -r -d '' inner; do
     fi
 done < <(find "$store_app/Contents" -type f -print0)
 
+# Mac App Store builds need an embedded provisioning profile and matching application/team identifiers.
+signing_entitlements="$entitlements"
+if [[ -n "${BOO_PROFILE:-}" ]]; then
+    if [[ ! -f "$BOO_PROFILE" ]]; then
+        echo "ERROR: BOO_PROFILE not found: $BOO_PROFILE" >&2
+        exit 1
+    fi
+    profile_plist="$(mktemp)"
+    security cms -D -i "$BOO_PROFILE" > "$profile_plist"
+    profile_appid="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$profile_plist")"
+    profile_team="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.developer.team-identifier' "$profile_plist")"
+    rm -f "$profile_plist"
+    if [[ -n "$bundle_id" && "$profile_appid" != "$profile_team.$bundle_id" ]]; then
+        echo "ERROR: profile is for $profile_appid but BOO_BUNDLE_ID is $bundle_id" >&2
+        exit 1
+    fi
+    cp "$BOO_PROFILE" "$store_app/Contents/embedded.provisionprofile"
+    signing_entitlements="$(mktemp)"
+    cp "$entitlements" "$signing_entitlements"
+    /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $profile_appid" "$signing_entitlements"
+    /usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string $profile_team" "$signing_entitlements"
+    echo "==> Embedded provisioning profile for $profile_appid"
+else
+    echo "WARNING: BOO_PROFILE is unset; the bundle has no provisioning profile and will not validate for the Mac App Store."
+fi
+
 echo "==> Signing app bundle ($effective_sign_identity) with BooSahSah.entitlements..."
-codesign "${sign_flags[@]}" --entitlements "$entitlements" --sign "$effective_sign_identity" "$store_app"
+codesign "${sign_flags[@]}" --entitlements "$signing_entitlements" --sign "$effective_sign_identity" "$store_app"
 codesign --verify --deep --strict --verbose=2 "$store_app"
 
 # (d) Build Mac App Store installer package (.pkg)

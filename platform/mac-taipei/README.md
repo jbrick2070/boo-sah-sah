@@ -32,3 +32,5 @@ Print the technology report, profile the 21-sample 1440p budget, and run the aut
 ".build/Taipei Preview.app/Contents/MacOS/TaipeiPreview" --profile-film
 bash check.sh
 ```
+
+Third-party attributions and credits appear in **About BOO SAH SAH** (app menu), at the bottom of the **Technologies** panel (`Cmd-T`), and via `TaipeiPreview --credits`.

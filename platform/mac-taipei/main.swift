@@ -27,6 +27,23 @@ struct PreviewError: Error, CustomStringConvertible {
 
 final class PreviewAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    @objc func showAboutPanel(_ sender: Any?) {
+        var options: [NSApplication.AboutPanelOptionKey: Any] = [
+            .credits: AppCredits.attributedText(),
+        ]
+        let info = Bundle.main.infoDictionary ?? [:]
+        if let appName = (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String), !appName.isEmpty {
+            options[.applicationName] = appName
+        }
+        if let shortVersion = info["CFBundleShortVersionString"] as? String, !shortVersion.isEmpty {
+            options[.applicationVersion] = shortVersion
+        }
+        if let buildVersion = info["CFBundleVersion"] as? String, !buildVersion.isEmpty {
+            options[.version] = buildVersion
+        }
+        NSApplication.shared.orderFrontStandardAboutPanel(options: options)
+    }
 }
 
 final class TaipeiView: MTKView {
@@ -836,6 +853,7 @@ func printHelp() {
       --height <h>                 Capture height (multiple of 9, 180-2160; default 540)
 
     Diagnostics & self-tests:
+      --credits                    Print third-party credits and attributions and exit
       --technologies               Print the localized Metal/Windows technology table
       --timeline                   Print the 7 scenes and durations from film_360s.json
       --assets                     Verify all bundled .bmesh/.btex assets against manifest
@@ -865,6 +883,10 @@ func runPreview() throws {
     let rawArguments = Array(CommandLine.arguments.dropFirst())
     if rawArguments.contains("--help") || rawArguments.contains("-h") {
         printHelp()
+        return
+    }
+    if rawArguments.contains("--credits") {
+        print(AppCredits.text)
         return
     }
     if rawArguments.contains("--render-score") {
@@ -1074,7 +1096,7 @@ func runPreview() throws {
         case "--muted":
             muted = true
             index += 1
-        case "--show-technologies":
+        case "--show-technologies", "--technologies":
             showTechnologies = true
             index += 1
         case "--overlay":
@@ -1211,7 +1233,7 @@ func runPreview() throws {
         return
     }
 
-    let usage = "Usage: TaipeiPreview [--help] [--no-tensor|--scalar] [--no-metalfx] [--edition family|midnight] [--overlay] [--m1-slice] [--film-raster] [--film-raster-flip] [--enable-signal-hijack] [[--muted] [--duration s] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --birds-dump <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile-film | --profile heights... | seconds output.png [height]]"
+    let usage = "Usage: TaipeiPreview [--help] [--credits] [--no-tensor|--scalar] [--no-metalfx] [--edition family|midnight] [--overlay] [--m1-slice] [--film-raster] [--film-raster-flip] [--enable-signal-hijack] [[--muted] [--duration s] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --birds-dump <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile-film | --profile heights... | seconds output.png [height]]"
     let filmDuration = Float(renderer.filmRenderer.durationSeconds)
     if let outPath = explicitOutPath {
         guard positional.isEmpty, !muted, !showTechnologies else {
@@ -1295,6 +1317,11 @@ func runPreview() throws {
         let menuBar = NSMenu()
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
+        let aboutItem = appMenu.addItem(withTitle: "About BOO SAH SAH",
+                                        action: #selector(PreviewAppDelegate.showAboutPanel(_:)),
+                                        keyEquivalent: "")
+        aboutItem.target = delegate
+        appMenu.addItem(.separator())
         let muteItem = appMenu.addItem(withTitle: strings.text("mac.menu.toggle_mute", fallback: "Toggle Mute"),
                                        action: #selector(TaipeiRenderer.toggleMute(_:)), keyEquivalent: "m")
         muteItem.target = renderer
@@ -1303,6 +1330,7 @@ func runPreview() throws {
                                              action: #selector(TechnologyPanel.show(_:)),
                                              keyEquivalent: "t")
         technologyItem.target = technologyPanel
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: strings.text("mac.menu.quit", fallback: "Quit BOO SAH SAH"),
                         action: #selector(NSApplication.terminate(_:)),
                         keyEquivalent: "q")
