@@ -1720,10 +1720,17 @@ final class FilmMeshRenderer {
             // The split path resumes this pass after its private draw, so depth must survive it.
             colorPass.depthAttachment.storeAction = (needGlassPass || splitTargets != nil) ? .store : .dontCare
 
-            guard var colorEnc = command.makeRenderCommandEncoder(descriptor: colorPass) else {
+            // Single-shading split frame: the first encoder IS the private split draw. It carries the original physical
+            // distance (1) and focus (7) attachments with the original clear/store, and the graph HDR is initialised later
+            // by the covered copy's clear action. Otherwise the ordinary color pass starts here.
+            var firstPass = colorPass
+            if let split = splitTargets, let resolve = rayLighting?.splitResolve {
+                firstPass = resolve.splitPass(split, depth: targets.depth, distance: targets.distance, dofDistance: targets.dofDistance)
+            }
+            guard var colorEnc = command.makeRenderCommandEncoder(descriptor: firstPass) else {
                 throw PreviewError("Could not start film mesh & sky color pass.")
             }
-            colorEnc.label = "Film mesh, facade & sky pass"
+            colorEnc.label = splitTargets != nil ? "Film ray opaque split shading (private + distance/focus)" : "Film mesh, facade & sky pass"
             configureRasterizer(colorEnc)
 
             // Vertex resources (re-applied on every encoder of this stage, including the split path's private draw)
@@ -1816,9 +1823,11 @@ final class FilmMeshRenderer {
             }
 
             // 3a. Opaque non-facade mesh pass (FacadeFilter::NonFacade, DepthFunc = EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp:4137)
-            colorEnc.setRenderPipelineState(meshOpaquePipeline)
+            // (The split encoder's attachments differ from the mesh pipeline's, so it never binds that pipeline.)
+            if splitTargets == nil { colorEnc.setRenderPipelineState(meshOpaquePipeline) }
             colorEnc.setDepthStencilState(meshEqualDepthState)
-            for batch in batches where !batch.cutout && !batch.media_facade {
+            // A split frame shades every opaque batch once, in the private split draw below, in this same order.
+            for batch in batches where !batch.cutout && !batch.media_facade && splitTargets == nil {
                 drawCB.instanceBase = batch.first
                 colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
                 if let snap = raySnapshot, let ray = rayLighting, covered(batch) {
@@ -1837,36 +1846,27 @@ final class FilmMeshRenderer {
                     instanceCount: Int(batch.count))
             }
 
-            // 3a'. Opt-in source split guides. The ordinary opaque draws above (unsplit High) have already written the graph's
-            //      HDR, linear distance, focus and depth. End that pass, redraw exactly the opaque ray batches into PRIVATE
-            //      targets (source bit 4, EQUAL depth, no depth write, no distance/focus attachments), resolve spatially into the
-            //      private base, copy covered pixels into the graph HDR, then resume cutout, facade and sky on loaded attachments.
-            //      Duplicated GPU work: every covered opaque batch is shaded twice (once unsplit, once split).
+            // 3a'. Opt-in source split draw (single opaque shading). The encoder above already holds the private base, the four
+            //      guides, the original distance/focus attachments and the loaded original depth. Draw exactly the opaque ray
+            //      batches once (source bit 4, EQUAL depth, no depth write, original order), resolve spatially into the private
+            //      base, copy covered pixels into the graph HDR (whose clear is the copy's load action), then resume cutout,
+            //      facade and sky on loaded attachments.
             if let split = splitTargets, let snap = raySnapshot, let ray = rayLighting, let resolve = ray.splitResolve {
-                colorEnc.endEncoding()
-                guard let splitEnc = command.makeRenderCommandEncoder(descriptor: resolve.splitPass(split, depth: targets.depth)) else {
-                    throw PreviewError("Could not start film split guide pass.")
-                }
-                splitEnc.label = "Film ray opaque split guides (private)"
-                colorEnc = splitEnc
-                configureRasterizer(colorEnc)
-                bindVertexResources()
-                bindRasterFragment()
-                bound = .raster
-                snap.declareResidency(colorEnc)
+                _ = split
                 colorEnc.setDepthStencilState(meshEqualDepthState)
                 splitEncoding = true
-                for batch in batches where !batch.cutout && !batch.media_facade && covered(batch) {
+                for batch in batches where !batch.cutout && !batch.media_facade {
                     drawCB.instanceBase = batch.first
                     colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
                     try bindRay(.opaque, snap, ray)
                     colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: try ray.slots[.opaque]!.buffer("Draw"))
                     colorEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Int(batch.index_count), instanceCount: Int(batch.count))
+                    rayReport.opaqueRayBatches += 1
                     rayReport.splitBatches += 1
                 }
                 splitEncoding = false
                 colorEnc.endEncoding()
-                try resolve.encodeResolve(command, into: targets.hdr)
+                try resolve.encodeResolve(command, into: targets.hdr, clearGraphHDR: true)
                 rayReport.splitApplied = true
 
                 let resumePass = MTLRenderPassDescriptor()

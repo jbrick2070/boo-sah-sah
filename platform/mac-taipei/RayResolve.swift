@@ -7,11 +7,12 @@ import Metal
 /// translation.json). Only the original `VSAccum` / `PSDeterministicResolve` / `PSAccumResolve` stages are used; held
 /// accumulation and history are not part of this class.
 ///
-/// Per frame the production color pass is split after the opaque batches:
+/// Per frame the opaque batches of the production color pass are replaced by one private split draw:
 ///   private pass  : the same opaque ray draws with source interFlags bit 4 write PRIVATE base HDR (alpha 1 where drawn,
 ///                   cleared to alpha 0) and the four source guides (normal/roughness, diffuse/hit, specular/hit,
 ///                   packed modulation + view depth, cleared to the far sentinel). Depth is loaded for the exact EQUAL
-///                   test and never written; physical distance and focus are not attached.
+///                   test and never written; the original physical distance (1) and focus (7) are attached, so this one draw
+///                   replaces the unsplit opaque shading.
 ///   spatial pass  : source 16-tap resolve ADDED to the private base only (never to fully lit HDR).
 ///   copy pass     : private base copied to the graph HDR by its own alpha, so uncovered pixels keep the graph's raster.
 final class FilmRaySplitResolve {
@@ -141,7 +142,7 @@ final class FilmRaySplitResolve {
 
     /// Pass descriptor of the private split draw: base + the four guides cleared as the source does; depth loaded and
     /// stored unchanged (no write, and Apple tile memory must not hold garbage for the next pass).
-    func splitPass(_ t: Targets, depth: MTLTexture) -> MTLRenderPassDescriptor {
+    func splitPass(_ t: Targets, depth: MTLTexture, distance: MTLTexture, dofDistance: MTLTexture) -> MTLRenderPassDescriptor {
         let pass = MTLRenderPassDescriptor()
         func attach(_ i: Int, _ tex: MTLTexture, _ clear: MTLClearColor) {
             pass.colorAttachments[i].texture = tex
@@ -154,6 +155,9 @@ final class FilmRaySplitResolve {
         attach(3, t.diffuse, MTLClearColorMake(0, 0, 0, 0))
         attach(4, t.specular, MTLClearColorMake(0, 0, 0, 0))
         attach(5, t.modulationDepth, MTLClearColorMake(0, 0, 0, Double(Self.farViewDepthBits)))
+        // Original graph physical distance (slot 1) and optical focus (slot 7), R32Float, same clear/store as the color pass.
+        attach(1, distance, MTLClearColorMake(3200, 0, 0, 0))
+        attach(7, dofDistance, MTLClearColorMake(3200, 0, 0, 0))
         pass.depthAttachment.texture = depth
         pass.depthAttachment.loadAction = .load
         pass.depthAttachment.storeAction = .store
@@ -161,7 +165,7 @@ final class FilmRaySplitResolve {
     }
 
     /// Spatial add into the private base, then covered copy into the graph HDR.
-    func encodeResolve(_ command: MTLCommandBuffer, into hdr: MTLTexture) throws {
+    func encodeResolve(_ command: MTLCommandBuffer, into hdr: MTLTexture, clearGraphHDR: Bool = false) throws {
         guard let t = targets, t.width == hdr.width, t.height == hdr.height else { throw PreviewError("Split targets missing at resolve.") }
         let spatialPass = MTLRenderPassDescriptor()
         spatialPass.colorAttachments[0].texture = t.base
@@ -178,7 +182,9 @@ final class FilmRaySplitResolve {
 
         let copyPass = MTLRenderPassDescriptor()
         copyPass.colorAttachments[0].texture = hdr
-        copyPass.colorAttachments[0].loadAction = .load
+        // Single-shading frames never drew the graph HDR: the covered copy's load action is its original (0,0,0,1) clear.
+        copyPass.colorAttachments[0].loadAction = clearGraphHDR ? .clear : .load
+        copyPass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
         copyPass.colorAttachments[0].storeAction = .store
         guard let c = command.makeRenderCommandEncoder(descriptor: copyPass) else { throw PreviewError("No split copy encoder.") }
         c.label = "Copy resolved source rays on covered pixels"

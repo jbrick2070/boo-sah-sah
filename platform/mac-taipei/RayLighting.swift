@@ -271,10 +271,11 @@ final class FilmRayLighting {
             desc.colorAttachments[idx].writeMask = []
         }
         // Source split layout: 0 base, 2 normal/roughness, 3 diffuse/hit, 4 specular/hit, 5 packed modulation/view depth.
-        // Linear distance (1) and focus (7) stay owned by the normal graph pass.
+        // Plus the original graph physical distance (1) and optical focus (7), R32Float, so this single draw owns them.
         for idx in [0, 2, 3, 4] { desc.colorAttachments[idx].pixelFormat = .rgba16Float }
         desc.colorAttachments[5].pixelFormat = .rgba32Uint
-        for idx in [0, 2, 3, 4, 5] { desc.colorAttachments[idx].writeMask = .all }
+        for idx in [1, 7] { desc.colorAttachments[idx].pixelFormat = .r32Float }
+        for idx in [0, 1, 2, 3, 4, 5, 7] { desc.colorAttachments[idx].writeMask = .all }
         desc.depthAttachmentPixelFormat = .depth32Float
         var reflection: MTLRenderPipelineReflection?
         let pso = try device.makeRenderPipelineState(descriptor: desc, options: [.bindingInfo, .bufferTypeInfo], reflection: &reflection)
