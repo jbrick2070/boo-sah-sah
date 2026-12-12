@@ -42,6 +42,8 @@ final class TaipeiPipeline {
 
     var usesNeuralCaustics: Bool { sirenWeights != nil }
 
+    func makeFunction(named name: String) -> MTLFunction? { library.makeFunction(name: name) }
+
     init(libraryURL: URL, useNeuralCaustics: Bool) throws {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
             throw PreviewError("A Metal device is required.")

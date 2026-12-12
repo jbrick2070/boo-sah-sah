@@ -1257,6 +1257,7 @@ func runPreview() throws {
     var liveDurationSeconds: Double?
     var profileHeights: [Int]?
     var runProfileFilm = false
+    var runReceiverCheck = false
     var runSandboxTest = false
     var runLiveInputTest = false
     var positional: [String] = []
@@ -1288,6 +1289,9 @@ func runPreview() throws {
             index += 1
         case "--profile-film":
             runProfileFilm = true
+            index += 1
+        case "--selftest-ray-receivers":
+            runReceiverCheck = true
             index += 1
         case "--selftest-sandbox":
             runSandboxTest = true
@@ -1376,6 +1380,11 @@ func runPreview() throws {
 
     if runSandboxTest {
         try runSandboxSelfTest(renderer: renderer, resourcesURL: resources, edition: edition, muted: muted)
+        return
+    }
+
+    if runReceiverCheck {
+        try runReceiverGeometryCheck(renderer: renderer, edition: edition, times: [154.0, 156.5, 262.0])
         return
     }
 

@@ -193,6 +193,7 @@ struct BooFilmSceneHandle {
     std::vector<BmeshVertex> vertices;
     std::vector<uint32_t> indices;
     std::vector<uint32_t> firstIndices;
+    std::vector<BooFilmGeometryInfo> geometryInfo;
     CityPracticalLightTable cityLights;
 
     std::vector<Part> parts;
@@ -730,10 +731,20 @@ BooFilmSceneHandle* boo_film_scene_create(
         for (auto& part : s.shenzhenPortBuoyParts) geometriesById.push_back(&part);
         for (auto& part : s.shenzhenStbdBuoyParts) geometriesById.push_back(&part);
 
+        // One allocation site per mesh ID: firstIndices and geometryInfo grow together.
+        auto allocateMeshId = [&s](Part& part) {
+            part.meshId = static_cast<uint32_t>(s.firstIndices.size());
+            s.firstIndices.push_back(part.sub.firstIndex);
+            BooFilmGeometryInfo g{};
+            g.index_count = part.sub.indexCount;
+            g.material = part.sub.material;
+            g.flags = part.rasterOnly ? BOO_FILM_GEOMETRY_RASTER_ONLY : 0u;
+            s.geometryInfo.push_back(g);
+        };
+
         // from src/render/trilogy_renderer.cpp:1771-1786
         for (auto* part : geometriesById) {
-            part->meshId = static_cast<uint32_t>(s.firstIndices.size());
-            s.firstIndices.push_back(part->sub.firstIndex);
+            allocateMeshId(*part);
             if (isGlassMaterial(part->sub.material) && part->sub.indexCount > 0u) {
                 part->glassBoundsMin.fill(std::numeric_limits<float>::max());
                 part->glassBoundsMax.fill(std::numeric_limits<float>::lowest());
@@ -757,8 +768,7 @@ BooFilmSceneHandle* boo_film_scene_create(
             appendMesh(sec.mesh, sec.kit, dst.parts);
             for (auto& part : dst.parts) {
                 part.rasterOnly = true;
-                part.meshId = static_cast<uint32_t>(s.firstIndices.size());
-                s.firstIndices.push_back(part.sub.firstIndex);
+                allocateMeshId(part);
             }
             s.horizonSectors.push_back(std::move(dst));
         }
@@ -772,8 +782,7 @@ BooFilmSceneHandle* boo_film_scene_create(
             appendMesh(mount.mesh, mount.kit, dst.parts);
             for (auto& part : dst.parts) {
                 part.rasterOnly = true;
-                part.meshId = static_cast<uint32_t>(s.firstIndices.size());
-                s.firstIndices.push_back(part.sub.firstIndex);
+                allocateMeshId(part);
             }
             s.mediaFacades.push_back(std::move(dst));
         }
@@ -781,32 +790,28 @@ BooFilmSceneHandle* boo_film_scene_create(
             appendMesh(*pendingVesselWake, 0u, s.vesselWakeParts);
             for (auto& part : s.vesselWakeParts) {
                 part.rasterOnly = true;
-                part.meshId = static_cast<uint32_t>(s.firstIndices.size());
-                s.firstIndices.push_back(part.sub.firstIndex);
+                allocateMeshId(part);
             }
         }
         if (pendingTrafficCapsule) {
             appendMesh(*pendingTrafficCapsule, 1u, s.trafficCapsuleParts);
             for (auto& part : s.trafficCapsuleParts) {
                 part.rasterOnly = true;
-                part.meshId = static_cast<uint32_t>(s.firstIndices.size());
-                s.firstIndices.push_back(part.sub.firstIndex);
+                allocateMeshId(part);
             }
         }
         if (pendingAirspacePod) {
             appendMesh(*pendingAirspacePod, 1u, s.airspacePodParts);
             for (auto& part : s.airspacePodParts) {
                 part.rasterOnly = true;
-                part.meshId = static_cast<uint32_t>(s.firstIndices.size());
-                s.firstIndices.push_back(part.sub.firstIndex);
+                allocateMeshId(part);
             }
         }
         if (pendingRooftopStrobe) {
             appendMesh(*pendingRooftopStrobe, 0u, s.rooftopStrobeParts);
             for (auto& part : s.rooftopStrobeParts) {
                 part.rasterOnly = true;
-                part.meshId = static_cast<uint32_t>(s.firstIndices.size());
-                s.firstIndices.push_back(part.sub.firstIndex);
+                allocateMeshId(part);
             }
         }
 
@@ -814,7 +819,13 @@ BooFilmSceneHandle* boo_film_scene_create(
         s.prepareDeforming(s.canopy);
         s.prepareDeforming(s.banner);
 
+        // Deformation flags depend on the prepared surfaces, so they are set after prepareDeforming.
+        for (const auto* surf : {&s.canopy, &s.banner})
+            for (uint32_t index : surf->partIndices)
+                s.geometryInfo[s.parts[index].meshId].flags |= BOO_FILM_GEOMETRY_VERTEX_DEFORMED;
+
         std::memset(out_buffers, 0, sizeof(*out_buffers));
+        out_buffers->geometry = s.geometryInfo.data();
         out_buffers->vertices = s.vertices.data();
         out_buffers->vertex_count = static_cast<uint32_t>(s.vertices.size());
         out_buffers->vertex_stride = static_cast<uint32_t>(sizeof(BmeshVertex));

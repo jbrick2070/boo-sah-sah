@@ -291,6 +291,9 @@ final class FilmRenderer {
         return ((command.gpuEndTime - command.gpuStartTime) * 1000, scene)
     }
 
+    /// Headless receiver-geometry checks only; playback never calls this.
+    func receiverCheckRenderer() throws -> FilmMeshRenderer { try ensureFilmMeshRenderer() }
+
     func preloadFilmRaster() throws {
         _ = try ensureFilmMeshRenderer()
     }

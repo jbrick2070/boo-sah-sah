@@ -30,6 +30,17 @@ typedef struct BooFilmDrawBatch {
     bool media_facade;
 } BooFilmDrawBatch;
 
+// Per-geometry (meshId) facts needed to build one immutable BLAS per submesh.
+enum {
+    BOO_FILM_GEOMETRY_VERTEX_DEFORMED = 1u, // vertices are rewritten by deform patches (wind banner, canopy cloth)
+    BOO_FILM_GEOMETRY_RASTER_ONLY = 2u      // horizon sectors, media facades, wakes, capsules, pods, strobes
+};
+typedef struct BooFilmGeometryInfo {
+    uint32_t index_count;
+    uint32_t material;
+    uint32_t flags;
+} BooFilmGeometryInfo;
+
 typedef struct BooFilmStaticBuffers {
     const void* vertices;          // Boo::BmeshVertex (64 B stride)
     uint32_t vertex_count;
@@ -43,6 +54,7 @@ typedef struct BooFilmStaticBuffers {
     uint32_t city_light_stride;    // 48
     const uint32_t* city_light_cells; // kCityLightCellBufferUints (3084 x 4 B)
     uint32_t city_light_cell_count;
+    const BooFilmGeometryInfo* geometry; // first_index_count entries, indexed by meshId (appended last: earlier offsets unchanged)
 } BooFilmStaticBuffers;
 
 typedef struct BooFilmBakedFrameInputs {

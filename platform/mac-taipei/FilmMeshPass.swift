@@ -34,6 +34,19 @@ private struct FilmBindingsManifest: Decodable {
     }
 }
 
+// Metal aligns the translated Draw constant buffer to the float4's 16-byte alignment.
+private struct FilmMetalDrawUniforms {
+    var taipeiKit: SIMD4<Float>
+    var instanceBase: UInt32
+    private var padding: (UInt32, UInt32, UInt32) = (0, 0, 0)
+
+    init(_ root: BooFilmDrawRootConstants) {
+        let kit = root.taipei_kit
+        taipeiKit = SIMD4(kit.0, kit.1, kit.2, kit.3)
+        instanceBase = root.instance_base
+    }
+}
+
 private struct FilmTensorSubUniforms {
     var filmTime: Float
     var revealOpen01: Float
@@ -146,6 +159,8 @@ final class FilmMeshRenderer {
     private let bindings: FilmBindingsManifest
     private let bakedEvaluator: BakedPhysicsEvaluator
     private let sceneHandle: OpaquePointer
+    /// CPU views of the scene's immutable geometry; valid for the lifetime of `sceneHandle`.
+    private let sceneStatic: BooFilmStaticBuffers
 
     // Resolved binding indices looked up BY NAME from film-bindings.json (never hand-typed)
     private let vsBufScene: Int
@@ -566,9 +581,12 @@ final class FilmMeshRenderer {
             throw PreviewError("boo_film_scene_create failed: \(String(cString: sceneErr))")
         }
         self.sceneHandle = validScene
+        self.sceneStatic = staticBufs
 
         guard staticBufs.vertex_stride == 64,
               staticBufs.city_light_stride == 48,
+              staticBufs.geometry != nil,
+              staticBufs.first_index_count > 0,
               let vPtr = staticBufs.vertices,
               let iPtr = staticBufs.indices,
               let fPtr = staticBufs.first_indices,
@@ -1109,59 +1127,43 @@ final class FilmMeshRenderer {
         return created
     }
 
-    @discardableResult
-    func encode(
-        _ command: MTLCommandBuffer,
-        to outputPass: MTLRenderPassDescriptor,
-        filmSeconds: Float,
-        sceneID: String,
-        edition: FilmEdition,
-        flipVertical: Bool = false,
-        showPresentOverlay: Bool = false,
-        codecHijackActive: Bool = false
-    ) throws -> MTLTexture {
-        guard let destination = outputPass.colorAttachments[0].texture else {
-            throw PreviewError("FilmMeshRenderer requires a destination texture.")
-        }
-        let destWidth = destination.width
-        let destHeight = destination.height
-        // 16:9 letterbox rectangle inside destination target (src/render/m1_scene.cpp:359-387; m1_taipei_slice.cpp:4732)
-        let lb = boo_film_letterbox_16x9(UInt32(destWidth), UInt32(destHeight))
-        let outputCanvasWidth = max(1, Int(lb.width.rounded()))
-        let outputCanvasHeight = max(1, Int(lb.height.rounded()))
+    // MARK: Receiver geometry seam (ray atlas); nothing here is reachable from playback.
 
-        let plan = resolutionPlan(outputWidth: outputCanvasWidth, outputHeight: outputCanvasHeight, sceneID: sceneID)
-        let width: Int
-        let height: Int
-        var activeSpatialFX: MetalFXSpatialState?
-        var extraCleanUsage: MTLTextureUsage = []
-        switch plan {
-        case .native(let w, let h):
-            width = w
-            height = h
-        case .scaledMetalFX(let inW, let inH, let outW, let outH):
-            width = inW
-            height = inH
-            let fx = try ensureSpatialScaler(inputWidth: inW, inputHeight: inH, outputWidth: outW, outputHeight: outH)
-            activeSpatialFX = fx
-            extraCleanUsage = fx.scaler.colorTextureUsage
-        case .scaledPresent(let inW, let inH, _, _):
-            width = inW
-            height = inH
-        }
+    /// Immutable-geometry atlas over the production vertex/index/meshFirstIndices buffers.
+    func makeReceiverAtlas() throws -> FilmRayReceiverAtlas {
+        try FilmRayReceiverAtlas(
+            device: device, queue: queue, vertexBuffer: vertexBuffer, indexBuffer: indexBuffer,
+            firstIndicesBuffer: firstIndicesBuffer,
+            vertexCount: Int(sceneStatic.vertex_count), indexCount: Int(sceneStatic.index_count),
+            firstIndices: Array(UnsafeBufferPointer(start: sceneStatic.first_indices, count: Int(sceneStatic.first_index_count))),
+            geometry: Array(UnsafeBufferPointer(start: sceneStatic.geometry, count: Int(sceneStatic.first_index_count))),
+            cpuIndices: sceneStatic.indices!)
+    }
 
-        if targets?.width != width || targets?.height != height ||
-            (extraCleanUsage != [] && targets?.canvasClean.usage.contains(extraCleanUsage) != true) {
-            targets = try FilmRasterTargets(
-                device: device,
-                width: width,
-                height: height,
-                extraCanvasCleanUsage: extraCleanUsage)
-        }
-        guard let targets else {
-            throw PreviewError("Could not allocate film render targets.")
-        }
+    var receiverGeometryCount: UInt32 { sceneStatic.first_index_count }
 
+    /// CPU copies of the static geometry, for oracles only.
+    var receiverCPU: (vertices: UnsafeRawPointer, indices: UnsafePointer<UInt32>, firstIndices: UnsafePointer<UInt32>,
+                      geometry: UnsafePointer<BooFilmGeometryInfo>) {
+        (sceneStatic.vertices!, sceneStatic.indices!, sceneStatic.first_indices!, sceneStatic.geometry!)
+    }
+
+    /// The exact instance table the raster path would upload for this film time, in a fresh shared buffer.
+    func receiverFrame(filmSeconds: Float, edition: FilmEdition, width: Int = 1920, height: Int = 1080)
+        throws -> (view: BooFilmFrameView, instances: MTLBuffer) {
+        let view = try prepareFrameView(filmSeconds: filmSeconds, width: width, height: height, edition: edition)
+        guard view.instance_stride == 112, view.instance_count > 0, let table = view.instances,
+              let buffer = device.makeBuffer(bytes: table, length: Int(view.instance_count) * 112,
+                                             options: .storageModeShared) else {
+            throw PreviewError("Receiver frame has no usable instance table at \(filmSeconds)s.")
+        }
+        buffer.label = "Film receiver sceneInstances"
+        return (view, buffer)
+    }
+
+    /// Evaluates the baked physics and the production film scene for one film time. The returned view's
+    /// pointers (instances, batches, deform patches) stay valid only until the next prepare call.
+    private func prepareFrameView(filmSeconds: Float, width: Int, height: Int, edition: FilmEdition) throws -> BooFilmFrameView {
         let editionCode: UInt32 = (edition == .midnight) ? 1 : 0
         let moodIris = boo_film_evaluate_mood_iris(filmSeconds, editionCode, filmSeed)
         let bakedFrame = try bakedEvaluator.evaluateFrame(
@@ -1229,6 +1231,64 @@ final class FilmMeshRenderer {
         guard ok else {
             throw PreviewError("boo_film_scene_prepare_frame failed at \(filmSeconds)s.")
         }
+        return frameView
+    }
+
+    @discardableResult
+    func encode(
+        _ command: MTLCommandBuffer,
+        to outputPass: MTLRenderPassDescriptor,
+        filmSeconds: Float,
+        sceneID: String,
+        edition: FilmEdition,
+        flipVertical: Bool = false,
+        showPresentOverlay: Bool = false,
+        codecHijackActive: Bool = false
+    ) throws -> MTLTexture {
+        guard let destination = outputPass.colorAttachments[0].texture else {
+            throw PreviewError("FilmMeshRenderer requires a destination texture.")
+        }
+        let destWidth = destination.width
+        let destHeight = destination.height
+        // 16:9 letterbox rectangle inside destination target (src/render/m1_scene.cpp:359-387; m1_taipei_slice.cpp:4732)
+        let lb = boo_film_letterbox_16x9(UInt32(destWidth), UInt32(destHeight))
+        let outputCanvasWidth = max(1, Int(lb.width.rounded()))
+        let outputCanvasHeight = max(1, Int(lb.height.rounded()))
+
+        let plan = resolutionPlan(outputWidth: outputCanvasWidth, outputHeight: outputCanvasHeight, sceneID: sceneID)
+        let width: Int
+        let height: Int
+        var activeSpatialFX: MetalFXSpatialState?
+        var extraCleanUsage: MTLTextureUsage = []
+        switch plan {
+        case .native(let w, let h):
+            width = w
+            height = h
+        case .scaledMetalFX(let inW, let inH, let outW, let outH):
+            width = inW
+            height = inH
+            let fx = try ensureSpatialScaler(inputWidth: inW, inputHeight: inH, outputWidth: outW, outputHeight: outH)
+            activeSpatialFX = fx
+            extraCleanUsage = fx.scaler.colorTextureUsage
+        case .scaledPresent(let inW, let inH, _, _):
+            width = inW
+            height = inH
+        }
+
+        if targets?.width != width || targets?.height != height ||
+            (extraCleanUsage != [] && targets?.canvasClean.usage.contains(extraCleanUsage) != true) {
+            targets = try FilmRasterTargets(
+                device: device,
+                width: width,
+                height: height,
+                extraCanvasCleanUsage: extraCleanUsage)
+        }
+        guard let targets else {
+            throw PreviewError("Could not allocate film render targets.")
+        }
+
+        let editionCode: UInt32 = (edition == .midnight) ? 1 : 0
+        var frameView = try prepareFrameView(filmSeconds: filmSeconds, width: width, height: height, edition: edition)
 
         let ringSlot = frameRingIndex % Self.frameRingSlots
         frameRingIndex &+= 1
@@ -1372,7 +1432,7 @@ final class FilmMeshRenderer {
         let hasFacadeBatches = batches.contains(where: { !$0.cutout && $0.media_facade })
 
         var sceneCB = frameView.scene_constants
-        var drawCB = frameView.draw_constants
+        var drawCB = FilmMetalDrawUniforms(frameView.draw_constants)
 
         if frameView.is_orbital {
             // Orbital cutaway path at 295-301 s (src/render/m1_taipei_slice.cpp:4204-4206, 4373-4379; trilogy_renderer.cpp:2298-2302, 4426-4477)
@@ -1432,8 +1492,8 @@ final class FilmMeshRenderer {
             // 2a. Depth opaque batches (FacadeFilter::All — includes mediaFacade bands so DepthFunc=EQUAL passes in color pass, trilogy_renderer.cpp:4132)
             depthEnc.setRenderPipelineState(depthOpaquePipeline)
             for batch in batches where !batch.cutout {
-                drawCB.instance_base = batch.first
-                depthEnc.setVertexBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: vsBufDraw)
+                drawCB.instanceBase = batch.first
+                depthEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
                 depthEnc.drawPrimitives(
                     type: .triangle,
                     vertexStart: 0,
@@ -1444,8 +1504,8 @@ final class FilmMeshRenderer {
             // 2b. Depth cutout batches (FacadeFilter::All, trilogy_renderer.cpp:4133)
             depthEnc.setRenderPipelineState(depthCutoutPipeline)
             for batch in batches where batch.cutout {
-                drawCB.instance_base = batch.first
-                depthEnc.setVertexBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: vsBufDraw)
+                drawCB.instanceBase = batch.first
+                depthEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
                 depthEnc.drawPrimitives(
                     type: .triangle,
                     vertexStart: 0,
@@ -1494,7 +1554,7 @@ final class FilmMeshRenderer {
 
             // Fragment buffers, textures & 4 static samplers
             colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: psBufScene)
-            colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: psBufDraw)
+            colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: psBufDraw)
             colorEnc.setFragmentBuffer(cityLightsBuffer, offset: 0, index: psBufCityLights)
             colorEnc.setFragmentBuffer(cityLightCellsBuffer, offset: 0, index: psBufCityLightCells)
             colorEnc.setFragmentBuffer(verifiedBuffer, offset: 0, index: psBufVerified)
@@ -1517,9 +1577,9 @@ final class FilmMeshRenderer {
             colorEnc.setRenderPipelineState(meshOpaquePipeline)
             colorEnc.setDepthStencilState(meshEqualDepthState)
             for batch in batches where !batch.cutout && !batch.media_facade {
-                drawCB.instance_base = batch.first
-                colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: vsBufDraw)
-                colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: psBufDraw)
+                drawCB.instanceBase = batch.first
+                colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
+                colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: psBufDraw)
                 colorEnc.drawPrimitives(
                     type: .triangle,
                     vertexStart: 0,
@@ -1531,9 +1591,9 @@ final class FilmMeshRenderer {
             colorEnc.setRenderPipelineState(meshCutoutPipeline)
             colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: cutoutPsBufScene)
             for batch in batches where batch.cutout {
-                drawCB.instance_base = batch.first
-                colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: vsBufDraw)
-                colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: cutoutPsBufDraw)
+                drawCB.instanceBase = batch.first
+                colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
+                colorEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: cutoutPsBufDraw)
                 colorEnc.drawPrimitives(
                     type: .triangle,
                     vertexStart: 0,
@@ -1546,8 +1606,8 @@ final class FilmMeshRenderer {
                 colorEnc.setRenderPipelineState(facadePipeline)
                 colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: facadePsBufScene)
                 for batch in batches where !batch.cutout && batch.media_facade {
-                    drawCB.instance_base = batch.first
-                    colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: vsBufDraw)
+                    drawCB.instanceBase = batch.first
+                    colorEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
                     colorEnc.drawPrimitives(
                         type: .triangle,
                         vertexStart: 0,
@@ -1639,9 +1699,9 @@ final class FilmMeshRenderer {
                     // batch.two_sided -> s.rasterGlassTwoSided (CullMode = NONE, trilogy_renderer.cpp:2230, 4188);
                     // otherwise -> s.rasterGlass (CullMode = BACK, trilogy_renderer.cpp:2226, 4188)
                     glassEnc.setCullMode(batch.two_sided ? .none : .back)
-                    drawCB.instance_base = batch.first
-                    glassEnc.setVertexBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: vsBufDraw)
-                    glassEnc.setFragmentBytes(&drawCB, length: MemoryLayout<BooFilmDrawRootConstants>.size, index: glassPsBufDraw)
+                    drawCB.instanceBase = batch.first
+                    glassEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
+                    glassEnc.setFragmentBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: glassPsBufDraw)
                     glassEnc.drawPrimitives(
                         type: .triangle,
                         vertexStart: 0,
