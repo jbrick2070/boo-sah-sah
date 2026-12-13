@@ -273,7 +273,7 @@ The lightweight build kept its 15-control HUD, passed film core and the full ref
 
 ## Remaining release checks
 
-The muted soundtrack regression advanced a simulated film clock to sample 10,944,000 at 228 s, then let AVAudioPlayer play through the final 100 ms of Neon Orchid at zero volume. The real completion callback started track two at zero volume without moving the film clock. Injected completion and decode errors from the retired player had no effect. A five-second seek and a simulated score playhead swap kept the new song and mute state. The English and Arabic App Sandbox soundtrack runs and the transport suite passed. Live picker cancellation and audible transition quality still need hands-on review.
+The muted soundtrack regression advanced a simulated film clock to sample 10,944,000 at 228 s, then let AVAudioPlayer play through the final 100 ms of Neon Orchid at zero volume. The real completion callback started track two at zero volume without moving the film clock. Injected completion and decode errors from the retired player had no effect. A five-second seek and a simulated score playhead swap kept the new song and mute state. The English and Arabic App Sandbox soundtrack runs and the transport suite passed. The December 13 live results below cover picker cancellation and the audible transition.
 
 The bundled Neon Orchid FLAC ends at 228.000 s. Decoding both FLAC boundaries at 48 kHz gave final Neon Orchid samples of 131/115 and initial Acid Lotus samples of 486/−531 in signed 16-bit stereo. Those values characterize the source files. Actual handoff timing and audibility depend on player scheduling. Both generated score WAVs had smaller adjacent-sample steps at 228 s than their respective local two-second 95th percentiles.
 
@@ -303,4 +303,12 @@ This gives one matched playhead per feature. It leaves motion comparisons and in
 
 High ray rendering remains opt-in and exceeds the 60 fps budget. Review wider shimmer and longer interpolation cadence on the new display. Distribution signing and Store validation remain open.
 
-The 1440p muted six-minute audit on the Odyssey began with the desktop unlocked. macOS locked during the run, and the test window was closed after 2 minutes 52 seconds. The run produced no full-film timing report. The previous six-minute audit remains the reference until a complete run on the new display.
+The 1440p muted six-minute audit on the Odyssey began with the desktop unlocked. macOS locked during the run, and the test window was closed after 2 minutes 52 seconds. That run produced no full-film timing report.
+
+### December 13 full playback at 60 Hz
+
+The current `769ccf1` parity app completed the full Family film in a muted window with the HUD hidden. The M6 reported the 4K display as LS32D80xU at 60 Hz. The output drawable was 2560×1440 with Auto internal resolution. All 21,565 submitted frames completed. Metal recorded 21,562 distinct presentations, three skipped timestamps, zero duplicates and zero missing callbacks. It averaged 59.90 fps. The display gap was 16.67 ms at p95 and 66.67 ms at maximum. The film reached 360.000 s and GPU time was 14.58 ms at p95. A live orchid view showed the central flower with the skyline visible through and around its petals.
+
+The separate 1080p HUD run showed the expanded dashboard on one page. Command-O opened the native audio file sheet. Clicking Cancel returned focus to the player with Neon Orchid still selected and playback active. Live views at 2:34 and 3:18 showed the original central orchid and open skyline. The soundtrack advanced to Acid Lotus with audio response active. The listener reported no obvious interruption and heard a possible tick or drum hit at the start of Acid Lotus. The bundled Acid Lotus file peaks at 3,780 out of 32,768 in its first 50 ms and at nine over the following 50 ms, which is consistent with a brief attack in the source. The listening check did not capture system audio.
+
+The HUD run finished at 245.489 s with 14,655 distinct presentations, four skipped timestamps and zero missing callbacks. Its p95 display gap was 16.67 ms. This interactive run included the native file sheet and had a maximum gap of 616.67 ms. The local logs are in `platform/mac-taipei/.build/qa-live-769ccf1.rxUd0kcj/`.
