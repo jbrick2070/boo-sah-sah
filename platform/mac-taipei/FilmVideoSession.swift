@@ -14,9 +14,19 @@ final class FilmVideoSession {
 
     // CVMetalTexture must outlive GPU access to its texture. Each output is
     // immutable, including while the next frame is being encoded or decoded.
-    struct Surface {
-        let backing: CVMetalTexture
+    // GPU completions and sampled frames can outlive a stopped codec.
+    // Release the Core Video mapping while its owning cache is still alive,
+    // regardless of the destruction order of the completion's captures.
+    final class Surface {
+        private let cache: CVMetalTextureCache
+        private var backing: CVMetalTexture?
         let texture: MTLTexture
+        init(cache: CVMetalTextureCache, backing: CVMetalTexture, texture: MTLTexture) {
+            self.cache = cache
+            self.backing = backing
+            self.texture = texture
+        }
+        deinit { withExtendedLifetime(cache) { backing = nil } }
     }
 
     struct Input {
@@ -105,7 +115,7 @@ final class FilmVideoSession {
         guard let image, let texture = CVMetalTextureGetTexture(image) else {
             throw PreviewError("Missing film codec Metal texture.")
         }
-        return Surface(backing: image, texture: texture)
+        return Surface(cache: cache, backing: image, texture: texture)
     }
 
     enum Skipped: Error { case frame }

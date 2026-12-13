@@ -183,6 +183,28 @@ func runFilmCodecGate(_ film: FilmRenderer) throws {
     codec.playing = true
     print("PASS: exact RGB10A2 clean, unavailable, cold, bounded, abandoned, seek, expiry, mode, edition, size, cue, disabled, held")
     try movingCodecGate(film, codec)
+    film.disableHardwareCodec()
+    for i in 1...12 {
+        try autoreleasepool {
+            try film.enableHardwareCodec()
+            guard let retiring = film.codec else { throw PreviewError("Missing codec on restart") }
+            for _ in 0..<8 {
+                _ = try capture(cue)
+                try drain(retiring)
+                if retiring.sampledHardware { break }
+            }
+            let delayed = try recordUncommitted()
+            try checkCodec(retiring.selected != nil, "no pending decoded surface \(i)")
+            film.disableHardwareCodec()
+            try checkCodec(retiring.confirmStoppedForGate() && retiring.selected == nil, "session not retired")
+            delayed.commit()
+            delayed.waitUntilCompleted()
+            try drain(retiring)
+            try checkCodec(delayed.status == .completed && !retiring.sampledHardware &&
+                           retiring.confirmStoppedForGate(), "late completion after stop \(i)")
+        }
+    }
+    print("PASS: 12 codec stops with pending decoded GPU reads and input conversions")
 }
 
 private func movingCodecGate(_ film: FilmRenderer, _ codec: FilmCodec) throws {

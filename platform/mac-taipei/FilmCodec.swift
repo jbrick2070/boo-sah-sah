@@ -86,6 +86,10 @@ final class FilmCodec {
         }
     }
 
+    /// Gate only. Force the worst ordering, where the worker has destroyed
+    /// the codec session before the recorded draw gets a chance to run.
+    func confirmStoppedForGate() -> Bool { worker.sync { session == nil } }
+
     private func submit(_ ticket: Ticket, generation: UInt64, prepared: FilmVideoSession.Input?,
                         seconds: Float, submitted: TimeInterval) {
         worker.async {
