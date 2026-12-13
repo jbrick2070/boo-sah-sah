@@ -209,6 +209,17 @@ MTL_DEBUG_LAYER=1 "$bin" --selftest-clean-output
 
 The offscreen gate compares SHA-256 over every packed row independently on each side, including a padded-width frame, native 1440p and MetalFX 1080p → 1440p. In a separate moving test the production receiver reads into private GPU memory with no CPU hash. Both the Metal validation run and the ad-hoc App Sandbox run on M6 delivered 60 of 60 moving samples at 250 s. Producer GPU p95 was 17.40 ms with validation and 14.59 ms in the sandbox. A previous sandbox trial delivered 59 of 60. These short runs measure GPU work and receiver acknowledgements. Display cadence and sustained output still need a live run.
 
+For an offline handoff to another application, export one frame from the same pre-HUD stage. Use the dimensions printed by the export command for import. The dimensions can differ from the requested drawable when the canvas is scaled in the presentation pass.
+
+```sh
+bin=".build/Taipei Parity Preview.app/Contents/MacOS/TaipeiPreview"
+"$bin" --export-clean --seconds 250 --height 1440 --out clean-250.rgb10a2
+ffmpeg -f rawvideo -pixel_format x2bgr10le -video_size 2560x1440 \
+  -i clean-250.rgb10a2 -frames:v 1 -pix_fmt rgb48be clean-250.png
+```
+
+The raw file has tightly packed rows in top-to-bottom order. Each little-endian 32-bit word holds ten bits each of red, green and blue starting at bits 0, 10 and 20, followed by two alpha bits. RGB is film-graded, tone-mapped sRGB. FFmpeg's importer above ignores alpha. The exporter is a single offscreen file write. Live texture sharing still uses the bundled receiver.
+
 ### Glass Orchid and the Neural Engine
 
 **Shift-N** opens a solo comparison of the original, reconstruction and 4× error. The player holds the film, then restores the preceding play state. Choose **CPU + Neural Engine**, **CPU + GPU** or **CPU only** for a per-device comparison. If a model call fails on the first two routes, the player retries on CPU and displays the fallback. Click the magnifier to zoom all three views together. The decoder runs on demand and the comparison does not alter the film or its clean output.

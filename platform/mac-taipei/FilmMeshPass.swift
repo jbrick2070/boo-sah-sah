@@ -1591,7 +1591,8 @@ final class FilmMeshRenderer {
         showPresentOverlay: Bool = false,
         codecHijackActive: Bool = false,
         live: FilmLiveControls? = nil,
-        canonical: Bool = true
+        canonical: Bool = true,
+        captureClean: ((MTLTexture) throws -> Void)? = nil
     ) throws -> MTLTexture {
         guard let destination = outputPass.colorAttachments[0].texture else {
             throw PreviewError("FilmMeshRenderer requires a destination texture.")
@@ -2835,6 +2836,8 @@ final class FilmMeshRenderer {
                               edition: edition, scaled: activeSpatialFX != nil, live: live)
         }
         #endif
+
+        try captureClean?(presentSrcTex)
 
         // 7. Pass 4: Swapchain / Capture 16:9 Letterbox Catmull-Rom Blit + Codec Substitute + 8-bit IGN Dither
         //    (from src/render/m1_taipei_slice.cpp:4712-5021, 5346-5353; assets/shaders/m1_taipei_slice.hlsl:2224-2254, 3080-3180, 5238-5275)

@@ -1464,6 +1464,7 @@ func printHelp() {
       --scene <id>                 Start live playback or capture at scene <id>
       --seconds <t>                Film time (0 to <360 for launch, 0 to 360 for capture)
       --out <path.png>             Render a single PNG frame and exit
+      --export-clean               Write packed RGB10A2 to --out before presentation and exit
       --height <h>                 PNG height (180-2160) or timed output (180-1440), multiple of 9
 
     Diagnostics & self-tests:
@@ -1831,6 +1832,7 @@ func printHelp() {
     var startSceneID: String?
     var explicitSeconds: Float?
     var explicitOutPath: String?
+    var exportClean = false
     var explicitHeight: Int?
     var liveDurationSeconds: Double?
     var profileHeights: [Int]?
@@ -1963,10 +1965,13 @@ func printHelp() {
             index += 2
         case "--out":
             guard index + 1 < arguments.count else {
-                throw PreviewError("Missing output PNG path after --out.")
+                throw PreviewError("Missing output path after --out.")
             }
             explicitOutPath = arguments[index + 1]
             index += 2
+        case "--export-clean":
+            exportClean = true
+            index += 1
         case "--height":
             guard index + 1 < arguments.count else {
                 throw PreviewError("Missing height value after --height.")
@@ -2008,6 +2013,23 @@ func printHelp() {
     renderer.flipFilmRaster = flipFilmRaster
     renderer.enableSignalHijack = enableSignalHijack
     renderer.useMetalFX = useMetalFX
+    if exportClean && (explicitOutPath == nil || (explicitSeconds == nil && startSceneID == nil) ||
+                       useM1Slice || flipFilmRaster || showOverlay || enableSignalHijack ||
+                       liveDurationSeconds != nil || runSandboxTest || runProfileFilm ||
+                       profileHeights != nil || runReceiverCheck || rayCityGate != nil ||
+                       raySplitGate != nil || rayHighPathGate != nil || rayDeformGate != nil || rayLightingGate != nil) {
+        throw PreviewError("--export-clean requires an offscreen film capture with --out and --seconds or --scene.")
+    }
+    #if BOO_FILM_CODEC
+    if exportClean && hardwareCodec {
+        throw PreviewError("--hardware-codec is for playback. Clean export captures the source canvas.")
+    }
+    #endif
+    #if BOO_FILM_DIRECTOR
+    if exportClean && coreMLDirector {
+        throw PreviewError("--coreml-director is for playback. Clean export uses the scripted director.")
+    }
+    #endif
     #if BOO_FILM_CLEAN
     if cleanOutput && (useM1Slice || !positional.isEmpty || explicitOutPath != nil || runSandboxTest ||
                        runProfileFilm || profileHeights != nil || runReceiverCheck || rayCityGate != nil ||
@@ -2106,7 +2128,12 @@ func printHelp() {
             throw PreviewError("Missing --seconds (or --scene) with --out.")
         }
         let height = explicitHeight ?? 540
-        try renderer.capture(seconds: captureSeconds, height: height, to: URL(fileURLWithPath: outPath))
+        let destination = URL(fileURLWithPath: outPath)
+        if exportClean {
+            try renderer.filmRenderer.exportCleanFrame(seconds: captureSeconds, height: height, to: destination)
+        } else {
+            try renderer.capture(seconds: captureSeconds, height: height, to: destination)
+        }
     } else if !positional.isEmpty {
         guard explicitSeconds == nil, explicitHeight == nil else {
             throw PreviewError(usage)

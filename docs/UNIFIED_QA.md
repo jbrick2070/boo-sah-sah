@@ -260,7 +260,11 @@ The muted soundtrack regression advanced a simulated film clock to sample 10,944
 
 The bundled Neon Orchid FLAC ends at 228.000 s. Decoding both FLAC boundaries at 48 kHz gave final Neon Orchid samples of 131/115 and initial Acid Lotus samples of 486/−531 in signed 16-bit stereo. Those values characterize the source files. Actual handoff timing and audibility depend on player scheduling. Both generated score WAVs had smaller adjacent-sample steps at 228 s than their respective local two-second 95th percentiles.
 
-The bundled receiver has verified clean texture reads. Interoperability with an independent external consumer remains open.
+### Offline clean-frame interchange
+
+The Mac CLI can now export a single packed little-endian RGB10A2 frame from the same pre-presentation stage as its bundled receiver. At 250 s the 656×369 and native 2560×1440 Family exports matched the archived receiver's whole-frame SHA-256 exactly. The lightweight app and parity preview also matched each other at native 1440p. With scalar caustics the export reported 2560×1440 with MetalFX and 1920×1080 when the presentation pass would have scaled the source with Catmull-Rom. The ordinary 250 s PNG matched the previous preview byte for byte.
+
+The App Sandbox test wrote to its own container. Metal API Validation accepted the padded readback and the exported file held tightly packed rows. FFmpeg independently read all 242,064 pixels in the 656×369 file and wrote a 16-bit RGB PNG. Its maximum normalized channel difference from the packed source was 0.0000141. FFmpeg ignores the alpha bits in this import. This verifies offline import by an independent application. Third-party live texture interoperability remains open.
 
 ### Matched Family feature captures
 

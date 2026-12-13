@@ -523,6 +523,57 @@ final class FilmRenderer {
         return ((command.gpuEndTime - command.gpuStartTime) * 1000.0, scene)
     }
 
+    /// Export the clean RGB10A2 frame before dither, broadcast effects or UI.
+    /// This is a blocking, one-shot file export. The live receiver stays GPU-only.
+    func exportCleanFrame(seconds: Float, height: Int, to url: URL) throws {
+        let mesh = try ensureFilmMeshRenderer()
+        let state = sceneState(at: seconds)
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: height * 16 / 9, height: height, mipmapped: false)
+        desc.storageMode = .private
+        desc.usage = .renderTarget
+        guard let output = mesh.device.makeTexture(descriptor: desc),
+              let command = mesh.queue.makeCommandBuffer() else {
+            throw PreviewError("Could not allocate clean export targets.")
+        }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = output
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .dontCare
+        var copy: (buffer: MTLBuffer, width: Int, height: Int, pitch: Int)?
+        try mesh.encode(command, to: pass, filmSeconds: Float(state.filmSeconds),
+                        sceneID: state.id, edition: edition, captureClean: { canvas in
+            let pitch = (canvas.width * 4 + 255) & ~255
+            guard canvas.pixelFormat == .rgb10a2Unorm,
+                  let buffer = mesh.device.makeBuffer(length: pitch * canvas.height, options: .storageModeShared),
+                  let blit = command.makeBlitCommandEncoder() else {
+                throw PreviewError("Could not read the clean RGB10A2 canvas.")
+            }
+            blit.copy(from: canvas, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
+                      sourceSize: MTLSize(width: canvas.width, height: canvas.height, depth: 1),
+                      to: buffer, destinationOffset: 0, destinationBytesPerRow: pitch,
+                      destinationBytesPerImage: pitch * canvas.height)
+            blit.endEncoding()
+            copy = (buffer, canvas.width, canvas.height, pitch)
+        })
+        command.commit()
+        command.waitUntilCompleted()
+        guard command.status == .completed, let copy else {
+            throw PreviewError("Clean export failed: \(String(describing: command.error))")
+        }
+        let rowBytes = copy.width * 4
+        var packed = Data(count: rowBytes * copy.height)
+        packed.withUnsafeMutableBytes { bytes in
+            guard let base = bytes.baseAddress else { return }
+            for y in 0..<copy.height {
+                base.advanced(by: y * rowBytes).copyMemory(
+                    from: copy.buffer.contents().advanced(by: y * copy.pitch), byteCount: rowBytes)
+            }
+        }
+        try packed.write(to: url, options: .atomic)
+        print("Clean RGB10A2 LE | \(copy.width)×\(copy.height) | sample \(state.sample) | \(packed.count) bytes | \(url.path)")
+    }
+
     func renderFilmRasterCaptureAndWait(
         to texture: MTLTexture,
         filmSeconds: Float,
