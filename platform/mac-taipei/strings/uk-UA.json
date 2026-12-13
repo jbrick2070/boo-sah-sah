@@ -147,6 +147,7 @@
     "mac.demo.spatial": "Просторовий фільтр",
     "mac.demo.spatialFX": "Просторовий MetalFX",
     "mac.demo.temporal": "Часовий MetalFX",
+    "mac.demo.denoise": "MetalFX · усунення шуму RT",
     "mac.demo.loading": "Підготовка…",
     "mac.demo.stats": "Статистика",
     "mac.demo.effects": "Ефекти",

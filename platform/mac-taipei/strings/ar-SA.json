@@ -147,6 +147,7 @@
     "mac.demo.spatial": "الترشيح المكاني",
     "mac.demo.spatialFX": "MetalFX المكاني",
     "mac.demo.temporal": "MetalFX الزمني",
+    "mac.demo.denoise": "MetalFX · إزالة ضوضاء الأشعة",
     "mac.demo.loading": "جارٍ التحضير…",
     "mac.demo.stats": "الإحصاءات",
     "mac.demo.effects": "المؤثرات",

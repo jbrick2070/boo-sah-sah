@@ -147,6 +147,7 @@
     "mac.demo.spatial": "Пространственный фильтр",
     "mac.demo.spatialFX": "Пространственный MetalFX",
     "mac.demo.temporal": "Временной MetalFX",
+    "mac.demo.denoise": "MetalFX · шумоподавление RT",
     "mac.demo.loading": "Подготовка…",
     "mac.demo.stats": "Статистика",
     "mac.demo.effects": "Эффекты",

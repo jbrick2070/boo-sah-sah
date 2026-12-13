@@ -147,6 +147,7 @@
     "mac.demo.spatial": "Rumsligt filter",
     "mac.demo.spatialFX": "Rumslig MetalFX",
     "mac.demo.temporal": "Tidsbaserad MetalFX",
+    "mac.demo.denoise": "MetalFX · RT-brusreducering",
     "mac.demo.loading": "Förbereder…",
     "mac.demo.stats": "Statistik",
     "mac.demo.effects": "Effekter",

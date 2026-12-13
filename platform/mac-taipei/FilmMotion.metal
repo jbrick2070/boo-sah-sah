@@ -52,12 +52,21 @@ struct MotionVaryings {
     float2 uv;
     uint material [[flat]];
     float valid;
+#ifdef BOO_DENOISE_GUIDES
+    float viewZ;
+    uint part [[flat]];
+#endif
 };
 
 struct MotionTargets {
     half2 motion [[color(0)]];   // unjittered previous - current in render pixels
     float depth [[color(1)]];    // standard D32 depth, near = 0, far = 1
     half reactive [[color(2)]];  // R8Unorm, full for unreliable correspondences
+#ifdef BOO_DENOISE_GUIDES
+    // Low seven bits identify the final visible material. The top bit
+    // admits opaque candidates for guide validation. Sky/clear use 127.
+    uint material [[color(3)]] = 127u;
+#endif
 };
 
 // Keep exactly the near/far coefficient used by the converted m2-mesh-vs.
@@ -91,6 +100,10 @@ vertex MotionVaryings motionSceneVS(constant MotionScene &scene [[buffer(0)]],
     out.position = float4(current.xy + scene.jitterNdc * z, (z - .1f) * sceneDepthScale, z);
     out.uv = vertices[vi].uv.xy;
     out.material = instance.materialSlice;
+#ifdef BOO_DENOISE_GUIDES
+    out.viewZ = z;
+    out.part = instance.flags & 0xffffu;
+#endif
     if (!previous.width) return out;
 
     // The host matches actor identities before upload. An absent actor gets
@@ -160,7 +173,16 @@ fragment MotionTargets motionOpaquePS(MotionVaryings in [[stage_in]],
     // Primary ray glass participates in the opaque draw list.
     uint m = in.material;
     bool glass = m == 3u || m == 4u || m == 18u || m == 35u || m == 40u;
-    return reproject(scene, previous, previousDepth, in.position, in.previousXYW, in.valid > .999f, glass, false);
+    MotionTargets out = reproject(scene, previous, previousDepth, in.position, in.previousXYW,
+                                  in.valid > .999f, glass, false);
+#ifdef BOO_DENOISE_GUIDES
+    // PSMain's isDenoisable predicate, plus the separate media-facade
+    // pass which has no matching ray guides even on coplanar geometry.
+    bool eligible = !glass && m != 34u && m != 12u && !(m == 9u && scene.act == 2u)
+                 && m != 21u && m != 17u && in.viewZ < 480.f && in.part != 142u;
+    out.material = min(m, 41u) | (eligible ? 0x80u : 0u);
+#endif
+    return out;
 }
 
 fragment MotionTargets motionCutoutPS(MotionVaryings in [[stage_in]],
@@ -174,8 +196,12 @@ fragment MotionTargets motionCutoutPS(MotionVaryings in [[stage_in]],
     float alpha = (scene.interFlags & (1u << 20)) ? albedo.sample(linearWrap, in.uv, layer).a
                                                  : albedo.sample(anisoWrap, in.uv, layer).a;
     if (alpha < .44f) discard_fragment();
-    return reproject(scene, previous, previousDepth, in.position, in.previousXYW, in.valid > .999f,
-                     alpha < .99f, false);
+    MotionTargets out = reproject(scene, previous, previousDepth, in.position, in.previousXYW,
+                                  in.valid > .999f, alpha < .99f, false);
+#ifdef BOO_DENOISE_GUIDES
+    out.material = layer;
+#endif
+    return out;
 }
 
 fragment MotionTargets motionGlassPS(MotionVaryings in [[stage_in]],
@@ -183,7 +209,12 @@ fragment MotionTargets motionGlassPS(MotionVaryings in [[stage_in]],
                                       constant MotionScene &previous [[buffer(2)]],
                                       texture2d<float, access::read> previousDepth [[texture(1)]]) {
     // Keep the pane's own motion while rejecting refracted background history.
-    return reproject(scene, previous, previousDepth, in.position, in.previousXYW, in.valid > .999f, true, false);
+    MotionTargets out = reproject(scene, previous, previousDepth, in.position, in.previousXYW,
+                                  in.valid > .999f, true, false);
+#ifdef BOO_DENOISE_GUIDES
+    out.material = min(in.material, 41u);
+#endif
+    return out;
 }
 
 vertex float4 motionSkyVS(uint id [[vertex_id]]) {

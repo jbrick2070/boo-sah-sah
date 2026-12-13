@@ -16,6 +16,8 @@ struct DemoFrame {
     var gpuMS: Double = 0
     #if BOO_FILM_TEMPORAL
     let temporal: Bool
+    private var denoiseSample: FilmDenoise.Sample?
+    private(set) var denoise: FilmDenoise.Report?
     #endif
     #if BOO_FILM_FOG
     private var fogSample: FilmFog.Sample?
@@ -48,6 +50,7 @@ struct DemoFrame {
         scaled = mesh?.lastFrameScaled == true
         #if BOO_FILM_TEMPORAL
         temporal = mesh?.lastTemporal != nil
+        denoiseSample = mesh?.lastDenoise
         #endif
         #if BOO_FILM_FOG
         fogSample = mesh?.lastFog
@@ -63,6 +66,10 @@ struct DemoFrame {
     func timed(_ ms: Double) -> Self {
         var copy = self
         copy.gpuMS = ms
+        #if BOO_FILM_TEMPORAL
+        copy.denoise = denoiseSample?.afterCompletion()
+        copy.denoiseSample = nil
+        #endif
         #if BOO_FILM_FOG
         copy.fog = fogSample?.afterCompletion()
         copy.fogSample = nil
@@ -86,7 +93,7 @@ struct DemoFrame {
 enum DemoEffect: String, CaseIterable, Identifiable {
     case rays, glass, path, spatial, held, metalFX, caustics, particles, bloom, focus, grade
     #if BOO_FILM_TEMPORAL
-    case temporal
+    case temporal, denoise
     #endif
     #if BOO_FILM_SHADING
     case shading, shadingSplit, cache, cacheSplit
@@ -119,6 +126,7 @@ enum DemoEffect: String, CaseIterable, Identifiable {
         case .metalFX: return "FX"
         #if BOO_FILM_TEMPORAL
         case .temporal: return "TFX"
+        case .denoise: return "DNR"
         #endif
         case .caustics: return "SIREN"
         case .particles: return "PART"
@@ -175,7 +183,7 @@ struct DashboardLayout {
     static let effectRows: [DemoEffect] = {
         var rows: [DemoEffect] = [.path, .spatial, .held, .metalFX]
         #if BOO_FILM_TEMPORAL
-        rows.append(.temporal)
+        rows += [.temporal, .denoise]
         #endif
         rows += [.bloom, .focus, .grade, .reactive, .hijack]
         return rows
@@ -241,6 +249,9 @@ struct DashboardLayout {
     private var resumeFilm = false
     private var rayError = false
     private let raySupport: Bool
+    #if BOO_FILM_TEMPORAL
+    private var beforeDenoisePreparation: DemoRayMode?
+    #endif
     #if BOO_FILM_FOG
     private let fogSupport: Bool
     private var beforeFogPreparation: (mode: DemoRayMode, glass: Bool)?
@@ -381,6 +392,7 @@ struct DashboardLayout {
                 if row.name.hasPrefix("Metal RT") && !self.raySupport { implemented = false }
                 #if BOO_FILM_TEMPORAL
                 if row.name == FilmHardware.temporalName { implemented = self.temporalAvailable }
+                if row.name == FilmHardware.denoiseName { implemented = self.denoiseAvailable }
                 #endif
                 #if !BOO_FILM_CODEC
                 if row.name.hasPrefix("VideoToolbox") { implemented = false }
@@ -469,6 +481,9 @@ struct DashboardLayout {
         guard let mesh = film.demoMesh else { return false }
         return mesh.supportsTemporal && mesh.supportsMetalFXSpatial
     }
+    private var denoiseAvailable: Bool {
+        raySupport && film.demoMesh?.supportsDenoise == true && (cachedRay == nil || cachedRay?.splitResolve != nil)
+    }
     #endif
 
     private func row(_ effect: DemoEffect, _ s: TechnologySnapshot) -> DemoRow {
@@ -518,6 +533,15 @@ struct DashboardLayout {
                 if used { detail = "\(pixels.height)→\(pixels.outputHeight)p" }
                 else { detail = frame?.scaled == true ? text("spatialFX") : "Catmull-Rom" }
             }
+        case .denoise:
+            on = s.denoiseEnabled
+            available = on || denoiseAvailable
+            used = on && frame?.paths == true && frame?.denoise?.active == true
+            if used, let result = frame?.denoise { detail = "Δ \(result.changed) px" }
+            else if on && s.preparingRays { detail = text("loading") }
+            else if on && (frame?.historySamples ?? 0) > 0 { detail = text("held") }
+            else if on && frame?.spatial == true { detail = "16×" }
+            else if on && frame?.paths == true { detail = "4×" }
         #else
         case .metalFX:
             title = "MetalFX"
@@ -645,6 +669,9 @@ struct DashboardLayout {
         // An explicit change to a ray control supersedes the automatic request.
         if [.rays, .glass, .path, .spatial, .held].contains(effect) { beforeFogPreparation = nil }
         #endif
+        #if BOO_FILM_TEMPORAL
+        if [.rays, .glass, .path, .spatial, .held].contains(effect) { beforeDenoisePreparation = nil }
+        #endif
         switch effect {
         case .metalFX:
             #if BOO_FILM_TEMPORAL
@@ -654,8 +681,21 @@ struct DashboardLayout {
         #if BOO_FILM_TEMPORAL
         case .temporal:
             // Keep the spatial route available for frames without usable temporal history.
-            if enabled { film.useMetalFX = true }
+            if enabled {
+                disableDenoise()
+                film.useMetalFX = true
+            }
             film.demoMesh?.temporalEnabled = enabled
+        case .denoise:
+            if enabled {
+                #if BOO_FILM_FOG
+                beforeFogPreparation = nil
+                #endif
+                if cachedRay == nil { beforeDenoisePreparation = renderer.demoRayMode }
+                film.demoMesh?.temporalEnabled = false
+                film.demoMesh?.denoiseEnabled = true
+                requestRays(max(.spatial, renderer.demoRayMode))
+            } else { disableDenoise() }
         #endif
         case .caustics: film.neuralCausticsEnabled = enabled
         case .particles: film.particlesEnabled = enabled
@@ -706,6 +746,9 @@ struct DashboardLayout {
         case .fog:
             film.demoMesh?.fogEnabled = enabled
             if enabled {
+                #if BOO_FILM_TEMPORAL
+                beforeDenoisePreparation = nil
+                #endif
                 if cachedRay == nil { beforeFogPreparation = (renderer.demoRayMode, renderer.demoRayGlass) }
                 renderer.demoRayGlass = true
                 requestRays(max(.rays, renderer.demoRayMode))
@@ -764,12 +807,28 @@ struct DashboardLayout {
         view?.window?.makeFirstResponder(view)
     }
 
+    #if BOO_FILM_TEMPORAL
+    private func disableDenoise() {
+        film.demoMesh?.denoiseEnabled = false
+        if let before = beforeDenoisePreparation {
+            beforeDenoisePreparation = nil
+            requestRays(before)
+        }
+    }
+    #endif
+
     // One preparation at a time, even when the user changes modes repeatedly.
     // Read the current request on completion. Off during warmup stays off.
     private func requestRays(_ mode: DemoRayMode) {
         renderer.demoRayMode = mode
         rayError = false
         renderer.demoRayPreparing = false
+        #if BOO_FILM_TEMPORAL
+        if mode < .spatial || cachedRay != nil { beforeDenoisePreparation = nil }
+        if mode < .spatial || (cachedRay != nil && cachedRay?.splitResolve == nil) {
+            film.demoMesh?.denoiseEnabled = false
+        }
+        #endif
         guard let mesh = film.demoMesh, mode != .raster else {
             renderer.demoRayGlass = false
             #if BOO_FILM_FOG

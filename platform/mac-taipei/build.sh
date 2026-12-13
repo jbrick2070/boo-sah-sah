@@ -26,6 +26,7 @@ if (( director )); then
     swift_sources+=(FilmHistoryGate.swift FilmGlassGate.swift)
     swift_sources+=(-D BOO_FILM_FOG FilmFog.swift FilmFogConstants.swift FilmFogGate.swift FilmFogReference.swift)
     swift_sources+=(-D BOO_FILM_TEMPORAL FilmTemporal.swift FilmMotionState.swift FilmTemporalGate.swift FilmMotionReference.swift)
+    swift_sources+=(FilmMotionPass.swift FilmDenoise.swift FilmDenoiseCamera.swift FilmDenoiseGate.swift FilmDenoiseReference.swift)
     swift_sources+=(-D BOO_FILM_SHADING FilmShading.swift FilmShadingGate.swift)
     swift_sources+=(FilmRadiance.swift FilmRadianceGate.swift FilmRadianceReference.swift FilmLiveHUDGate.swift)
     swift_sources+=(-D BOO_FILM_CLEAN -Xcc -DBOO_FILM_CLEAN=1 FilmCleanFeed.swift FilmCleanGate.swift
@@ -42,6 +43,10 @@ if (( director )); then
     python3 -I shader-cache.py --rays
     xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c FilmMotion.metal -o "$film_objects/motion.air"
     xcrun metallib "$film_objects/motion.air" -o "$resources/motion.metallib"
+    xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -DBOO_DENOISE_GUIDES=1 -c FilmMotion.metal -o "$film_objects/denoise-motion.air"
+    xcrun metallib "$film_objects/denoise-motion.air" -o "$resources/denoise-motion.metallib"
+    xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c FilmDenoise.metal -o "$film_objects/denoise.air"
+    xcrun metallib "$film_objects/denoise.air" -o "$resources/denoise.metallib"
     xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c FilmFog.metal -o "$film_objects/fog.air"
     xcrun metallib "$film_objects/fog.air" -o "$resources/fog.metallib"
     xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c FilmShading.metal -o "$film_objects/shading.air"

@@ -147,6 +147,7 @@
     "mac.demo.spatial": "Filtrage spatial",
     "mac.demo.spatialFX": "MetalFX spatial",
     "mac.demo.temporal": "MetalFX temporel",
+    "mac.demo.denoise": "MetalFX · débruitage RT",
     "mac.demo.loading": "Préparation…",
     "mac.demo.stats": "Statistiques",
     "mac.demo.effects": "Effets",

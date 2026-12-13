@@ -147,6 +147,7 @@
     "mac.demo.spatial": "स्थानिक फ़िल्टर",
     "mac.demo.spatialFX": "स्थानिक MetalFX",
     "mac.demo.temporal": "कालिक MetalFX",
+    "mac.demo.denoise": "MetalFX · रे नॉइज़ हटाएँ",
     "mac.demo.loading": "तैयारी जारी है…",
     "mac.demo.stats": "आँकड़े",
     "mac.demo.effects": "प्रभाव",

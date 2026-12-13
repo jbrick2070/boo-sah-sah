@@ -160,6 +160,19 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     try verifyDemo(hud.hardware.contains { $0.name == FilmHardware.temporalName && $0.implemented == temporalAvailable }
                    && hud.rows.contains { $0.id == .temporal && $0.available == temporalAvailable && !$0.enabled && !$0.active },
                    "temporal availability or default")
+    let denoiseAvailable = mesh.supportsDenoise && hud.rows.contains { $0.id == .rays && $0.available }
+    try verifyDemo(hud.hardware.contains { $0.name == FilmHardware.denoiseName && $0.implemented == denoiseAvailable }
+                   && hud.rows.contains { $0.id == .denoise && $0.available == denoiseAvailable && !$0.enabled && !$0.active },
+                   "denoising availability or default")
+    func denoiseLine() -> TechnologyLine? {
+        let lines = technologies(for: renderer.pipeline, resourcesURL: renderer.resourcesURL, strings: strings,
+                                 snapshot: renderer.liveSnapshot(), runProbes: false)
+        return lines.first { $0.technology == hud.text("denoise") }
+    }
+    if !denoiseAvailable {
+        hud.set(.denoise, true)
+        try verifyDemo(!mesh.denoiseEnabled && denoiseLine()?.status == hud.unavailable, "unsupported denoise switch")
+    }
     #endif
     print("Device \(hud.deviceName) | \(hud.hardware.filter(\.supported).count)/\(hud.hardware.count) supported | \(hud.hardware.filter { $0.supported && $0.implemented }.count) in build")
     let dashboard = try frame(105, progress: true)
@@ -493,6 +506,18 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
         try verifyDemo(!mesh.fogEnabled && renderer.demoRayMode == .raster && !renderer.demoRayGlass,
                        "fog warmup cancellation")
         #endif
+        #if BOO_FILM_TEMPORAL
+        if denoiseAvailable {
+            hud.set(.denoise, true)
+            try verifyDemo(mesh.denoiseEnabled && renderer.demoRayPreparing && renderer.demoRayMode == .spatial &&
+                           denoiseLine()?.status == hud.text("idle"), "denoising preparation")
+            hud.set(.denoise, false)
+            try verifyDemo(!mesh.denoiseEnabled && renderer.demoRayMode == .raster, "denoising warmup cancellation")
+            hud.set(.denoise, true)
+            hud.reset()
+            try verifyDemo(!mesh.denoiseEnabled && renderer.demoRayMode == .raster, "denoising reset")
+        }
+        #endif
         hud.set(.spatial, true)
         hud.set(.glass, true)
         try verifyDemo(renderer.demoRayMode == .spatial && renderer.demoRayGlass, "glass dropped spatial request")
@@ -531,6 +556,59 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
             if measure { try measureDemoRoute(film, name: effect.rawValue) }
             previous = pixels
         }
+        #if BOO_FILM_TEMPORAL
+        if denoiseAvailable && ray.splitResolve != nil {
+            hud.set(.spatial, false)
+            if temporalAvailable { hud.set(.temporal, true) }
+            let priorFX = film.useMetalFX
+            hud.set(.denoise, true)
+            try verifyDemo(mesh.denoiseEnabled && !mesh.temporalEnabled && film.useMetalFX == priorFX &&
+                           renderer.demoRayMode == .spatial && renderer.demoFrame == nil &&
+                           denoiseLine()?.status == hud.text("idle"), "denoising dependencies or premature activity")
+            let filtered = try frame(105)
+            guard let report = renderer.demoFrame?.denoise, report.active, report.reset else {
+                throw PreviewError("Missing denoising evidence")
+            }
+            try verifyDemo(filtered != previous && renderer.demoFrame?.paths == true &&
+                           hud.rows.contains { $0.id == .denoise && $0.active && $0.detail.contains(String(report.changed)) } &&
+                           hud.rows.contains { $0.id == .spatial && $0.enabled && !$0.active } &&
+                           denoiseLine()?.status == hud.active && denoiseLine()?.evidence.contains("\(report.changed)/\(report.eligible)") == true,
+                           "denoising image, HUD or Technologies")
+            try captureDemo(hud, "denoise", film: filtered)
+            mesh.denoiser?.forceFallback = true
+            let fallback = try frame(105)
+            mesh.denoiser?.forceFallback = false
+            try verifyDemo(fallback == previous && renderer.demoFrame?.denoise == nil && renderer.demoFrame?.spatial == true &&
+                           hud.rows.contains { $0.id == .denoise && $0.enabled && !$0.active && $0.detail == "16×" } &&
+                           denoiseLine()?.status.contains(hud.text("spatial")) == true, "denoising spatial fallback")
+            if ray.splitResolve?.supportsHistory == true {
+                hud.set(.held, true)
+                hud.set(.denoise, false)
+                hud.set(.denoise, true)
+                let saved = controls
+                controls = FilmLiveControls(held: true)
+                _ = try frame(105)
+                try verifyDemo(mesh.denoiseEnabled && mesh.heldEnabled && renderer.demoFrame?.historySamples == 1 &&
+                               renderer.demoFrame?.denoise == nil && denoiseLine()?.status == hud.text("idle"),
+                               "denoising held bypass")
+                controls = saved
+                _ = try frame(105)
+                try verifyDemo(renderer.demoFrame?.denoise?.active == true && renderer.demoFrame?.denoise?.reset == true,
+                               "denoising restart after held frame")
+                hud.set(.held, false)
+            }
+            if temporalAvailable {
+                hud.set(.temporal, true)
+                try verifyDemo(!mesh.denoiseEnabled && mesh.temporalEnabled, "double temporal processing")
+                hud.set(.denoise, true)
+            }
+            hud.set(.spatial, false)
+            try verifyDemo(!mesh.denoiseEnabled && renderer.demoRayMode == .path, "denoise without spatial guides")
+            hud.set(.spatial, true)
+            try verifyDemo(try frame(105) == previous, "spatial after denoising")
+            print("PASS: ray denoising Δ \(report.changed)/\(report.eligible) px, dependencies, bypass and exact 16× restore")
+        }
+        #endif
         if ray.splitResolve?.supportsHistory == true {
             hud.set(.held, true)
             try verifyDemo(mesh.heldEnabled && ray.highDiffusePath && ray.splitGuides, "held dependencies")

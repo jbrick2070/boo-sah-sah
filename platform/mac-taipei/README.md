@@ -80,6 +80,7 @@ Click a row to switch an effect, including while paused. Clicking an IDLE row di
 | Refine on pause | Enables the full High ray path. Press **Space** on a shot to accumulate samples. The row shows the number of samples per pixel (SPP). Resume to return to the moving spatial filter. |
 | Spatial MetalFX | Upscales when the internal resolution is lower than the output. Native shots show Idle. Turning this off also clears the temporal request. |
 | Temporal MetalFX | Reconstructs the higher resolution using motion, depth and previous frames. Enables spatial scaling for fallback. Turn temporal off to compare against spatial at the same render ceiling. |
+| MetalFX ray denoising | Selects High ray lighting and filters moving HDR frames. The counter shows how many eligible pixels changed. Switch it off to compare with the 16-tap spatial resolve. |
 | Neural caustics | Switches the same 64-layer SIREN between Metal 4 tensors and the scalar GPU implementation. |
 | GPU particles | Toggles simulation and drawing, including rotor wash. Some shots have no particle draw. |
 | HDR bloom | Toggles downsampling, upsampling and the bloom inputs to the lens effects. |
@@ -95,7 +96,7 @@ Click a row to switch an effect, including while paused. Clicking an IDLE row di
 | H.264 | Selects hardware VideoToolbox for Signal Hijack or the HUD monitor at 245–275 s. Enable **V** for an immediate full-screen test while playing. The shader takes over during startup, on pause or when the hardware frame is late. |
 | Clean output · XPC | **O** sends the film texture to the bundled Metal receiver. The row shows its height and acknowledged frame count. **⌘O** still opens a song. |
 
-The lightweight player built with plain `bash build.sh` omits XPC output, neural shading, the radiance cache, volumetric fog and temporal scaling. It leaves the optional ray, director and VideoToolbox controls unavailable. The release defaults stay on raster lighting and the scripted director. The original 60-second slice retains its own overlay.
+The lightweight player built with plain `bash build.sh` omits XPC output, neural shading, the radiance cache, volumetric fog, temporal scaling and ray denoising. It leaves the optional ray, director and VideoToolbox controls unavailable. The release defaults stay on raster lighting and the scripted director. The original 60-second slice retains its own overlay.
 
 ### Temporal MetalFX
 
@@ -112,6 +113,22 @@ BOO_TEMPORAL_PROFILE=1 "$bin" --selftest-temporal
 ```
 
 The first command checks the motion inputs, cuts, replay, three frames in flight, fallback and 540p image comparisons. The second measures the same playheads at native 1440p and 1080p scaled to 1440p using both scalers. Set `BOO_HUD_CAPTURE_DIR` to an existing directory for the 540p comparison PNGs. Use `--selftest-clean-output` to check the receiver with temporal scaling, including a shot with ray-traced glass and volumetric fog.
+
+### MetalFX ray denoising
+
+Click **MetalFX ray denoising** or **DNR** in the parity preview. Wait for ray preparation. **⌘T** shows changed and eligible pixels from the completed frame. The dashboard shows the 16-tap spatial resolve as idle during denoising. Turn on **Refine on pause** and press **Space** to compare the original held accumulation with the moving image. Resume to restart denoising. High lighting costs more than the 60 fps budget on the M6, even at 720p. [See the image and timing measurements](../../docs/UNIFIED_QA.md#metalfx-ray-denoising).
+
+The [MetalFX temporal denoised scaler](https://developer.apple.com/documentation/metalfx/mtlfxtemporaldenoisedscaler) runs at the internal resolution before volumetric fog, particles, bloom and grading. The Windows shader's ray reconstruction branch writes full HDR radiance, signed world normals, linear roughness, diffuse and specular albedos and view depth. The motion pass supplies the final material coverage, normalized depth, pixel motion and history rejection mask. Four diffuse paths vary with film time. The camera keeps its original projection at 1:1. The [Apple guide](https://developer.apple.com/videos/play/wwdc2025/211/) describes these inputs.
+
+The renderer preserves the original alpha and bypasses uncovered pixels, sky, glass, cutouts and stale guides. It blends less filtered light into curtain walls and water to preserve emissive detail and ripples. Camera cuts, seeks, resize, held refinement and fallback restart history. A failed denoiser uses spatial High when available. Selecting temporal upscaling turns denoising off and vice versa. Spatial upscaling can still enlarge the denoised picture.
+
+```sh
+bin=".build/Taipei Parity Preview.app/Contents/MacOS/TaipeiPreview"
+MTL_DEBUG_LAYER=1 "$bin" --selftest-denoise
+BOO_DENOISE_PROFILE=1 "$bin" --selftest-denoise
+```
+
+Set `BOO_HUD_CAPTURE_DIR` to an existing directory to save the 640×360 spatial, denoised and held comparisons. The profile adds four shots and measures full-frame GPU time at two playheads with ray-traced glass. Use `--selftest-clean-output` for the matching receiver checks and `--selftest-tech-hud` for the switch, evidence and fallback checks.
 
 ### Neural shading
 
@@ -237,7 +254,7 @@ Each row measures 21 consecutive 2560×1440 offscreen GPU frames after three war
 
 ### Remaining Windows comparisons
 
-Track [Windows controls and comparisons](../../docs/USER_GUIDE.md) feature by feature. MetalFX temporal denoising and frame interpolation have capability checks only. Other gaps include matched scene comparisons and external clean texture sharing in the sandbox. The local clean RGB10A2 stage precedes the HUD. NVIDIA Reflex, DLSS, CUDA and NVENC are specific to Windows builds.
+Track [Windows controls and comparisons](../../docs/USER_GUIDE.md) feature by feature. MetalFX frame interpolation has a capability check only. Other gaps include matched scene comparisons and external clean texture sharing in the sandbox. The local clean RGB10A2 stage precedes the HUD. NVIDIA Reflex, DLSS, CUDA and NVENC are specific to Windows builds.
 
 ## Shader provenance and ray diagnostics
 

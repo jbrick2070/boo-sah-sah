@@ -327,6 +327,7 @@
     "mac.demo.spatial": "Spatial resolve",
     "mac.demo.spatialFX": "Spatial MetalFX",
     "mac.demo.temporal": "Temporal MetalFX",
+    "mac.demo.denoise": "MetalFX ray denoising",
     "mac.demo.loading": "Preparing…",
     "mac.demo.stats": "Statistics",
     "mac.demo.effects": "Effects",

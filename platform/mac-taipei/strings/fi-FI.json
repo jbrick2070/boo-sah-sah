@@ -147,6 +147,7 @@
     "mac.demo.spatial": "Paikkasuodatus",
     "mac.demo.spatialFX": "MetalFX · Tilaskaalaus",
     "mac.demo.temporal": "MetalFX · Aikaskaalaus",
+    "mac.demo.denoise": "MetalFX · RT-kohinanpoisto",
     "mac.demo.loading": "Valmistellaan…",
     "mac.demo.stats": "Tilastot",
     "mac.demo.effects": "Tehosteet",

@@ -57,6 +57,8 @@ struct TechnologySnapshot {
     #if BOO_FILM_TEMPORAL
     var temporalEnabled = false
     var temporalSupported: Bool?
+    var denoiseEnabled = false
+    var denoiseSupported: Bool?
     #endif
     var m1Slice = false
     var signalHijack = false
@@ -367,6 +369,45 @@ func technologies(
         }
         return TechnologyLine(technology: title, status: idle, evidence: dlssLine.evidence)
     }()
+    let denoiseLine: TechnologyLine = {
+        let title = strings.text("mac.demo.denoise", fallback: "MetalFX ray denoising")
+        let route = "MTLFXTemporalDenoisedScaler · HDR 1:1"
+        guard snapshot.denoiseSupported ?? FilmDenoise.supported(pipeline.device, resourcesURL) else {
+            return TechnologyLine(technology: title, status: unavailableStatus, evidence: route)
+        }
+        guard snapshot.liveFilm && !snapshot.m1Slice else {
+            return TechnologyLine(technology: title, status: supportedStatus, evidence: route)
+        }
+        guard snapshot.denoiseEnabled else {
+            return TechnologyLine(technology: title, status: disabledStatus, evidence: route)
+        }
+        let idle = strings.text("mac.demo.idle", fallback: "Idle")
+        if snapshot.preparingRays {
+            return TechnologyLine(technology: title, status: idle,
+                                  evidence: strings.text("mac.demo.loading", fallback: "Loading"))
+        }
+        guard let frame = snapshot.demo else {
+            return TechnologyLine(technology: title, status: idle,
+                                  evidence: strings.text("mac.tech.ev.render_waiting", fallback: "Waiting for the first film frame"))
+        }
+        if frame.paths, let result = frame.denoise, result.active {
+            return TechnologyLine(technology: title, status: activeStatus,
+                                  evidence: "MetalFX · HDR 1:1 · Δ \(result.changed)/\(result.eligible) px" + (result.reset ? " · ↺" : ""))
+        }
+        if frame.historySamples > 0 {
+            let held = strings.text("mac.demo.held", fallback: "Refine on pause")
+            return TechnologyLine(technology: title, status: idle, evidence: "\(held) · \(frame.historySamples) SPP")
+        }
+        if frame.spatial {
+            return TechnologyLine(technology: title, status: fallbackStatus("mac.demo.spatial", fallback: "Spatial resolve"),
+                                  evidence: "Metal · 16×")
+        }
+        if frame.paths {
+            return TechnologyLine(technology: title, status: fallbackStatus("mac.demo.path", fallback: "Path tracing"),
+                                  evidence: "Metal RT · 4×")
+        }
+        return TechnologyLine(technology: title, status: idle, evidence: dxrLine.evidence)
+    }()
     #endif
 
     let frameGenLine = TechnologyLine(
@@ -586,6 +627,7 @@ func technologies(
     ]
     #if BOO_FILM_TEMPORAL
     result.append(temporalLine)
+    result.append(denoiseLine)
     #endif
     result += [
         frameGenLine,

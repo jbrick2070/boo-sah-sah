@@ -77,6 +77,7 @@ final class FilmRayLighting {
         /// Opt-in source split guides + spatial resolve: whether this frame split its color pass, or why it did not.
         var splitRequested = false
         var splitApplied = false
+        var denoiseApplied = false
         var splitSkipped: String?
         var splitBatches = 0
         /// Original raster opaque batches drawn inside the split encoder by the companion raster pipeline (mixed coverage).

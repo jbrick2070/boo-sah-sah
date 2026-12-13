@@ -311,6 +311,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         #if BOO_FILM_TEMPORAL
         snapshot.temporalEnabled = filmRenderer.demoMesh?.temporalEnabled == true
         snapshot.temporalSupported = filmRenderer.demoMesh?.supportsTemporal
+        snapshot.denoiseEnabled = filmRenderer.demoMesh?.denoiseEnabled == true
+        snapshot.denoiseSupported = filmRenderer.demoMesh?.supportsDenoise
         #endif
         #if BOO_FILM_FOG
         snapshot.fogEnabled = filmRenderer.demoMesh?.fogEnabled == true
@@ -399,7 +401,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         action(clock)
         var reset = seeking || demoRayMode == .held
         #if BOO_FILM_TEMPORAL
-        reset = reset || filmRenderer.demoMesh?.temporalEnabled == true
+        reset = reset || filmRenderer.demoMesh?.temporalEnabled == true || filmRenderer.demoMesh?.denoiseEnabled == true
         #endif
         if reset { resetDemoEvidence() }
         #if BOO_FILM_DIRECTOR
@@ -1393,6 +1395,7 @@ func printHelp() {
     print("  --selftest-ray-glass        Check primary glass queries, split shading and raster fallback")
     #if BOO_FILM_TEMPORAL
     print("  --selftest-temporal         Check motion, temporal MetalFX, fallback, cuts and clean output")
+    print("  --selftest-denoise          Check High ray guides, temporal denoising, motion and exact bypass")
     #endif
     #if BOO_FILM_FOG
     print("  --selftest-froxel-fog       Check volume injection, lighting, integration, composite and fallback")
@@ -1658,6 +1661,10 @@ func printHelp() {
     #if BOO_FILM_TEMPORAL
     if arguments == ["--selftest-temporal"] {
         try runFilmTemporalGate(renderer.filmRenderer)
+        return
+    }
+    if arguments == ["--selftest-denoise"] {
+        try runFilmDenoiseGate(renderer.filmRenderer)
         return
     }
     #endif

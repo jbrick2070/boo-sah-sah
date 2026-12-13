@@ -147,6 +147,7 @@
     "mac.demo.spatial": "Lọc không gian",
     "mac.demo.spatialFX": "MetalFX không gian",
     "mac.demo.temporal": "MetalFX thời gian",
+    "mac.demo.denoise": "MetalFX · khử nhiễu RT",
     "mac.demo.loading": "Đang chuẩn bị…",
     "mac.demo.stats": "Thống kê",
     "mac.demo.effects": "Hiệu ứng",

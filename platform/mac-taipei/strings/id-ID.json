@@ -147,6 +147,7 @@
     "mac.demo.spatial": "Filter spasial",
     "mac.demo.spatialFX": "MetalFX spasial",
     "mac.demo.temporal": "MetalFX temporal",
+    "mac.demo.denoise": "MetalFX · peredam derau RT",
     "mac.demo.loading": "Menyiapkan…",
     "mac.demo.stats": "Statistik",
     "mac.demo.effects": "Efek",

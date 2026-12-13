@@ -147,6 +147,7 @@
     "mac.demo.spatial": "Romlig filter",
     "mac.demo.spatialFX": "Romlig MetalFX",
     "mac.demo.temporal": "Tidsbasert MetalFX",
+    "mac.demo.denoise": "MetalFX · RT-støyreduksjon",
     "mac.demo.loading": "Forbereder…",
     "mac.demo.stats": "Statistikk",
     "mac.demo.effects": "Effekter",

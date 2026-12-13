@@ -156,9 +156,40 @@ import MetalKit
     try await clickRow(.fog)
     try await wait("froxel fog") { (renderer.demoFrame?.fog?.queries ?? 0) > 0 }
     print("PASS: fog row | \(renderer.demoFrame?.fog?.queries ?? 0) volume shadow queries")
+    #if BOO_FILM_TEMPORAL
+    let testDenoise = mesh.supportsDenoise && mesh.rayLighting?.splitResolve != nil
+    if testDenoise {
+        try await clickRow(.denoise)
+        try await wait("MetalFX ray denoising row", seconds: 15) {
+            mesh.denoiseEnabled && renderer.demoFrame?.denoise?.active == true && renderer.demoFrame?.spatial == false &&
+            hud.rows.contains { $0.id == .denoise && $0.enabled && $0.active } &&
+            hud.rows.contains { $0.id == .spatial && $0.enabled && !$0.active }
+        }
+    }
+    #endif
     hud.set(.held, true)
     try await wait("held refinement") { (renderer.demoFrame?.historySamples ?? 0) >= 2 && renderer.demoFrame?.fog == nil }
+    #if BOO_FILM_TEMPORAL
+    if testDenoise {
+        try await wait("held denoising bypass") {
+            mesh.denoiseEnabled && renderer.demoFrame?.denoise == nil && renderer.demoFrame?.spatial == true &&
+            hud.rows.contains { $0.id == .denoise && $0.enabled && !$0.active }
+        }
+    }
+    #endif
     try key(49, " ")
+    #if BOO_FILM_TEMPORAL
+    if testDenoise {
+        try await wait("denoising after pause") {
+            clock.isPlaying && renderer.demoFrame?.historySamples == 0 && renderer.demoFrame?.denoise?.active == true &&
+            (renderer.demoFrame?.fog?.queries ?? 0) > 0
+        }
+        let changed = renderer.demoFrame?.denoise?.changed ?? 0
+        try await clickRow(.denoise)
+        try await wait("denoising off") { !mesh.denoiseEnabled && renderer.demoFrame?.denoise == nil }
+        print("PASS: ray denoising mouse target, held bypass and moving restart Δ \(changed) px")
+    }
+    #endif
     try await wait("moving spatial") {
         clock.isPlaying && renderer.demoFrame?.historySamples == 0 && renderer.demoFrame?.spatial == true &&
         (renderer.demoFrame?.fog?.queries ?? 0) > 0

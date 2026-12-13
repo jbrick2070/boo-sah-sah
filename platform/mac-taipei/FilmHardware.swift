@@ -7,6 +7,7 @@ import VideoToolbox
 /// indicates runtime use. The HUD takes live evidence from completed work.
 struct FilmHardware {
     static let temporalName = "MetalFX · Temporal"
+    static let denoiseName = "MetalFX · Temporal denoising"
 
     static func capabilities(_ device: MTLDevice) -> [(name: String, supported: Bool, implemented: Bool)] {
         var cpu = false, gpu = false, neuralEngine = false
@@ -31,7 +32,7 @@ struct FilmHardware {
             ("Metal RT · Hardware", hardwareRays, true),
             ("MetalFX · Spatial", MTLFXSpatialScalerDescriptor.supportsDevice(device), true),
             (temporalName, MTLFXTemporalScalerDescriptor.supportsDevice(device), temporalInBuild),
-            ("MetalFX · Temporal denoising", MTLFXTemporalDenoisedScalerDescriptor.supportsDevice(device), false),
+            (denoiseName, MTLFXTemporalDenoisedScalerDescriptor.supportsDevice(device), temporalInBuild),
             ("MetalFX · Frame interpolation", MTLFXFrameInterpolatorDescriptor.supportsDevice(device), false),
             ("Core ML · CPU", cpu, true),
             ("Core ML · GPU", gpu, true),

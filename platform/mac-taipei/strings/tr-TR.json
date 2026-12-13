@@ -147,6 +147,7 @@
     "mac.demo.spatial": "Uzamsal filtre",
     "mac.demo.spatialFX": "Uzamsal MetalFX",
     "mac.demo.temporal": "Zamansal MetalFX",
+    "mac.demo.denoise": "MetalFX · RT gürültü giderme",
     "mac.demo.loading": "Hazırlanıyor…",
     "mac.demo.stats": "İstatistikler",
     "mac.demo.effects": "Efektler",

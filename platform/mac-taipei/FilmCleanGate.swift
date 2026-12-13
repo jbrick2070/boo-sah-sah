@@ -229,6 +229,35 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
                                (mesh.lastFog?.afterCompletion().queries ?? 0) > 0, "temporal glass or fog absent")
                 mesh.temporalEnabled = false
                 print("PASS: temporal motion with ray-traced glass and volumetric fog")
+                if mesh.supportsDenoise {
+                    try ray.enableSplitResolve(device: mesh.device,
+                        historyDirectory: film.resourcesURL.appendingPathComponent("ray-history"),
+                        rasterCompanion: mesh.splitRasterCompanionSource())
+                    ray.highDiffusePath = true
+                    ray.splitGuides = true
+                    let high = try capture(cue, width: width)
+                    try compare(high, cue)
+                    mesh.denoiseEnabled = true
+                    let first = try capture(cue, width: width)
+                    try compare(first, cue)
+                    let next = try capture(moving, width: width, monitor: true)
+                    try compare(next, moving)
+                    let active = mesh.lastDenoise?.afterCompletion()
+                    try checkClean(active?.active == true && active?.reset == false &&
+                                   (next.report?.glassRayBatches ?? 0) > 0 && mesh.lastFrameScaled &&
+                                   (mesh.lastFog?.afterCompletion().queries ?? 0) > 0 &&
+                                   digest(first) != digest(high), "missing HDR denoiser with fog and glass")
+                    let replay = try capture(cue, width: width, monitor: true)
+                    try compare(replay, cue)
+                    try checkClean(digest(replay) == digest(first), "monitor contaminated ray denoising")
+                    mesh.denoiseEnabled = false
+                    let off = try capture(cue, width: width)
+                    try compare(off, cue)
+                    try checkClean(digest(off) == digest(high), "ray denoising survived disable")
+                    ray.highDiffusePath = false
+                    ray.splitGuides = false
+                    print("PASS: ray denoiser with glass, fog, MetalFX scaling and exact receiver restores")
+                }
             }
             #endif
             mesh.fogEnabled = false

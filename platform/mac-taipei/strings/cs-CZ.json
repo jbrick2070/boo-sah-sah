@@ -147,6 +147,7 @@
     "mac.demo.spatial": "Prostorový filtr",
     "mac.demo.spatialFX": "Prostorové MetalFX",
     "mac.demo.temporal": "Časové MetalFX",
+    "mac.demo.denoise": "MetalFX · odšumění RT",
     "mac.demo.loading": "Příprava…",
     "mac.demo.stats": "Statistiky",
     "mac.demo.effects": "Efekty",

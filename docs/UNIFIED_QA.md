@@ -158,7 +158,7 @@ Even the fastest volume sample group exceeded the 16.67 ms budget. Raster lighti
 
 ### Temporal MetalFX
 
-The M6 ran [the temporal scaler](../platform/mac-taipei/README.md#temporal-metalfx) offscreen with Metal API Validation in English Family and ad hoc App Sandbox signing in Arabic Midnight. The new motion pass reuses scene geometry, identity keys, previous transforms and baked cloth. It draws after the main depth and glass passes. The scaler receives unjittered current-to-previous motion, normalized camera depth and a mask for unreliable history. The HUD lists 10 of the 12 supported hardware checks as implemented. Temporal denoising and frame interpolation still have capability checks only.
+The M6 ran [the temporal scaler](../platform/mac-taipei/README.md#temporal-metalfx) offscreen with Metal API Validation in English Family and ad hoc App Sandbox signing in Arabic Midnight. The new motion pass reuses scene geometry, identity keys, previous transforms and baked cloth. It draws after the main depth and glass passes. The scaler receives unjittered current-to-previous motion, normalized camera depth and a mask for unreliable history. At `2bf320a` the HUD listed 10 of the 12 supported hardware checks as implemented. The [subsequent ray denoising checks](#metalfx-ray-denoising) cover the eleventh.
 
 - At 640×360 the CPU check examined 8, 38, 85, 105, 154, 197, 250 and 315 s and their next frames. Motion depth covered every identified physical surface pixel. All 14,242 Family and 14,251 Midnight clear disocclusion candidates rejected prior history, as did the 2,189 and 2,199 offscreen reprojections. In Family, 9,608 unmasked moving pixels differed from camera-only reprojection by more than 0.25 px plus rounding tolerance. Each edition supplied 55,284 previous deforming vertices across the samples.
 - The checks covered cuts at 82, 90, 150, 195, 245 and 331 s, rewind, resize, secondary draws, edition changes, orbital and held bypass, native resolution and forced spatial fallback. Three submitted command buffers reproduced the serialized sequence byte for byte. The forced fallback restored the spatial result exactly. Reversing the jitter sign in a diagnostic increased 540p green reversals at 154 s from 477 to 6,889. The selected sign matches the projected pixel displacement.
@@ -180,6 +180,35 @@ Temporal reduced reversals against spatial by 87% at 154 s and 74% at 197 s, but
 ### Hardware codec shutdown
 
 An early live reset crashed on the Metal completion queue in `CVMetalTextureCache::bufferBackingNotInUse` during release of a decoded surface. Each input and output surface now retains its own cache through the release of its Core Video mapping. The regression test stopped the codec and confirmed destruction of the worker session before submitting an already recorded GPU read. Twelve such stops passed in each edition. Both moving runs sampled verified hardware on all 60 frames. The sandbox run saw 58 distinct frames, maximum age 33.34 ms and GPU p95 14.84 ms. The final live resets exited cleanly.
+
+### MetalFX ray denoising
+
+The M6 parity preview now filters moving four-path ray lighting in linear HDR at 1:1. The [ray denoising switch](../platform/mac-taipei/README.md#metalfx-ray-denoising) is opt-in. Eleven of the twelve supported hardware checks have implementations. Frame interpolation remains a device capability.
+
+English Family passed Metal API Validation and Arabic Midnight passed in an ad hoc App Sandbox. Each denoising run used eight consecutive frames at each of 8, 85, 95, 105, 154, 197, 250 and 315 seconds. The independent CPU check read back each last frame at 640×360. It checked world normals, both albedos, roughness, camera projection, visible depth, motion, material coverage and the exclusion mask. The history mask rejected all 6,231 detected disocclusions in Family and all 6,238 in Midnight. The bypass preserved 740,988 and 740,651 pixels respectively, including glass, sky and cutouts. Alpha stayed exact. The samples contained zero invalid guides and zero nonfinite filtered results.
+
+At 250 s the Family pass included 198 opaque ray batches, 10 raster batches and 1,273,192 ray queries. At 154 s the high-frequency luma response at 19,474 silhouette pixels fell from 0.02538 to 0.01537. The orchid and pane boundaries stayed visible, though the image still has noise around the glass. At 250 s the initial unblended filter softened emissive windows and reduced PSNR to 34.113 dB. The final blend in scene-linear RGB uses one third filtered light for curtain walls, 45% for water and 85% elsewhere. The skyline retains more detail, with residual softness around the quay and rotor. A reduction in high-frequency response alone cannot establish improved detail or motion stability.
+
+The Family measurements compare the last moving frame against eight held High samples at the same instant. Each RGB channel uses x/(1+x) after clamping negative values to zero. PSNR covers only eligible pixels before fog, particles and postprocessing. The raw column uses the input to MetalFX. Spatial High uses its own lighting weights and 16-tap filter. These figures measure agreement with a local reference. Windows image matching and longer moving comparisons remain open.
+
+| Time | Raw dB | Spatial High dB | MetalFX denoised dB |
+| --- | ---: | ---: | ---: |
+| 105 s | 32.523 | 36.073 | 37.583 |
+| 154 s | 30.907 | 35.187 | 37.026 |
+| 197 s | 31.681 | 35.388 | 36.900 |
+| 250 s | 37.062 | 37.591 | 38.941 |
+| 315 s | 34.601 | 35.316 | 37.271 |
+
+All twelve shots improved by 1.350–2.117 dB over spatial High, including four additional checks at 120, 218, 266 and 327 s. An initial cold replay gave different pixels after a held frame. Synchronous initialization of the MetalFX scaler made all tested replays exact. Seek, cut, held restart, orbital bypass, resize, rejection and forced spatial and raster fallback passed. The temporal upscaler now also preserves the High path when selected separately. Both temporal modes cannot run together.
+
+The M6 offscreen timing runs included ray-traced glass and particles, with 21 moving frames after three warmups per group. The table gives whole-frame GPU p95 at 1440p output. Even the reduced input exceeded 16.67 ms. Keep raster lighting as the playback default.
+
+| Time | Spatial High 1440p | Denoised 1440p | Denoised 720p with spatial scaling |
+| --- | ---: | ---: | ---: |
+| 105 s | 132.159 ms | 149.865 ms | 53.755 ms |
+| 250 s | 122.881 ms | 134.343 ms | 42.994 ms |
+
+Both editions passed the temporal scaling regression and 35 exact clean receiver comparisons, including denoising with glass, volumetric fog and 1080p scaled to 1440p. The separate moving receiver check read 60/60 default frames under validation and 59/60 in the sandbox. Both muted live checks passed the 23-control single-page HUD, real denoising click, held bypass, moving restart, Command-T, full screen, mini and docked layouts, comparisons, director, hardware video and clean output. The 25 catalogs contain 172 matching keys. The standard HUD retained its 15 controls. Both builds passed film core checks and their default 154 and 250 s PNGs matched the preserved standard preview byte for byte. The Windows sources and shared assets did not change.
 
 ## Remaining release checks
 

@@ -147,6 +147,7 @@
     "mac.demo.spatial": "ตัวกรองเชิงพื้นที่",
     "mac.demo.spatialFX": "MetalFX เชิงพื้นที่",
     "mac.demo.temporal": "MetalFX เชิงเวลา",
+    "mac.demo.denoise": "MetalFX · ลดนอยส์ RT",
     "mac.demo.loading": "กำลังเตรียม…",
     "mac.demo.stats": "สถิติ",
     "mac.demo.effects": "เอฟเฟ็กต์",
