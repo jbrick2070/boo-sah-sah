@@ -60,6 +60,23 @@ The `7dc6114` follow-up used six 61-frame offscreen runs at 640×360. It reprodu
 
 Disabling bloom raised whole-frame reversals to 47,449 and lowered the water patch from 180 to one pixel at or above green level 210 in the center frame. Disabling particles reduced whole-frame reversals to 46,120, with the reduction concentrated around the aircraft. It left both quay counts and the 180 bright water pixels unchanged. Neither diagnostic change addressed the quay reversals, so the renderer keeps the authored effects. This comparison used static screen regions and offscreen output. Visible shimmer remains a separate review.
 
+#### Motion near the orchid cuts
+
+The M6 sampled 1,824 offscreen frames at 2560×1440 across Family and Midnight. Each edition used native 1440p, spatial MetalFX at 1080p → 1440p and opt-in temporal MetalFX at the same scale. It measured 31 frames centered on each cut at 150 and 195 s and 121 frames each around 154 and 197 s. Four preceding frames warmed each sequence. Across all routes and both editions the largest adjacent-frame change in each cut window landed on the authored cut. Temporal history reset on the exact cut and stayed continuous throughout the two longer windows after warm-up.
+
+The inspection sheets show the authored canopy arches in the shot ending at 150 s, then the close orchid through the open columns. In the wide shot around 195 and 197 s the smaller left orchid stays attached to its own planter, and the skyline remains open behind both. The sampled frames show no reappearance of the prototype walls or upper duplicate.
+
+Reversal counts below use every other row and column of the 1440p output. The measurement excludes triples spanning each cut. Detail uses mean horizontal green difference between those sampled pixels at the center playhead. The archived diagnostic also reports per-region peak counts and mean frame-to-frame changes.
+
+| Edition and time | Native reversals | Spatial reversals | Temporal reversals | GPU p95 in ms, native / spatial / temporal |
+| --- | ---: | ---: | ---: | ---: |
+| Family 154 s | 7,736 | 13,253 | 1,662 | 16.230 / 11.631 / 14.143 |
+| Midnight 154 s | 7,836 | 12,240 | 1,740 | 16.084 / 11.585 / 14.117 |
+| Family 197 s | 28,822 | 26,446 | 6,532 | 11.840 / 8.844 / 10.979 |
+| Midnight 197 s | 22,647 | 21,110 | 6,632 | 11.826 / 8.834 / 11.017 |
+
+At 154 s temporal reduced reversals by 86–87% against spatial. At 197 s the total fell by 69–75%, driven by the center of the shot. In Family the two outer regions together increased from 309 to 1,874 reversals. The native-to-temporal detail measure decreased from 6.016 to 3.323 at 154 s and from 5.043 to 2.971 at 197 s. These results support keeping temporal opt-in and preserving the authored scene. See `.build/qa-orchid-motion-769ccf1.zip` for both editions' tables, inspection sheets and probe source. The desktop was locked during this batch, so on-display motion and full-film cadence remain pending.
+
 ## Full moving-frame QA on M6
 
 Two isolated Family test builds rendered all 21,600 frames at 1/60 s spacing and an additional end frame at sample 17,280,000. A simulated playhead supplied time and the bundled score supplied the reactive bands. The test checked the active scene against the cue manifest, a one-sample tolerance on time conversion, command completion, GPU timing and output dimensions. It read 11 horizontal strips of each 2560×1440 image. Neither run contained a repeated or black strip set. This sparse test cannot detect every artifact. It does not play audio or present to a monitor.
