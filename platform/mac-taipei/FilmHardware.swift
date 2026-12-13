@@ -8,6 +8,7 @@ import VideoToolbox
 struct FilmHardware {
     static let temporalName = "MetalFX · Temporal"
     static let denoiseName = "MetalFX · Temporal denoising"
+    static let interpolationName = "MetalFX · Frame interpolation"
 
     static func capabilities(_ device: MTLDevice) -> [(name: String, supported: Bool, implemented: Bool)] {
         var cpu = false, gpu = false, neuralEngine = false
@@ -33,7 +34,7 @@ struct FilmHardware {
             ("MetalFX · Spatial", MTLFXSpatialScalerDescriptor.supportsDevice(device), true),
             (temporalName, MTLFXTemporalScalerDescriptor.supportsDevice(device), temporalInBuild),
             (denoiseName, MTLFXTemporalDenoisedScalerDescriptor.supportsDevice(device), temporalInBuild),
-            ("MetalFX · Frame interpolation", MTLFXFrameInterpolatorDescriptor.supportsDevice(device), false),
+            (interpolationName, MTLFXFrameInterpolatorDescriptor.supportsDevice(device), temporalInBuild),
             ("Core ML · CPU", cpu, true),
             ("Core ML · GPU", gpu, true),
             ("Core ML · Neural Engine", neuralEngine, true),

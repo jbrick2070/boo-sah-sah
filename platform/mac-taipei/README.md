@@ -37,6 +37,19 @@ bash check.sh
 
 Third-party attributions and credits appear in **About BOO SAH SAH** (app menu), at the bottom of the **Technologies** panel (`Cmd-T`), and via `TaipeiPreview --credits`.
 
+## Local sandbox package for the full HUD
+
+The ordinary Store packaging script builds the lightweight player. Pass `--hud` to test the full dashboard, the two Core ML models, hardware video and the bundled clean receiver together. This path consumes the verified parity preview. It never rebuilds or replaces either preview or the staged Store app. Choose a new directory directly under `.build` for each run. The following uses an isolated test identifier and local version numbers.
+
+```sh
+BOO_HUD_SOURCE_APP=".build/Taipei Parity Preview.app" \
+BOO_HUD_STAGE=".build/hud-test-$(date +%Y%m%d-%H%M%S)" \
+BOO_BUNDLE_ID=org.boosahsah.hudlocal BOO_VERSION=2.4.2 BOO_BUILD_NUMBER=6 \
+bash package-appstore.sh --hud
+```
+
+The command signs the nested XPC service and then the app with ad hoc signatures, App Sandbox and the hardened runtime. It also builds an unsigned installer for local payload checks. Run the staged app directly for testing. Release identities and provisioning profiles are ignored in this mode. Distribution signing, Apple validation and submission remain separate.
+
 ## Live presentation audit
 
 On an unlocked desktop with no second player running, run the following from this directory after building the parity preview.
@@ -81,6 +94,7 @@ Click a row to switch an effect, including while paused. Clicking an IDLE row di
 | Spatial MetalFX | Upscales when the internal resolution is lower than the output. Native shots show Idle. Turning this off also clears the temporal request. |
 | Temporal MetalFX | Reconstructs the higher resolution using motion, depth and previous frames. Enables spatial scaling for fallback. Turn temporal off to compare against spatial at the same render ceiling. |
 | MetalFX ray denoising | Selects High ray lighting and filters moving HDR frames. The counter shows how many eligible pixels changed. Switch it off to compare with the 16-tap spatial resolve. |
+| Frame interpolation | Requests a MetalFX midpoint between successive rendered frames. On a high-refresh display the row reports original and generated presentations separately. The compact button is **FG**. |
 | Neural caustics | Switches the same 64-layer SIREN between Metal 4 tensors and the scalar GPU implementation. |
 | GPU particles | Toggles simulation and drawing, including rotor wash. Some shots have no particle draw. |
 | HDR bloom | Toggles downsampling, upsampling and the bloom inputs to the lens effects. |
@@ -96,7 +110,7 @@ Click a row to switch an effect, including while paused. Clicking an IDLE row di
 | H.264 | Selects hardware VideoToolbox for Signal Hijack or the HUD monitor at 245–275 s. Enable **V** for an immediate full-screen test while playing. The shader takes over during startup, on pause or when the hardware frame is late. |
 | Clean output · XPC | **O** sends the film texture to the bundled Metal receiver. The row shows its height and acknowledged frame count. **⌘O** still opens a song. |
 
-The lightweight player built with plain `bash build.sh` omits XPC output, neural shading, the radiance cache, volumetric fog, temporal scaling and ray denoising. It leaves the optional ray, director and VideoToolbox controls unavailable. The release defaults stay on raster lighting and the scripted director. The original 60-second slice retains its own overlay.
+The lightweight player built with plain `bash build.sh` omits XPC output, neural shading, the radiance cache, volumetric fog, temporal scaling, ray denoising and frame interpolation. It leaves the optional ray, director and VideoToolbox controls unavailable. The release defaults stay on raster lighting and the scripted director. The original 60-second slice retains its own overlay.
 
 ### Temporal MetalFX
 
@@ -129,6 +143,23 @@ BOO_DENOISE_PROFILE=1 "$bin" --selftest-denoise
 ```
 
 Set `BOO_HUD_CAPTURE_DIR` to an existing directory to save the 640×360 spatial, denoised and held comparisons. The profile adds four shots and measures full-frame GPU time at two playheads with ray-traced glass. Use `--selftest-clean-output` for the matching receiver checks and `--selftest-tech-hud` for the switch, evidence and fallback checks.
+
+### Frame interpolation
+
+On a 120 Hz or faster screen, choose **1080p** and enable **Frame interpolation** in the single dashboard. Leave ray tracing and the H.264 monitor off. The player targets 60 rendered frames and up to 60 intermediate frames each second. The film clock and audio keep their original speed. **Render FPS** counts completed renders. **Presented** counts distinct display timestamps. **⌘T** shows original and generated presentations for the current run. The row lights up only after real display callbacks. At 60 Hz it stays idle. A 240 Hz monitor can show the 120 Hz target with two refreshes per image.
+
+The [MetalFX interpolator](https://developer.apple.com/documentation/metalfx/mtlfxframeinterpolator) reads the previous and current clean RGB10A2 canvases, camera, depth and motion. Temporal upscaling can supply the same geometry guides. The local player draws its progress indicator and dashboard separately. The receiver gets the original frames only. Following [Apple's presentation guidance](https://developer.apple.com/videos/play/wwdc2025/211/), the player shows each midpoint before its newer endpoint. It skips the first intervals after a reset to allow the effect to warm up. The next refresh reuses the saved endpoint without running the scene or learning passes again.
+
+Pausing, seeking, changing displays, resizing, cuts, large time steps and the orbital insert discard pending history. A sustained low callback rate triggers a five-second return to ordinary playback before retrying. The effect is opt-in. Native 1440p with interpolation exceeded the M6 frame budget. The [display and quality tests](../../docs/UNIFIED_QA.md#metalfx-frame-interpolation) include the 1080p to 1440p case.
+
+```sh
+bin=".build/Taipei Parity Preview.app/Contents/MacOS/TaipeiPreview"
+MTL_DEBUG_LAYER=1 "$bin" --selftest-interpolation
+BOO_INTERPOLATION_PROFILE=1 "$bin" --selftest-interpolation
+BOO_INTERPOLATION_HEIGHT=1440 "$bin" --selftest-live-interpolation
+```
+
+The first two tests run offscreen. For a comparison sheet set `BOO_HUD_CAPTURE_DIR` to an existing directory. The top row shows the actual midpoint and MetalFX result. The bottom row shows the preceding frame and the average of both endpoints. The live test opens a short muted window. It accepts 720, 1080 or 1440 for the display height and caps rendering at 1080p. Use an idle desktop with no other player.
 
 ### Neural shading
 
@@ -254,7 +285,7 @@ Each row measures 21 consecutive 2560×1440 offscreen GPU frames after three war
 
 ### Remaining Windows comparisons
 
-Track [Windows controls and comparisons](../../docs/USER_GUIDE.md) feature by feature. MetalFX frame interpolation has a capability check only. Other gaps include matched scene comparisons and external clean texture sharing in the sandbox. The local clean RGB10A2 stage precedes the HUD. NVIDIA Reflex, DLSS, CUDA and NVENC are specific to Windows builds.
+Track [Windows controls and comparisons](../../docs/USER_GUIDE.md) feature by feature. The M6 parity preview now has implementations for all 12 hardware checks. Gaps include matched scene comparisons and external clean texture sharing in the sandbox. The local clean RGB10A2 stage precedes the HUD. NVIDIA Reflex, DLSS, CUDA and NVENC are specific to Windows builds.
 
 ## Shader provenance and ray diagnostics
 

@@ -183,7 +183,7 @@ An early live reset crashed on the Metal completion queue in `CVMetalTextureCach
 
 ### MetalFX ray denoising
 
-The M6 parity preview now filters moving four-path ray lighting in linear HDR at 1:1. The [ray denoising switch](../platform/mac-taipei/README.md#metalfx-ray-denoising) is opt-in. Eleven of the twelve supported hardware checks have implementations. Frame interpolation remains a device capability.
+The M6 parity preview filters moving four-path ray lighting in linear HDR at 1:1. The [ray denoising switch](../platform/mac-taipei/README.md#metalfx-ray-denoising) is opt-in. This was the eleventh implementation. The [interpolation tests](#metalfx-frame-interpolation) cover the twelfth.
 
 English Family passed Metal API Validation and Arabic Midnight passed in an ad hoc App Sandbox. Each denoising run used eight consecutive frames at each of 8, 85, 95, 105, 154, 197, 250 and 315 seconds. The independent CPU check read back each last frame at 640×360. It checked world normals, both albedos, roughness, camera projection, visible depth, motion, material coverage and the exclusion mask. The history mask rejected all 6,231 detected disocclusions in Family and all 6,238 in Midnight. The bypass preserved 740,988 and 740,651 pixels respectively, including glass, sky and cutouts. Alpha stayed exact. The samples contained zero invalid guides and zero nonfinite filtered results.
 
@@ -210,6 +210,46 @@ The M6 offscreen timing runs included ray-traced glass and particles, with 21 mo
 
 Both editions passed the temporal scaling regression and 35 exact clean receiver comparisons, including denoising with glass, volumetric fog and 1080p scaled to 1440p. The separate moving receiver check read 60/60 default frames under validation and 59/60 in the sandbox. Both muted live checks passed the 23-control single-page HUD, real denoising click, held bypass, moving restart, Command-T, full screen, mini and docked layouts, comparisons, director, hardware video and clean output. The 25 catalogs contain 172 matching keys. The standard HUD retained its 15 controls. Both builds passed film core checks and their default 154 and 250 s PNGs matched the preserved standard preview byte for byte. The Windows sources and shared assets did not change.
 
+### MetalFX frame interpolation
+
+After the display change and restart, macOS reported an Odyssey G80SD at 3840×2160 and 240 Hz. The former LS32D80xU reported 60 Hz. The [opt-in interpolation control](../platform/mac-taipei/README.md#frame-interpolation) requests 120 callbacks per second on a compatible screen. The film remains on the audio clock. A single command queue renders each new source and computes an intermediate image. The next refresh presents the saved source. Only a positive, distinct drawable timestamp counts as a presentation. A native presentation wins a tie. Late, zero, duplicate and expired evidence passed the counter tests.
+
+The first 1080p test showed 231 real and 225 generated images, with a recent rate of 110.61 Hz. Allowing 7 ms minimum spacing between presentations reduced the risk of rounding two 240 Hz refreshes up to three. Each subsequent muted window ran for about four seconds around the orchid at 105 s. Counts cover the full measurement including warmup. Rates use the most recent two seconds before draining callbacks.
+
+| Render → output | Real shown | Generated shown | Distinct source Hz | Combined Hz | p95 gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 720p → 720p | 248 | 245 | 57.94 | 115.40 | 12.500 ms |
+| 1080p → 1080p | 243 | 240 | 58.21 | 115.91 | 12.501 ms |
+| 1080p → 1440p | 253 | 250 | 58.79 | 117.08 | 12.501 ms |
+
+All submitted commands completed and all drawable callbacks arrived, with zero skipped or duplicate timestamps. Each test paused, resumed with fresh history and restored 60 Hz. These observations leave a gap to sustained 120 Hz. No 240 fps claim follows from the screen refresh rate.
+
+The offscreen gate rendered real frames at ±1/120 s from a matching midpoint. An initial cold result copied an endpoint, so the player discards the reset image and the following two intervals. Each tested midpoint after warmup differed from both inputs. Depth and motion use the film geometry, including actors and cloth, or the temporal upscaler's existing pass. The gate verifies six cuts, held and orbital bypass, seek, dropped ticks, resize, HUD isolation, endpoint presentation, exact fallback and disable. The two editions passed nine comparisons each at 640×360. Four Family checks at larger sizes compared all clean RGB channels, coded at ten bits. The average column measures a simple pixel average of the endpoints.
+
+| Time | Render → output | Hold dB | Average dB | MetalFX dB |
+| --- | --- | ---: | ---: | ---: |
+| 105 s | 1080p → 1080p | 38.243 | 41.540 | 40.850 |
+| 154 s | 1440p → 1440p | 34.468 | 38.082 | 36.747 |
+| 197 s | 1080p → 1440p | 34.668 | 38.469 | 37.830 |
+| 250 s | 1440p → 1440p | 27.088 | 29.316 | 30.244 |
+
+MetalFX improved agreement over a held frame in all 13 Family shots. Endpoint averaging scored higher on the three large orchid samples. At 250 s MetalFX preserved more of the moving rotor than a hold by this measure, with visible residual ghosting and softer skyline lights. At 85 s about 11.5% of pixels on the small image differed by over 10% of full scale in at least one channel. Keep interpolation opt-in.
+
+The single HUD now contains 24 controls with 174 keys in each of 25 catalogs. Both live mouse tests reached the new row and restored 60 Hz. The English Family preview showed 80 original and 75 generated frames during this part of the test. The sandboxed Arabic Midnight app showed 68 and 66. Both also passed full screen, dock, compact, Command-T, the two comparisons, glass, fog, held refinement, denoising, hardware video, director and clean output. Each edition passed 39 exact receiver hashes, including a displayed midpoint while the receiver held the real source, and 60/60 reads in a separate moving test.
+
+For each offscreen configuration the M6 rendered three warmups and 21 measured moving pairs. The table measures GPU time for the whole source draw including midpoint generation. The extra screen refresh for the saved source is outside this measurement.
+
+| Time | 720p p95 | 1080p p95 | 1080p → 1440p p95 | Native 1440p p95 |
+| --- | ---: | ---: | ---: | ---: |
+| 105 s | 8.037 ms | 13.118 ms | 15.303 ms | 19.668 ms |
+| 250 s | 7.149 ms | 12.080 ms | 14.397 ms | 19.746 ms |
+
+### Local HUD installer
+
+The [local HUD packaging mode](../platform/mac-taipei/README.md#local-sandbox-package-for-the-full-hud) used version 2.4.2 build 6 as provisional local metadata. It embedded `org.boosahsah.hudlocal.clean` inside `org.boosahsah.hudlocal`. Both ad hoc signatures verified with hardened runtime and sandbox entitlements. The receiver has no file grants. The local installer was unsigned. After expansion, deep signature verification passed and every file matched the sandbox app used for the live test. The test did not install into Applications. Both an attempt to reuse the test stage and an attempt to select the reserved Store stage were refused before writing. The SHA-256 of the original build 5 installer remained unchanged.
+
+The lightweight build kept its 15-control HUD, passed film core and the full reference check, and produced identical default PNGs to the earlier preview and the full HUD build at 154 and 250 s. The changes are Mac-only. No Windows regression rerun was required for these files.
+
 ## Remaining release checks
 
-Check the song change near 228 s, temporal flicker, audible transitions and user-selected files during live playback. High ray rendering remains opt-in and exceeds the 60 fps budget. External texture sharing, matched Windows and Mac images for the new neural modes, fog and refractive glass, and the separate Store packaging work remain open. The Store package and publishing state were left untouched.
+Check the song change near 228 s, temporal flicker, audible transitions and user-selected files during live playback. High ray rendering remains opt-in and exceeds the 60 fps budget. Review interpolation cadence over longer samples on the new display. External texture sharing, matched Windows and Mac images for the new neural modes, fog and refractive glass, distribution signing and Store validation remain open. The existing Store package and publishing state were left untouched.

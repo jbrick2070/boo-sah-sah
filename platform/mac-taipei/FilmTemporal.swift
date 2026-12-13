@@ -15,6 +15,7 @@ final class FilmTemporal {
     private let motionPass: FilmMotionPass
     private let motion = FilmMotionState()
     private var surfaces: Surfaces?
+    var motionTargets: FilmMotionPass.Targets? { surfaces?.targets }
     private var rejectedSize: SIMD4<Int>?
     private var lastRoute: Route?
     var forceFallback = false // gate only

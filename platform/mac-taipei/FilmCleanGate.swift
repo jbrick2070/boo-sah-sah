@@ -201,6 +201,22 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
             try compare(spatial, cue)
             try checkClean(digest(spatial) == digest(sample), "temporal feed survived disable")
             print("PASS: temporal MetalFX receiver, motion, seek, local monitor and exact spatial restore")
+            if mesh.supportsInterpolation {
+                mesh.interpolate = true
+                mesh.showInterpolatedFrame = true
+                for i in 0...3 {
+                    let when = cue - Float(3 - i) / 60
+                    let anchor = try capture(when, width: width)
+                    try compare(anchor, when)
+                    if i == 3 {
+                        try checkClean(mesh.displayedPair != nil && digest(anchor) == digest(sample) &&
+                            anchor.output != sample.output, "generated frame replaced clean endpoint")
+                    }
+                }
+                mesh.showInterpolatedFrame = false
+                mesh.interpolate = false
+                print("PASS: interpolation leaves the receiver on true source frames")
+            }
         }
         #endif
         #if BOO_FILM_FOG

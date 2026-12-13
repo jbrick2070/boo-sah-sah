@@ -93,7 +93,7 @@ struct DemoFrame {
 enum DemoEffect: String, CaseIterable, Identifiable {
     case rays, glass, path, spatial, held, metalFX, caustics, particles, bloom, focus, grade
     #if BOO_FILM_TEMPORAL
-    case temporal, denoise
+    case temporal, denoise, interpolation
     #endif
     #if BOO_FILM_SHADING
     case shading, shadingSplit, cache, cacheSplit
@@ -127,6 +127,7 @@ enum DemoEffect: String, CaseIterable, Identifiable {
         #if BOO_FILM_TEMPORAL
         case .temporal: return "TFX"
         case .denoise: return "DNR"
+        case .interpolation: return "FG"
         #endif
         case .caustics: return "SIREN"
         case .particles: return "PART"
@@ -183,7 +184,7 @@ struct DashboardLayout {
     static let effectRows: [DemoEffect] = {
         var rows: [DemoEffect] = [.path, .spatial, .held, .metalFX]
         #if BOO_FILM_TEMPORAL
-        rows += [.temporal, .denoise]
+        rows += [.temporal, .denoise, .interpolation]
         #endif
         rows += [.bloom, .focus, .grade, .reactive, .hijack]
         return rows
@@ -393,6 +394,7 @@ struct DashboardLayout {
                 #if BOO_FILM_TEMPORAL
                 if row.name == FilmHardware.temporalName { implemented = self.temporalAvailable }
                 if row.name == FilmHardware.denoiseName { implemented = self.denoiseAvailable }
+                if row.name == FilmHardware.interpolationName { implemented = self.film.demoMesh?.supportsInterpolation == true }
                 #endif
                 #if !BOO_FILM_CODEC
                 if row.name.hasPrefix("VideoToolbox") { implemented = false }
@@ -542,6 +544,12 @@ struct DashboardLayout {
             else if on && (frame?.historySamples ?? 0) > 0 { detail = text("held") }
             else if on && frame?.spatial == true { detail = "16×" }
             else if on && frame?.paths == true { detail = "4×" }
+        case .interpolation:
+            on = s.interpolationEnabled
+            available = on || s.interpolationSupported
+            used = s.interpolationLive
+            detail = s.interpolationDetail(strings)
+            if on && !s.interpolationSupported { detail = unavailable }
         #else
         case .metalFX:
             title = "MetalFX"
@@ -696,6 +704,8 @@ struct DashboardLayout {
                 film.demoMesh?.denoiseEnabled = true
                 requestRays(max(.spatial, renderer.demoRayMode))
             } else { disableDenoise() }
+        case .interpolation:
+            renderer.setInterpolation(enabled)
         #endif
         case .caustics: film.neuralCausticsEnabled = enabled
         case .particles: film.particlesEnabled = enabled
@@ -770,6 +780,7 @@ struct DashboardLayout {
         film.renderHeightLimit = nil
         #if BOO_FILM_TEMPORAL
         film.demoMesh?.temporalEnabled = false
+        renderer.setInterpolation(false)
         #endif
         film.useMetalFX = initialMetalFX
         film.neuralCausticsEnabled = initialTensor
@@ -1142,8 +1153,9 @@ struct DemoSurface: View {
     }
 
     private var supportedOnly: String {
-        let pending = hud.hardware.filter { $0.supported && !$0.implemented && $0.name.hasPrefix("MetalFX") }
-        if pending.isEmpty { return "—" }
+        let metalFX = hud.hardware.filter { $0.name.hasPrefix("MetalFX") }
+        let pending = metalFX.filter { $0.supported && !$0.implemented }
+        if pending.isEmpty { return "\(metalFX.filter(\.supported).count)/\(metalFX.count)" }
         return pending.map { $0.name.replacingOccurrences(of: "MetalFX · ", with: "")
             .replacingOccurrences(of: "Temporal denoising", with: "Denoise")
             .replacingOccurrences(of: "Frame interpolation", with: "Frame Gen") }.joined(separator: " · ")
@@ -1181,7 +1193,7 @@ struct DemoSurface: View {
                             Text(row.detail == hud.active || row.detail == hud.text("idle") ? "" : row.detail)
                                 .foregroundStyle(.white.opacity(0.8))
                             Text(status)
-                                .foregroundStyle(color).frame(width: 63, height: 15)
+                                .foregroundStyle(color).frame(width: 63, height: min(15, DashboardLayout.rowHeight))
                                 .background(color.opacity(0.09))
                                 .overlay(Rectangle().strokeBorder(color.opacity(0.7), lineWidth: 0.7))
                         }

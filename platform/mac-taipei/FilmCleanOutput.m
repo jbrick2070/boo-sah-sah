@@ -35,7 +35,16 @@ typedef enum { Starting, Ready, Busy, Retired } CleanState;
     }
 
     _io = dispatch_queue_create("com.boosahsah.clean.publisher", DISPATCH_QUEUE_SERIAL);
-    _peer = xpc_connection_create(kService, _io);
+    // The signed HUD app embeds its receiver under its own bundle ID.
+    // A preview, including the isolated sandbox test, keeps the preview service.
+    NSBundle *app = NSBundle.mainBundle;
+    id service = app.infoDictionary[@"BooCleanService"];
+    if (service && (![service isKindOfClass:NSString.class] ||
+                    ![service isEqualToString:[app.bundleIdentifier stringByAppendingString:@".clean"]])) {
+        [self retire:@"Invalid bundled clean receiver identifier"];
+        return self;
+    }
+    _peer = xpc_connection_create(service ? [service UTF8String] : kService, _io);
     if (!_peer) {
         [self retire:@"Cannot create clean receiver connection"];
         return self;

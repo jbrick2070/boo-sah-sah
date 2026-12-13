@@ -246,6 +246,63 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var demoRayGlass = false
     var comparingTextures = false
     var demoRayPreparing = false
+    #if BOO_FILM_TEMPORAL
+    private(set) var interpolationEnabled = false
+    private(set) var interpolationTiming = FilmInterpolationTiming()
+    private var endpoint: FilmInterpolation.Pair?
+    private var nextRender: Double?
+    private var slowUntil = 0.0
+    private var cadenceStart = 0.0
+    private var ticks = 0
+    func setInterpolation(_ enabled: Bool) {
+        guard enabled != interpolationEnabled else { return }
+        interpolationEnabled = enabled
+        slowUntil = 0
+        resetDemoEvidence()
+        if !enabled { liveView?.preferredFramesPerSecond = 60 }
+    }
+    private func resetInterpolation() {
+        endpoint = nil
+        nextRender = nil
+        ticks = 0
+        cadenceStart = 0
+        interpolationTiming = FilmInterpolationTiming()
+        filmRenderer.demoMesh?.showInterpolatedFrame = false
+        filmRenderer.demoMesh?.interpolate = false
+    }
+
+    /// Request one callback per display slot. Keep the film on its audio
+    /// clock and reject a driver that actually schedules only 60 callbacks.
+    private func interpolationReady(_ view: MTKView, playing: Bool) -> Bool {
+        guard let mesh = filmRenderer.demoMesh else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        if mesh.interpolation?.failed == true { slowUntil = now + 5 }
+        let available = interpolationEnabled && mesh.supportsInterpolation && playing &&
+            !flipFilmRaster && !useM1Slice && demoRayMode == .raster && !demoRayPreparing &&
+            filmRenderer.codec == nil && !comparingTextures && !view.inLiveResize &&
+            view.window?.occlusionState.contains(.visible) == true &&
+            (view.window?.screen?.maximumFramesPerSecond ?? 0) >= 120 && now >= slowUntil
+        if available {
+            if cadenceStart == 0 { cadenceStart = now }
+            if view.preferredFramesPerSecond != 120 { view.preferredFramesPerSecond = 120 }
+            ticks += 1
+            if ticks >= 32 {
+                let hz = Double(ticks - 1) / max(0.001, now - cadenceStart)
+                cadenceStart = now
+                ticks = 1
+                if hz < 95 { slowUntil = now + 5 }
+            }
+        }
+        if !available || now < slowUntil {
+            if mesh.interpolate || cadenceStart != 0 { resetInterpolation() }
+            if view.preferredFramesPerSecond != 60 { view.preferredFramesPerSecond = 60 }
+            return false
+        }
+        mesh.interpolate = true
+        mesh.showInterpolatedFrame = true
+        return true
+    }
+    #endif
     #if BOO_FILM_FOG
     var demoFogFailed = false
     #endif
@@ -283,6 +340,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     func invalidateFrame() {
         lastFrameKey = nil
         heldRetries = 0
+        #if BOO_FILM_TEMPORAL
+        if interpolationEnabled || nextRender != nil { resetInterpolation() }
+        #endif
         #if BOO_FILM_CODEC
         filmRenderer.codec?.invalidate()
         #endif
@@ -313,6 +373,16 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         snapshot.temporalSupported = filmRenderer.demoMesh?.supportsTemporal
         snapshot.denoiseEnabled = filmRenderer.demoMesh?.denoiseEnabled == true
         snapshot.denoiseSupported = filmRenderer.demoMesh?.supportsDenoise
+        snapshot.interpolationSupported = filmRenderer.demoMesh?.supportsInterpolation == true
+        snapshot.interpolationEnabled = interpolationEnabled
+        snapshot.interpolationHz = liveView?.window?.screen?.maximumFramesPerSecond ?? 0
+        if interpolationEnabled {
+            let stats = interpolationTiming.snapshot()
+            snapshot.interpolationNative = stats.nativeShown
+            snapshot.interpolationGenerated = stats.generatedShown
+            snapshot.interpolationActive = snapshot.filmPlaying && snapshot.interpolationHz >= 120 &&
+                filmRenderer.demoMesh?.displayedPair != nil && stats.generatedRecent > 0
+        }
         #endif
         #if BOO_FILM_FOG
         snapshot.fogEnabled = filmRenderer.demoMesh?.fogEnabled == true
@@ -401,7 +471,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         action(clock)
         var reset = seeking || demoRayMode == .held
         #if BOO_FILM_TEMPORAL
-        reset = reset || filmRenderer.demoMesh?.temporalEnabled == true || filmRenderer.demoMesh?.denoiseEnabled == true
+        reset = reset || interpolationEnabled || filmRenderer.demoMesh?.temporalEnabled == true ||
+            filmRenderer.demoMesh?.denoiseEnabled == true
         #endif
         if reset { resetDemoEvidence() }
         #if BOO_FILM_DIRECTOR
@@ -555,6 +626,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
 
     func resetDemoEvidence() {
         demoRevision &+= 1
+        #if BOO_FILM_TEMPORAL
+        resetInterpolation()
+        #endif
         demoFrame = nil
         filmRenderer.demoMesh?.resetHistory()
         #if BOO_FILM_TEMPORAL
@@ -677,6 +751,17 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             guard live.held, filmRenderer.demoMesh?.canRefine == true, !view.inLiveResize,
                   view.window?.occlusionState.contains(.visible) == true else { return }
         }
+        #if BOO_FILM_TEMPORAL
+        let interpolating = interpolationReady(view, playing: clock.isPlaying)
+        if interpolating, let deadline = nextRender, endpoint == nil, seconds < deadline - 0.003 {
+            return
+        }
+        let saved = interpolating ? endpoint : nil
+        let sourceRender = saved == nil
+        #else
+        let interpolating = false
+        let sourceRender = true
+        #endif
         guard inFlightSemaphore.wait(timeout: .now()) == .success else { return }
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let command = pipeline.queue.makeCommandBuffer() else {
@@ -686,7 +771,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         let sem = inFlightSemaphore
         let audit = presentationAudit
         let moving = clock.isPlaying
-        let sampleBudget = moving && !view.inLiveResize
+        let sampleBudget = moving && !view.inLiveResize && !interpolating
         let filmSeconds = Float(seconds)
         let state = filmRenderer.sceneState(at: filmSeconds)
         let useRasterThisFrame = !useM1Slice
@@ -695,23 +780,45 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         let cpuStart = timing == nil ? 0 : ProcessInfo.processInfo.systemUptime
         let outputHeight = pass.colorAttachments[0].texture?.height ?? Int(view.drawableSize.height)
         do {
-            if useRasterThisFrame {
+            #if BOO_FILM_TEMPORAL
+            if let saved {
+                try filmRenderer.presentEndpoint(command, pass: pass, pair: saved, overlay: overlayThisFrame)
+                endpoint = nil
+            }
+            #endif
+            if useRasterThisFrame && sourceRender {
                 try filmRenderer.encodeFilmRaster(command, to: pass, filmSeconds: filmSeconds,
                                                   flipVertical: flipFilmRaster, showOverlay: overlayThisFrame,
                                                   live: live)
-            } else {
+            } else if !useRasterThisFrame {
                 try filmRenderer.encode(command, to: pass, filmSeconds: filmSeconds, showOverlay: overlayThisFrame)
             }
+            #if BOO_FILM_TEMPORAL
+            let counters = interpolating ? interpolationTiming : nil
+            if interpolating && sourceRender {
+                let prior = nextRender ?? seconds
+                nextRender = (abs(prior - seconds) < 0.006 ? prior : seconds) + 1.0 / 60
+                endpoint = filmRenderer.demoMesh?.displayedPair
+            }
+            let generated = interpolating && sourceRender && endpoint != nil
+            let shownSeconds = Double(saved?.seconds ?? endpoint?.middleSeconds ?? filmSeconds)
+            counters?.submit(generated: generated)
+            #else
+            let shownSeconds = seconds
+            #endif
             let revision = demoRevision
             let evidence = DemoFrame(mesh: useRasterThisFrame ? filmRenderer.demoMesh : nil, live: live)
             let cpuMS = timing == nil ? 0 : (ProcessInfo.processInfo.systemUptime - cpuStart) * 1000
             submissionSerial &+= 1
             let serial = submissionSerial
             if moving { heldRetries = 0 }
-            let ticket = audit?.submit(film: seconds)
-            if timing != nil || audit != nil || !moving {
+            let ticket = audit?.submit(film: interpolating ? shownSeconds : seconds)
+            if timing != nil || audit != nil || !moving || interpolating {
                 drawable.addPresentedHandler { [weak self, weak view] shown in
                     let t = shown.presentedTime
+                    #if BOO_FILM_TEMPORAL
+                    counters?.present(t, generated: generated)
+                    #endif
                     timing?.present(t)
                     if let ticket { audit?.present(ticket, at: t) }
                     // A discarded last drawable must not strand a paused or
@@ -731,7 +838,10 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             command.addCompletedHandler { [weak self, weak view] cmd in
                 let failure: Error? = cmd.status == .error
                     ? (cmd.error ?? PreviewError("The Metal command buffer failed.")) : nil
-                if cmd.status == .completed, let self {
+                #if BOO_FILM_TEMPORAL
+                if cmd.status == .completed { counters?.complete(rendered: sourceRender) }
+                #endif
+                if sourceRender, cmd.status == .completed, let self {
                     self.liveTimingLock.lock()
                     self.completedLiveFrames += 1
                     if audit != nil, cmd.gpuEndTime > cmd.gpuStartTime, cmd.gpuStartTime > 0 {
@@ -763,7 +873,14 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
                     DispatchQueue.main.async { [weak self] in self?.handleRenderFailure(failure, view: view) }
                 }
             }
+            #if BOO_FILM_TEMPORAL
+            // Allow tolerance so two refreshes at 240 Hz do not round up to three.
+            if interpolating {
+                command.present(drawable, afterMinimumDuration: 0.007)
+            } else { command.present(drawable) }
+            #else
             command.present(drawable)
+            #endif
             command.commit()
             lastFrameKey = key
         } catch {
@@ -1396,6 +1513,7 @@ func printHelp() {
     #if BOO_FILM_TEMPORAL
     print("  --selftest-temporal         Check motion, temporal MetalFX, fallback, cuts and clean output")
     print("  --selftest-denoise          Check High ray guides, temporal denoising, motion and exact bypass")
+    print("  --selftest-interpolation    Compare MetalFX midpoints with real frames and check bypass")
     #endif
     #if BOO_FILM_FOG
     print("  --selftest-froxel-fog       Check volume injection, lighting, integration, composite and fallback")
@@ -1406,6 +1524,7 @@ func printHelp() {
     print("  --selftest-neural-shading   Check neural HDR grading, PSNR, split and scalar fallback")
     print("  --selftest-radiance-cache   Check online learning, half-resolution inference and split comparison")
     print("  --selftest-live-hud         Exercise a muted window, mouse targets, full screen and live effects")
+    print("  --selftest-live-interpolation  Measure source and generated display timestamps in a muted window")
     #endif
     #if BOO_FILM_CODEC
     print("  --hardware-codec             Try hardware H.264 during live Signal Hijack")
@@ -1667,6 +1786,10 @@ func printHelp() {
         try runFilmDenoiseGate(renderer.filmRenderer)
         return
     }
+    if arguments == ["--selftest-interpolation"] {
+        try runFilmInterpolationGate(renderer.filmRenderer)
+        return
+    }
     #endif
     #if BOO_FILM_FOG
     if arguments == ["--selftest-froxel-fog"] {
@@ -1695,6 +1818,8 @@ func printHelp() {
 
     #if BOO_FILM_SHADING
     let testLiveHUD = arguments == ["--selftest-live-hud"]
+    let testLiveInterpolation = arguments == ["--selftest-live-interpolation"]
+    if testLiveInterpolation { arguments = ["--muted", "--seconds", "102", "--no-overlay"] }
     if testLiveHUD { arguments = ["--muted", "--seconds", "95", "--overlay"] }
     #endif
     var muted = false
@@ -2219,6 +2344,14 @@ func printHelp() {
         let view = TaipeiView(frame: window.contentLayoutRect, device: renderer.pipeline.device)
         view.autoResizeDrawable = false
         view.auditHeight = explicitHeight
+        #if BOO_FILM_TEMPORAL
+        if testLiveInterpolation {
+            let h = Int(ProcessInfo.processInfo.environment["BOO_INTERPOLATION_HEIGHT"] ?? "") ?? 1080
+            guard [720,1080,1440].contains(h) else { throw PreviewError("Interpolation test height") }
+            view.auditHeight = h
+            renderer.filmRenderer.renderHeightLimit = min(h, 1080)
+        }
+        #endif
         // Vertical flip ends with a blit into the drawable.
         view.framebufferOnly = !(flipFilmRaster && !useM1Slice)
         view.wantsLayer = true
@@ -2285,6 +2418,21 @@ func printHelp() {
         soundtrack.apply()
         soundtrack.startFollowing()
         app.activate()
+        #if BOO_FILM_TEMPORAL
+        if testLiveInterpolation {
+            delegate.timedRunPending = true
+            Task { @MainActor in
+                do {
+                    try await checkLiveInterpolation(renderer, view)
+                    delegate.timedRunPending = false
+                    app.terminate(nil)
+                } catch {
+                    fputs("\(error)\n", stderr)
+                    exit(1)
+                }
+            }
+        }
+        #endif
         #if BOO_FILM_SHADING
         if testLiveHUD {
             delegate.timedRunPending = true

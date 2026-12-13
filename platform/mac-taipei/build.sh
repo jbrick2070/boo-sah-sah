@@ -27,6 +27,7 @@ if (( director )); then
     swift_sources+=(-D BOO_FILM_FOG FilmFog.swift FilmFogConstants.swift FilmFogGate.swift FilmFogReference.swift)
     swift_sources+=(-D BOO_FILM_TEMPORAL FilmTemporal.swift FilmMotionState.swift FilmTemporalGate.swift FilmMotionReference.swift)
     swift_sources+=(FilmMotionPass.swift FilmDenoise.swift FilmDenoiseCamera.swift FilmDenoiseGate.swift FilmDenoiseReference.swift)
+    swift_sources+=(FilmInterpolation.swift FilmInterpolationReference.swift FilmInterpolationGate.swift FilmInterpolationTiming.swift)
     swift_sources+=(-D BOO_FILM_SHADING FilmShading.swift FilmShadingGate.swift)
     swift_sources+=(FilmRadiance.swift FilmRadianceGate.swift FilmRadianceReference.swift FilmLiveHUDGate.swift)
     swift_sources+=(-D BOO_FILM_CLEAN -Xcc -DBOO_FILM_CLEAN=1 FilmCleanFeed.swift FilmCleanGate.swift

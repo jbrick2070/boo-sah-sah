@@ -120,6 +120,25 @@ import MetalKit
         }
         print("PASS: temporal MetalFX mouse target, \(temporalActive ? "scaled" : "native bypass") and restoration")
     }
+    if mesh.supportsInterpolation {
+        try await clickRow(.interpolation)
+        try await wait("interpolation request") { renderer.interpolationEnabled }
+        if (window.screen?.maximumFramesPerSecond ?? 0) >= 120 {
+            try await wait("generated frame presentations", seconds: 8) {
+                renderer.interpolationTiming.snapshot().generatedShown >= 15 &&
+                hud.rows.contains { $0.id == .interpolation && $0.active }
+            }
+            try await Task.sleep(for: .milliseconds(850))
+            let s = renderer.interpolationTiming.snapshot()
+            print("PASS: high-refresh HUD, \(s.nativeShown) rendered and \(s.generatedShown) generated presentations")
+        } else {
+            try await wait("refresh bypass") { !mesh.interpolate && !renderer.liveSnapshot().interpolationActive }
+        }
+        try await clickRow(.interpolation)
+        try await wait("interpolation restore") {
+            !renderer.interpolationEnabled && !mesh.interpolate && view.preferredFramesPerSecond == 60
+        }
+    }
     #endif
     try key(50, String(UnicodeScalar(96)))
     try await wait("compact") { hud.level == .compact }
@@ -212,4 +231,54 @@ import MetalKit
     hud.reset()
     try await wait("restore") { renderer.demoFrame != nil && renderer.liveSnapshot().clean == nil && !renderer.enableSignalHijack }
     print("PASS: Core ML director, hardware monitor and V, clean output O and restore. Muted playback.")
+}
+
+@MainActor func checkLiveInterpolation(_ renderer: TaipeiRenderer, _ view: TaipeiView) async throws {
+    guard renderer.isMuted, let clock = renderer.transportClock, let mesh = renderer.filmRenderer.demoMesh,
+          mesh.supportsInterpolation, let screen = view.window?.screen else {
+        throw PreviewError("No live interpolation target")
+    }
+    try await Task.sleep(for: .milliseconds(500))
+    print("Live interpolation | \(screen.localizedName) \(screen.maximumFramesPerSecond) Hz | \(view.drawableSize) | muted")
+    renderer.setInterpolation(true)
+    try await Task.sleep(for: .milliseconds(450))
+    if screen.maximumFramesPerSecond < 120 {
+        guard !mesh.interpolate, renderer.interpolationTiming.snapshot().generatedShown == 0 else {
+            throw PreviewError("Generated a frame on an ineligible monitor")
+        }
+        print("PASS: display bypass, no generated presentations")
+        return
+    }
+    let start = clock.currentSeconds
+    let probe = renderer.interpolationTiming
+    try await Task.sleep(for: .milliseconds(3600))
+    let span = clock.currentSeconds - start
+    view.isPaused = true
+    try await Task.sleep(for: .milliseconds(85))
+    let s = probe.snapshot()
+    print("Live | submitted \(s.submitted) incl \(s.generatedSubmitted) generated, completed \(s.completed) incl \(s.rendered) renders")
+    print("Display | \(s.nativeShown) real, \(s.generatedShown) generated, \(s.skipped) skipped, \(s.duplicates) duplicates")
+    print(String(format: "Recent distinct displays | source %.2f Hz, combined %.2f Hz, p95 gap %.3f ms, film %.3f s",
+                 s.renderFPS, s.displayFPS, s.p95GapMS, span))
+    guard probe === renderer.interpolationTiming, s.rendered > 100, s.generatedShown > 100,
+          s.completed == s.submitted, s.nativeShown + s.generatedShown + s.skipped + s.duplicates == s.submitted,
+          s.generatedShown <= s.generatedSubmitted, s.displayFPS > 75, (3.3...4.1).contains(span),
+          renderer.recordedLiveCommandFailure() == nil else { throw PreviewError("Live interpolation counters") }
+    view.isPaused = false
+    renderer.togglePlayPause()
+    try await Task.sleep(for: .milliseconds(160))
+    guard !clock.isPlaying, !mesh.interpolate, !renderer.liveSnapshot().interpolationActive else {
+        throw PreviewError("Interpolated frame survived pause")
+    }
+    renderer.togglePlayPause()
+    try await Task.sleep(for: .milliseconds(450))
+    guard clock.isPlaying, renderer.interpolationTiming.snapshot().generatedShown > 0 else {
+        throw PreviewError("Frame interpolation failed to restart")
+    }
+    renderer.setInterpolation(false)
+    try await Task.sleep(for: .milliseconds(200))
+    guard !mesh.interpolate, view.preferredFramesPerSecond == 60, !renderer.liveSnapshot().interpolationActive else {
+        throw PreviewError("Live interpolation restore")
+    }
+    print("PASS: generated and original presentations, real-time clock and 60 Hz restore")
 }

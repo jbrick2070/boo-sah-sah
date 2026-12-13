@@ -246,7 +246,7 @@
       "note": "Evidence when MetalFX spatial scaling is unavailable."
     },
     "mac.tech.ev.frame_gen": {
-      "text": "NVIDIA Streamline DLSS-G (Mac uses native 60 Hz Metal pacing)",
+      "text": "NVIDIA Streamline DLSS-G",
       "note": "Evidence for Windows-only Streamline frame generation."
     },
     "mac.tech.ev.reflex": {
@@ -328,6 +328,8 @@
     "mac.demo.spatialFX": "Spatial MetalFX",
     "mac.demo.temporal": "Temporal MetalFX",
     "mac.demo.denoise": "MetalFX ray denoising",
+    "mac.demo.interpolation": "Frame interpolation",
+    "mac.demo.interpolationShown": "Presented {n} native + {g} generated",
     "mac.demo.loading": "Preparing…",
     "mac.demo.stats": "Statistics",
     "mac.demo.effects": "Effects",

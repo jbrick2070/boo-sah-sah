@@ -2,6 +2,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# Keep the isolated, credential-free HUD path out of the release build and
+# its destructive staging step. Reject typos before touching either app.
+case "$#:${1:-}" in
+    0:) ;;
+    1:--hud) exec /bin/bash ./package-hud-local.sh ;;
+    *) echo "Usage: bash package-appstore.sh [--hud]" >&2; exit 2 ;;
+esac
+
 build=".build"
 src_app="$build/Taipei Preview.app"
 stage_dir="$build/appstore"

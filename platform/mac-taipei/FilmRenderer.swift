@@ -473,10 +473,26 @@ final class FilmRenderer {
             guard let destination = target.colorAttachments[0].texture else {
                 throw PreviewError("The film overlay needs an output texture.")
             }
-            try encodeOverlay(cmd, to: destination, state: state)
+            #if BOO_FILM_TEMPORAL
+            let displayed = meshRenderer.displayedPair.map { sceneState(at: $0.middleSeconds) } ?? state
+            #else
+            let displayed = state
+            #endif
+            try encodeOverlay(cmd, to: destination, state: displayed)
         }
         return state
     }
+
+    #if BOO_FILM_TEMPORAL
+    func presentEndpoint(_ cmd: MTLCommandBuffer, pass: MTLRenderPassDescriptor,
+                         pair: FilmInterpolation.Pair, overlay: Bool) throws {
+        guard let mesh = demoMesh, let texture = pass.colorAttachments[0].texture else {
+            throw PreviewError("Missing endpoint surface")
+        }
+        try mesh.presentEndpoint(cmd, pass: pass, pair: pair, edition: edition, overlay: overlay, hijack: enableSignalHijack)
+        if overlay { try encodeOverlay(cmd, to: texture, state: sceneState(at: pair.seconds)) }
+    }
+    #endif
 
     func renderFilmRasterAndWait(
         to texture: MTLTexture,

@@ -173,6 +173,10 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
         hud.set(.denoise, true)
         try verifyDemo(!mesh.denoiseEnabled && denoiseLine()?.status == hud.unavailable, "unsupported denoise switch")
     }
+    try verifyDemo(hud.hardware.contains { $0.name == FilmHardware.interpolationName &&
+                       $0.implemented == mesh.supportsInterpolation } &&
+                   hud.rows.contains { $0.id == .interpolation && $0.available == mesh.supportsInterpolation &&
+                       !$0.enabled && !$0.active }, "interpolation availability or default")
     #endif
     print("Device \(hud.deviceName) | \(hud.hardware.filter(\.supported).count)/\(hud.hardware.count) supported | \(hud.hardware.filter { $0.supported && $0.implemented }.count) in build")
     let dashboard = try frame(105, progress: true)
@@ -296,6 +300,53 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     hud.reset()
     try verifyDemo(film.renderHeightLimit == nil, "Auto resolution")
     #if BOO_FILM_TEMPORAL
+    func interpolationLine(_ snapshot: TechnologySnapshot) -> TechnologyLine? {
+        technologies(for: renderer.pipeline, resourcesURL: renderer.resourcesURL, strings: strings,
+                     snapshot: snapshot, runProbes: false).first { $0.technology == hud.text("interpolation") }
+    }
+    hud.set(.interpolation, true)
+    try verifyDemo(renderer.interpolationEnabled == mesh.supportsInterpolation &&
+                   hud.rows.contains { $0.id == .interpolation && $0.enabled == mesh.supportsInterpolation && !$0.active },
+                   "premature interpolation badge")
+    if mesh.supportsInterpolation {
+        var simulated = renderer.liveSnapshot()
+        try verifyDemo(interpolationLine(simulated)?.status == hud.text("idle"), "offscreen interpolation claim")
+        // These constructed snapshots check presentation labels only. The
+        // separate live gate must see real drawable callbacks to claim use.
+        simulated.filmPlaying = true
+        simulated.interpolationHz = 240
+        simulated.interpolationNative = 123
+        simulated.interpolationGenerated = 111
+        try verifyDemo(interpolationLine(simulated)?.status != hud.active, "stale interpolation count")
+        simulated.interpolationActive = true
+        let line = interpolationLine(simulated)
+        try verifyDemo(line?.status == hud.active && line?.evidence.contains("123") == true &&
+                       line?.evidence.contains("111") == true && line?.evidence.contains("240 Hz") == true,
+                       "split presentation counters")
+        simulated.interpolationHz = 60
+        try verifyDemo(interpolationLine(simulated)?.status == hud.text("idle") &&
+                       simulated.interpolationDetail(strings) == "≥120 Hz", "60 Hz bypass")
+        simulated.interpolationHz = 240
+        simulated.rayMode = .rays
+        try verifyDemo(!simulated.interpolationLive, "ray bypass")
+        simulated.rayMode = .raster
+        #if BOO_FILM_CODEC
+        simulated.hardwareCodec = .idle
+        try verifyDemo(!simulated.interpolationLive, "hardware codec bypass")
+        simulated.hardwareCodec = nil
+        #endif
+        simulated.filmPlaying = false
+        try verifyDemo(!simulated.interpolationLive, "pause bypass")
+        hud.set(.interpolation, false)
+        try verifyDemo(!renderer.interpolationEnabled, "interpolation disable")
+        hud.set(.interpolation, true)
+        hud.reset()
+        try verifyDemo(!renderer.interpolationEnabled && !mesh.interpolate &&
+                       hud.rows.contains { $0.id == .interpolation && !$0.enabled && !$0.active }, "interpolation reset")
+        print("PASS: frame interpolation switch, simulated presentation labels, stale evidence, bypass and reset")
+    } else {
+        try verifyDemo(interpolationLine(renderer.liveSnapshot())?.status == hud.unavailable, "unsupported interpolation")
+    }
     func temporalLine() throws -> TechnologyLine {
         let lines = technologies(for: renderer.pipeline, resourcesURL: renderer.resourcesURL, strings: strings,
                                  snapshot: renderer.liveSnapshot(), runProbes: false)

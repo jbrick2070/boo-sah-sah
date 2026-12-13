@@ -59,6 +59,40 @@ struct TechnologySnapshot {
     var temporalSupported: Bool?
     var denoiseEnabled = false
     var denoiseSupported: Bool?
+    var interpolationEnabled = false
+    var interpolationSupported = false
+    var interpolationHz = 0
+    var interpolationActive = false
+    var interpolationNative = 0
+    var interpolationGenerated = 0
+
+    // Both the dashboard and Command-T use the same presentation evidence.
+    // A queued midpoint or a display refresh rate alone cannot light the row.
+    var interpolationLive: Bool {
+        interpolationEnabled && interpolationSupported && interpolationActive &&
+            interpolationNative > 0 && interpolationGenerated > 0 && interpolationBlock == nil
+    }
+
+    var interpolationBlock: String? {
+        if interpolationHz < 120 { return "≥120 Hz" }
+        if rayMode != .raster || preparingRays { return "RT" }
+        #if BOO_FILM_CODEC
+        if hardwareCodec != nil { return "H.264" }
+        #endif
+        if !liveFilm || !filmPlaying || m1Slice { return "▶" }
+        return nil
+    }
+
+    func interpolationDetail(_ strings: UiStringsCatalog) -> String {
+        if interpolationLive { return "\(interpolationNative) + \(interpolationGenerated) FG" }
+        if let block = interpolationBlock, interpolationEnabled {
+            if block == "RT" || block == "H.264" {
+                return block + " " + strings.text("hud.state_off", fallback: "OFF")
+            }
+            return block
+        }
+        return interpolationHz > 0 ? "\(interpolationHz) Hz" : "≥120 Hz"
+    }
     #endif
     var m1Slice = false
     var signalHijack = false
@@ -408,12 +442,36 @@ func technologies(
         }
         return TechnologyLine(technology: title, status: idle, evidence: dxrLine.evidence)
     }()
+    let interpolationLine: TechnologyLine = {
+        let title = strings.text("mac.demo.interpolation", fallback: "MetalFX frame interpolation")
+        let route = "MTLFXFrameInterpolator"
+        let supported = snapshot.liveFilm ? snapshot.interpolationSupported :
+            FilmInterpolation.supported(pipeline.device, resourcesURL)
+        guard supported else {
+            return TechnologyLine(technology: title, status: unavailableStatus, evidence: route)
+        }
+        guard snapshot.liveFilm && !snapshot.m1Slice else {
+            return TechnologyLine(technology: title, status: supportedStatus, evidence: route + " · ≥120 Hz")
+        }
+        let hz = snapshot.interpolationHz
+        let display = hz > 0 ? " · \(hz) Hz" : ""
+        if snapshot.interpolationLive {
+            let counts = strings.format("mac.demo.interpolationShown",
+                fallback: "Presented {n} native + {g} generated",
+                ["n": String(snapshot.interpolationNative), "g": String(snapshot.interpolationGenerated)])
+            return TechnologyLine(technology: title, status: activeStatus, evidence: counts + display)
+        }
+        let status = snapshot.interpolationEnabled ? strings.text("mac.demo.idle", fallback: "Idle") : disabledStatus
+        let detail = snapshot.interpolationEnabled && snapshot.interpolationBlock != nil
+            ? " · " + snapshot.interpolationDetail(strings) : ""
+        return TechnologyLine(technology: title, status: status, evidence: route + display + detail)
+    }()
     #endif
 
     let frameGenLine = TechnologyLine(
         technology: strings.text("mac.tech.row.frame_gen", fallback: "Streamline frame generation"),
         status: windowsOnlyStatus,
-        evidence: strings.text("mac.tech.ev.frame_gen", fallback: "NVIDIA Streamline DLSS-G (Mac uses native 60 Hz Metal pacing)")
+        evidence: strings.text("mac.tech.ev.frame_gen", fallback: "NVIDIA Streamline DLSS-G")
     )
 
     let reflexLine = TechnologyLine(
@@ -628,6 +686,7 @@ func technologies(
     #if BOO_FILM_TEMPORAL
     result.append(temporalLine)
     result.append(denoiseLine)
+    result.append(interpolationLine)
     #endif
     result += [
         frameGenLine,
