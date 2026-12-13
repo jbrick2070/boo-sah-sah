@@ -156,10 +156,20 @@ for f in sorted(base.glob("*.json")):
 PYMERGE
 cp ../../assets/cues/film_360s.json "$resources/assets/cues/film_360s.json"
 cp ../../assets/manifest.json "$resources/assets/manifest.json"
-# Full-frame macOS icon: compile the Icon Composer document into Assets.car and AppIcon.icns.
-xcrun actool AppIcon.icon --compile "$resources" --app-icon AppIcon --platform macosx \
-    --target-device mac --minimum-deployment-target 26.0 --errors --warnings \
-    --output-partial-info-plist "$build/AppIcon-partial.plist" >/dev/null
+# Rasterize the flat orchid artwork once and supply every macOS icon size.
+icon_catalog="$build/AppIcon.xcassets"
+icon_set="$icon_catalog/AppIcon.appiconset"
+mkdir -p "$icon_set"
+cp AppIcon.xcassets/Contents.json "$icon_catalog/"
+cp AppIcon.xcassets/AppIcon.appiconset/Contents.json "$icon_set/"
+sips -s format png AppIcon.svg --out "$icon_set/icon-1024.png" >/dev/null
+for icon_size in 16 32 64 128 256 512; do
+    sips -z "$icon_size" "$icon_size" "$icon_set/icon-1024.png" \
+        --out "$icon_set/icon-$icon_size.png" >/dev/null
+done
+xcrun actool "$icon_catalog" --compile "$resources" --app-icon AppIcon --platform macosx \
+    --target-device mac --minimum-deployment-target "$macos_min" --errors --warnings \
+    --output-partial-info-plist "$build/AppIcon-partial.plist"
 cp Info.plist "$app/Contents/Info.plist"
 if (( director )); then
     plutil -replace CFBundleIdentifier -string com.boosahsah.taipei-preview.parity "$app/Contents/Info.plist"

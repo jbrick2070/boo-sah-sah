@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <radialGradient id="night" cx=".40" cy=".29" r=".76">
+      <stop stop-color="#263764"/>
+      <stop offset=".53" stop-color="#121D38"/>
+      <stop offset="1" stop-color="#080D1D"/>
+    </radialGradient>
+    <linearGradient id="mint" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#8DF3DB"/>
+      <stop offset="1" stop-color="#34C7BD"/>
+    </linearGradient>
+    <linearGradient id="teal" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#4DCCC0"/>
+      <stop offset="1" stop-color="#128B92"/>
+    </linearGradient>
+    <linearGradient id="lilac" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#F3ABF1"/>
+      <stop offset="1" stop-color="#CB62DD"/>
+    </linearGradient>
+    <linearGradient id="violet" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#C76BDD"/>
+      <stop offset="1" stop-color="#8344C6"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2=".85" y2="1">
+      <stop stop-color="#FFE496"/>
+      <stop offset="1" stop-color="#FFC954"/>
+    </linearGradient>
+    <g id="upperPetal">
+      <path fill="url(#teal)" d="M0 0C-165-72-173.25-272 0-400C173.25-272 165-72 0 0Z"/>
+      <path fill="url(#mint)" d="M0 0C-165-72-173.25-272 0-400Z"/>
+    </g>
+    <g id="lowerPetal">
+      <path fill="url(#violet)" d="M0 0C-165-72-173.25-272 0-400C173.25-272 165-72 0 0Z"/>
+      <path fill="url(#lilac)" d="M0 0C-165-72-173.25-272 0-400Z"/>
+    </g>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="184" fill="url(#night)"/>
+  <g transform="translate(512 536) scale(.81)">
+    <use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#lowerPetal" transform="rotate(144)"/>
+    <use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#lowerPetal" transform="rotate(216)"/>
+    <use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#upperPetal" transform="rotate(288)"/>
+    <use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#upperPetal" transform="rotate(72)"/>
+    <use xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="#upperPetal"/>
+    <circle r="72" fill="url(#gold)"/>
+  </g>
+</svg>
