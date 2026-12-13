@@ -81,18 +81,15 @@ final class TaipeiPipeline {
             return try device.makeRenderPipelineState(descriptor: descriptor)
         }
 
-        if useNeuralCaustics, #available(macOS 26.0, *), device.supportsFamily(.apple10) {
-            let byteCount = Int(TaipeiSirenHalfWords) * MemoryLayout<UInt16>.stride
-            guard let weights = device.makeBuffer(length: byteCount, options: .storageModeShared) else {
-                throw PreviewError("Could not allocate the SIREN weights.")
-            }
+        let byteCount = Int(TaipeiSirenHalfWords) * MemoryLayout<UInt16>.stride
+        if useNeuralCaustics, device.supportsFamily(.apple10),
+           let tensor = try? device.makeComputePipelineState(function: function("taipeiSirenCaustics")),
+           tensor.threadExecutionWidth == 32,
+           let weights = device.makeBuffer(length: byteCount, options: .storageModeShared) {
             weights.label = "Boo Sah Sah SIREN weights"
             taipeiSirenWeights(weights.contents().assumingMemoryBound(to: UInt16.self))
             sirenWeights = weights
-            tensorPipeline = try device.makeComputePipelineState(function: function("taipeiSirenCaustics"))
-            guard tensorPipeline.threadExecutionWidth == 32 else {
-                throw PreviewError("The SIREN kernel requires 32 threads per SIMD group.")
-            }
+            tensorPipeline = tensor
         } else {
             sirenWeights = nil
             tensorPipeline = try device.makeComputePipelineState(function: function("CSLiveTensorSub"))

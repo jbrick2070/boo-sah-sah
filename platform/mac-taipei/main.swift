@@ -359,6 +359,12 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         snapshot.framesCompleted = frames
         snapshot.commandFailure = failure
         snapshot.filmPlaying = transportClock?.isPlaying ?? false
+        let screen = liveView?.window?.screen
+        snapshot.displayMaxHz = screen?.maximumFramesPerSecond
+        snapshot.displayEDR = screen.map {
+            ($0.maximumExtendedDynamicRangeColorComponentValue, $0.maximumPotentialExtendedDynamicRangeColorComponentValue)
+        }
+        snapshot.timing = hudTiming?.snapshot()
         snapshot.scorePlaying = score?.isPlaying ?? false
         snapshot.muted = isMuted
         snapshot.songSlot = soundtrack?.slot ?? 0
@@ -375,7 +381,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         snapshot.denoiseSupported = filmRenderer.demoMesh?.supportsDenoise
         snapshot.interpolationSupported = filmRenderer.demoMesh?.supportsInterpolation == true
         snapshot.interpolationEnabled = interpolationEnabled
-        snapshot.interpolationHz = liveView?.window?.screen?.maximumFramesPerSecond ?? 0
+        snapshot.interpolationHz = snapshot.displayMaxHz ?? 0
         if interpolationEnabled {
             let stats = interpolationTiming.snapshot()
             snapshot.interpolationNative = stats.nativeShown
@@ -408,7 +414,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         #if BOO_FILM_DIRECTOR
         snapshot.director = filmRenderer.director?.status
         #endif
-        snapshot.tensorCaustics = filmRenderer.usesFilmTensorCaustics
+        snapshot.tensorCaustics = useM1Slice ? pipeline.usesNeuralCaustics : filmRenderer.usesFilmTensorCaustics
         snapshot.reducedFlash = reducedFlash
         snapshot.reducedMotion = reducedMotion
         snapshot.live = filmRenderer.completedFilmState(demoFrame)

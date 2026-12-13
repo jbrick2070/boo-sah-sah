@@ -229,9 +229,24 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     func scaleLine() throws -> TechnologyLine {
         let lines = technologies(for: renderer.pipeline, resourcesURL: renderer.resourcesURL, strings: strings,
                                  snapshot: renderer.liveSnapshot(), runProbes: false)
-        let title = strings.text("mac.tech.row.dlss", fallback: "DLSS Super Resolution")
+        let title = strings.text("mac.demo.spatialFX", fallback: "Spatial MetalFX")
         guard let line = lines.first(where: { $0.technology == title }) else { throw PreviewError("Missing scaler evidence") }
         return line
+    }
+    do {
+        var measured = renderer.liveSnapshot()
+        measured.displayMaxHz = 120
+        measured.displayEDR = (1, 4)
+        measured.timing = FilmTiming.Stats(renderFPS: 60, displayFPS: 60, cpuMS: 2, gpuMS: 11, gpuP95: 12.5)
+        let lines = technologies(for: renderer.pipeline, resourcesURL: renderer.resourcesURL, strings: strings,
+                                 snapshot: measured, runProbes: false)
+        let contents = lines.map { "\($0.technology) \($0.status) \($0.evidence)" }.joined(separator: "\n")
+        let windowsTerms = ["Direct3D", "DXR", "CUDA", "DLSS", "NVIDIA", "OpenVINO", "Spout", "MSIX", "Windows"]
+        try verifyDemo(!windowsTerms.contains { contents.localizedCaseInsensitiveContains($0) },
+                       "Mac technologies contain a Windows technology")
+        try verifyDemo(lines.contains { $0.status == "120 Hz max" && $0.evidence.contains("SDR") } &&
+                       lines.contains { $0.status == "p95 12.50 ms" && $0.evidence.contains("75%") },
+                       "display output and GPU frame budget are not reported separately")
     }
     func resolutionFrame(_ height: Int) throws {
         let result = try film.renderFilmRasterAndWait(to: canvas, filmSeconds: 105)

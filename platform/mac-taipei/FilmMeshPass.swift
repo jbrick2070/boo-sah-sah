@@ -1023,12 +1023,9 @@ final class FilmMeshRenderer {
             }
             return fn
         }
-        if #available(macOS 26.0, *), device.supportsFamily(.apple10) {
-            let tensorPso = try device.makeComputePipelineState(function: try filmFn("taipeiSirenCaustics"))
-            guard tensorPso.threadExecutionWidth == 32 else {
-                boo_film_scene_destroy(validScene)
-                throw PreviewError("Film SIREN64 Metal 4 kernel requires 32 threads per SIMD group.")
-            }
+        if device.supportsFamily(.apple10),
+           let tensorPso = try? device.makeComputePipelineState(function: filmFn("taipeiSirenCaustics")),
+           tensorPso.threadExecutionWidth == 32 {
             sirenTensorPipeline = tensorPso
         } else {
             sirenTensorPipeline = nil

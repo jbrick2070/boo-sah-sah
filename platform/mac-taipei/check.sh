@@ -48,8 +48,7 @@ else:
         status = parts[1] if len(parts) > 1 else "Unknown"
         detail = parts[2] if len(parts) > 2 else ""
         rows.append((name, status, detail))
-        valid_status = status in {"Supported", "Probe only", "Disabled", "Unavailable", "Windows only"} or (
-            status.startswith(("Apple equivalent: ", "Fallback: ")))
+        valid_status = status in {"Supported", "Probe only", "Disabled", "Unavailable"} or status.startswith("Fallback: ")
         # This CLI invocation has no playing transport or presented film.
         if not valid_status or not name or not detail:
             probe_failed = True
@@ -59,13 +58,13 @@ else:
         failures += 1
 
 tech_names = [name for name, _, _ in rows]
-if len(tech_names) != len(set(tech_names)) or not {"DLSS Super Resolution", "DXR ray tracing",
+if len(tech_names) != len(set(tech_names)) or not {"Spatial MetalFX", "Metal · Ray tracing",
                                                  "48 kHz procedural audio clock"}.issubset(tech_names):
     failures += 1
     rows.append(("Technology inventory", "FAIL", "Missing or duplicate technology"))
 disabled = subprocess.run([bin_path, "--lang", "en-US", "--no-metalfx", "--technologies"],
                           capture_output=True, text=True, timeout=60)
-if disabled.returncode or not re.search(r"^DLSS Super Resolution \| (Disabled|Unavailable) \| .+", disabled.stdout, re.M):
+if disabled.returncode or not re.search(r"^Spatial MetalFX \| (Disabled|Unavailable) \| .+", disabled.stdout, re.M):
     failures += 1
     rows.append(("MetalFX override", "FAIL", "No explicit disabled or unavailable status"))
 

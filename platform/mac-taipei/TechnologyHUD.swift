@@ -449,7 +449,7 @@ struct DashboardLayout {
 
     func refresh() {
         let state = renderer.liveSnapshot()
-        let recent = renderer.hudTiming?.snapshot()
+        let recent = state.timing
         let pixels = state.demo?.resolution
         let input = pixels.map { "\($0.width)×\($0.height)" } ?? "—"
         let output = pixels.map { "\($0.outputWidth)×\($0.outputHeight)" } ?? "—"
@@ -462,9 +462,10 @@ struct DashboardLayout {
         guard level == .full else { return }
         let memory = processMemoryFootprintMB()
         let backing = view.map { $0.convertToBacking($0.bounds).size } ?? .zero
+        let screenRate = state.displayMaxHz.flatMap { $0 > 0 ? " · \($0) Hz" : nil } ?? ""
         let stats: [(String, String)] = [
             (text("render"), input), (text("output"), output),
-            (text("display"), "\(Int(backing.width))×\(Int(backing.height)) px"),
+            (text("display"), "\(Int(backing.width))×\(Int(backing.height)) px" + screenRate),
             (text("render") + " FPS", fps(recent?.renderFPS)),
             (text("presented"), fps(recent?.displayFPS)),
             ("CPU · Encode p50", ms(recent?.cpuMS)), ("GPU · p50", ms(recent?.gpuMS)),
@@ -568,7 +569,7 @@ struct DashboardLayout {
         case .caustics:
             available = film.tensorCausticsSupported
             on = film.usesFilmTensorCaustics
-            used = on && frame != nil
+            used = on && frame?.resolution != nil
             detail = on ? "Metal 4" : "Scalar"
         case .particles:
             on = film.particlesEnabled
@@ -1123,15 +1124,23 @@ struct DemoSurface: View {
                     }.frame(height: 15)
                 }
             }
-            HStack(spacing: 4) {
-                Text("MetalFX").foregroundStyle(jade)
-                Text(hud.text("caps")).foregroundStyle(.white.opacity(0.78))
-                Spacer(minLength: 1)
-                Text(hud.hardware.isEmpty ? hud.text("loading") : supportedOnly)
-                    .foregroundStyle(.white.opacity(0.86)).layoutPriority(1)
+            Button(action: hud.details) {
+                HStack(spacing: 4) {
+                    Text("MetalFX").foregroundStyle(jade)
+                    Text(hud.text("caps")).foregroundStyle(.white.opacity(0.78))
+                    Spacer(minLength: 1)
+                    Text(hud.hardware.isEmpty ? hud.text("loading") : supportedOnly)
+                        .foregroundStyle(.white.opacity(0.86)).layoutPriority(1)
+                    Image(systemName: hud.strings.isRightToLeft ? "chevron.left" : "chevron.right")
+                        .foregroundStyle(jade)
+                }
+                .frame(height: 18)
+                .contentShape(Rectangle())
             }
             .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-            .frame(height: 18).help(capabilityList).accessibilityLabel(capabilityList)
+            .help(capabilityList)
+            .accessibilityLabel(hud.text("info"))
+            .accessibilityHint(capabilityList)
         }
         .padding(.horizontal, 8)
         .font(.system(size: 11.8, weight: .medium, design: .monospaced))

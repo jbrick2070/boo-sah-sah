@@ -50,6 +50,9 @@ struct TechnologySnapshot {
     var framesCompleted = 0
     var commandFailure: String?
     var filmPlaying = false
+    var displayMaxHz: Int?
+    var displayEDR: (current: CGFloat, potential: CGFloat)?
+    var timing: FilmTiming.Stats?
     var scorePlaying = false
     var muted = false
     var songSlot = 0
@@ -139,17 +142,12 @@ func technologies(
     runProbes: Bool
 ) -> [TechnologyLine] {
     let activeStatus = strings.text("mac.tech.status_active", fallback: "Active")
-    let windowsOnlyStatus = strings.text("mac.tech.status_windows_only", fallback: "Windows only")
     let probeFailedStatus = strings.text("mac.tech.status_probe_failed", fallback: "Probe failed")
     let supportedStatus = strings.text("mac.tech.status_supported", fallback: "Supported")
     let probeOnlyStatus = strings.text("mac.tech.status_probe_only", fallback: "Probe only")
     let unavailableStatus = strings.text("mac.tech.status_unavailable", fallback: "Unavailable")
     let disabledStatus = strings.text("mac.tech.status_disabled", fallback: "Disabled")
 
-    func appleEquiv(_ key: String, fallback: String) -> String {
-        let what = strings.text(key, fallback: fallback)
-        return strings.format("mac.tech.status_apple_equiv", fallback: "Apple equivalent: {what}", ["what": what])
-    }
     func fallbackStatus(_ key: String, fallback: String) -> String {
         let what = strings.text(key, fallback: fallback)
         return strings.format("mac.tech.status_fallback", fallback: "Fallback: {what}", ["what": what])
@@ -210,10 +208,10 @@ func technologies(
         }
     }
 
-    let d3d12Line = renderLine(
-        rowKey: "mac.tech.row.d3d12", rowFallback: "Direct3D 12 renderer",
+    let metalLine = renderLine(
+        rowKey: "mac.tech.equiv_metal_raster", rowFallback: "Metal rasterization",
         evidenceKey: "mac.tech.ev.d3d12", evidenceFallback: "Metal raster frame completed on GPU",
-        liveStatus: appleEquiv("mac.tech.equiv_metal_raster", fallback: "Metal rasterization"))
+        liveStatus: activeStatus)
     func filmSwitch(_ key: String, _ enabled: Bool, _ active: Bool, _ detail: String) -> TechnologyLine {
         let status = !enabled ? disabledStatus : active ? activeStatus : strings.text("mac.demo.idle", fallback: "Idle")
         return TechnologyLine(technology: strings.text("mac.demo." + key, fallback: key), status: status, evidence: detail)
@@ -261,69 +259,60 @@ func technologies(
             evidence: strings.text("mac.tech.ev.audio_idle", fallback: "Bundled film scores are present; nothing is playing"))
     }
 
-    let dxrName = strings.text("mac.tech.row.dxr", fallback: "DXR ray tracing")
-    let dxrLine: TechnologyLine
+    let rayName = "Metal · " + strings.text("mac.demo.rays", fallback: "Ray tracing")
+    let hardwareRays = pipeline.device.supportsFamily(.apple9) && pipeline.device.supportsRaytracing
+    let rayBundle = FileManager.default.fileExists(atPath: resourcesURL.appendingPathComponent("ray-materials/boo-ray-materials.metallib").path)
+    let rayLine: TechnologyLine
     if snapshot.rayMode != .raster {
         let used = snapshot.demo?.rays == true
         let pending = strings.text("mac.demo.loading", fallback: "Preparing…")
-        dxrLine = TechnologyLine(technology: dxrName,
+        rayLine = TechnologyLine(technology: rayName,
             status: used ? activeStatus : snapshot.preparingRays ? pending : fallbackStatus("mac.tech.equiv_metal_raster", fallback: "Metal raster"),
             evidence: used ? "Metal RT · TLAS · \(snapshot.demo?.batches ?? 0) PSRay" : "Metal raster")
     } else if pipeline.device.supportsRaytracing {
         if runProbes && !snapshot.liveFilm {
             do {
                 let distance = try pipeline.probeRayTracing()
-                dxrLine = TechnologyLine(
-                    technology: dxrName,
+                rayLine = TechnologyLine(
+                    technology: rayName,
                     status: probeOnlyStatus,
-                    evidence: strings.format(
-                        "mac.tech.ev.dxr_with_probe",
-                        fallback: "Film uses Metal raster fallback (standalone Metal RT probe hit at {d} u)",
-                        ["d": String(format: "%.2f", distance)]
-                    )
+                    evidence: String(format: "Metal compute · %.2f u", distance)
                 )
             } catch {
-                dxrLine = TechnologyLine(technology: dxrName, status: probeFailedStatus,
+                rayLine = TechnologyLine(technology: rayName, status: probeFailedStatus,
                                          evidence: String(describing: error), failed: true)
             }
         } else {
-            dxrLine = TechnologyLine(
-                technology: dxrName, status: supportedStatus,
-                evidence: strings.text(
-                    "mac.tech.ev.dxr_live",
-                    fallback: "Film uses Metal raster fallback (hardware RT is available; the standalone probe runs with --technologies)"))
+            rayLine = TechnologyLine(
+                technology: rayName,
+                status: rayBundle && pipeline.device.supportsRaytracingFromRender ? disabledStatus : unavailableStatus,
+                evidence: rayBundle && pipeline.device.supportsRaytracingFromRender
+                    ? (hardwareRays ? "Metal RT · TLAS" : "Metal · TLAS (software traversal)")
+                    : strings.text("mac.tech.equiv_metal_raster", fallback: "Metal raster"))
         }
     } else {
-        dxrLine = TechnologyLine(
-            technology: dxrName,
+        rayLine = TechnologyLine(
+            technology: rayName,
             status: fallbackStatus("mac.tech.equiv_metal_raster", fallback: "Metal raster"),
-            evidence: strings.text("mac.tech.ev.dxr_no_probe", fallback: "Film uses Metal raster fallback (no hardware RT on this GPU)")
+            evidence: unavailableStatus
         )
     }
-
-    let rayBundle = FileManager.default.fileExists(atPath: resourcesURL.appendingPathComponent("ray-materials/boo-ray-materials.metallib").path)
-    let pathTracingLine = rayBundle ? filmSwitch("path", snapshot.rayMode >= .path, snapshot.demo?.paths == true,
-        "Metal RT · 4× diffuse · NRD " + windowsOnlyStatus) : TechnologyLine(
-        technology: strings.text("mac.tech.row.path_tracing", fallback: "Path tracing & NRD denoising"),
-        status: windowsOnlyStatus,
-        evidence: strings.text("mac.tech.ev.path_tracing", fallback: "Windows DXR path tracer and NVIDIA NRD denoiser")
-    )
 
     // Report the route recorded by the completed film command, including
     // scaler rejection on hardware that supports MetalFX in general.
     let supportsMetalFXSpatial = MTLFXSpatialScalerDescriptor.supportsDevice(pipeline.device)
-    let dlssName = strings.text("mac.tech.row.dlss", fallback: "DLSS Super Resolution")
+    let spatialName = strings.text("mac.demo.spatialFX", fallback: "Spatial MetalFX")
     func sizes(_ live: LiveFilmState) -> [String: String] {
         ["in": String(live.internalHeight), "out": String(live.outputHeight)]
     }
-    let dlssLine: TechnologyLine
+    let spatialLine: TechnologyLine
     if !supportsMetalFXSpatial {
-        var evidence = strings.text("mac.tech.ev.dlss_unsupported", fallback: "NVIDIA NGX DLSS / Ray Reconstruction (MetalFX unavailable on this GPU)")
+        var evidence = "MTLFXSpatialScaler"
         if let live = snapshot.live, live.scaledWithoutMetalFX {
             evidence = strings.format("mac.tech.ev.metalfx_unavailable_scaled",
                                       fallback: "MetalFX unavailable; {in}p internal image scaled to {out}p with Catmull-Rom", sizes(live))
         }
-        dlssLine = TechnologyLine(technology: dlssName, status: unavailableStatus, evidence: evidence)
+        spatialLine = TechnologyLine(technology: spatialName, status: unavailableStatus, evidence: evidence)
     } else if !snapshot.metalFXEnabled {
         let evidence: String
         if let live = snapshot.live {
@@ -336,38 +325,38 @@ func technologies(
         } else {
             evidence = strings.text("mac.tech.ev.metalfx_disabled_cli", fallback: "MetalFX spatial scaling turned off (--no-metalfx)")
         }
-        dlssLine = TechnologyLine(technology: dlssName, status: disabledStatus, evidence: evidence)
+        spatialLine = TechnologyLine(technology: spatialName, status: disabledStatus, evidence: evidence)
     } else if let live = snapshot.live, snapshot.liveFilm, !snapshot.m1Slice {
         if live.scaledWithMetalFX {
-            let spatialRoute = appleEquiv("mac.tech.equiv_metalfx_spatial", fallback: "MetalFX spatial upscaling")
+            let spatialRoute = strings.text("mac.tech.equiv_metalfx_spatial", fallback: "MetalFX spatial upscaling")
             #if BOO_FILM_TEMPORAL
             let route = snapshot.demo?.temporal == true
-                ? appleEquiv("mac.demo.temporal", fallback: "Temporal MetalFX") : spatialRoute
+                ? strings.text("mac.demo.temporal", fallback: "Temporal MetalFX") : spatialRoute
             #else
             let route = spatialRoute
             #endif
-            dlssLine = TechnologyLine(
-                technology: dlssName,
+            spatialLine = TechnologyLine(
+                technology: spatialName,
                 status: route,
                 evidence: strings.format("mac.tech.ev.metalfx_scaled", fallback: "Rendering {in}p, scaled to {out}p by MetalFX", sizes(live)))
         } else if live.scaledWithoutMetalFX {
-            dlssLine = TechnologyLine(
-                technology: dlssName,
+            spatialLine = TechnologyLine(
+                technology: spatialName,
                 status: strings.format("mac.tech.status_fallback", fallback: "Fallback · {what}", ["what": "Catmull-Rom"]),
                 evidence: strings.format("mac.tech.ev.metalfx_unavailable_scaled",
                                          fallback: "Catmull-Rom scaled the {in}p image to {out}p", sizes(live)))
         } else {
-            dlssLine = TechnologyLine(
-                technology: dlssName, status: supportedStatus,
+            spatialLine = TechnologyLine(
+                technology: spatialName, status: supportedStatus,
                 evidence: strings.format("mac.tech.ev.metalfx_native", fallback: "Rendering natively at {out}p; no scaling needed at this size", sizes(live)))
         }
     } else if snapshot.liveFilm && !snapshot.m1Slice {
-        dlssLine = TechnologyLine(technology: dlssName, status: supportedStatus,
+        spatialLine = TechnologyLine(technology: spatialName, status: supportedStatus,
                                   evidence: strings.text("mac.tech.ev.render_waiting", fallback: "Waiting for the first film frame"))
     } else {
-        dlssLine = TechnologyLine(
-            technology: dlssName, status: supportedStatus,
-            evidence: strings.text("mac.tech.ev.dlss_metalfx", fallback: "1080p/900p to 1440p spatial scaling for 60 Hz budget (DLSS RR is Windows only)"))
+        spatialLine = TechnologyLine(
+            technology: spatialName, status: supportedStatus,
+            evidence: "MTLFXSpatialScaler")
     }
 
     #if BOO_FILM_TEMPORAL
@@ -394,14 +383,14 @@ func technologies(
         }
         if live.scaledWithMetalFX {
             return TechnologyLine(technology: title, status: fallbackStatus("mac.demo.spatialFX", fallback: "Spatial MetalFX"),
-                                  evidence: dlssLine.evidence)
+                                  evidence: spatialLine.evidence)
         }
         if live.scaledWithoutMetalFX {
             return TechnologyLine(technology: title,
                                   status: strings.format("mac.tech.status_fallback", fallback: "Fallback · {what}", ["what": "Catmull-Rom"]),
-                                  evidence: dlssLine.evidence)
+                                  evidence: spatialLine.evidence)
         }
-        return TechnologyLine(technology: title, status: idle, evidence: dlssLine.evidence)
+        return TechnologyLine(technology: title, status: idle, evidence: spatialLine.evidence)
     }()
     let denoiseLine: TechnologyLine = {
         let title = strings.text("mac.demo.denoise", fallback: "MetalFX ray denoising")
@@ -440,7 +429,7 @@ func technologies(
             return TechnologyLine(technology: title, status: fallbackStatus("mac.demo.path", fallback: "Path tracing"),
                                   evidence: "Metal RT · 4×")
         }
-        return TechnologyLine(technology: title, status: idle, evidence: dxrLine.evidence)
+        return TechnologyLine(technology: title, status: idle, evidence: rayLine.evidence)
     }()
     let interpolationLine: TechnologyLine = {
         let title = strings.text("mac.demo.interpolation", fallback: "MetalFX frame interpolation")
@@ -468,26 +457,14 @@ func technologies(
     }()
     #endif
 
-    let frameGenLine = TechnologyLine(
-        technology: strings.text("mac.tech.row.frame_gen", fallback: "Streamline frame generation"),
-        status: windowsOnlyStatus,
-        evidence: strings.text("mac.tech.ev.frame_gen", fallback: "NVIDIA Streamline DLSS-G")
-    )
-
-    let reflexLine = TechnologyLine(
-        technology: strings.text("mac.tech.row.reflex", fallback: "NVIDIA Reflex"),
-        status: windowsOnlyStatus,
-        evidence: strings.text("mac.tech.ev.reflex", fallback: "NVIDIA Reflex Low Latency SDK")
-    )
-
-    let causticsName = strings.text("mac.tech.row.tensor_caustics", fallback: "Tensor Core neural caustics")
+    let causticsName = strings.text("mac.demo.caustics", fallback: "Neural caustics")
     let causticsLine: TechnologyLine
     if snapshot.liveFilm {
         if snapshot.tensorCaustics {
             causticsLine = TechnologyLine(
                 technology: causticsName,
-                status: snapshot.framesCompleted > 0
-                    ? appleEquiv("mac.tech.equiv_metal4_tensors", fallback: "Metal 4 tensors") : supportedStatus,
+                status: snapshot.demo?.resolution != nil || (snapshot.m1Slice && snapshot.framesCompleted > 0)
+                    ? activeStatus : supportedStatus,
                 evidence: strings.format("mac.tech.ev.siren_live", fallback: "{n}-layer SIREN field evaluated in the live film pass",
                                          ["n": String(TaipeiSirenLayers)]))
         } else {
@@ -529,7 +506,7 @@ func technologies(
     let filmMetallibReady = FileManager.default.fileExists(
         atPath: resourcesURL.appendingPathComponent("film.metallib").path
     )
-    let particlesName = strings.text("mac.tech.row.cuda_particles", fallback: "CUDA particles")
+    let particlesName = strings.text("mac.demo.particles", fallback: "GPU particles")
     let particlesLine: TechnologyLine
     if !snapshot.particlesEnabled {
         particlesLine = TechnologyLine(technology: particlesName, status: disabledStatus, evidence: "HUD · H")
@@ -540,13 +517,13 @@ func technologies(
         if live.rotorWash {
             particlesLine = TechnologyLine(
                 technology: particlesName,
-                status: appleEquiv("mac.tech.equiv_hlsl_particles", fallback: "HLSL particle substitute"),
+                status: activeStatus,
                 evidence: strings.text("mac.tech.ev.particles_rotor",
                                        fallback: "Rotor-wash particles drawn this frame"))
         } else if live.particlesDrawn {
             particlesLine = TechnologyLine(
                 technology: particlesName,
-                status: appleEquiv("mac.tech.equiv_hlsl_particles", fallback: "HLSL particle substitute"),
+                status: activeStatus,
                 evidence: strings.text("mac.tech.ev.cuda_particles", fallback: "8,192 Metal compute particles cross-compiled from HLSL"))
         } else {
             particlesLine = TechnologyLine(
@@ -564,14 +541,10 @@ func technologies(
     let allBakedPresent = bakedTracks.allSatisfy {
         FileManager.default.fileExists(atPath: physicsDir.appendingPathComponent("\($0).bphys").path)
     }
-    let physxLine = TechnologyLine(
-        technology: strings.text("mac.tech.row.physx_flow", fallback: "CUDA PhysX & NvFlow"),
-        status: allBakedPresent
-            ? appleEquiv("mac.tech.equiv_baked_physics", fallback: "Baked physics (.bphys)")
-            : probeFailedStatus,
-        evidence: allBakedPresent
-            ? strings.text("mac.tech.ev.physx_flow", fallback: "5 pre-baked .bphys tracks; live PhysX GPU and NvFlow are Windows only")
-            : "Missing bundled .bphys tracks",
+    let physicsLine = TechnologyLine(
+        technology: strings.text("mac.demo.motion", fallback: "Baked physics"),
+        status: allBakedPresent ? supportedStatus : probeFailedStatus,
+        evidence: allBakedPresent ? "\(bakedTracks.count) × .bphys" : "Missing bundled .bphys tracks",
         failed: !allBakedPresent
     )
 
@@ -591,9 +564,9 @@ func technologies(
         return TechnologyLine(technology: "Madame N · Core ML", status: disabledStatus, evidence: "ScriptedDirector → Metal · HUD")
         #else
         return TechnologyLine(
-            technology: strings.text("mac.tech.row.openvino_npu", fallback: "OpenVINO NPU director"),
-            status: appleEquiv("mac.tech.equiv_scripted_director", fallback: "ScriptedDirector"),
-            evidence: strings.text("mac.tech.ev.openvino_npu", fallback: "Deterministic CPU stage director (OpenVINO NPU is Windows only)")
+            technology: "Madame N",
+            status: supportedStatus,
+            evidence: "ScriptedDirector → Metal"
         )
         #endif
     }()
@@ -607,7 +580,7 @@ func technologies(
                 return TechnologyLine(technology: name, status: activeStatus,
                                       evidence: "VideoToolbox · HW encode → HW decode → Metal · 1280×720")
             case .idle:
-                return TechnologyLine(technology: name, status: disabledStatus,
+                return TechnologyLine(technology: name, status: strings.text("mac.demo.idle", fallback: "Idle"),
                                       evidence: "V / HUD · 245–275 s")
             case .fallback, .unavailable:
                 return TechnologyLine(technology: name,
@@ -621,12 +594,12 @@ func technologies(
                               evidence: "VideoToolbox · HUD / V · Shader")
         #else
         return TechnologyLine(
-            technology: strings.text("mac.tech.row.nvenc_codec", fallback: "NVENC / H.264 codec & webcam"),
+            technology: strings.text("mac.demo.hijack", fallback: "Signal Hijack"),
             status: filmMetallibReady
-                ? appleEquiv("mac.tech.equiv_shader_codec", fallback: "Shader codec substitute")
+                ? supportedStatus
                 : probeFailedStatus,
             evidence: filmMetallibReady
-                ? strings.text("mac.tech.ev.nvenc_codec", fallback: "Signal Hijack shader pass (HW H.264 round-trip and webcam are Windows only)")
+                ? "Metal · V"
                 : "Missing bundled film.metallib",
             failed: !filmMetallibReady
         )
@@ -654,52 +627,44 @@ func technologies(
         return TechnologyLine(technology: name, status: strings.text("mac.demo.idle", fallback: "Idle"),
                               evidence: snapshot.preparingRays ? strings.text("mac.demo.loading", fallback: "Loading") : analytic)
     }()
-    #else
-    let froxelLine = TechnologyLine(
-        technology: strings.text("mac.tech.row.froxel_fog", fallback: "Froxel volumetric fog"),
-        status: windowsOnlyStatus,
-        evidence: strings.text("mac.tech.ev.froxel_fog", fallback: "D3D12 3D compute fog grid (Mac uses analytic shader fog)")
-    )
     #endif
 
-    let spoutLine = TechnologyLine(
-        technology: strings.text("mac.tech.row.spout2", fallback: "Spout2 clean texture sharing"),
-        status: windowsOnlyStatus,
-        evidence: strings.text("mac.tech.ev.spout2", fallback: "Windows D3D12/D3D11 VJ texture sharing (no Syphon on Mac)")
-    )
-
-    let msixLine = TechnologyLine(
-        technology: strings.text("mac.tech.row.msix_tools", fallback: "MSIX / Store & Windows tools"),
-        status: windowsOnlyStatus,
-        evidence: strings.text("mac.tech.ev.msix_tools", fallback: "Native macOS .app player (no Explore, benchmark UI, or MSIX)")
-    )
-
     var result = [
-        d3d12Line,
+        metalLine,
         bloomLine,
         compositingLine,
         audioLine,
-        dxrLine,
-        pathTracingLine,
-        dlssLine,
+        rayLine,
+        spatialLine,
     ]
+    if let hz = snapshot.displayMaxHz, hz > 0 {
+        let displayMode = snapshot.displayEDR.map { values in
+            String(format: "SDR output · EDR headroom %.2f× / %.2f×", values.current, values.potential)
+        } ?? "SDR"
+        result.insert(TechnologyLine(technology: strings.text("mac.demo.display", fallback: "Display"),
+                                     status: "\(hz) Hz max", evidence: displayMode), at: 0)
+    }
+    if let p95 = snapshot.timing?.gpuP95 {
+        let budget = 1000.0 / 60.0
+        result.insert(TechnologyLine(technology: "GPU · " + strings.text("mac.demo.frame", fallback: "Frame time"),
+                                     status: String(format: "p95 %.2f ms", p95),
+                                     evidence: String(format: "%.0f%% of 60 fps frame budget (%.2f ms)", 100 * p95 / budget, budget)), at: 0)
+    }
     #if BOO_FILM_TEMPORAL
     result.append(temporalLine)
     result.append(denoiseLine)
     result.append(interpolationLine)
     #endif
     result += [
-        frameGenLine,
-        reflexLine,
         causticsLine,
         particlesLine,
-        physxLine,
+        physicsLine,
         npuLine,
         codecLine,
-        froxelLine,
-        spoutLine,
-        msixLine,
     ]
+    #if BOO_FILM_FOG
+    result.append(froxelLine)
+    #endif
     #if BOO_FILM_CLEAN
     let receiver = strings.text("mac.demo.receiver", fallback: "Bundled receiver")
     let clean = snapshot.clean
@@ -745,6 +710,7 @@ func technologies(
                                  status: cacheStatus, evidence: cacheEvidence, failed: cacheFailed))
     #endif
     if rayBundle {
+        result.append(filmSwitch("path", snapshot.rayMode >= .path, snapshot.demo?.paths == true, "Metal RT · 4×"))
         let panes = snapshot.demo?.glassBatches ?? 0
         let fallback = snapshot.rayGlass && (snapshot.demo?.rasterPanes ?? 0) > 0
         result.append(filmSwitch("glass", snapshot.rayGlass, panes > 0,
