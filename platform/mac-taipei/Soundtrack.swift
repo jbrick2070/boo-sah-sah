@@ -626,6 +626,41 @@ func runSoundtrackSelfTest(resourcesURL: URL) throws {
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
     record("no prefetch under the score", deck.prefetchedPlayer == nil && deck.prefetchedSlot == nil, "cleared")
 
+    // Let AVAudioPlayer reach the file's real end against an independent film
+    // playhead. Only the alternate song player runs, muted throughout.
+    let filmHead = SimulatedAudioPlayhead(duration: 360, initialTime: 227.98, isPlaying: true)
+    let filmClock = FilmTransportClock(playhead: filmHead, sampleRate: 48_000, durationSamples: 17_280_000)
+    deck.filmState = { (filmClock.isPlaying, filmClock.durationSeconds - filmClock.currentSeconds) }
+    deck.select(1)
+    if let retired = deck.player {
+        filmHead.advance(by: 0.02)
+        let handoffSample = filmClock.currentSample
+        retired.currentTime = retired.duration - 0.10
+        let endDeadline = Date(timeIntervalSinceNow: 4)
+        while deck.player === retired && Date() < endDeadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        let successor = deck.player
+        record("muted rollover at 228 seconds",
+               handoffSample == 10_944_000 && filmClock.currentSample == handoffSample &&
+                   deck.slot == 2 && successor !== retired && successor?.volume == 0 && successor?.isPlaying == true,
+               "sample \(handoffSample), slot \(deck.slot)")
+        deck.audioPlayerDidFinishPlaying(retired, successfully: true)
+        deck.audioPlayerDecodeErrorDidOccur(retired, error: nil)
+        let sought = filmClock.seek(by: 5)
+        deck.apply()
+        let replacement = SimulatedAudioPlayhead(duration: 360, isPlaying: false)
+        filmClock.replacePlayhead(replacement)
+        deck.apply()
+        record("stale callbacks, seek and score replacement preserve muted song",
+               successor != nil && deck.player === successor && deck.slot == 2 &&
+                   successor?.volume == 0 && filmClock.isPlaying && abs(filmClock.currentSeconds - sought) < 0.001,
+               "film \(filmClock.currentSeconds)s, slot \(deck.slot)")
+    } else {
+        record("mute and rollover", false, "first song unavailable")
+    }
+    deck.select(0)
+
     // A song that cannot be opened leaves the current selection (and the mute state) alone.
     let temp = FileManager.default.temporaryDirectory.appendingPathComponent("boo-deck-\(UUID().uuidString)")
     let tempAudio = temp.appendingPathComponent("assets/audio")

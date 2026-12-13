@@ -56,6 +56,10 @@ Around 250 s a diagnostic build held only the six Shenzhen rotor angles at frame
 
 The original 360p peak of 947 pixels ending at frame 14,985 fell to 19. The center image matched exactly in both runs. The experiment isolates rapid blade motion as the main source of that local peak. It leaves other highlights and reported flicker elsewhere unresolved. Production rotor motion and filtering remain unchanged.
 
+The `7dc6114` follow-up used six 61-frame offscreen runs at 640×360. It reproduced exactly 47,164 whole-frame reversals with moving blades and 740 with the angles held. The freeze-anchor frame at 14,984 matched byte for byte. The two quay boxes outside the aircraft had 269 and 57 reversals with moving blades and 240 and 54 with held angles. The brightest water patch below the aircraft had zero reversals by this threshold in all six runs. Its mean adjacent-frame green difference was 1.32 levels with all effects active. This metric measures one-frame changes above 48 green levels and can miss smaller or slower variations.
+
+Disabling bloom raised whole-frame reversals to 47,449 and lowered the water patch from 180 to one pixel at or above green level 210 in the center frame. Disabling particles reduced whole-frame reversals to 46,120, with the reduction concentrated around the aircraft. It left both quay counts and the 180 bright water pixels unchanged. Neither diagnostic change addressed the quay reversals, so the renderer keeps the authored effects. This comparison used static screen regions and offscreen output. Visible shimmer remains a separate review.
+
 ## Full moving-frame QA on M6
 
 Two isolated Family test builds rendered all 21,600 frames at 1/60 s spacing and an additional end frame at sample 17,280,000. A simulated playhead supplied time and the bundled score supplied the reactive bands. The test checked the active scene against the cue manifest, a one-sample tolerance on time conversion, command completion, GPU timing and output dimensions. It read 11 horizontal strips of each 2560×1440 image. Neither run contained a repeated or black strip set. This sparse test cannot detect every artifact. It does not play audio or present to a monitor.
@@ -252,4 +256,12 @@ The lightweight build kept its 15-control HUD, passed film core and the full ref
 
 ## Remaining release checks
 
-Check the song change near 228 s, temporal flicker, audible transitions and user-selected files during live playback. High ray rendering remains opt-in and exceeds the 60 fps budget. Review interpolation cadence over longer samples on the new display. External texture sharing, matched Windows and Mac images for the new neural modes, fog and refractive glass, distribution signing and Store validation remain open. The existing Store package and publishing state were left untouched.
+The muted soundtrack regression advanced a simulated film clock to sample 10,944,000 at 228 s, then let AVAudioPlayer play through the final 100 ms of Neon Orchid at zero volume. The real completion callback started track two at zero volume without moving the film clock. Injected completion and decode errors from the retired player had no effect. A five-second seek and a simulated score playhead swap kept the new song and mute state. The English and Arabic App Sandbox soundtrack runs and the transport suite passed. Live picker cancellation and audible transition quality still need hands-on review.
+
+The bundled Neon Orchid FLAC ends at 228.000 s. Decoding both FLAC boundaries at 48 kHz gave final Neon Orchid samples of 131/115 and initial Acid Lotus samples of 486/−531 in signed 16-bit stereo. Those values characterize the source files. Actual handoff timing and audibility depend on player scheduling. Both generated score WAVs had smaller adjacent-sample steps at 228 s than their respective local two-second 95th percentiles.
+
+Wired SSH confirmed a clean `e9531eb` Windows checkout. SHA-256 matched the Mac for the film cue, asset manifest and neural weights. The available quick capture path records RT status and exact seek restores but does not isolate glass, enable the film neural grade or record per-frame fog execution. No matching feature captures were recovered from the remote scratch tree. Preserve the existing Windows regression results for this Mac-only batch. The bundled receiver has verified clean texture reads. Interoperability with an independent external consumer remains open.
+
+High ray rendering remains opt-in and exceeds the 60 fps budget. Review wider shimmer and longer interpolation cadence on the new display. Matched Windows feature images, distribution signing and Store validation remain open.
+
+The 1440p muted six-minute audit on the Odyssey began with the desktop unlocked. macOS locked during the run, and the test window was closed after 2 minutes 52 seconds. The run produced no full-film timing report. The previous six-minute audit remains the reference until a complete run on the new display.
