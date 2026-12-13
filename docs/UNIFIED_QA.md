@@ -260,8 +260,26 @@ The muted soundtrack regression advanced a simulated film clock to sample 10,944
 
 The bundled Neon Orchid FLAC ends at 228.000 s. Decoding both FLAC boundaries at 48 kHz gave final Neon Orchid samples of 131/115 and initial Acid Lotus samples of 486/−531 in signed 16-bit stereo. Those values characterize the source files. Actual handoff timing and audibility depend on player scheduling. Both generated score WAVs had smaller adjacent-sample steps at 228 s than their respective local two-second 95th percentiles.
 
-Wired SSH confirmed a clean `e9531eb` Windows checkout. SHA-256 matched the Mac for the film cue, asset manifest and neural weights. The available quick capture path records RT status and exact seek restores but does not isolate glass, enable the film neural grade or record per-frame fog execution. No matching feature captures were recovered from the remote scratch tree. Preserve the existing Windows regression results for this Mac-only batch. The bundled receiver has verified clean texture reads. Interoperability with an independent external consumer remains open.
+The bundled receiver has verified clean texture reads. Interoperability with an independent external consumer remains open.
 
-High ray rendering remains opt-in and exceeds the 60 fps budget. Review wider shimmer and longer interpolation cadence on the new display. Matched Windows feature images, distribution signing and Store validation remain open.
+### Matched Family feature captures
+
+A new diagnostic linked the clean `e9531eb` Windows source in an isolated D3D12 and DXR build on the RTX 5080 Laptop GPU. The existing build library was older and did not activate the requested neural pass, so its images were discarded. The Mac diagnostic used the `7dc6114` renderer and shader cache. Both sides rendered native 2560×1440 Family frames at the same authored playheads without HUD or upscaling. The cue, asset manifest and neural weights matched by SHA-256. All six Windows captures matched their reset repeats.
+
+- **105 s, neural grade with raster lighting.** Both platforms used FP32 GPU shader inference. Windows reported shading active only in the requested image. The Mac grade produced 59.92 dB against its analytical reference.
+- **250 s, froxel fog with scene rays.** Windows reported two fog dispatches across the two captures with fog enabled, and zero in the control. The Mac reported 248,832 fog queries, with 56,552 shadowed.
+- **154 s, orchid with scene rays and primary glass.** Windows verified scene DXR in the enabled capture. The Windows switch changes the whole ray path, including glass. The Mac captured that same transition and a separate hybrid-to-primary-glass comparison with 2,105,724 primary glass queries. There is no glass-only Windows counter in this diagnostic. Both enabled views show refraction through the petals and the open skyline.
+
+Metrics below use RGB8 levels after area-downsampling each native capture to 640×360. The Windows images are clean canvas exports. The Mac PNGs pass through the output conversion. The within-platform RMS columns measure each effect against its own control. The last column measures the difference between those two signed changes at each pixel.
+
+| Feature | Mac effect RMS | Windows effect RMS | Mac vs Windows PSNR with effect on | Effect difference RMS |
+| --- | ---: | ---: | ---: | ---: |
+| Neural grade | 6.889 | 6.861 | 44.32 dB | 0.554 |
+| Froxel fog | 9.062 | 9.090 | 38.72 dB | 0.746 |
+| Scene rays and orchid glass | 16.957 | 16.639 | 39.58 dB | 2.623 |
+
+This gives one matched playhead per feature. It leaves motion comparisons and independent Windows glass attribution open. The local `.build/qa-matched-94db807.zip` archive contains the contact sheets, capture manifest, code, hashes and metrics. Windows native PNGs are in `D:\boo-scratch\matched-94db807\captures-exact`.
+
+High ray rendering remains opt-in and exceeds the 60 fps budget. Review wider shimmer and longer interpolation cadence on the new display. Distribution signing and Store validation remain open.
 
 The 1440p muted six-minute audit on the Odyssey began with the desktop unlocked. macOS locked during the run, and the test window was closed after 2 minutes 52 seconds. The run produced no full-film timing report. The previous six-minute audit remains the reference until a complete run on the new display.
