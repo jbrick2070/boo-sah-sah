@@ -145,6 +145,8 @@
     "mac.demo.focus": "Schärfentiefe",
     "mac.demo.held": "Bei Pause verfeinern",
     "mac.demo.spatial": "Räumlicher Filter",
+    "mac.demo.spatialFX": "Räumliches MetalFX",
+    "mac.demo.temporal": "Temporales MetalFX",
     "mac.demo.loading": "Vorbereitung…",
     "mac.demo.stats": "Statistik",
     "mac.demo.effects": "Effekte",

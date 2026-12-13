@@ -53,6 +53,15 @@ import MetalKit
         }
         try await Task.sleep(for: .milliseconds(90))
     }
+    func clickRow(_ effect: DemoEffect, comparison: Bool = false) async throws {
+        let hardware = DashboardLayout.hardwareRows
+        let rows = hardware + DashboardLayout.effectRows
+        guard let index = rows.firstIndex(of: effect), !comparison || effect.comparison != nil else {
+            throw PreviewError("Missing dashboard control \(effect)")
+        }
+        let headers: CGFloat = index < hardware.count ? 27 : 27 + 20
+        try await click(comparison ? 331 : 80, headers + (CGFloat(index) + 0.5) * DashboardLayout.rowHeight)
+    }
 
     try await wait("positive presentations") {
         (renderer.hudTiming?.snapshot().displayFPS ?? 0) > 0 && renderer.demoFrame != nil
@@ -64,23 +73,23 @@ import MetalKit
     }
     print(String(format: "Live HUD | %dx%d → %dx%d | render %.2f presented %.2f fps",
                  size.width, size.height, size.outputWidth, size.outputHeight, render, presented))
-    try await click(80, 27 + 7.5 * DashboardLayout.rowHeight)
+    try await clickRow(.cache)
     try await wait("cache row") { (renderer.demoFrame?.cache?.step ?? 0) >= 4 }
-    try await click(331, 27 + 7.5 * DashboardLayout.rowHeight)
+    try await clickRow(.cache, comparison: true)
     try await wait("cache A/B") { renderer.demoFrame?.cache?.split == true }
-    try await click(331, 27 + 6.5 * DashboardLayout.rowHeight)
+    try await clickRow(.shading, comparison: true)
     try await wait("neural grade A/B") { renderer.demoFrame?.shading?.split == true && renderer.demoFrame?.cache?.split == false }
-    try await click(331, 27 + 6.5 * DashboardLayout.rowHeight)
+    try await clickRow(.shading, comparison: true)
     try await wait("A/B restore") { renderer.demoFrame?.shading == nil && renderer.demoFrame?.cache != nil }
-    try await click(80, 27 + 7.5 * DashboardLayout.rowHeight)
+    try await clickRow(.cache)
     try await wait("training off") { !mesh.cacheRequest.requested && renderer.demoFrame != nil }
-    try await click(80, 27 + 6.5 * DashboardLayout.rowHeight)
+    try await clickRow(.shading)
     try await wait("grade on") { renderer.demoFrame?.shading != nil }
-    try await click(331, 27 + 6.5 * DashboardLayout.rowHeight)
+    try await clickRow(.shading, comparison: true)
     try await wait("grade comparison") { renderer.demoFrame?.shading?.split == true }
-    try await click(331, 27 + 6.5 * DashboardLayout.rowHeight)
+    try await clickRow(.shading, comparison: true)
     try await wait("previous grade") { renderer.demoFrame?.shading?.split == false }
-    try await click(80, 27 + 6.5 * DashboardLayout.rowHeight)
+    try await clickRow(.shading)
     try await wait("grade off") { !mesh.shadingRequest.requested }
     try await click(112, 27 + CGFloat(DashboardLayout.rowCount) * DashboardLayout.rowHeight + 20 + 22 + 19 + 16 + 11)
     try await wait("720p") {
@@ -88,6 +97,30 @@ import MetalKit
         return hud.limit == 720 && r.height == min(720, r.outputHeight)
     }
     print("PASS: live mouse targets, both comparisons, training, restored switches and 720p ceiling")
+    #if BOO_FILM_TEMPORAL
+    if mesh.supportsTemporal && mesh.supportsMetalFXSpatial {
+        let originalFX = film.useMetalFX
+        try await clickRow(.temporal)
+        try await wait("temporal MetalFX row") {
+            guard let frame = renderer.demoFrame, let r = frame.resolution else { return false }
+            return mesh.temporalEnabled && film.useMetalFX && frame.temporal == (r.height < r.outputHeight) &&
+                hud.rows.contains { $0.id == .temporal && $0.enabled && $0.active == frame.temporal }
+        }
+        let temporalActive = renderer.demoFrame?.temporal == true
+        try await clickRow(.metalFX)
+        try await wait("temporal dependency release") {
+            !mesh.temporalEnabled && !film.useMetalFX && renderer.demoFrame?.scaled == false
+        }
+        if originalFX {
+            try await clickRow(.metalFX)
+            try await wait("spatial MetalFX restore") {
+                guard let frame = renderer.demoFrame, let r = frame.resolution else { return false }
+                return film.useMetalFX && !frame.temporal && frame.scaled == (r.height < r.outputHeight)
+            }
+        }
+        print("PASS: temporal MetalFX mouse target, \(temporalActive ? "scaled" : "native bypass") and restoration")
+    }
+    #endif
     try key(50, String(UnicodeScalar(96)))
     try await wait("compact") { hud.level == .compact }
     try key(50, String(UnicodeScalar(96)))
@@ -120,7 +153,7 @@ import MetalKit
     }
     renderer.scrub(by: 250 - clock.currentSeconds)
     try await wait("glass before fog") { (renderer.demoFrame?.glassBatches ?? 0) > 0 }
-    try await click(80, 27 + 9.5 * DashboardLayout.rowHeight)
+    try await clickRow(.fog)
     try await wait("froxel fog") { (renderer.demoFrame?.fog?.queries ?? 0) > 0 }
     print("PASS: fog row | \(renderer.demoFrame?.fog?.queries ?? 0) volume shadow queries")
     hud.set(.held, true)

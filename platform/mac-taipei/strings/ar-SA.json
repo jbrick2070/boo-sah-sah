@@ -145,6 +145,8 @@
     "mac.demo.focus": "عمق المجال",
     "mac.demo.held": "تحسين عند الإيقاف المؤقت",
     "mac.demo.spatial": "الترشيح المكاني",
+    "mac.demo.spatialFX": "MetalFX المكاني",
+    "mac.demo.temporal": "MetalFX الزمني",
     "mac.demo.loading": "جارٍ التحضير…",
     "mac.demo.stats": "الإحصاءات",
     "mac.demo.effects": "المؤثرات",

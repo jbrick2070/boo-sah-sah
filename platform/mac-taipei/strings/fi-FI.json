@@ -145,6 +145,8 @@
     "mac.demo.focus": "Syväterävyys",
     "mac.demo.held": "Tarkenna tauolla",
     "mac.demo.spatial": "Paikkasuodatus",
+    "mac.demo.spatialFX": "MetalFX · Tilaskaalaus",
+    "mac.demo.temporal": "MetalFX · Aikaskaalaus",
     "mac.demo.loading": "Valmistellaan…",
     "mac.demo.stats": "Tilastot",
     "mac.demo.effects": "Tehosteet",

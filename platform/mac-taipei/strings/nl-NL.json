@@ -145,6 +145,8 @@
     "mac.demo.focus": "Scherptediepte",
     "mac.demo.held": "Verfijn bij pauze",
     "mac.demo.spatial": "Ruimtelijk filter",
+    "mac.demo.spatialFX": "Ruimtelijke MetalFX",
+    "mac.demo.temporal": "Temporele MetalFX",
     "mac.demo.loading": "Voorbereiden…",
     "mac.demo.stats": "Statistieken",
     "mac.demo.effects": "Effecten",

@@ -54,6 +54,10 @@ struct TechnologySnapshot {
     var muted = false
     var songSlot = 0
     var metalFXEnabled = true
+    #if BOO_FILM_TEMPORAL
+    var temporalEnabled = false
+    var temporalSupported: Bool?
+    #endif
     var m1Slice = false
     var signalHijack = false
     #if BOO_FILM_CLEAN
@@ -299,9 +303,16 @@ func technologies(
         dlssLine = TechnologyLine(technology: dlssName, status: disabledStatus, evidence: evidence)
     } else if let live = snapshot.live, snapshot.liveFilm, !snapshot.m1Slice {
         if live.scaledWithMetalFX {
+            let spatialRoute = appleEquiv("mac.tech.equiv_metalfx_spatial", fallback: "MetalFX spatial upscaling")
+            #if BOO_FILM_TEMPORAL
+            let route = snapshot.demo?.temporal == true
+                ? appleEquiv("mac.demo.temporal", fallback: "Temporal MetalFX") : spatialRoute
+            #else
+            let route = spatialRoute
+            #endif
             dlssLine = TechnologyLine(
                 technology: dlssName,
-                status: appleEquiv("mac.tech.equiv_metalfx_spatial", fallback: "MetalFX spatial upscaling"),
+                status: route,
                 evidence: strings.format("mac.tech.ev.metalfx_scaled", fallback: "Rendering {in}p, scaled to {out}p by MetalFX", sizes(live)))
         } else if live.scaledWithoutMetalFX {
             dlssLine = TechnologyLine(
@@ -322,6 +333,41 @@ func technologies(
             technology: dlssName, status: supportedStatus,
             evidence: strings.text("mac.tech.ev.dlss_metalfx", fallback: "1080p/900p to 1440p spatial scaling for 60 Hz budget (DLSS RR is Windows only)"))
     }
+
+    #if BOO_FILM_TEMPORAL
+    let temporalLine: TechnologyLine = {
+        let title = strings.text("mac.demo.temporal", fallback: "Temporal MetalFX")
+        let supported = snapshot.temporalSupported ?? MTLFXTemporalScalerDescriptor.supportsDevice(pipeline.device)
+        guard supportsMetalFXSpatial && supported else {
+            return TechnologyLine(technology: title, status: unavailableStatus, evidence: "MTLFXTemporalScaler")
+        }
+        guard snapshot.liveFilm && !snapshot.m1Slice else {
+            return TechnologyLine(technology: title, status: supportedStatus, evidence: "MTLFXTemporalScaler")
+        }
+        guard snapshot.temporalEnabled && snapshot.metalFXEnabled else {
+            return TechnologyLine(technology: title, status: disabledStatus, evidence: "MTLFXTemporalScaler")
+        }
+        let idle = strings.text("mac.demo.idle", fallback: "Idle")
+        guard let live = snapshot.live, let frame = snapshot.demo else {
+            return TechnologyLine(technology: title, status: idle,
+                                  evidence: strings.text("mac.tech.ev.render_waiting", fallback: "Waiting for the first film frame"))
+        }
+        if frame.temporal {
+            return TechnologyLine(technology: title, status: activeStatus,
+                                  evidence: "MTLFXTemporalScaler · \(live.internalHeight)p → \(live.outputHeight)p")
+        }
+        if live.scaledWithMetalFX {
+            return TechnologyLine(technology: title, status: fallbackStatus("mac.demo.spatialFX", fallback: "Spatial MetalFX"),
+                                  evidence: dlssLine.evidence)
+        }
+        if live.scaledWithoutMetalFX {
+            return TechnologyLine(technology: title,
+                                  status: strings.format("mac.tech.status_fallback", fallback: "Fallback · {what}", ["what": "Catmull-Rom"]),
+                                  evidence: dlssLine.evidence)
+        }
+        return TechnologyLine(technology: title, status: idle, evidence: dlssLine.evidence)
+    }()
+    #endif
 
     let frameGenLine = TechnologyLine(
         technology: strings.text("mac.tech.row.frame_gen", fallback: "Streamline frame generation"),
@@ -537,6 +583,11 @@ func technologies(
         dxrLine,
         pathTracingLine,
         dlssLine,
+    ]
+    #if BOO_FILM_TEMPORAL
+    result.append(temporalLine)
+    #endif
+    result += [
         frameGenLine,
         reflexLine,
         causticsLine,

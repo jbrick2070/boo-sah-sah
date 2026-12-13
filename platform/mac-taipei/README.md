@@ -64,7 +64,7 @@ Double-clicking the parity app starts with the full HUD. **H** switches between 
 
 **I** restores the full Windows-style dashboard with hardware, effects, neural textures, statistics and resolution together. Backtick cycles through full, mini and the docked tab. The bottom bar has previous act, play or pause, next act, mute, song selection, restore defaults and technology details. Select Auto or set a render ceiling of 720p, 900p, 1080p or 1440p. A smaller window still limits the drawable. The resolution readout shows the completed frame’s render size → output size. Display reports the window's pixel area. Auto maintains separate resolution budgets for scalar and tensor caustics. Manual resolutions and ray experiments leave those budgets alone.
 
-Auto tracks each scene, caustics path, neural shading state, radiance cache state and output height separately. It warms up for five frames, then uses the most recent 20 to 30 moving GPU samples. A p95 above 14 ms selects a lower internal resolution for that workload. One slow frame cannot trigger the change alone. The Technologies panel reports the completed frame's native, MetalFX or Catmull-Rom route.
+Auto tracks each scene, caustics path, neural shading state, radiance cache state, temporal scaling request and output height separately. It warms up for five frames, then uses the most recent 20 to 30 moving GPU samples. A p95 above 14 ms selects a lower internal resolution for that workload. One slow frame cannot trigger the change alone. The Technologies panel reports the completed frame's native, spatial MetalFX, temporal MetalFX or Catmull-Rom route.
 
 The last two seconds of samples show completed frames per second, distinct Metal presentation timestamps per second, median CPU encode time, median GPU time and GPU p95. A dash means that a measurement is unavailable. App physical footprint and Metal allocation may overlap on unified memory. The last line lists extra MetalFX device capabilities awaiting integration. Hover there for the complete feature inventory. A LIVE badge on a row identifies activity in the film. A supported feature can remain IDLE until the relevant cue, resolution or effect is selected.
 
@@ -78,7 +78,8 @@ Click a row to switch an effect, including while paused. Clicking an IDLE row di
 | Path tracing | Enables rays and four diffuse paths in eligible opaque draws. |
 | Spatial resolve | Enables both dependencies and applies the authored 16-tap spatial filter. Disabling a dependency disables the stages that require it. |
 | Refine on pause | Enables the full High ray path. Press **Space** on a shot to accumulate samples. The row shows the number of samples per pixel (SPP). Resume to return to the moving spatial filter. |
-| MetalFX | Enables spatial upscaling when the internal resolution is lower than the output. Native shots show Idle. |
+| Spatial MetalFX | Upscales when the internal resolution is lower than the output. Native shots show Idle. Turning this off also clears the temporal request. |
+| Temporal MetalFX | Reconstructs the higher resolution using motion, depth and previous frames. Enables spatial scaling for fallback. Turn temporal off to compare against spatial at the same render ceiling. |
 | Neural caustics | Switches the same 64-layer SIREN between Metal 4 tensors and the scalar GPU implementation. |
 | GPU particles | Toggles simulation and drawing, including rotor wash. Some shots have no particle draw. |
 | HDR bloom | Toggles downsampling, upsampling and the bloom inputs to the lens effects. |
@@ -94,7 +95,23 @@ Click a row to switch an effect, including while paused. Clicking an IDLE row di
 | H.264 | Selects hardware VideoToolbox for Signal Hijack or the HUD monitor at 245–275 s. Enable **V** for an immediate full-screen test while playing. The shader takes over during startup, on pause or when the hardware frame is late. |
 | Clean output · XPC | **O** sends the film texture to the bundled Metal receiver. The row shows its height and acknowledged frame count. **⌘O** still opens a song. |
 
-The lightweight player built with plain `bash build.sh` omits XPC output, neural shading, the radiance cache and volumetric fog. It leaves the optional ray, director and VideoToolbox controls unavailable. The release defaults stay on raster lighting and the scripted director. The original 60-second slice retains its own overlay.
+The lightweight player built with plain `bash build.sh` omits XPC output, neural shading, the radiance cache, volumetric fog and temporal scaling. It leaves the optional ray, director and VideoToolbox controls unavailable. The release defaults stay on raster lighting and the scripted director. The original 60-second slice retains its own overlay.
+
+### Temporal MetalFX
+
+For a direct comparison, play the film with a 1440p output and choose **1080p** in the expanded dashboard. Enable **Temporal MetalFX** or **TFX** in the compact view. On a 1080p output choose **720p** instead. The active scaler shows **LIVE** and **⌘T** identifies the completed frame's route. At native resolution both scalers are idle. A render ceiling below half the output size on either axis uses the existing Catmull-Rom fallback.
+
+This option uses Apple's [temporal scaler](https://developer.apple.com/documentation/metalfx/mtlfxtemporalscaler) on the graded RGB10A2 canvas. The renderer projects the visible geometry again against the stored depth buffer. It matches objects by mesh and actor and carries forward the cloth vertex positions, camera and previous depth. It sends current-to-previous motion in render pixels, normalized depth and a reactive mask. The mask excludes glass, unmapped objects and newly exposed surfaces from history. Sky motion uses camera rotation. The sampling sequence follows the Windows base-2 and base-3 Halton pattern and excludes jitter from motion vectors.
+
+Seeks, shot boundaries, large camera jumps, a new edition and resizing reset history. The orbital insert, paused High refinement and unavailable motion resources keep the spatial path. Temporal scaling stays off by default. The [M6 measurements](../../docs/UNIFIED_QA.md#temporal-metalfx) show a softer picture and fewer one-frame reversals in several shots at 1440p. Results vary with the shot and scale factor.
+
+```sh
+bin=".build/Taipei Parity Preview.app/Contents/MacOS/TaipeiPreview"
+MTL_DEBUG_LAYER=1 "$bin" --selftest-temporal
+BOO_TEMPORAL_PROFILE=1 "$bin" --selftest-temporal
+```
+
+The first command checks the motion inputs, cuts, replay, three frames in flight, fallback and 540p image comparisons. The second measures the same playheads at native 1440p and 1080p scaled to 1440p using both scalers. Set `BOO_HUD_CAPTURE_DIR` to an existing directory for the 540p comparison PNGs. Use `--selftest-clean-output` to check the receiver with temporal scaling, including a shot with ray-traced glass and volumetric fog.
 
 ### Neural shading
 
@@ -220,7 +237,7 @@ Each row measures 21 consecutive 2560×1440 offscreen GPU frames after three war
 
 ### Remaining Windows comparisons
 
-Track [Windows controls and comparisons](../../docs/USER_GUIDE.md) feature by feature. MetalFX temporal scaling, temporal denoising and frame interpolation have capability checks only. Other gaps include matched scene comparisons and external clean texture sharing in the sandbox. The local clean RGB10A2 stage precedes the HUD. NVIDIA Reflex, DLSS, CUDA and NVENC are specific to Windows builds.
+Track [Windows controls and comparisons](../../docs/USER_GUIDE.md) feature by feature. MetalFX temporal denoising and frame interpolation have capability checks only. Other gaps include matched scene comparisons and external clean texture sharing in the sandbox. The local clean RGB10A2 stage precedes the HUD. NVIDIA Reflex, DLSS, CUDA and NVENC are specific to Windows builds.
 
 ## Shader provenance and ray diagnostics
 

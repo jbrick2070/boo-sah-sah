@@ -224,6 +224,8 @@ struct BooFilmSceneHandle {
     DeformingSurface canopy, banner;
 
     std::vector<InstanceData> frameInstances;
+    bool motionEnabled = false;
+    std::vector<uint64_t> motionKeys;
     std::vector<BooFilmDrawBatch> batches;
     std::vector<BooFilmDrawBatch> glassBatches;
     std::vector<BooFilmDrawBatch> primaryGlass, primaryBatches;
@@ -892,6 +894,10 @@ void boo_film_scene_destroy(BooFilmSceneHandle* handle) {
     delete handle;
 }
 
+void boo_film_scene_set_motion(BooFilmSceneHandle* handle, bool enabled) {
+    if (handle) handle->motionEnabled = enabled;
+}
+
 #ifdef BOO_FILM_DIRECTOR
 struct BooDirector {
     ScriptedDirector scripted;
@@ -1074,6 +1080,7 @@ bool boo_film_scene_prepare_frame_live(
 
     // 2. Assemble frame instances and draw batches (from src/render/trilogy_renderer.cpp:2806-3678)
     s.frameInstances.clear();
+    s.motionKeys.clear();
     s.batches.clear();
     s.glassBatches.clear();
     s.primaryGlass.clear();
@@ -1118,13 +1125,17 @@ bool boo_film_scene_prepare_frame_live(
         return !std::any_of(std::begin(outside), std::end(outside), [](bool v) { return v; });
     };
 
-    auto append = [&](const Part& part, const DrawConstants& draw, uint32_t instSeed, bool visible = true) {
+    // Match the authored actor across culling, LOD, and ray-only table changes.
+    // A material seed or compacted table row is not an identity.
+    auto append = [&](const Part& part, const DrawConstants& draw, uint32_t instSeed,
+                      bool visible = true, uint32_t actor = 0u) {
         const uint32_t id = static_cast<uint32_t>(s.frameInstances.size());
         InstanceData inst{};
         if (!fillInstanceData(draw, part.meshId, instSeed, inst)) {
             return;
         }
         s.frameInstances.push_back(inst);
+        if (s.motionEnabled) s.motionKeys.push_back((uint64_t(part.meshId) << 32u) | actor);
         if (!visible) return;
         // from src/render/trilogy_renderer.cpp:2956-2971
         if (isGlassMaterial(draw.mat)) {
@@ -1214,7 +1225,7 @@ bool boo_film_scene_prepare_frame_live(
             }
             append(part, draw, 0u, true);
             if (part.kit == 2u && part.sub.part == kSkyPlane) {
-                append(part, transformWithBaked(part, true), 0u, true);
+                append(part, transformWithBaked(part, true), 0u, true, 1u);
             }
             continue;
         }
@@ -1228,13 +1239,13 @@ bool boo_film_scene_prepare_frame_live(
             const float hub[3] = {side * 4.85f, 2.86f - scale * kOrchidRoot[1], 7.02f};
             writeModelTransform(draw.rows, hub, -side * .46f, 0.f, 0.f, scale);
             poseOrchid(draw, part.sub.part, 1.f, filmTime, .87f * orchidMotion, side * 1.8f, planterGust[plant]);
-            append(part, draw, 0u, true);
+            append(part, draw, 0u, true, plant + 1u);
         }
         if (part.sub.part == 14u && part.sub.material == 3u && camera.revealOpen01 > .01f && orchidMotion > 0.f) {
             constexpr uint32_t counts[]{4u, 10u, kMaxDriftingPetals};
             const uint32_t count = counts[std::min(2u, effectiveEffectsDetail(f))];
             for (uint32_t i = 0; i < count; ++i) {
-                append(part, driftingPetal(i, filmTime, orchidMotion, terraceFade * camera.revealOpen01), 0u, true);
+                append(part, driftingPetal(i, filmTime, orchidMotion, terraceFade * camera.revealOpen01), 0u, true, 3u + i);
             }
         }
     }
@@ -1272,7 +1283,7 @@ bool boo_film_scene_prepare_frame_live(
                     dc.part = part.sub.part & 0xffffu;
                     if (m != location.modules[2]) dc.part |= 1u << 24;
                     const size_t before = s.frameInstances.size();
-                    append(part, dc, location.seed, visible);
+                    append(part, dc, location.seed, visible, placement.id);
                     if (!visible && s.frameInstances.size() > before) {
                         s.rayOnlyRows.push_back(static_cast<uint32_t>(before));
                         s.rayOnlyPlacements.push_back(placement.id);
@@ -1323,7 +1334,7 @@ bool boo_film_scene_prepare_frame_live(
             for (const auto* bird : authoredBirds) {
                 const auto& xf = bird->transforms.at(joint);
                 std::copy(xf.begin(), xf.end(), draw.rows);
-                append(part, draw, 0u, true);
+                append(part, draw, 0u, true, bird->index);
             }
         }
     }
@@ -1335,7 +1346,7 @@ bool boo_film_scene_prepare_frame_live(
             draw.part = part.sub.part;
             const auto& xf = mirrorWitness->transforms.at(part.sub.part - kNightHeronBody);
             std::copy(xf.begin(), xf.end(), draw.rows);
-            append(part, draw, 0u, true);
+            append(part, draw, 0u, true, kCityBirdCount);
         }
     }
 
@@ -1348,7 +1359,7 @@ bool boo_film_scene_prepare_frame_live(
             for (const auto* bird : dawnEgrets) {
                 const auto& xf = bird->transforms.at(joint);
                 std::copy(xf.begin(), xf.end(), draw.rows);
-                append(part, draw, 0u, true);
+                append(part, draw, 0u, true, kCityBirdCount + 1u + bird->index);
             }
         }
     }
@@ -1388,7 +1399,7 @@ bool boo_film_scene_prepare_frame_live(
                 draw.first = part.sub.firstIndex;
                 draw.mat = part.sub.material;
                 draw.part = part.sub.part;
-                append(part, draw, sec.seed, true);
+                append(part, draw, sec.seed, true, static_cast<uint32_t>(&sec - s.horizonSectors.data()));
             }
         }
     }
@@ -1419,7 +1430,7 @@ bool boo_film_scene_prepare_frame_live(
                     draw.first = part.sub.firstIndex;
                     draw.mat = part.sub.material;
                     draw.part = part.sub.part;
-                    append(part, draw, packedSeed, true);
+                    append(part, draw, packedSeed, true, static_cast<uint32_t>(&mount - s.mediaFacades.data()));
                 }
             }
         }
@@ -1508,10 +1519,12 @@ bool boo_film_scene_prepare_frame_live(
                 append(part, draw, 0u, true);
             }
             emitWake(pPose, -1.10f, -2.70f, 0.82f);
+            uint32_t portActor = 0u, stbdActor = 0u;
             for (uint32_t b = 0u; b < kShenzhenBuoyCount; ++b) {
                 const BuoyPose bPose = shenzhenBuoyPose(b, sceneTime, phase3Motion);
                 const auto& tpl = bPose.starboard ? s.shenzhenStbdBuoyParts : s.shenzhenPortBuoyParts;
                 if (tpl.empty()) continue;
+                const uint32_t actor = bPose.starboard ? stbdActor++ : portActor++;
                 float bLocal[12]{};
                 writeModelTransform(bLocal, bPose.center.data(), 0.0f, bPose.pitch, bPose.roll, 1.0f);
                 DrawConstants bDraw{};
@@ -1520,7 +1533,7 @@ bool boo_film_scene_prepare_frame_live(
                     bDraw.first = part.sub.firstIndex;
                     bDraw.mat = part.sub.material;
                     bDraw.part = part.sub.part;
-                    append(part, bDraw, 0u, true);
+                    append(part, bDraw, 0u, true, actor);
                 }
             }
         }
@@ -1528,10 +1541,13 @@ bool boo_film_scene_prepare_frame_live(
         if (farTrafficOn && act == 1u && !s.trafficCapsuleParts.empty()) {
             const uint32_t step = (f.qualityPreset == QualityPresetId::Lite) ? 2u : 1u;
             std::array<std::array<float, 12>, kShenzhenTrafficCapsuleCount> capRows{};
+            std::array<uint32_t, kShenzhenTrafficCapsuleCount> capActors;
             uint32_t activeCount = 0u;
             for (uint32_t i = 0u; i < kShenzhenTrafficCapsuleCount; i += step) {
                 const TrafficPose tPose = shenzhenTrafficPose(i, sceneTime, phase3Motion);
                 if (tPose.scale < 0.01f) continue;
+                // A new lap starts with no predecessor even if both endpoints are visible.
+                if (s.motionEnabled) capActors[activeCount] = uint32_t(tPose.wrapIndex) * kShenzhenTrafficCapsuleCount + i;
                 float tLocal[12]{};
                 writeModelTransform(tLocal, tPose.center.data(), tPose.yaw, 0.0f, 0.0f, tPose.scale);
                 boo::film::composeAffine(kitTransform.rows, tLocal, capRows[activeCount++].data());
@@ -1543,7 +1559,7 @@ bool boo_film_scene_prepare_frame_live(
                 tDraw.part = part.sub.part;
                 for (uint32_t c = 0u; c < activeCount; ++c) {
                     std::copy_n(capRows[c].data(), 12, tDraw.rows);
-                    append(part, tDraw, 0u, true);
+                    append(part, tDraw, 0u, true, s.motionEnabled ? capActors[c] : 0u);
                 }
             }
         }
@@ -1567,7 +1583,7 @@ bool boo_film_scene_prepare_frame_live(
                     jDraw.first = part.sub.firstIndex;
                     jDraw.mat = part.sub.material;
                     jDraw.part = part.sub.part;
-                    append(part, jDraw, 0u, true);
+                    append(part, jDraw, 0u, true, 10u);
                 }
             }
         } else if (act == 1u && !s.airspacePodParts.empty()) {
@@ -1589,7 +1605,7 @@ bool boo_film_scene_prepare_frame_live(
                 pDraw.part = part.sub.part;
                 for (uint32_t i = 0u; i < podCount; ++i) {
                     std::copy_n(podRows[i].data(), 12, pDraw.rows);
-                    append(part, pDraw, 0u, true);
+                    append(part, pDraw, 0u, true, i);
                 }
             }
         }
@@ -1627,7 +1643,7 @@ bool boo_film_scene_prepare_frame_live(
             sDraw.part = part.sub.part;
             for (size_t ai = 0u; ai < anchorCount; ++ai) {
                 std::copy_n(rowsArr[ai].data(), 12, sDraw.rows);
-                append(part, sDraw, anchors[ai].seed, true);
+                append(part, sDraw, anchors[ai].seed, true, act * kMaxRooftopStrobesPerCity + uint32_t(ai));
             }
         }
     }
@@ -1641,6 +1657,7 @@ bool boo_film_scene_prepare_frame_live(
             const auto firstPart = (birdFrame.flockSpecies == 0u) ? kKiteBody : kEgretBody;
             const size_t appended = s.frameInstances.size();
             s.frameInstances.resize(appended + size_t(flockBirds) * flockParts);
+            if (s.motionEnabled) s.motionKeys.resize(s.frameInstances.size());
             for (uint32_t p = 0; p < flockParts; ++p) {
                 const auto& part = flockTemplates[p];
                 const uint32_t joint = std::min<uint32_t>(part.sub.part - firstPart, 4u);
@@ -1660,7 +1677,10 @@ bool boo_film_scene_prepare_frame_live(
                         std::copy(rows.begin(), rows.end(), draw.rows);
                         fillInstanceData(draw, part.meshId, 0u, data);
                     }
-                    s.frameInstances[appended + size_t(p) * flockBirds + b] = data;
+                    const size_t row = appended + size_t(p) * flockBirds + b;
+                    s.frameInstances[row] = data;
+                    // Kettle and authored city birds share templates.
+                    if (s.motionEnabled) s.motionKeys[row] = (uint64_t(part.meshId) << 32u) | 0x80000000u | kettleBirds[b]->index;
                 }
                 if (!isGlassMaterial(part.sub.material) || include_glass) {
                     s.batches.push_back(BooFilmDrawBatch{
@@ -1692,6 +1712,13 @@ bool boo_film_scene_prepare_frame_live(
     out_frame->instances = s.frameInstances.data();
     out_frame->instance_count = static_cast<uint32_t>(s.frameInstances.size());
     out_frame->instance_stride = static_cast<uint32_t>(sizeof(InstanceData));
+    if (s.motionEnabled) {
+        if (s.motionKeys.size() != s.frameInstances.size()) return false;
+        // Keep the original editorial cut token, including inserts (trilogy_renderer.cpp).
+        out_frame->motion_shot = (act << 8u) | (camera.shotIndex << 4u) | (uint32_t(camera.insert) << 16u) |
+            (orbital ? 1u : 0u) | (riverSample >= 0 ? 2u : 0u) | (isCrownOrbitWindow(opts.visualMode, filmTime) ? 4u : 0u);
+        out_frame->motion_keys = s.motionKeys.data();
+    }
     out_frame->batches = s.batches.data();
     out_frame->batch_count = static_cast<uint32_t>(s.batches.size());
     out_frame->glass_batches = s.glassBatches.data();

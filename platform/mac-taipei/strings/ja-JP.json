@@ -145,6 +145,8 @@
     "mac.demo.focus": "被写界深度",
     "mac.demo.held": "一時停止中に高画質化",
     "mac.demo.spatial": "空間フィルタ",
+    "mac.demo.spatialFX": "MetalFX 空間アップスケール",
+    "mac.demo.temporal": "MetalFX 時間アップスケール",
     "mac.demo.loading": "準備中…",
     "mac.demo.stats": "統計",
     "mac.demo.effects": "エフェクト",

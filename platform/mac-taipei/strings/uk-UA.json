@@ -145,6 +145,8 @@
     "mac.demo.focus": "Глибина різкості",
     "mac.demo.held": "Покращувати на паузі",
     "mac.demo.spatial": "Просторовий фільтр",
+    "mac.demo.spatialFX": "Просторовий MetalFX",
+    "mac.demo.temporal": "Часовий MetalFX",
     "mac.demo.loading": "Підготовка…",
     "mac.demo.stats": "Статистика",
     "mac.demo.effects": "Ефекти",

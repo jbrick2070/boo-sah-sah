@@ -145,6 +145,8 @@
     "mac.demo.focus": "डेप्थ ऑफ़ फ़ील्ड",
     "mac.demo.held": "विराम पर चित्र सुधारें",
     "mac.demo.spatial": "स्थानिक फ़िल्टर",
+    "mac.demo.spatialFX": "स्थानिक MetalFX",
+    "mac.demo.temporal": "कालिक MetalFX",
     "mac.demo.loading": "तैयारी जारी है…",
     "mac.demo.stats": "आँकड़े",
     "mac.demo.effects": "प्रभाव",

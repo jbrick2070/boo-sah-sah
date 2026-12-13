@@ -325,6 +325,8 @@
     "mac.demo.focus": "Depth of field",
     "mac.demo.held": "Refine on pause",
     "mac.demo.spatial": "Spatial resolve",
+    "mac.demo.spatialFX": "Spatial MetalFX",
+    "mac.demo.temporal": "Temporal MetalFX",
     "mac.demo.loading": "Preparing…",
     "mac.demo.stats": "Statistics",
     "mac.demo.effects": "Effects",

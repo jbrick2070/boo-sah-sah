@@ -145,6 +145,8 @@
     "mac.demo.focus": "Alan derinliği",
     "mac.demo.held": "Duraklatınca iyileştir",
     "mac.demo.spatial": "Uzamsal filtre",
+    "mac.demo.spatialFX": "Uzamsal MetalFX",
+    "mac.demo.temporal": "Zamansal MetalFX",
     "mac.demo.loading": "Hazırlanıyor…",
     "mac.demo.stats": "İstatistikler",
     "mac.demo.effects": "Efektler",

@@ -183,6 +183,26 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
         try checkClean(mesh.lastFrameScaled == fx && sample.scaledClean.isEmpty != fx, "scaling route")
         try compare(sample, cue, previous: last)
         try checkClean(feed.status.width == (fx ? width : min(width, limit * 16 / 9)), "wrong source size")
+        #if BOO_FILM_TEMPORAL
+        if fx && mesh.supportsTemporal {
+            mesh.temporalEnabled = true
+            let reset = try capture(cue, width: width)
+            try compare(reset, cue)
+            try checkClean(mesh.lastTemporal?.reset == true && digest(reset) != digest(sample), "temporal receiver reset")
+            let t = cue + 1 / Float(60)
+            let live = try capture(t, width: width, monitor: true)
+            try compare(live, t)
+            try checkClean(mesh.lastTemporal?.reset == false && digest(live) != digest(reset), "temporal receiver motion")
+            let replay = try capture(cue, width: width, monitor: true)
+            try compare(replay, cue)
+            try checkClean(digest(replay) == digest(reset), "monitor changed temporal feed")
+            mesh.temporalEnabled = false
+            let spatial = try capture(cue, width: width)
+            try compare(spatial, cue)
+            try checkClean(digest(spatial) == digest(sample), "temporal feed survived disable")
+            print("PASS: temporal MetalFX receiver, motion, seek, local monitor and exact spatial restore")
+        }
+        #endif
         #if BOO_FILM_FOG
         if fx && FilmFog.supported(mesh.device, film.resourcesURL) {
             let root = film.resourcesURL.appendingPathComponent("ray-materials")
@@ -198,6 +218,19 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
             try compare(volume, cue)
             try checkClean(mesh.lastFrameScaled && (mesh.lastFog?.afterCompletion().queries ?? 0) > 0 &&
                            !volume.scaledClean.isEmpty && digest(analytic) != digest(volume), "scaled fog absent")
+            #if BOO_FILM_TEMPORAL
+            if mesh.supportsTemporal {
+                mesh.temporalEnabled = true
+                try compare(capture(cue, width: width), cue)
+                let moving = cue + 1 / Float(60)
+                let combined = try capture(moving, width: width)
+                try compare(combined, moving)
+                try checkClean(mesh.lastTemporal?.reset == false && (combined.report?.glassRayBatches ?? 0) > 0 &&
+                               (mesh.lastFog?.afterCompletion().queries ?? 0) > 0, "temporal glass or fog absent")
+                mesh.temporalEnabled = false
+                print("PASS: temporal motion with ray-traced glass and volumetric fog")
+            }
+            #endif
             mesh.fogEnabled = false
             let restored = try capture(cue, width: width)
             try compare(restored, cue)

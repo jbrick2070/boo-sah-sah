@@ -14,6 +14,9 @@ struct DemoFrame {
     let batches, glassBatches, rasterPanes, historySamples: Int
     let resolution: (width: Int, height: Int, outputWidth: Int, outputHeight: Int)?
     var gpuMS: Double = 0
+    #if BOO_FILM_TEMPORAL
+    let temporal: Bool
+    #endif
     #if BOO_FILM_FOG
     private var fogSample: FilmFog.Sample?
     private(set) var fog: FilmFog.Report?
@@ -43,6 +46,9 @@ struct DemoFrame {
         audio = live.audioLevel > 0 || live.audioBeat > 0
         focus = mesh?.lastFrameFocus == true
         scaled = mesh?.lastFrameScaled == true
+        #if BOO_FILM_TEMPORAL
+        temporal = mesh?.lastTemporal != nil
+        #endif
         #if BOO_FILM_FOG
         fogSample = mesh?.lastFog
         fogFallback = mesh?.fogFallback == true
@@ -79,6 +85,9 @@ struct DemoFrame {
 
 enum DemoEffect: String, CaseIterable, Identifiable {
     case rays, glass, path, spatial, held, metalFX, caustics, particles, bloom, focus, grade
+    #if BOO_FILM_TEMPORAL
+    case temporal
+    #endif
     #if BOO_FILM_SHADING
     case shading, shadingSplit, cache, cacheSplit
     #endif
@@ -108,6 +117,9 @@ enum DemoEffect: String, CaseIterable, Identifiable {
         case .spatial: return "16×"
         case .held: return "SPP"
         case .metalFX: return "FX"
+        #if BOO_FILM_TEMPORAL
+        case .temporal: return "TFX"
+        #endif
         case .caustics: return "SIREN"
         case .particles: return "PART"
         case .bloom: return "HDR"
@@ -145,8 +157,33 @@ struct DashboardLayout {
     let panelSize: CGSize
     static func barHeight(_ width: CGFloat) -> CGFloat { width < 690 ? 26 : 34 }
     static func barInset(_ height: CGFloat) -> CGFloat { height * 0.036 }
-    static let rowCount = DemoEffect.allCases.count - DemoEffect.allCases.compactMap(\.comparison).count
-    static let rowHeight: CGFloat = rowCount > 18 ? 17 : 18
+    // Keep hit testing and the dashboard in the same order across build variants.
+    static let hardwareRows: [DemoEffect] = {
+        var rows: [DemoEffect] = []
+        rows += [.rays, .glass, .particles, .caustics, .codec, .director]
+        #if BOO_FILM_SHADING
+        rows += [.shading, .cache]
+        #endif
+        #if BOO_FILM_CLEAN
+        rows.append(.clean)
+        #endif
+        #if BOO_FILM_FOG
+        rows.append(.fog)
+        #endif
+        return rows
+    }()
+    static let effectRows: [DemoEffect] = {
+        var rows: [DemoEffect] = [.path, .spatial, .held, .metalFX]
+        #if BOO_FILM_TEMPORAL
+        rows.append(.temporal)
+        #endif
+        rows += [.bloom, .focus, .grade, .reactive, .hijack]
+        return rows
+    }()
+    static let rowCount = hardwareRows.count + effectRows.count
+    // The 960×540 window has room for 560 unscaled points above transport,
+    // of which the headers, resolution controls and statistics take 235.
+    static let rowHeight: CGFloat = min(18, (325 / CGFloat(rowCount)).rounded(.down))
 
     init(in size: CGSize) {
         margin = min(16, max(6, size.height * 0.023))
@@ -342,6 +379,9 @@ struct DashboardLayout {
             self.hardware = capabilities.map { row in
                 var implemented = row.implemented
                 if row.name.hasPrefix("Metal RT") && !self.raySupport { implemented = false }
+                #if BOO_FILM_TEMPORAL
+                if row.name == FilmHardware.temporalName { implemented = self.temporalAvailable }
+                #endif
                 #if !BOO_FILM_CODEC
                 if row.name.hasPrefix("VideoToolbox") { implemented = false }
                 #endif
@@ -424,6 +464,13 @@ struct DashboardLayout {
         statistics = stats
     }
 
+    #if BOO_FILM_TEMPORAL
+    private var temporalAvailable: Bool {
+        guard let mesh = film.demoMesh else { return false }
+        return mesh.supportsTemporal && mesh.supportsMetalFXSpatial
+    }
+    #endif
+
     private func row(_ effect: DemoEffect, _ s: TechnologySnapshot) -> DemoRow {
         let frame = s.demo
         var title = text(effect.rawValue)
@@ -457,12 +504,28 @@ struct DashboardLayout {
             else if on && s.preparingRays { detail = text("loading") }
             else if on && frame?.fogFallback == true { detail = text("analyticFog") }
         #endif
+        #if BOO_FILM_TEMPORAL
+        case .metalFX:
+            available = film.demoMesh?.supportsMetalFXSpatial == true
+            on = film.useMetalFX && available
+            title = text("spatialFX")
+            used = on && frame?.scaled == true && frame?.temporal == false
+        case .temporal:
+            on = s.temporalEnabled
+            available = on || temporalAvailable
+            used = on && frame?.temporal == true
+            if on, let pixels = frame?.resolution, pixels.height < pixels.outputHeight {
+                if used { detail = "\(pixels.height)→\(pixels.outputHeight)p" }
+                else { detail = frame?.scaled == true ? text("spatialFX") : "Catmull-Rom" }
+            }
+        #else
         case .metalFX:
             title = "MetalFX"
             available = film.demoMesh?.supportsMetalFXSpatial == true
             on = film.useMetalFX && available
             used = frame?.scaled == true
             if used { detail = "Spatial" }
+        #endif
         case .held:
             on = s.rayMode == .held
             available = raySupport && (cachedRay == nil || cachedRay?.splitResolve?.supportsHistory == true)
@@ -583,7 +646,17 @@ struct DashboardLayout {
         if [.rays, .glass, .path, .spatial, .held].contains(effect) { beforeFogPreparation = nil }
         #endif
         switch effect {
-        case .metalFX: film.useMetalFX = enabled
+        case .metalFX:
+            #if BOO_FILM_TEMPORAL
+            if !enabled { film.demoMesh?.temporalEnabled = false }
+            #endif
+            film.useMetalFX = enabled
+        #if BOO_FILM_TEMPORAL
+        case .temporal:
+            // Keep the spatial route available for frames without usable temporal history.
+            if enabled { film.useMetalFX = true }
+            film.demoMesh?.temporalEnabled = enabled
+        #endif
         case .caustics: film.neuralCausticsEnabled = enabled
         case .particles: film.particlesEnabled = enabled
         case .bloom: film.bloomEnabled = enabled
@@ -652,6 +725,9 @@ struct DashboardLayout {
     func reset() {
         requestRays(.raster)
         film.renderHeightLimit = nil
+        #if BOO_FILM_TEMPORAL
+        film.demoMesh?.temporalEnabled = false
+        #endif
         film.useMetalFX = initialMetalFX
         film.neuralCausticsEnabled = initialTensor
         film.particlesEnabled = true
@@ -924,22 +1000,13 @@ struct DemoSurface: View {
                 Spacer(minLength: 3)
                 tools
             }.frame(height: 27)
-            engineRows([.rays, .glass, .particles, .caustics, .codec, .director])
-            #if BOO_FILM_SHADING
-            engineRows([.shading, .cache])
-            #endif
-            #if BOO_FILM_CLEAN
-            engineRows([.clean])
-            #endif
-            #if BOO_FILM_FOG
-            engineRows([.fog])
-            #endif
+            engineRows(DashboardLayout.hardwareRows)
             HStack {
                 Text(hud.text("effects").uppercased()).tracking(0.8)
                 Spacer()
                 Text(hud.telemetry)
             }.foregroundStyle(jade).frame(height: 20)
-            engineRows([.path, .spatial, .held, .metalFX, .bloom, .focus, .grade, .reactive, .hijack])
+            engineRows(DashboardLayout.effectRows)
             Button(action: hud.toggleComparison) {
                 HStack {
                     Text("⇧N").foregroundStyle(amber)

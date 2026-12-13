@@ -123,6 +123,10 @@ typedef struct BooFilmFrameView {
     // The ordinary and snapshot lists above remain valid until TLAS preflight.
     const BooFilmDrawBatch* primary_batches;
     uint32_t primary_batch_count;
+    // Optional temporal correspondence. One (meshId, actor) key per instance,
+    // including ray-only rows. Borrowed until the next frame evaluation.
+    uint32_t motion_shot;
+    const uint64_t* motion_keys;
 } BooFilmFrameView;
 
 // Expected mesh order (8 committed .bmesh assets verified by AssetCatalog in Assets.swift):
@@ -172,6 +176,9 @@ BooFilmSceneHandle* boo_film_scene_create(
 size_t boo_film_scene_geometry_origin(const BooFilmSceneHandle* handle, uint32_t mesh_id, char* out, size_t out_size);
 
 void boo_film_scene_destroy(BooFilmSceneHandle* handle);
+
+// Defaults off. Does not change the 112-byte GPU instance layout.
+void boo_film_scene_set_motion(BooFilmSceneHandle* handle, bool enabled);
 
 float boo_film_evaluate_mood_iris(
     float film_seconds,

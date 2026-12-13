@@ -6,6 +6,8 @@ import VideoToolbox
 /// Device capabilities and code paths included in the full demo. Neither flag
 /// indicates runtime use. The HUD takes live evidence from completed work.
 struct FilmHardware {
+    static let temporalName = "MetalFX · Temporal"
+
     static func capabilities(_ device: MTLDevice) -> [(name: String, supported: Bool, implemented: Bool)] {
         var cpu = false, gpu = false, neuralEngine = false
         for unit in MLModel.availableComputeDevices {
@@ -18,12 +20,17 @@ struct FilmHardware {
         }
         // Ray query support alone includes GPUs that implement traversal in software.
         let hardwareRays = device.supportsFamily(.apple9) && device.supportsRaytracing && device.supportsRaytracingFromRender
+        #if BOO_FILM_TEMPORAL
+        let temporalInBuild = true
+        #else
+        let temporalInBuild = false
+        #endif
         return [
             ("Metal 4", device.supportsFamily(.metal4), true),
             ("Metal 4 · SIREN tensors", device.supportsFamily(.apple10), true),
             ("Metal RT · Hardware", hardwareRays, true),
             ("MetalFX · Spatial", MTLFXSpatialScalerDescriptor.supportsDevice(device), true),
-            ("MetalFX · Temporal", MTLFXTemporalScalerDescriptor.supportsDevice(device), false),
+            (temporalName, MTLFXTemporalScalerDescriptor.supportsDevice(device), temporalInBuild),
             ("MetalFX · Temporal denoising", MTLFXTemporalDenoisedScalerDescriptor.supportsDevice(device), false),
             ("MetalFX · Frame interpolation", MTLFXFrameInterpolatorDescriptor.supportsDevice(device), false),
             ("Core ML · CPU", cpu, true),

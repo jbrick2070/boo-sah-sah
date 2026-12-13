@@ -145,6 +145,8 @@
     "mac.demo.focus": "景深",
     "mac.demo.held": "暂停时优化画质",
     "mac.demo.spatial": "空间滤波",
+    "mac.demo.spatialFX": "MetalFX 空间超分辨率",
+    "mac.demo.temporal": "MetalFX 时域超分辨率",
     "mac.demo.loading": "正在准备…",
     "mac.demo.stats": "统计",
     "mac.demo.effects": "效果",

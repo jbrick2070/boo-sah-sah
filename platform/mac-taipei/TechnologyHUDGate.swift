@@ -44,7 +44,9 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     let shot: CGImage? = film.flatMap { pixels in
         guard let provider = CGDataProvider(data: Data(pixels) as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB)
         else { return nil }
-        return CGImage(width: 960, height: 540, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 3840,
+        let width = pixels.count == 2560 * 1440 * 4 ? 2560 : 960
+        guard pixels.count == width * (width * 9 / 16) * 4 else { return nil }
+        return CGImage(width: width, height: width * 9 / 16, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
                        space: space, bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue)],
                        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
@@ -105,6 +107,10 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     try key(4, "h")
     try verifyDemo(renderer.showOverlay && hud.rows.count == DemoEffect.allCases.count && view.subviews.count == 1,
                    "HUD did not open")
+    let visibleRows = DashboardLayout.hardwareRows + DashboardLayout.effectRows
+    let controlsInPanel = visibleRows + visibleRows.compactMap(\.comparison)
+    try verifyDemo(controlsInPanel.count == hud.rows.count && Set(controlsInPanel) == Set(hud.rows.map(\.id)),
+                   "dashboard omitted or duplicated a control")
     try verifyDemo(view.captionView.dashboardOnRight == strings.isRightToLeft, "initial caption side")
     hud.onRight = true
     try verifyDemo(view.captionView.dashboardOnRight == !strings.isRightToLeft, "caption side change")
@@ -149,6 +155,12 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     try verifyDemo(hud.statistics.contains { $0.0 == hud.text("presented") && $0.1 == "— fps" }, "invented display FPS")
     try settleDemo { !hud.hardware.isEmpty }
     try verifyDemo(hud.hardware.count >= 12, "capability inventory")
+    #if BOO_FILM_TEMPORAL
+    let temporalAvailable = mesh.supportsTemporal && mesh.supportsMetalFXSpatial
+    try verifyDemo(hud.hardware.contains { $0.name == FilmHardware.temporalName && $0.implemented == temporalAvailable }
+                   && hud.rows.contains { $0.id == .temporal && $0.available == temporalAvailable && !$0.enabled && !$0.active },
+                   "temporal availability or default")
+    #endif
     print("Device \(hud.deviceName) | \(hud.hardware.filter(\.supported).count)/\(hud.hardware.count) supported | \(hud.hardware.filter { $0.supported && $0.implemented }.count) in build")
     let dashboard = try frame(105, progress: true)
     try verifyDemo(renderer.hudTiming?.snapshot().gpuMS != nil && renderer.hudTiming?.snapshot().displayFPS == nil,
@@ -193,7 +205,8 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     try verifyDemo(!renderer.hudMinimized && menu.items.contains { $0.action == #selector(TechnologyHUD.fullScreen) },
                    "restore HUD or full-screen menu")
     let output1440 = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 2560, height: 1440, mipmapped: false)
-    output1440.storageMode = .private
+    let captureScaling = ProcessInfo.processInfo.environment["BOO_HUD_CAPTURE_DIR"] != nil
+    output1440.storageMode = captureScaling ? .shared : .private
     output1440.usage = .renderTarget
     guard let canvas = device.makeTexture(descriptor: output1440) else { throw PreviewError("Resolution test") }
     func scaleLine() throws -> TechnologyLine {
@@ -218,7 +231,15 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
         try verifyDemo(live?.internalHeight == height && live?.outputHeight == 1440 &&
                        live?.scaledWithMetalFX == fx && live?.scaledWithoutMetalFX == fallback,
                        "completed resolution \(height)")
+        #if BOO_FILM_TEMPORAL
+        let temporal = mesh.lastTemporal != nil
+        try verifyDemo(renderer.demoFrame?.temporal == temporal && (!temporal || fx) &&
+                       hud.rows.contains { $0.id == .temporal && $0.active == temporal } &&
+                       hud.rows.contains { $0.id == .metalFX && $0.active == (fx && !temporal) },
+                       "spatial and temporal badges disagree with completed frame")
+        #else
         try verifyDemo(hud.rows.contains { $0.id == .metalFX && $0.active == fx }, "HUD scaler activity")
+        #endif
         if mesh.supportsMetalFXSpatial {
             let line = try scaleLine()
             let key: String
@@ -261,6 +282,58 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     try verifyDemo(mesh.lastFrameResolution?.height == 540, "manual limit exceeded drawable")
     hud.reset()
     try verifyDemo(film.renderHeightLimit == nil, "Auto resolution")
+    #if BOO_FILM_TEMPORAL
+    func temporalLine() throws -> TechnologyLine {
+        let lines = technologies(for: renderer.pipeline, resourcesURL: renderer.resourcesURL, strings: strings,
+                                 snapshot: renderer.liveSnapshot(), runProbes: false)
+        guard let line = lines.first(where: { $0.technology == hud.text("temporal") }) else {
+            throw PreviewError("Missing temporal scaler evidence")
+        }
+        return line
+    }
+    if temporalAvailable {
+        hud.setLimit(1080)
+        hud.set(.metalFX, false)
+        hud.set(.temporal, true)
+        try verifyDemo(try mesh.temporalEnabled && film.useMetalFX && renderer.demoFrame == nil &&
+                       temporalLine().status != hud.active, "temporal dependency or premature activation")
+        try resolutionFrame(1080)
+        let activeLine = try temporalLine()
+        let comparisonLine = try scaleLine()
+        try verifyDemo(renderer.demoFrame?.temporal == true && activeLine.status == hud.active &&
+                       activeLine.evidence.contains("1080p") && activeLine.evidence.contains("1440p") &&
+                       comparisonLine.status.contains(hud.text("temporal")), "temporal scaler route")
+        if captureScaling {
+            var data = [UInt8](repeating: 0, count: 2560 * 1440 * 4)
+            canvas.getBytes(&data, bytesPerRow: 2560 * 4, from: MTLRegionMake2D(0, 0, 2560, 1440), mipmapLevel: 0)
+            try captureDemo(hud, "temporal", film: data)
+        }
+        hud.setLimit(1440)
+        try verifyDemo(try temporalLine().status != hud.active, "stale temporal report after resize")
+        try resolutionFrame(1440)
+        try verifyDemo(try temporalLine().status == hud.text("idle") && mesh.lastTemporal == nil, "native temporal bypass")
+        film.renderHeightLimit = 540
+        try resolutionFrame(540)
+        try verifyDemo(try temporalLine().status.contains("Catmull-Rom"), "temporal unsupported ratio")
+        hud.setLimit(720)
+        try resolutionFrame(720)
+        try verifyDemo(mesh.lastTemporal != nil, "temporal restoration at 2×")
+        hud.set(.temporal, false)
+        try resolutionFrame(720)
+        try verifyDemo(film.useMetalFX && mesh.lastFrameScaled && mesh.lastTemporal == nil, "spatial restoration")
+        hud.set(.temporal, true)
+        hud.set(.metalFX, false)
+        try resolutionFrame(720)
+        try verifyDemo(!mesh.temporalEnabled && !mesh.lastFrameScaled, "temporal left on without spatial fallback")
+        hud.set(.temporal, true)
+        hud.reset()
+        try verifyDemo(!mesh.temporalEnabled && film.renderHeightLimit == nil && renderer.demoFrame == nil, "temporal reset")
+        print("PASS: temporal MetalFX, 1080p and 720p, native bypass, Catmull-Rom, spatial and default restore")
+    } else {
+        hud.set(.temporal, true)
+        try verifyDemo(try !mesh.temporalEnabled && temporalLine().status == hud.unavailable, "unsupported temporal switch")
+    }
+    #endif
     #if BOO_FILM_SHADING
     func shadingLine() -> TechnologyLine? {
         let lines = technologies(for: renderer.pipeline, resourcesURL: renderer.resourcesURL, strings: strings,

@@ -145,6 +145,8 @@
     "mac.demo.focus": "Głębia ostrości",
     "mac.demo.held": "Popraw przy pauzie",
     "mac.demo.spatial": "Filtr przestrzenny",
+    "mac.demo.spatialFX": "MetalFX przestrzenny",
+    "mac.demo.temporal": "MetalFX czasowy",
     "mac.demo.loading": "Przygotowywanie…",
     "mac.demo.stats": "Statystyki",
     "mac.demo.effects": "Efekty",

@@ -145,6 +145,8 @@
     "mac.demo.focus": "Profundidade de campo",
     "mac.demo.held": "Refinar na pausa",
     "mac.demo.spatial": "Filtro espacial",
+    "mac.demo.spatialFX": "MetalFX espacial",
+    "mac.demo.temporal": "MetalFX temporal",
     "mac.demo.loading": "Preparando…",
     "mac.demo.stats": "Estatísticas",
     "mac.demo.effects": "Efeitos",

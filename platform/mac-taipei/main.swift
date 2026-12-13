@@ -308,6 +308,10 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         snapshot.demo = demoFrame
         snapshot.rayMode = demoRayMode
         snapshot.rayGlass = demoRayGlass
+        #if BOO_FILM_TEMPORAL
+        snapshot.temporalEnabled = filmRenderer.demoMesh?.temporalEnabled == true
+        snapshot.temporalSupported = filmRenderer.demoMesh?.supportsTemporal
+        #endif
         #if BOO_FILM_FOG
         snapshot.fogEnabled = filmRenderer.demoMesh?.fogEnabled == true
         snapshot.fogFailed = demoFogFailed
@@ -393,7 +397,11 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         guard let clock = transportClock else { return }
         onTransport?()
         action(clock)
-        if seeking || demoRayMode == .held { resetDemoEvidence() }
+        var reset = seeking || demoRayMode == .held
+        #if BOO_FILM_TEMPORAL
+        reset = reset || filmRenderer.demoMesh?.temporalEnabled == true
+        #endif
+        if reset { resetDemoEvidence() }
         #if BOO_FILM_DIRECTOR
         if seeking, let director = filmRenderer.director {
             director.reset()
@@ -547,6 +555,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         demoRevision &+= 1
         demoFrame = nil
         filmRenderer.demoMesh?.resetHistory()
+        #if BOO_FILM_TEMPORAL
+        filmRenderer.demoMesh?.resetTemporal()
+        #endif
         #if BOO_FILM_CLEAN
         filmRenderer.demoMesh?.cleanFeed?.invalidate()
         #endif
@@ -599,6 +610,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     private func handleRenderFailure(_ error: Error, view: MTKView?) {
         lastFrameKey = nil
         filmRenderer.demoMesh?.resetHistory()
+        #if BOO_FILM_TEMPORAL
+        filmRenderer.demoMesh?.resetTemporal()
+        #endif
         #if BOO_FILM_CLEAN
         filmRenderer.demoMesh?.cleanFeed?.stop()
         #endif
@@ -1377,6 +1391,9 @@ func printHelp() {
     print("  --coreml-director           Enable the Madame N director for live playback")
     print("  --selftest-held-history     Check paused High HDR accumulation and invalidation")
     print("  --selftest-ray-glass        Check primary glass queries, split shading and raster fallback")
+    #if BOO_FILM_TEMPORAL
+    print("  --selftest-temporal         Check motion, temporal MetalFX, fallback, cuts and clean output")
+    #endif
     #if BOO_FILM_FOG
     print("  --selftest-froxel-fog       Check volume injection, lighting, integration, composite and fallback")
     #endif
@@ -1638,6 +1655,12 @@ func printHelp() {
         try runFilmGlassGate(renderer.filmRenderer)
         return
     }
+    #if BOO_FILM_TEMPORAL
+    if arguments == ["--selftest-temporal"] {
+        try runFilmTemporalGate(renderer.filmRenderer)
+        return
+    }
+    #endif
     #if BOO_FILM_FOG
     if arguments == ["--selftest-froxel-fog"] {
         try runFilmFogGate(renderer.filmRenderer)

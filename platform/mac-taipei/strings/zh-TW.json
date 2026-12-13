@@ -145,6 +145,8 @@
     "mac.demo.focus": "景深",
     "mac.demo.held": "暫停時提升畫質",
     "mac.demo.spatial": "空間濾波",
+    "mac.demo.spatialFX": "MetalFX 空間解析度提升",
+    "mac.demo.temporal": "MetalFX 時域解析度提升",
     "mac.demo.loading": "正在準備…",
     "mac.demo.stats": "統計",
     "mac.demo.effects": "效果",

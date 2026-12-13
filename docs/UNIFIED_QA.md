@@ -154,7 +154,32 @@ Whole-frame GPU p95 over 21 moving frames after three warmups per mode, native 1
 | 250 s | 45.778 ms | 45.378 ms |
 | 315 s | 46.726 ms | 41.373 ms |
 
-Even the fastest volume sample group exceeded the 16.67 ms budget. Raster lighting and analytic haze remain the defaults. The desktop locked before the revised live HUD test. The earlier live results cover the previous dashboard. Retest the new row and held-to-moving transition in both layout directions on an unlocked screen.
+Even the fastest volume sample group exceeded the 16.67 ms budget. Raster lighting and analytic haze remain the defaults. The later unlocked live checks passed the fog row at 250 s, held bypass and moving restore in English Family and sandboxed Arabic Midnight, first with the original 21 controls and again with temporal scaling added.
+
+### Temporal MetalFX
+
+The M6 ran [the temporal scaler](../platform/mac-taipei/README.md#temporal-metalfx) offscreen with Metal API Validation in English Family and ad hoc App Sandbox signing in Arabic Midnight. The new motion pass reuses scene geometry, identity keys, previous transforms and baked cloth. It draws after the main depth and glass passes. The scaler receives unjittered current-to-previous motion, normalized camera depth and a mask for unreliable history. The HUD lists 10 of the 12 supported hardware checks as implemented. Temporal denoising and frame interpolation still have capability checks only.
+
+- At 640×360 the CPU check examined 8, 38, 85, 105, 154, 197, 250 and 315 s and their next frames. Motion depth covered every identified physical surface pixel. All 14,242 Family and 14,251 Midnight clear disocclusion candidates rejected prior history, as did the 2,189 and 2,199 offscreen reprojections. In Family, 9,608 unmasked moving pixels differed from camera-only reprojection by more than 0.25 px plus rounding tolerance. Each edition supplied 55,284 previous deforming vertices across the samples.
+- The checks covered cuts at 82, 90, 150, 195, 245 and 331 s, rewind, resize, secondary draws, edition changes, orbital and held bypass, native resolution and forced spatial fallback. Three submitted command buffers reproduced the serialized sequence byte for byte. The forced fallback restored the spatial result exactly. Reversing the jitter sign in a diagnostic increased 540p green reversals at 154 s from 477 to 6,889. The selected sign matches the projected pixel displacement.
+- Both editions passed 30 clean receiver SHA-256 comparisons. They included 1080p to 1440p temporal reconstruction, monitor isolation, seek and exact spatial restore, then motion with primary ray glass and fog. In the separate default moving test the receiver read 60 of 60 frames under validation and 59 of 60 in the sandbox. The receiver can drop a busy frame.
+- Both final muted live HUD checks passed with 22 controls in one page. The mouse reached Temporal MetalFX at 720p on a 1080p drawable and restored spatial scaling. Both comparisons, the compact and docked views, full screen, Command-T, Glass Orchid, ray glass, fog, held refinement, Core ML, H.264 and clean output worked. The initial short samples measured about 58 distinct presentations per second. They do not replace the earlier full-film audit. The 25 catalogs have 171 matching keys.
+- Both builds passed the film core checks. The standard build passed the 15-control HUD and all 32 image checks including the scalar SIREN comparison at 118 s. Its maximum channel difference was 6/255 against the 10/255 limit. The prior standard, new standard and default parity previews produced identical PNGs at 154 and 250 s. Windows sources and shared assets were unchanged.
+
+The Family comparison used native 1440p and the same 1080p input size for both upscalers. It sampled 21 moving frames around each orchid shot and 61 around 250 s after three warmups. The table gives whole-frame offscreen GPU p95 and total green reversals using the criterion above. PSNR uses all final RGB channels at the center playhead against the matching native frame.
+
+| Time | GPU p95 in ms, native / spatial / temporal | Green reversals, native / spatial / temporal | PSNR in dB, spatial / temporal |
+| --- | ---: | ---: | ---: |
+| 105 s | 13.154 / 9.808 / 11.609 | 7,268 / 9,491 / 3,035 | 27.990 / 30.701 |
+| 154 s | 16.390 / 12.020 / 14.300 | 5,067 / 8,741 / 1,169 | 29.088 / 32.128 |
+| 197 s | 12.194 / 9.428 / 11.337 | 18,142 / 16,733 / 4,421 | 28.422 / 30.876 |
+| 250 s | 14.510 / 18.770 / 11.111 | 728,552 / 624,003 / 637,565 | 24.727 / 27.140 |
+
+Temporal reduced reversals against spatial by 87% at 154 s and 74% at 197 s, but raised them by 2.17% around the rapidly rotating blades at 250 s. It also softened fine detail. At 154 s the mean absolute horizontal green difference was 4.54 levels native, 5.94 spatial and 2.06 temporal. In the 360p to 540p diagnostic the temporal route increased reversals at all three orchid shots. Leave temporal opt-in and preserve the authored rotor motion. A wider shimmer and highlight review remains open.
+
+### Hardware codec shutdown
+
+An early live reset crashed on the Metal completion queue in `CVMetalTextureCache::bufferBackingNotInUse` during release of a decoded surface. Each input and output surface now retains its own cache through the release of its Core Video mapping. The regression test stopped the codec and confirmed destruction of the worker session before submitting an already recorded GPU read. Twelve such stops passed in each edition. Both moving runs sampled verified hardware on all 60 frames. The sandbox run saw 58 distinct frames, maximum age 33.34 ms and GPU p95 14.84 ms. The final live resets exited cleanly.
 
 ## Remaining release checks
 

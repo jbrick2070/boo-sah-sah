@@ -145,6 +145,8 @@
     "mac.demo.focus": "Hloubka ostrosti",
     "mac.demo.held": "Zpřesnit při pauze",
     "mac.demo.spatial": "Prostorový filtr",
+    "mac.demo.spatialFX": "Prostorové MetalFX",
+    "mac.demo.temporal": "Časové MetalFX",
     "mac.demo.loading": "Příprava…",
     "mac.demo.stats": "Statistiky",
     "mac.demo.effects": "Efekty",

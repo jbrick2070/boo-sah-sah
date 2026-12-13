@@ -145,6 +145,8 @@
     "mac.demo.focus": "Dybdeskarphed",
     "mac.demo.held": "Forfin ved pause",
     "mac.demo.spatial": "Rumligt filter",
+    "mac.demo.spatialFX": "Rumlig MetalFX",
+    "mac.demo.temporal": "Tidsbaseret MetalFX",
     "mac.demo.loading": "Forbereder…",
     "mac.demo.stats": "Statistik",
     "mac.demo.effects": "Effekter",

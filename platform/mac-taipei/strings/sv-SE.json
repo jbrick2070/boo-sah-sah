@@ -145,6 +145,8 @@
     "mac.demo.focus": "Skärpedjup",
     "mac.demo.held": "Förfina vid paus",
     "mac.demo.spatial": "Rumsligt filter",
+    "mac.demo.spatialFX": "Rumslig MetalFX",
+    "mac.demo.temporal": "Tidsbaserad MetalFX",
     "mac.demo.loading": "Förbereder…",
     "mac.demo.stats": "Statistik",
     "mac.demo.effects": "Effekter",

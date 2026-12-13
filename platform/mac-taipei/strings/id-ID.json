@@ -145,6 +145,8 @@
     "mac.demo.focus": "Kedalaman bidang",
     "mac.demo.held": "Perhalus saat jeda",
     "mac.demo.spatial": "Filter spasial",
+    "mac.demo.spatialFX": "MetalFX spasial",
+    "mac.demo.temporal": "MetalFX temporal",
     "mac.demo.loading": "Menyiapkan…",
     "mac.demo.stats": "Statistik",
     "mac.demo.effects": "Efek",

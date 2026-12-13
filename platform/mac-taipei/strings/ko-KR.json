@@ -145,6 +145,8 @@
     "mac.demo.focus": "피사계 심도",
     "mac.demo.held": "일시 정지 시 화질 개선",
     "mac.demo.spatial": "공간 필터",
+    "mac.demo.spatialFX": "MetalFX 공간 업스케일링",
+    "mac.demo.temporal": "MetalFX 시간 업스케일링",
     "mac.demo.loading": "준비 중…",
     "mac.demo.stats": "통계",
     "mac.demo.effects": "효과",
