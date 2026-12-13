@@ -183,6 +183,29 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
         try checkClean(mesh.lastFrameScaled == fx && sample.scaledClean.isEmpty != fx, "scaling route")
         try compare(sample, cue, previous: last)
         try checkClean(feed.status.width == (fx ? width : min(width, limit * 16 / 9)), "wrong source size")
+        #if BOO_FILM_FOG
+        if fx && FilmFog.supported(mesh.device, film.resourcesURL) {
+            let root = film.resourcesURL.appendingPathComponent("ray-materials")
+            let ray = try mesh.makeDemoRays(libraryURL: root.appendingPathComponent("boo-ray-materials.metallib"),
+                                           conversionURL: root.appendingPathComponent("conversion.json"))
+            _ = try ray.atlas.diagnosticWait(timeout: 60)
+            ray.traceGlass = true
+            mesh.installDemoRays(ray)
+            let analytic = try capture(cue, width: width)
+            try compare(analytic, cue)
+            mesh.fogEnabled = true
+            let volume = try capture(cue, width: width, monitor: true)
+            try compare(volume, cue)
+            try checkClean(mesh.lastFrameScaled && (mesh.lastFog?.afterCompletion().queries ?? 0) > 0 &&
+                           !volume.scaledClean.isEmpty && digest(analytic) != digest(volume), "scaled fog absent")
+            mesh.fogEnabled = false
+            let restored = try capture(cue, width: width)
+            try compare(restored, cue)
+            try checkClean(digest(restored) == digest(analytic), "scaled fog survived disable")
+            mesh.installDemoRays(nil)
+            print("PASS: froxel fog through MetalFX to RGB10 receiver, monitor isolation and exact restore")
+        }
+        #endif
     }
     film.renderHeightLimit = nil
     // An incompatible input cannot stay in Ready and trigger a draw loop.

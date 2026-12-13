@@ -135,6 +135,7 @@
     "mac.demo.probe": "Teste de hardware",
     "mac.demo.rays": "Ray tracing",
     "mac.demo.glass": "Vidro com ray tracing",
+    "mac.demo.analyticFog": "Névoa analítica",
     "mac.demo.path": "Traçado de caminhos",
     "mac.demo.grade": "Gradação de cores",
     "mac.demo.shading": "Sombreamento neural",

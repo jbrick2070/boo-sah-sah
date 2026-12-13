@@ -315,6 +315,7 @@
     "mac.demo.probe": "Hardware test",
     "mac.demo.rays": "Ray tracing",
     "mac.demo.glass": "Ray-traced glass",
+    "mac.demo.analyticFog": "Analytic fog",
     "mac.demo.path": "Path tracing",
     "mac.demo.grade": "Film grade",
     "mac.demo.shading": "Neural shading",

@@ -109,6 +109,9 @@ final class FilmRayLighting {
     /// The authored High four-sample diffuse path in the opaque ray fragment.
     /// Enabled only by the demo HUD or a gate, on frames that already use the ray scene.
     var highDiffusePath = false
+    #if BOO_FILM_FOG
+    var fog: FilmFog?
+    #endif
     /// Route primary glass through PSRay only on a fully covered frame.
     var traceGlass = false
     /// The glass gate isolates the authored query counters from other opaque draws.

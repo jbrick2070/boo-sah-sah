@@ -135,6 +135,7 @@
     "mac.demo.probe": "Hardwaretest",
     "mac.demo.rays": "Raytracing",
     "mac.demo.glass": "Glas met raytracing",
+    "mac.demo.analyticFog": "Analytische mist",
     "mac.demo.path": "Pathtracing",
     "mac.demo.grade": "Filmkleurcorrectie",
     "mac.demo.shading": "Neurale shading",

@@ -135,6 +135,7 @@
     "mac.demo.probe": "Uji perangkat keras",
     "mac.demo.rays": "Ray tracing",
     "mac.demo.glass": "Kaca dengan ray tracing",
+    "mac.demo.analyticFog": "Kabut analitik",
     "mac.demo.path": "Pelacakan jalur",
     "mac.demo.grade": "Gradasi warna film",
     "mac.demo.shading": "Shading neural",

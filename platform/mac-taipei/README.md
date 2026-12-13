@@ -74,6 +74,7 @@ Click a row to switch an effect, including while paused. Clicking an IDLE row di
 | --- | --- |
 | Ray tracing | Builds the acceleration structures in the background, then lights covered batches with Metal rays. The player keeps raster lighting during preparation, on unsupported shots and on failure. First-time Metal pipeline compilation can take over a minute. |
 | Ray-traced glass | Enables scene rays and traces refraction through the original glass materials. Switching just the glass off restores snapshot refraction and keeps the selected ray quality. Disabling ray tracing clears this switch too. |
+| Froxel volumetric fog | Enables scene rays and ray-traced glass. Shows the number of shadow rays in the fog, or the grid size during Shanghai's skylight shot. Switch it off to compare with analytic fog. |
 | Path tracing | Enables rays and four diffuse paths in eligible opaque draws. |
 | Spatial resolve | Enables both dependencies and applies the authored 16-tap spatial filter. Disabling a dependency disables the stages that require it. |
 | Refine on pause | Enables the full High ray path. Press **Space** on a shot to accumulate samples. The row shows the number of samples per pixel (SPP). Resume to return to the moving spatial filter. |
@@ -93,7 +94,7 @@ Click a row to switch an effect, including while paused. Clicking an IDLE row di
 | H.264 | Selects hardware VideoToolbox for Signal Hijack or the HUD monitor at 245–275 s. Enable **V** for an immediate full-screen test while playing. The shader takes over during startup, on pause or when the hardware frame is late. |
 | Clean output · XPC | **O** sends the film texture to the bundled Metal receiver. The row shows its height and acknowledged frame count. **⌘O** still opens a song. |
 
-The lightweight player built with plain `bash build.sh` omits XPC output, neural shading and the radiance cache. It leaves the optional ray, director and VideoToolbox controls unavailable. The release defaults stay on raster lighting and the scripted director. The original 60-second slice retains its own overlay.
+The lightweight player built with plain `bash build.sh` omits XPC output, neural shading, the radiance cache and volumetric fog. It leaves the optional ray, director and VideoToolbox controls unavailable. The release defaults stay on raster lighting and the scripted director. The original 60-second slice retains its own overlay.
 
 ### Neural shading
 
@@ -127,7 +128,7 @@ BOO_CACHE_PROFILE=1 "$preview" --selftest-radiance-cache
 
 ### Live HUD check
 
-On an unlocked desktop with no other player running, launch the parity preview with `--selftest-live-hud`. It opens one muted film window, uses AppKit mouse events inside that window to test the network rows, both A/B targets and the resolution control, then exercises the compact, docked and full views. It opens the Technologies panel through the Command-T menu shortcut and enters and exits native full screen. It also checks live frame rates, Glass Orchid, ray-traced glass, paused refinement, Core ML, VideoToolbox and the clean receiver. The window closes at the end. Use `--edition midnight --lang ar-SA --selftest-live-hud` for the right-to-left layout. This test seeks deliberately. Use the [live presentation audit](#live-presentation-audit) to measure continuous playback.
+On an unlocked desktop with no other player running, launch the parity preview with `--selftest-live-hud`. It opens one muted film window, uses AppKit mouse events inside that window to test the network rows, both A/B targets and the resolution control, then exercises the compact, docked and full views. It opens the Technologies panel through the Command-T menu shortcut and enters and exits native full screen. It also checks live frame rates, Glass Orchid, ray-traced glass, the fog switch at 250 s, paused refinement, Core ML, VideoToolbox and the clean receiver. The window closes at the end. Use `--edition midnight --lang ar-SA --selftest-live-hud` for the right-to-left layout. This test seeks deliberately. Use the [live presentation audit](#live-presentation-audit) to measure continuous playback.
 
 ### Private clean output
 
@@ -173,6 +174,22 @@ MTL_DEBUG_LAYER=1 "$bin" --selftest-ray-glass
 
 The test counts queries from glass draws separately, compares the clean canvas with snapshot refraction, repeats the frame, and checks exact restoration after switching off. At 105 and 250 s it also compares unsplit High against the 16-tap resolve. Glass sets a far-depth sentinel to exclude its pixels from the spatial filter. The test compares every excluded RGB value before particles and checks physical and focus depth. This comparison uses two Mac routes. A matched Windows image comparison remains open.
 
+### Froxel volumetric fog
+
+Pause at 250 seconds and select **Froxel volumetric fog** or **FOG** in the compact HUD. Once the ray scene is ready the row shows **LIVE** and the last completed frame's volume shadow query count. Toggle fog to compare the same shot with analytic haze. Ray tracing and ray-traced glass stay enabled after this comparison. Switching either one off clears fog. Use **Restore defaults** to return to raster lighting.
+
+The four exterior windows are 0–45, 82–90, 245–275 and 301–331 seconds, each ending before the listed end time. Shanghai uses broad skylight and local lamps, so the row shows **96×54×48** and **⌘T** reports zero shadow queries. The control is idle outside those windows and while refining a paused frame. If a draw lacks a current acceleration structure, complete pane coverage or volume resources, it keeps analytic fog. A missing library or failed pipeline makes the control unavailable.
+
+The Metal kernels use the Windows `froxel_fog.hlsl` grid with logarithmic depth slices, directional shadows, cloud attenuation, city lights and the same phase functions. Three separable filters precede integration along the view ray. The scene keeps its distant haze. The volume covers the near segment once, after primary glass and before particles, neural processing and bloom. Each draw rebuilds the grid from scratch. On Mac the composite uses the internal scene resolution before spatial MetalFX. Windows with DLSS resolves before fog. Compare at native resolution.
+
+```sh
+bin=".build/Taipei Parity Preview.app/Contents/MacOS/TaipeiPreview"
+MTL_DEBUG_LAYER=1 "$bin" --selftest-froxel-fog
+BOO_FOG_PROFILE=1 "$bin" --selftest-froxel-fog
+```
+
+Set `BOO_HUD_CAPTURE_DIR` to an existing directory to save both versions of each shot. The profile compares native 1440p clean brightness and GPU time with the same ray and glass settings. The [M6 results](../../docs/UNIFIED_QA.md#volumetric-fog) exceed the 60 fps frame budget, so the effect starts off.
+
 ### Refine on pause
 
 This optional control uses the original portable Windows accumulation shaders. While paused, the player jitters the projection using the 64-position Halton sequence, changes the path seed and narrows the spatial filter. It averages the HDR picture after glass and before particles, grading or the HUD. A persistent RGBA32F target holds the weighted mean of samples clamped to luminance 48. The blend weight is 1/N. Automatic refinement stops at 4,096 samples. Moving playback, the end card after playback stops, the orbital cutaway and a missing ray scene do not keep refining.
@@ -203,7 +220,7 @@ Each row measures 21 consecutive 2560×1440 offscreen GPU frames after three war
 
 ### Remaining Windows comparisons
 
-Track [Windows controls and comparisons](../../docs/USER_GUIDE.md) feature by feature. MetalFX temporal scaling, temporal denoising and frame interpolation have capability checks only. Other gaps include additional scene comparisons, froxel fog and external clean texture sharing in the sandbox. The local clean RGB10A2 stage precedes the HUD. NVIDIA Reflex, DLSS, CUDA and NVENC are specific to Windows builds.
+Track [Windows controls and comparisons](../../docs/USER_GUIDE.md) feature by feature. MetalFX temporal scaling, temporal denoising and frame interpolation have capability checks only. Other gaps include matched scene comparisons and external clean texture sharing in the sandbox. The local clean RGB10A2 stage precedes the HUD. NVIDIA Reflex, DLSS, CUDA and NVENC are specific to Windows builds.
 
 ## Shader provenance and ray diagnostics
 

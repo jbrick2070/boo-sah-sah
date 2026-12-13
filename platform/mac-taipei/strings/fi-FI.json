@@ -135,6 +135,7 @@
     "mac.demo.probe": "Laitetesti",
     "mac.demo.rays": "Säteenseuranta",
     "mac.demo.glass": "Lasin säteenseuranta",
+    "mac.demo.analyticFog": "Analyyttinen sumu",
     "mac.demo.path": "Polunseuranta",
     "mac.demo.grade": "Elokuvan värimäärittely",
     "mac.demo.shading": "Neuraalinen sävytys",

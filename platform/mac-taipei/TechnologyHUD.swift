@@ -14,6 +14,11 @@ struct DemoFrame {
     let batches, glassBatches, rasterPanes, historySamples: Int
     let resolution: (width: Int, height: Int, outputWidth: Int, outputHeight: Int)?
     var gpuMS: Double = 0
+    #if BOO_FILM_FOG
+    private var fogSample: FilmFog.Sample?
+    private(set) var fog: FilmFog.Report?
+    let fogFallback: Bool
+    #endif
     #if BOO_FILM_SHADING
     private var shadingSample: FilmShading.Sample?
     private(set) var shading: FilmShading.Result?
@@ -38,6 +43,10 @@ struct DemoFrame {
         audio = live.audioLevel > 0 || live.audioBeat > 0
         focus = mesh?.lastFrameFocus == true
         scaled = mesh?.lastFrameScaled == true
+        #if BOO_FILM_FOG
+        fogSample = mesh?.lastFog
+        fogFallback = mesh?.fogFallback == true
+        #endif
         #if BOO_FILM_SHADING
         shadingSample = mesh?.lastShading
         shadingFailed = mesh?.shadingFailed == true
@@ -48,6 +57,10 @@ struct DemoFrame {
     func timed(_ ms: Double) -> Self {
         var copy = self
         copy.gpuMS = ms
+        #if BOO_FILM_FOG
+        copy.fog = fogSample?.afterCompletion()
+        copy.fogSample = nil
+        #endif
         #if BOO_FILM_SHADING
         if let sample = shadingSample {
             copy.shading = sample.afterCompletion()
@@ -70,6 +83,9 @@ enum DemoEffect: String, CaseIterable, Identifiable {
     case shading, shadingSplit, cache, cacheSplit
     #endif
     case director, reactive, hijack, codec
+    #if BOO_FILM_FOG
+    case fog
+    #endif
     #if BOO_FILM_CLEAN
     case clean
     #endif
@@ -85,6 +101,9 @@ enum DemoEffect: String, CaseIterable, Identifiable {
         switch self {
         case .rays: return "RT"
         case .glass: return "GLASS"
+        #if BOO_FILM_FOG
+        case .fog: return "FOG"
+        #endif
         case .path: return "PT"
         case .spatial: return "16×"
         case .held: return "SPP"
@@ -126,13 +145,14 @@ struct DashboardLayout {
     let panelSize: CGSize
     static func barHeight(_ width: CGFloat) -> CGFloat { width < 690 ? 26 : 34 }
     static func barInset(_ height: CGFloat) -> CGFloat { height * 0.036 }
+    static let rowCount = DemoEffect.allCases.count - DemoEffect.allCases.compactMap(\.comparison).count
+    static let rowHeight: CGFloat = rowCount > 18 ? 17 : 18
 
     init(in size: CGSize) {
         margin = min(16, max(6, size.height * 0.023))
         width = min(440, max(284, size.width * 0.365))
         // Each comparison shares its network's row in the full dashboard.
-        let inline = DemoEffect.allCases.compactMap(\.comparison).count
-        contentHeight = 235 + 18 * CGFloat(DemoEffect.allCases.count - inline)
+        contentHeight = 235 + Self.rowHeight * CGFloat(Self.rowCount)
         // Keep the complete panel visible at 960×540. Borrow empty space
         // above the transport before scrolling, including on the right.
         let clearance = Self.barHeight(size.width) + Self.barInset(size.height) + 8
@@ -184,6 +204,10 @@ struct DashboardLayout {
     private var resumeFilm = false
     private var rayError = false
     private let raySupport: Bool
+    #if BOO_FILM_FOG
+    private let fogSupport: Bool
+    private var beforeFogPreparation: (mode: DemoRayMode, glass: Bool)?
+    #endif
     private let initialTensor, initialMetalFX: Bool
     @Published private(set) var rows: [DemoRow] = []
     @Published private(set) var telemetry = ""
@@ -201,6 +225,9 @@ struct DashboardLayout {
         self.details = details
         initialTensor = renderer.filmRenderer.neuralCausticsEnabled
         initialMetalFX = renderer.useMetalFX
+        #if BOO_FILM_FOG
+        fogSupport = FilmFog.supported(renderer.pipeline.device, renderer.resourcesURL)
+        #endif
         raySupport = renderer.pipeline.device.supportsRaytracingFromRender &&
             FileManager.default.fileExists(atPath: renderer.resourcesURL.appendingPathComponent(
                 "ray-materials/boo-ray-materials.metallib").path)
@@ -420,6 +447,16 @@ struct DashboardLayout {
             if used { detail = "\(count) PSRay" }
             else if on && s.preparingRays { detail = text("loading") }
             else if on && (frame?.rasterPanes ?? 0) > 0 { detail = "Raster" }
+        #if BOO_FILM_FOG
+        case .fog:
+            title = strings.text("mac.tech.row.froxel_fog", fallback: "Froxel volumetric fog")
+            on = s.fogEnabled
+            available = on || (fogSupport && !s.fogFailed)
+            used = on && frame?.fog != nil
+            if used { detail = frame?.fog?.detail ?? "" }
+            else if on && s.preparingRays { detail = text("loading") }
+            else if on && frame?.fogFallback == true { detail = text("analyticFog") }
+        #endif
         case .metalFX:
             title = "MetalFX"
             available = film.demoMesh?.supportsMetalFXSpatial == true
@@ -541,6 +578,10 @@ struct DashboardLayout {
         let current = row(effect, renderer.liveSnapshot())
         guard current.available, current.enabled != enabled, !renderer.useM1Slice else { return }
         fault = nil
+        #if BOO_FILM_FOG
+        // An explicit change to a ray control supersedes the automatic request.
+        if [.rays, .glass, .path, .spatial, .held].contains(effect) { beforeFogPreparation = nil }
+        #endif
         switch effect {
         case .metalFX: film.useMetalFX = enabled
         case .caustics: film.neuralCausticsEnabled = enabled
@@ -584,7 +625,23 @@ struct DashboardLayout {
         case .rays: requestRays(enabled ? .rays : .raster)
         case .glass:
             renderer.demoRayGlass = enabled
+            #if BOO_FILM_FOG
+            if !enabled { film.demoMesh?.fogEnabled = false }
+            #endif
             requestRays(max(.rays, renderer.demoRayMode))
+        #if BOO_FILM_FOG
+        case .fog:
+            film.demoMesh?.fogEnabled = enabled
+            if enabled {
+                if cachedRay == nil { beforeFogPreparation = (renderer.demoRayMode, renderer.demoRayGlass) }
+                renderer.demoRayGlass = true
+                requestRays(max(.rays, renderer.demoRayMode))
+            } else if let before = beforeFogPreparation {
+                beforeFogPreparation = nil
+                renderer.demoRayGlass = before.glass
+                requestRays(before.mode)
+            }
+        #endif
         case .path: requestRays(enabled ? .path : .rays)
         case .spatial: requestRays(enabled ? .spatial : .path)
         case .held: requestRays(enabled ? .held : .spatial)
@@ -619,6 +676,9 @@ struct DashboardLayout {
         renderer.enableSignalHijack = false
         fault = nil
         cachedRay = nil
+        #if BOO_FILM_FOG
+        renderer.demoFogFailed = false
+        #endif
         changed()
     }
 
@@ -636,6 +696,10 @@ struct DashboardLayout {
         renderer.demoRayPreparing = false
         guard let mesh = film.demoMesh, mode != .raster else {
             renderer.demoRayGlass = false
+            #if BOO_FILM_FOG
+            beforeFogPreparation = nil
+            film.demoMesh?.fogEnabled = false
+            #endif
             film.demoMesh?.heldEnabled = false
             film.demoMesh?.installDemoRays(nil)
             return
@@ -678,7 +742,17 @@ struct DashboardLayout {
             switch prepared {
             case .success(let ray):
                 self.cachedRay = ray
+                #if BOO_FILM_FOG
+                self.renderer.demoFogFailed = ray.fog == nil
+                if ray.fog == nil { mesh.fogEnabled = false }
+                if ray.fog == nil, let before = self.beforeFogPreparation {
+                    self.renderer.demoRayGlass = before.glass
+                    self.requestRays(before.mode)
+                } else { self.requestRays(requested) }
+                self.beforeFogPreparation = nil
+                #else
                 self.requestRays(requested)
+                #endif
             case .failure(let error):
                 self.requestRays(.raster)
                 self.rayError = true
@@ -857,6 +931,9 @@ struct DemoSurface: View {
             #if BOO_FILM_CLEAN
             engineRows([.clean])
             #endif
+            #if BOO_FILM_FOG
+            engineRows([.fog])
+            #endif
             HStack {
                 Text(hud.text("effects").uppercased()).tracking(0.8)
                 Spacer()
@@ -982,7 +1059,7 @@ struct DemoSurface: View {
                                 .background(color.opacity(0.09))
                                 .overlay(Rectangle().strokeBorder(color.opacity(0.7), lineWidth: 0.7))
                         }
-                        .padding(.horizontal, 4).frame(height: 18)
+                        .padding(.horizontal, 4).frame(height: DashboardLayout.rowHeight)
                         .background(row.enabled ? jade.opacity(0.055) : .white.opacity(0.025))
                         .overlay(alignment: .bottom) { Rectangle().fill(jade.opacity(0.18)).frame(height: 0.5) }
                         .contentShape(Rectangle())
@@ -995,7 +1072,7 @@ struct DemoSurface: View {
                     if let id = effect.comparison, let split = hud.rows.first(where: { $0.id == id }) {
                         let tint = split.active ? jade : split.enabled ? amber : Color.white.opacity(0.7)
                         Button { hud.set(id, !split.enabled) } label: {
-                            Text("A/B").foregroundStyle(tint).frame(width: 38, height: 18)
+                            Text("A/B").foregroundStyle(tint).frame(width: 38, height: DashboardLayout.rowHeight)
                                 .background(tint.opacity(split.enabled ? 0.2 : 0.05))
                                 .overlay(Rectangle().strokeBorder(tint.opacity(0.65)))
                                 .contentShape(Rectangle())

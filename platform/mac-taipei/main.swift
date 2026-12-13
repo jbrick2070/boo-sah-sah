@@ -246,6 +246,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     var demoRayGlass = false
     var comparingTextures = false
     var demoRayPreparing = false
+    #if BOO_FILM_FOG
+    var demoFogFailed = false
+    #endif
     var onTransport: (() -> Void)?
     var onSettingsChanged: (() -> Void)?
     private let inFlightSemaphore = DispatchSemaphore(value: 3)
@@ -305,6 +308,10 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         snapshot.demo = demoFrame
         snapshot.rayMode = demoRayMode
         snapshot.rayGlass = demoRayGlass
+        #if BOO_FILM_FOG
+        snapshot.fogEnabled = filmRenderer.demoMesh?.fogEnabled == true
+        snapshot.fogFailed = demoFogFailed
+        #endif
         snapshot.preparingRays = demoRayPreparing
         snapshot.textureEvidence = textureEvidence
         snapshot.particlesEnabled = filmRenderer.particlesEnabled
@@ -1370,6 +1377,9 @@ func printHelp() {
     print("  --coreml-director           Enable the Madame N director for live playback")
     print("  --selftest-held-history     Check paused High HDR accumulation and invalidation")
     print("  --selftest-ray-glass        Check primary glass queries, split shading and raster fallback")
+    #if BOO_FILM_FOG
+    print("  --selftest-froxel-fog       Check volume injection, lighting, integration, composite and fallback")
+    #endif
     print("  --selftest-film-director    Check model fidelity and scene modulation offscreen")
     #endif
     #if BOO_FILM_SHADING
@@ -1628,6 +1638,12 @@ func printHelp() {
         try runFilmGlassGate(renderer.filmRenderer)
         return
     }
+    #if BOO_FILM_FOG
+    if arguments == ["--selftest-froxel-fog"] {
+        try runFilmFogGate(renderer.filmRenderer)
+        return
+    }
+    #endif
     if arguments == ["--selftest-film-director"] {
         try runDirectorGate(renderer.filmRenderer)
         return

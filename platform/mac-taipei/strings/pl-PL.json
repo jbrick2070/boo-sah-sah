@@ -135,6 +135,7 @@
     "mac.demo.probe": "Test sprzętu",
     "mac.demo.rays": "Ray tracing",
     "mac.demo.glass": "Szkło z ray tracingiem",
+    "mac.demo.analyticFog": "Mgła analityczna",
     "mac.demo.path": "Śledzenie ścieżek",
     "mac.demo.grade": "Kolorystyka filmu",
     "mac.demo.shading": "Cieniowanie neuronowe",

@@ -69,6 +69,10 @@ struct TechnologySnapshot {
     var demo: DemoFrame?
     var rayMode = DemoRayMode.raster
     var rayGlass = false
+    #if BOO_FILM_FOG
+    var fogEnabled = false
+    var fogFailed = false
+    #endif
     var preparingRays = false
     var textureEvidence: String?
     var particlesEnabled = true
@@ -484,11 +488,34 @@ func technologies(
         #endif
     }()
 
+    #if BOO_FILM_FOG
+    let froxelLine: TechnologyLine = {
+        let name = strings.text("mac.tech.row.froxel_fog", fallback: "Froxel volumetric fog")
+        let analytic = strings.text("mac.demo.analyticFog", fallback: "Analytic fog")
+        guard !snapshot.fogFailed && FilmFog.supported(pipeline.device, resourcesURL) else {
+            return TechnologyLine(technology: name, status: unavailableStatus, evidence: analytic)
+        }
+        guard snapshot.fogEnabled else {
+            return TechnologyLine(technology: name, status: disabledStatus, evidence: analytic)
+        }
+        if let fog = snapshot.demo?.fog {
+            return TechnologyLine(technology: name, status: activeStatus,
+                                  evidence: "Metal · \(FilmFog.grid) · RT \(fog.queries) · HG + Draine")
+        }
+        if snapshot.demo?.fogFallback == true && !snapshot.preparingRays {
+            return TechnologyLine(technology: name, status: fallbackStatus("mac.demo.analyticFog", fallback: analytic),
+                                  evidence: "Metal · \(analytic)")
+        }
+        return TechnologyLine(technology: name, status: strings.text("mac.demo.idle", fallback: "Idle"),
+                              evidence: snapshot.preparingRays ? strings.text("mac.demo.loading", fallback: "Loading") : analytic)
+    }()
+    #else
     let froxelLine = TechnologyLine(
         technology: strings.text("mac.tech.row.froxel_fog", fallback: "Froxel volumetric fog"),
         status: windowsOnlyStatus,
         evidence: strings.text("mac.tech.ev.froxel_fog", fallback: "D3D12 3D compute fog grid (Mac uses analytic shader fog)")
     )
+    #endif
 
     let spoutLine = TechnologyLine(
         technology: strings.text("mac.tech.row.spout2", fallback: "Spout2 clean texture sharing"),

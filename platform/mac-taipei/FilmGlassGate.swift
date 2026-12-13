@@ -26,23 +26,6 @@ func runFilmGlassGate(_ film: FilmRenderer) throws {
         a.output == b.output && a.canvasClean == b.canvasClean && a.hdr == b.hdr &&
         a.distance == b.distance && a.dofDistance == b.dofDistance
     }
-    func save(_ capture: Frame, _ name: String) throws {
-        guard let dir = ProcessInfo.processInfo.environment["BOO_HUD_CAPTURE_DIR"] else { return }
-        let url = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent(name + ".png")
-        guard let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 640, pixelsHigh: 360, bitsPerSample: 8,
-                                           samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
-                                           bytesPerRow: 2560, bitsPerPixel: 32), let dst = image.bitmapData else {
-            throw PreviewError("No glass image for \(name)")
-        }
-        dst.update(from: capture.output, count: capture.output.count)
-        for i in stride(from: 0, to: capture.output.count, by: 4) {
-            let b = dst[i]
-            dst[i] = dst[i + 2]
-            dst[i + 2] = b
-        }
-        guard let png = image.representation(using: .png, properties: [:]) else { throw PreviewError("No PNG for \(name)") }
-        try png.write(to: url)
-    }
 
     mesh.installDemoRays(nil)
     let raster = try frame(105), orbit = try frame(298)
@@ -78,8 +61,8 @@ func runFilmGlassGate(_ film: FilmRenderer) throws {
                   glass.dofDistance.allSatisfy { Float(bitPattern: $0).isFinite }, "non-finite \(t)")
         try check(q > 0 && report.glassRayBatches > 0 && changed > 0, "missing queries or image impact \(t)")
         if [95, 105, 154, 197, 250].contains(t) {
-            try save(hybrid, "hybrid-\(Int(t))")
-            try save(glass, "glass-\(Int(t))")
+            try hybrid.saveGatePNG("hybrid-\(Int(t))")
+            try glass.saveGatePNG("glass-\(Int(t))")
         }
         try check(identical(try frame(t), glass) && queries() == q, "repeat \(t)")
         ray.traceGlass = false
@@ -146,4 +129,26 @@ func runFilmGlassGate(_ film: FilmRenderer) throws {
     ray.traceGlass = true
     try check(identical(try frame(105, held: true), first) && mesh.historySamples == 1, "held restore")
     print("Ray glass passed | \(cues.count) query-positive cues | stale, forced, orbital and held restores")
+}
+
+// Native-size BGRA diagnostics, only when an explicit capture directory is supplied.
+extension FilmMeshRenderer.GateCapture {
+    func saveGatePNG(_ name: String) throws {
+        guard let dir = ProcessInfo.processInfo.environment["BOO_HUD_CAPTURE_DIR"] else { return }
+        let url = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent(name + ".png")
+        guard output.count == width * height * 4,
+              let image = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8,
+                                           samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                           bytesPerRow: width * 4, bitsPerPixel: 32), let dst = image.bitmapData else {
+            throw PreviewError("No native gate image for \(name)")
+        }
+        dst.update(from: output, count: output.count)
+        for i in stride(from: 0, to: output.count, by: 4) {
+            let b = dst[i]
+            dst[i] = dst[i + 2]
+            dst[i + 2] = b
+        }
+        guard let png = image.representation(using: .png, properties: [:]) else { throw PreviewError("No PNG for \(name)") }
+        try png.write(to: url)
+    }
 }

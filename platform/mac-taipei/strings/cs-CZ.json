@@ -135,6 +135,7 @@
     "mac.demo.probe": "Test hardwaru",
     "mac.demo.rays": "Ray tracing",
     "mac.demo.glass": "Sklo s ray tracingem",
+    "mac.demo.analyticFog": "Analytická mlha",
     "mac.demo.path": "Trasování cest",
     "mac.demo.grade": "Barevné ladění filmu",
     "mac.demo.shading": "Neuronové stínování",

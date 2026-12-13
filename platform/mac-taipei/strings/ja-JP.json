@@ -135,6 +135,7 @@
     "mac.demo.probe": "ハードウェアテスト",
     "mac.demo.rays": "レイトレーシング",
     "mac.demo.glass": "ガラスのレイトレーシング",
+    "mac.demo.analyticFog": "解析フォグ",
     "mac.demo.path": "パストレーシング",
     "mac.demo.grade": "カラーグレーディング",
     "mac.demo.shading": "ニューラルシェーディング",

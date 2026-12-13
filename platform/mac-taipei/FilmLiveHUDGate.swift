@@ -64,25 +64,25 @@ import MetalKit
     }
     print(String(format: "Live HUD | %dx%d → %dx%d | render %.2f presented %.2f fps",
                  size.width, size.height, size.outputWidth, size.outputHeight, render, presented))
-    try await click(80, 27 + 7.5 * 18)
+    try await click(80, 27 + 7.5 * DashboardLayout.rowHeight)
     try await wait("cache row") { (renderer.demoFrame?.cache?.step ?? 0) >= 4 }
-    try await click(331, 27 + 7.5 * 18)
+    try await click(331, 27 + 7.5 * DashboardLayout.rowHeight)
     try await wait("cache A/B") { renderer.demoFrame?.cache?.split == true }
-    try await click(331, 27 + 6.5 * 18)
+    try await click(331, 27 + 6.5 * DashboardLayout.rowHeight)
     try await wait("neural grade A/B") { renderer.demoFrame?.shading?.split == true && renderer.demoFrame?.cache?.split == false }
-    try await click(331, 27 + 6.5 * 18)
+    try await click(331, 27 + 6.5 * DashboardLayout.rowHeight)
     try await wait("A/B restore") { renderer.demoFrame?.shading == nil && renderer.demoFrame?.cache != nil }
-    try await click(80, 27 + 7.5 * 18)
+    try await click(80, 27 + 7.5 * DashboardLayout.rowHeight)
     try await wait("training off") { !mesh.cacheRequest.requested && renderer.demoFrame != nil }
-    try await click(80, 27 + 6.5 * 18)
+    try await click(80, 27 + 6.5 * DashboardLayout.rowHeight)
     try await wait("grade on") { renderer.demoFrame?.shading != nil }
-    try await click(331, 27 + 6.5 * 18)
+    try await click(331, 27 + 6.5 * DashboardLayout.rowHeight)
     try await wait("grade comparison") { renderer.demoFrame?.shading?.split == true }
-    try await click(331, 27 + 6.5 * 18)
+    try await click(331, 27 + 6.5 * DashboardLayout.rowHeight)
     try await wait("previous grade") { renderer.demoFrame?.shading?.split == false }
-    try await click(80, 27 + 6.5 * 18)
+    try await click(80, 27 + 6.5 * DashboardLayout.rowHeight)
     try await wait("grade off") { !mesh.shadingRequest.requested }
-    try await click(112, 27 + 18 * 18 + 20 + 22 + 19 + 16 + 11)
+    try await click(112, 27 + CGFloat(DashboardLayout.rowCount) * DashboardLayout.rowHeight + 20 + 22 + 19 + 16 + 11)
     try await wait("720p") {
         guard let r = renderer.demoFrame?.resolution else { return false }
         return hud.limit == 720 && r.height == min(720, r.outputHeight)
@@ -118,12 +118,20 @@ import MetalKit
         try await wait("glass at \(t)") { (renderer.demoFrame?.glassBatches ?? 0) > 0 }
         print("PASS: \(clock.currentSeconds) s | \(renderer.demoFrame?.glassBatches ?? 0) ray glass batches")
     }
+    renderer.scrub(by: 250 - clock.currentSeconds)
+    try await wait("glass before fog") { (renderer.demoFrame?.glassBatches ?? 0) > 0 }
+    try await click(80, 27 + 9.5 * DashboardLayout.rowHeight)
+    try await wait("froxel fog") { (renderer.demoFrame?.fog?.queries ?? 0) > 0 }
+    print("PASS: fog row | \(renderer.demoFrame?.fog?.queries ?? 0) volume shadow queries")
     hud.set(.held, true)
-    try await wait("held refinement") { (renderer.demoFrame?.historySamples ?? 0) >= 2 }
+    try await wait("held refinement") { (renderer.demoFrame?.historySamples ?? 0) >= 2 && renderer.demoFrame?.fog == nil }
     try key(49, " ")
-    try await wait("moving spatial") { clock.isPlaying && renderer.demoFrame?.historySamples == 0 && renderer.demoFrame?.spatial == true }
+    try await wait("moving spatial") {
+        clock.isPlaying && renderer.demoFrame?.historySamples == 0 && renderer.demoFrame?.spatial == true &&
+        (renderer.demoFrame?.fog?.queries ?? 0) > 0
+    }
     hud.set(.rays, false)
-    print("PASS: held refinement and return to motion")
+    print("PASS: held refinement, fog bypass and return to moving volumetrics")
     renderer.scrub(by: 154 - clock.currentSeconds)
     hud.set(.director, true)
     try await wait("Core ML") { renderer.liveSnapshot().director == .active }

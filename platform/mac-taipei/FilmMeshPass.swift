@@ -214,6 +214,17 @@ final class FilmMeshRenderer {
     var particlesEnabled = true
     var bloomEnabled = true
     var filmGradeEnabled = true
+    #if BOO_FILM_FOG
+    var fogEnabled = false {
+        didSet {
+            if !fogEnabled { rayLighting?.fog?.releaseTextures() }
+            lastFog = nil
+            fogFallback = false
+        }
+    }
+    private(set) var lastFog: FilmFog.Sample?
+    private(set) var fogFallback = false
+    #endif
     #if BOO_FILM_SHADING
     private(set) var shadingRequest = FilmNeuralSwitch()
     private var cachedShading: FilmShading?
@@ -1381,6 +1392,12 @@ final class FilmMeshRenderer {
         let ray = try FilmRayLighting.make(device: device, vertexFunctions: vertexFunctions, atlas: atlas,
                                            libraryURL: libraryURL, conversionURL: conversionURL)
         atlas.startPreparation()
+        #if BOO_FILM_FOG
+        // The scene ray worker can compile these while the BLAS build runs.
+        // Failure of optional fog must leave ordinary ray lighting usable.
+        do { ray.fog = try FilmFog(device: device, resources: resourcesURL) }
+        catch { NSLog("Using analytic fog: %@", String(describing: error)) }
+        #endif
         return ray
     }
 
@@ -1835,6 +1852,24 @@ final class FilmMeshRenderer {
         }
 
         var sceneCB = frameView.scene_constants
+        #if BOO_FILM_FOG
+        // Use the same per-frame TLAS as PSRay. Snapshot glass would read an
+        // unfogged scene behind a pane. Retain analytic fog for that whole draw.
+        var fogPass: FilmFog.Prepared?
+        lastFog = nil
+        fogFallback = false
+        if fogEnabled, !wantsHistory, FilmFogConstants.eligible(frameView),
+           rayLighting?.diagnosticFourPathMarker != true {
+            if glassBatches.isEmpty, let snap = raySnapshot, let fog = rayLighting?.fog {
+                fogPass = fog.prepare(command, frame: frameView, scene: snap, hdr: targets.hdr,
+                                      lights: cityLightsBuffer, cells: cityLightCellsBuffer)
+            }
+            // The bit suppresses near analytic haze and light shafts. All
+            // draw variants, including mixed raster coverage, need to agree.
+            if fogPass != nil { sceneCB.interFlags |= FilmFog.bit }
+            else { fogFallback = true }
+        }
+        #endif
         // Ray-only Scene constants for the authored opaque ray fragment. The raster, depth, cutout, sky and glass stages keep
         // `sceneCB` untouched. High diffuse (source level 3 in interFlags bits 15-16) needs the same exact frame/TLAS readiness
         // as every other ray batch, a non-orbital beauty frame, and a non-Lite quality preset. Bit 17 stays clear.
@@ -2394,6 +2429,16 @@ final class FilmMeshRenderer {
             history.record(heldKey, prior: heldPrior, command: command)
         }
 
+        #if BOO_FILM_FOG
+        let sceneHDR: MTLTexture
+        if let fogPass {
+            sceneHDR = try fogPass.finish(command, hdr: targets.hdr, depth: targets.distance)
+            lastFog = fogPass.sample
+        } else { sceneHDR = targets.hdr }
+        #else
+        let sceneHDR = targets.hdr
+        #endif
+
         // 4.5. Pass 1.5: Live 3D Particle Simulation (CSLiveParticlesSub, 8192 GpuLiveParticle x 32 B)
         //      + Instanced Soft-Depth Additive HDR Shading (VSLiveParticles + PSLiveParticles)
         //      (from src/render/m1_taipei_slice.cpp:4388-4489; assets/shaders/m1_taipei_slice.hlsl:5318-5770)
@@ -2421,7 +2466,7 @@ final class FilmMeshRenderer {
 
             if lastFrameDrewParticles {
                 let partPass = MTLRenderPassDescriptor()
-                partPass.colorAttachments[0].texture = targets.hdr
+                partPass.colorAttachments[0].texture = sceneHDR
                 partPass.colorAttachments[0].loadAction = .load
                 partPass.colorAttachments[0].storeAction = .store
 
@@ -2453,7 +2498,7 @@ final class FilmMeshRenderer {
         // Windows CSNeuralComposite consumes the HDR scene after particles.
         // History, glass snapshots and linear depth are never re-graded in place.
         #if BOO_FILM_SHADING
-        var postHDR = targets.hdr
+        var postHDR = sceneHDR
         lastShading = nil
         lastCache = nil
         shadingFailed = shadingRequest.requested && shadingPass == nil
@@ -2463,7 +2508,7 @@ final class FilmMeshRenderer {
         // A second view of the same frame must never train it twice.
         var cacheImage: MTLTexture?
         if beauty, cacheRequest.requested, let radiance {
-            if let output = radiance.encode(command, hdr: targets.hdr, depth: targets.distance,
+            if let output = radiance.encode(command, hdr: sceneHDR, depth: targets.distance,
                                             frame: presentationFrame, split: cacheRequest.split, canonical: canonical) {
                 lastCache = output.sample
                 cacheImage = output.image
@@ -2472,7 +2517,7 @@ final class FilmMeshRenderer {
         if let cacheImage {
             postHDR = cacheImage
         } else if let shadingPass, beauty {
-            if let (image, sample) = shadingPass.encode(command, source: targets.hdr, depth: targets.distance,
+            if let (image, sample) = shadingPass.encode(command, source: sceneHDR, depth: targets.distance,
                                                         split: shadingRequest.split) {
                 postHDR = image
                 lastShading = sample
@@ -2482,7 +2527,7 @@ final class FilmMeshRenderer {
         }
         if canonical { presentationFrame &+= 1 }
         #else
-        let postHDR = targets.hdr
+        let postHDR = sceneHDR
         #endif
 
         // 5. Pass 2A & 2B: Six-Level Karis 13-Tap Downsample + Weighted 9-Tap Tent Additive HDR Bloom

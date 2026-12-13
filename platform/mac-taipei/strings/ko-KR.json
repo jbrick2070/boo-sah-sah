@@ -135,6 +135,7 @@
     "mac.demo.probe": "하드웨어 테스트",
     "mac.demo.rays": "레이 트레이싱",
     "mac.demo.glass": "유리 레이 트레이싱",
+    "mac.demo.analyticFog": "해석적 안개",
     "mac.demo.path": "패스 트레이싱",
     "mac.demo.grade": "색 보정",
     "mac.demo.shading": "뉴럴 셰이딩",

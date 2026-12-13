@@ -413,6 +413,13 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     hud.set(.hijack, false)
     #endif
     if hud.rows.contains(where: { $0.id == .rays && $0.available }) {
+        #if BOO_FILM_FOG
+        hud.set(.fog, true)
+        try verifyDemo(mesh.fogEnabled && renderer.demoRayPreparing && renderer.demoRayGlass, "fog preparation")
+        hud.set(.fog, false)
+        try verifyDemo(!mesh.fogEnabled && renderer.demoRayMode == .raster && !renderer.demoRayGlass,
+                       "fog warmup cancellation")
+        #endif
         hud.set(.spatial, true)
         hud.set(.glass, true)
         try verifyDemo(renderer.demoRayMode == .spatial && renderer.demoRayGlass, "glass dropped spatial request")
@@ -501,8 +508,48 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
         ray.forceFallback = false
         hud.set(.path, false)
         try verifyDemo(!ray.highDiffusePath && !ray.splitGuides && ray.traceGlass, "path dependencies")
+        #if BOO_FILM_FOG
+        func fogLine() -> TechnologyLine? {
+            let lines = technologies(for: renderer.pipeline, resourcesURL: renderer.resourcesURL, strings: strings,
+                                     snapshot: renderer.liveSnapshot(), runProbes: false)
+            return lines.first { $0.technology == strings.text("mac.tech.row.froxel_fog", fallback: "") }
+        }
+        let analytic = try frame(250)
+        renderer.demoFogFailed = true
+        hud.set(.fog, true)
+        try verifyDemo(!mesh.fogEnabled && fogLine()?.status == hud.unavailable, "unavailable fog")
+        renderer.demoFogFailed = false
+        hud.set(.fog, true)
+        try verifyDemo(renderer.demoFrame == nil && fogLine()?.status != hud.active, "premature fog badge")
+        let mist = try frame(250)
+        try verifyDemo(mist != analytic && (renderer.demoFrame?.fog?.queries ?? 0) > 0 &&
+                       hud.rows.contains { $0.id == .fog && $0.active } && fogLine()?.status == hud.active,
+                       "fog evidence and image")
+        try captureDemo(hud, "fog", film: mist)
+        _ = try frame(85)
+        try verifyDemo(renderer.demoFrame?.fog?.queries == 0 && renderer.demoFrame?.fog?.harbor == true &&
+                       fogLine()?.status == hud.active, "harbor skylight")
+        _ = try frame(105)
+        try verifyDemo(renderer.demoFrame?.fog == nil && renderer.demoFrame?.fogFallback == false &&
+                       fogLine()?.status != hud.active, "fog reported outside cue")
+        ray.fog?.forceAllocationFailure = true
+        try verifyDemo(try frame(250) == analytic && renderer.demoFrame?.fogFallback == true &&
+                       fogLine()?.evidence.contains(hud.text("analyticFog")) == true &&
+                       hud.rows.contains { $0.id == .fog && !$0.active && $0.detail == hud.text("analyticFog") },
+                       "fog fallback")
+        ray.fog?.forceAllocationFailure = false
+        try verifyDemo(try frame(250) == mist && fogLine()?.status == hud.active, "fog retry")
+        hud.set(.glass, false)
+        try verifyDemo(!mesh.fogEnabled, "fog without glass")
+        hud.set(.fog, true)
+        try verifyDemo(mesh.fogEnabled && ray.traceGlass, "glass not restored for fog")
+        print("PASS: fog with primary glass, harbor skylight, idle, analytic fallback and retry")
+        #endif
         hud.set(.rays, false)
         try verifyDemo(!renderer.demoRayGlass, "orphaned glass switch")
+        #if BOO_FILM_FOG
+        try verifyDemo(!mesh.fogEnabled, "orphaned fog switch")
+        #endif
     }
     hud.reset()
     try verifyDemo(try frame(105) == reference, "default restoration")

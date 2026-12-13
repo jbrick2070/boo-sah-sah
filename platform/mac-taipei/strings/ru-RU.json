@@ -135,6 +135,7 @@
     "mac.demo.probe": "Тест оборудования",
     "mac.demo.rays": "Трассировка лучей",
     "mac.demo.glass": "Стекло с трассировкой лучей",
+    "mac.demo.analyticFog": "Аналитический туман",
     "mac.demo.path": "Трассировка путей",
     "mac.demo.grade": "Цветокоррекция",
     "mac.demo.shading": "Нейронный шейдинг",

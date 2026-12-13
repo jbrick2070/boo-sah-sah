@@ -127,6 +127,35 @@ The [muted live check](../platform/mac-taipei/README.md#live-hud-check) passed i
 - At 95, 105, 154 and 197 s the selected ray glass path reported 11 glass batches per shot in each edition. Held High refinement reached at least two samples, then resumed moving spatial rendering. Core ML director inference, hardware video in the monitor and full-screen V, O receiver acknowledgement and reset passed. These tests used mute and cannot establish audible quality.
 - The separate standard build omitted both neural libraries and the receiver, passed the 15-control HUD and film core checks, and matched the prior standard PNGs at 154 and 250 s. The parity preview with its experiments off matched the same PNGs. No Windows code or shared assets changed.
 
+### Volumetric fog
+
+The [froxel fog switch](../platform/mac-taipei/README.md#froxel-volumetric-fog) passed offscreen on the M6 in English Family with Metal API Validation and Arabic Midnight with ad hoc App Sandbox signing. Both previews ran the production draw path and the 21-control dashboard test. The 960×540 panel fit without scrolling. All 25 catalogs had the same 169 keys. The standard app omitted the fog library, passed its 15-control HUD check and matched the prior standard and disabled parity PNGs at 154 and 250 s. Both film core checks passed.
+
+- At 8, 25, 38, 85, 250 and 315 s the grid changed the clean image and preserved physical depth, focus depth and HDR alpha. At 250 s the GPU counted 248,832 shadow queries and 56,552 occlusions. At 85 s the Shanghai skylight used zero shadow queries and 417,885 nonzero local light samples. The 11-cue primary glass test also passed with Metal validation.
+- A double-precision CPU check started from the GPU's filtered volume and integrated all 5,184 columns. A separate check used the GPU's integrated volume and reconstructed 2,405 composite pixels per shot. Maximum component error divided by max(1, absolute reference) stayed below 0.000246 and 0.000776 respectively. These comparisons cover integration and compositing. They do not independently validate the injected light.
+- The first and last frames in each of the four windows used the volume. The first frame after each window returned to analytic fog. Orbital cuts, resize, seek, switch-off, allocation failure and retry, snapshot glass, stale or rejected ray scenes, held refinement and return to moving High passed. Repeat renders matched exactly. Across 12 adjacent pairs at 60 Hz starting at 250 s, RGB10 RMS change divided by the same pair's analytic change ranged from 0.942 to 0.950 for Family and 0.923 to 0.933 for Midnight. The test isolated fog by disabling particles. A wider flicker review remains open.
+- Both editions passed 24 receiver SHA-256 checks. They included a 1080p scene scaled to 1440p through MetalFX with fog and the local monitor enabled. Disabling fog restored the analytic feed exactly. The 60-frame moving receiver test used the default scene settings.
+
+For native 2560×1440 Family, the Windows preferred DXR values come from `wincap.json` in the saved `qa-e9531eb.zip`. The Mac uses the same clean RGB10-to-8 conversion and luma weights. The iDream capture directory was no longer present over wired SSH. Only hashes and summary statistics were available. These measurements compare brightness, without establishing pixel parity or which fog path Windows used.
+
+| Film time | Windows mean luma | Mac rays and glass, analytic | Mac rays and glass, volume |
+| --- | ---: | ---: | ---: |
+| 20 s | 0.611577 | 0.646658 | 0.611604 |
+| 82 s | 0.240862 | 0.264959 | 0.241839 |
+| 250 s | 0.232562 | 0.257188 | 0.233775 |
+| 330 s | 0.257864 | 0.263210 | 0.257888 |
+
+Whole-frame GPU p95 over 21 moving frames after three warmups per mode, native 1440p Family offscreen, with particles, scene rays and primary glass enabled.
+
+| Start | Analytic | Volume |
+| --- | ---: | ---: |
+| 16 s | 23.147 ms | 20.522 ms |
+| 85 s | 28.780 ms | 26.259 ms |
+| 250 s | 45.778 ms | 45.378 ms |
+| 315 s | 46.726 ms | 41.373 ms |
+
+Even the fastest volume sample group exceeded the 16.67 ms budget. Raster lighting and analytic haze remain the defaults. The desktop locked before the revised live HUD test. The earlier live results cover the previous dashboard. Retest the new row and held-to-moving transition in both layout directions on an unlocked screen.
+
 ## Remaining release checks
 
-Check the song change near 228 s, temporal flicker, audible transitions and user-selected files during live playback. High ray rendering remains opt-in and exceeds the 60 fps budget. Froxel fog, external texture sharing, matched Windows and Mac images for the new neural modes and refractive glass, and the separate Store packaging work remain open. The Store package and publishing state were left untouched.
+Check the song change near 228 s, temporal flicker, audible transitions and user-selected files during live playback. High ray rendering remains opt-in and exceeds the 60 fps budget. External texture sharing, matched Windows and Mac images for the new neural modes, fog and refractive glass, and the separate Store packaging work remain open. The Store package and publishing state were left untouched.
