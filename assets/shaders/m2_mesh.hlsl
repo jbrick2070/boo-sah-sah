@@ -3281,53 +3281,6 @@ float groundMacro(float2 xz) {
     float n23 = groundValueNoise(xz * (1.0f / 23.0f));
     return (0.6f * n7 + 0.4f * n23) * 2.0f - 1.0f;
 }
-
-void hexTileSample(float2 uv, float slice, float2 dUVdx, float2 dUVdy,
-                   out float4 alb, out float2 nor, out float4 orm) {
-    // Mikkelsen (JCGT 11(2), 2022, sec. 2) equilateral triangle grid at 2.0 cells per UV unit.
-    float2 p = uv * 2.0f;
-    float2 skewed = float2(p.x - 0.57735027f * p.y, 1.15470054f * p.y);
-    float2 baseF = floor(skewed);
-    int2 baseId = (int2)baseF;
-    float2 f = skewed - baseF;
-    float z = 1.0f - f.x - f.y;
-
-    int2 v1, v2, v3;
-    float3 w;
-    if (z > 0.0f) {
-        v1 = baseId;
-        v2 = baseId + int2(1, 0);
-        v3 = baseId + int2(0, 1);
-        w = float3(z, f.x, f.y);
-    } else {
-        v1 = baseId + int2(1, 1);
-        v2 = baseId + int2(1, 0);
-        v3 = baseId + int2(0, 1);
-        w = float3(-z, 1.0f - f.y, 1.0f - f.x);
-    }
-
-    w = w * w * w;
-    w /= max(w.x + w.y + w.z, 1e-6f);
-
-    float inv = 1.0f / 4294967296.0f;
-    float2 o = float2((float)hashCell(v1), (float)hashCell(v1 + int2(7, 13))) * inv;
-    float3 tc = float3(uv + o, slice);
-    alb = gAlbedoAlphaTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy) * w.x;
-    nor = gNormalTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy).xy * w.x;
-    orm = gOrmtTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy) * w.x;
-
-    o = float2((float)hashCell(v2), (float)hashCell(v2 + int2(7, 13))) * inv;
-    tc = float3(uv + o, slice);
-    alb += gAlbedoAlphaTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy) * w.y;
-    nor += gNormalTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy).xy * w.y;
-    orm += gOrmtTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy) * w.y;
-
-    o = float2((float)hashCell(v3), (float)hashCell(v3 + int2(7, 13))) * inv;
-    tc = float3(uv + o, slice);
-    alb += gAlbedoAlphaTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy) * w.z;
-    nor += gNormalTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy).xy * w.z;
-    orm += gOrmtTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy) * w.z;
-}
 #endif
 
 [earlydepthstencil]
@@ -3402,17 +3355,6 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
             albSample = gAlbedoAlphaTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy);
             norSample = gNormalTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy).xy;
             ormSample = gOrmtTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy);
-        } else if (!phase3Protected && matId == 1u) {
-            float hexW = smoothstep(14.0f, 18.0f, dist);
-            [branch] if (hexW > 0.0f) {
-                float4 hexAlb;
-                float2 hexNor;
-                float4 hexOrm;
-                hexTileSample(i.uv.xy, (float)matId, dUVdx, dUVdy, hexAlb, hexNor, hexOrm);
-                albSample = lerp(albSample, hexAlb, hexW);
-                norSample = lerp(norSample, hexNor, hexW);
-                ormSample = lerp(ormSample, hexOrm, hexW);
-            }
         }
     }
 #endif
