@@ -3270,15 +3270,14 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     float worldFootprintSq = max(dot(dPdx, dPdx), dot(dPdy, dPdy));
     float3 worldFootprint = fwidth(i.world);
     float2 roomWidth = fwidth(i.roomMeters);
-    float2 uvWidth = fwidth(i.uv.xy);
-    float2 roadFootprint = 2.8 * uvWidth;
 #if !defined(BOO_ALPHA_CUTOUT) && !defined(BOO_GLASS_REFRACTION)
     float2 dUVdx = ddx(i.uv.xy);
     float2 dUVdy = ddy(i.uv.xy);
-    float2 dx256 = dUVdx * 256.0f;
-    float2 dy256 = dUVdy * 256.0f;
-    float reliefLod = max(0.0f, 0.5f * log2(max(max(dot(dx256, dx256), dot(dy256, dy256)), 1e-8f)));
+    float2 uvWidth = abs(dUVdx) + abs(dUVdy);
+#else
+    float2 uvWidth = fwidth(i.uv.xy);
 #endif
+    float2 roadFootprint = 2.8 * uvWidth;
     float3 texCoord = float3(i.uv.xy, (float)matId);
 
     float3 nGeom = norm(front ? i.normal : -i.normal);
@@ -3310,21 +3309,26 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     float4 ormSample = liteMode() ? gOrmtTex.Sample(linearWrap, texCoord) : gOrmtTex.Sample(anisoWrap, texCoord);
 
 #if !defined(BOO_ALPHA_CUTOUT) && !defined(BOO_GLASS_REFRACTION)
-    int rSlice = reliefSlice(matId);
-    bool reliefActive = surfaceReliefEnabled() && rSlice >= 0 && !phase3Protected &&
-                        !districtFacade && !aircraft && tLen2 > 1e-8f && dist < 10.0f;
-    if (reliefActive) {
-        float fade = saturate((10.0f - dist) / 2.0f);
-        float metresPerUv = max(length(worldFootprint), 1e-6f) / max(length(uvWidth), 1e-7f);
-        float depthUv = min(reliefDepthMeters(matId) * fade / metresPerUv, 0.05f);
-        float bToV = dot(B, dPdx) * dUVdx.y + dot(B, dPdy) * dUVdy.y;
-        float vSign = (bToV <= 0.0f) ? -1.0f : 1.0f;
-        float3 viewTS = float3(dot(v, T), dot(v, B) * vSign, dot(v, nGeom));
-        float2 uvRelief = parallaxOcclusionUv(i.uv.xy, (float)rSlice, viewTS, depthUv, reliefLod);
-        float3 reliefTexCoord = float3(uvRelief, (float)matId);
-        albSample = gAlbedoAlphaTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy);
-        norSample = gNormalTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy).xy;
-        ormSample = gOrmtTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy);
+    [branch] if (surfaceReliefEnabled()) {
+        int rSlice = reliefSlice(matId);
+        bool reliefActive = rSlice >= 0 && !phase3Protected &&
+                            !districtFacade && !aircraft && tLen2 > 1e-8f && dist < 10.0f;
+        [branch] if (reliefActive) {
+            float2 dx256 = dUVdx * 256.0f;
+            float2 dy256 = dUVdy * 256.0f;
+            float reliefLod = max(0.0f, 0.5f * log2(max(max(dot(dx256, dx256), dot(dy256, dy256)), 1e-8f)));
+            float fade = saturate((10.0f - dist) / 2.0f);
+            float metresPerUv = max(length(worldFootprint), 1e-6f) / max(length(uvWidth), 1e-7f);
+            float depthUv = min(reliefDepthMeters(matId) * fade / metresPerUv, 0.05f);
+            float bToV = dot(B, dPdx) * dUVdx.y + dot(B, dPdy) * dUVdy.y;
+            float vSign = (bToV <= 0.0f) ? -1.0f : 1.0f;
+            float3 viewTS = float3(dot(v, T), dot(v, B) * vSign, dot(v, nGeom));
+            float2 uvRelief = parallaxOcclusionUv(i.uv.xy, (float)rSlice, viewTS, depthUv, reliefLod);
+            float3 reliefTexCoord = float3(uvRelief, (float)matId);
+            albSample = gAlbedoAlphaTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy);
+            norSample = gNormalTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy).xy;
+            ormSample = gOrmtTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy);
+        }
     }
 #endif
 
