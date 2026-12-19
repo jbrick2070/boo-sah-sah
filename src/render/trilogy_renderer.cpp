@@ -3953,6 +3953,11 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         !iv.lampsOff && curAov == 0u && !s.graphicsSwitches.noLocalProbes && !s.context.benchmark()) {
         c.interFlags |= 1u << 29u;
     }
+    if (s.heightReady &&
+        (f.qualityPreset == QualityPresetId::Showcase || f.qualityPreset == QualityPresetId::Experimental4K) &&
+        !orbital && curAov == 0u && !s.graphicsSwitches.noSurfaceRelief && !s.context.benchmark()) {
+        c.interFlags |= 1u << 30u;
+    }
     if (mediaFacadesActiveThisPass) {
         c.interFlags |= 1u << 31u;
     }

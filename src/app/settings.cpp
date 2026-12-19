@@ -579,6 +579,8 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.graphicsSwitches.noAirspaceCorridors = true;
         } else if (a == "--no-rooftop-strobes") {
             ioSettings.graphicsSwitches.noRooftopStrobes = true;
+        } else if (a == "--no-surface-relief") {
+            ioSettings.graphicsSwitches.noSurfaceRelief = true;
         } else if (a == "--lock-quality") {
             ioSettings.lockQuality = true;
         } else if (a == "--start-seconds") {
@@ -734,6 +736,7 @@ std::string buildCliHelpText() {
         "  --no-far-traffic            Disable gap-only Shenzhen waterfront traffic capsules\n"
         "  --no-airspace-corridors     Disable distant Shanghai/Taipei jets and Shenzhen commuter pods\n"
         "  --no-rooftop-strobes        Disable synchronized rooftop aviation warning beacons\n"
+        "  --no-surface-relief         Disable parallax relief and ground anti-tiling (Showcase and up)\n"
         "  --lock-quality              Discrete GPUs only: hold chosen quality preset (keeps VRAM/TDR guards)\n"
         "  --inject-shader-fail        Force fallback to embedded precompiled safe shader\n"
         "  --inject-audio-fail         Simulate missing audio endpoint\n"

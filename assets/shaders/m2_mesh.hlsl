@@ -69,6 +69,7 @@ StructuredBuffer<CityPracticalLight> gCityLights : register(t15);
 StructuredBuffer<uint> gCityLightCells : register(t16);
 Texture2D<float2> gMsGgxLut : register(t17);
 TextureCubeArray<float4> gLocalProbes : register(t18);
+Texture2DArray<float> gHeightTex : register(t19);
 
 SamplerState linearClamp     : register(s0);
 SamplerState anisoWrap       : register(s1);
@@ -87,6 +88,7 @@ bool skylineStageEnabled() { return (interFlags & (1u << 26u)) != 0u; }
 bool anisoMetalsEnabled() { return (interFlags & (1u << 27u)) != 0u; }
 bool msGgxEnabled() { return (interFlags & (1u << 28u)) != 0u; }
 bool localProbesEnabled() { return (interFlags & (1u << 29u)) != 0u; }
+bool surfaceReliefEnabled() { return (interFlags & (1u << 30u)) != 0u; }
 
 // Phase 1 (#2): Restrained, C1-feathered static Shenzhen skyline staging behind the eVTOL rotor arc (act == 1).
 // Preserves Spring Bamboo tapered supertall landmark (16.5, 69.0, max radius 4.53), vertiport pad (part 1),
@@ -3201,6 +3203,59 @@ bool glassSceneRefraction(VOut i, float dist, float ndotv, uint matId,
 }
 #endif
 
+#if !defined(BOO_ALPHA_CUTOUT) && !defined(BOO_GLASS_REFRACTION)
+int reliefSlice(uint matId) {
+    if (matId == 1u) return 0;
+    if (matId == 2u) return 1;
+    if (matId == 24u) return 2;
+    if (matId == 39u) return 3;
+    if (matId == 41u) return 4;
+    return -1;
+}
+
+float reliefDepthMeters(uint matId) {
+    if (matId == 1u) return 0.004f;
+    if (matId == 2u) return 0.012f;
+    if (matId == 24u) return 0.003f;
+    if (matId == 39u) return 0.010f;
+    if (matId == 41u) return 0.010f;
+    return 0.0f;
+}
+
+float2 parallaxOcclusionUv(float2 uv, float slice, float3 viewTS, float depthUv, float lod) {
+    if (depthUv <= 1e-6f) return uv;
+    uint layers = (uint)round(lerp(24.0f, 8.0f, saturate(viewTS.z)));
+    layers = max(layers, 8u);
+    float layerStep = 1.0f / (float)layers;
+    float2 fullShift = -viewTS.xy / max(viewTS.z, 0.20f) * depthUv;
+    float2 deltaUv = fullShift * layerStep;
+
+    float curHeight = 1.0f;
+    float2 curUv = uv;
+    float sampledH = gHeightTex.SampleLevel(linearWrap, float3(curUv, slice), lod).r;
+    float prevHeight = curHeight;
+    float prevSampled = sampledH;
+    float2 prevUv = curUv;
+
+    [loop]
+    for (uint step = 0u; step < 24u; ++step) {
+        if (step >= layers || curHeight <= sampledH) break;
+        prevHeight = curHeight;
+        prevSampled = sampledH;
+        prevUv = curUv;
+        curUv += deltaUv;
+        curHeight -= layerStep;
+        sampledH = gHeightTex.SampleLevel(linearWrap, float3(curUv, slice), lod).r;
+    }
+
+    float beforeDiff = max(prevHeight - prevSampled, 0.0f);
+    float afterDiff = max(sampledH - curHeight, 0.0f);
+    float denom = beforeDiff + afterDiff;
+    float weight = (denom > 1e-6f) ? saturate(beforeDiff / denom) : 1.0f;
+    return lerp(prevUv, curUv, weight);
+}
+#endif
+
 [earlydepthstencil]
 Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     uint matId = min(i.mat, 41u);
@@ -3215,19 +3270,16 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     float worldFootprintSq = max(dot(dPdx, dPdx), dot(dPdy, dPdy));
     float3 worldFootprint = fwidth(i.world);
     float2 roomWidth = fwidth(i.roomMeters);
-    float2 roadFootprint = 2.8 * fwidth(i.uv.xy);
-    float3 texCoord = float3(i.uv.xy, (float)matId);
-
-    // Unconditional anisotropic texture-array fetches (strictly uniform before any cutout discard)
-    float4 albSample = sampleSurfaceAlbedo(texCoord);
-    float2 norSample = liteMode() ? gNormalTex.Sample(linearWrap, texCoord).xy : gNormalTex.Sample(anisoWrap, texCoord).xy;
-    float4 ormSample = liteMode() ? gOrmtTex.Sample(linearWrap, texCoord) : gOrmtTex.Sample(anisoWrap, texCoord);
-
-#if defined(BOO_ALPHA_CUTOUT)
-    if (albSample.a < 0.44) {
-        discard;
-    }
+    float2 uvWidth = fwidth(i.uv.xy);
+    float2 roadFootprint = 2.8 * uvWidth;
+#if !defined(BOO_ALPHA_CUTOUT) && !defined(BOO_GLASS_REFRACTION)
+    float2 dUVdx = ddx(i.uv.xy);
+    float2 dUVdy = ddy(i.uv.xy);
+    float2 dx256 = dUVdx * 256.0f;
+    float2 dy256 = dUVdy * 256.0f;
+    float reliefLod = max(0.0f, 0.5f * log2(max(max(dot(dx256, dx256), dot(dy256, dy256)), 1e-8f)));
 #endif
+    float3 texCoord = float3(i.uv.xy, (float)matId);
 
     float3 nGeom = norm(front ? i.normal : -i.normal);
     float3 v = norm(eye - i.world);
@@ -3243,6 +3295,44 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         : norm(abs(nGeom.y) < 0.99 ? cross(float3(0.0, 1.0, 0.0), nGeom) : cross(float3(1.0, 0.0, 0.0), nGeom));
     float bSign = (front ? 1.0f : -1.0f) * ((i.tangentSign.w >= 0.0) ? 1.0f : -1.0f);
     float3 B = cross(nGeom, T) * bSign;
+
+    // Phase 3 protected surface mask: Dawn bathroom interior, Glass Orchid hero, Sanctuary pool (y = 2.665 &
+    // opening reflecting pool), mirrors/stela (mats 12/34), and indoor/shower glass stay byte-identical to Phase 2.
+    bool isOrchidHero = (act == 2u && partId >= 10u && partId <= 35u);
+    bool isSanctuaryPool = (act == 2u && matId == 7u);
+    bool isMirrorOrStela = (matId == 12u || matId == 34u);
+    bool isIndoorGlass = inBath || (act == 2u && partId == 238u);
+    bool phase3Protected = inBath || isOrchidHero || isSanctuaryPool || isMirrorOrStela || isIndoorGlass;
+
+    // Unconditional anisotropic texture-array fetches (strictly uniform before any cutout discard)
+    float4 albSample = sampleSurfaceAlbedo(texCoord);
+    float2 norSample = liteMode() ? gNormalTex.Sample(linearWrap, texCoord).xy : gNormalTex.Sample(anisoWrap, texCoord).xy;
+    float4 ormSample = liteMode() ? gOrmtTex.Sample(linearWrap, texCoord) : gOrmtTex.Sample(anisoWrap, texCoord);
+
+#if !defined(BOO_ALPHA_CUTOUT) && !defined(BOO_GLASS_REFRACTION)
+    int rSlice = reliefSlice(matId);
+    bool reliefActive = surfaceReliefEnabled() && rSlice >= 0 && !phase3Protected &&
+                        !districtFacade && !aircraft && tLen2 > 1e-8f && dist < 10.0f;
+    if (reliefActive) {
+        float fade = saturate((10.0f - dist) / 2.0f);
+        float metresPerUv = max(length(worldFootprint), 1e-6f) / max(length(uvWidth), 1e-7f);
+        float depthUv = min(reliefDepthMeters(matId) * fade / metresPerUv, 0.05f);
+        float bToV = dot(B, dPdx) * dUVdx.y + dot(B, dPdy) * dUVdy.y;
+        float vSign = (bToV <= 0.0f) ? -1.0f : 1.0f;
+        float3 viewTS = float3(dot(v, T), dot(v, B) * vSign, dot(v, nGeom));
+        float2 uvRelief = parallaxOcclusionUv(i.uv.xy, (float)rSlice, viewTS, depthUv, reliefLod);
+        float3 reliefTexCoord = float3(uvRelief, (float)matId);
+        albSample = gAlbedoAlphaTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy);
+        norSample = gNormalTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy).xy;
+        ormSample = gOrmtTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy);
+    }
+#endif
+
+#if defined(BOO_ALPHA_CUTOUT)
+    if (albSample.a < 0.44) {
+        discard;
+    }
+#endif
 
     float3 base = albSample.rgb;
     bool furnitureGlows = streetFurniture(partId, matId, i.localY, i.seed, base, ormSample);
@@ -3265,7 +3355,6 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     float rough = clamp(ormSample.y, 0.020, 0.98);
     float metallic = saturate(ormSample.z);
     float auxVal = ormSample.w;
-    float2 uvWidth = fwidth(i.uv.xy);
     float mirrorSteam = 0.0f;
     if (isDawnFinale() && matId == 34u && partId == 230u) {
         float2 mirrorPos = i.world.xy - i.objectOrigin.xy;
@@ -3285,14 +3374,6 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     if (aircraft && matId == 11u && partId <= 115u) {
         aircraftPaint(partId, i.localY, fwidth(i.localY), base, rough, metallic);
     }
-
-    // Phase 3 protected surface mask: Dawn bathroom interior, Glass Orchid hero, Sanctuary pool (y = 2.665 &
-    // opening reflecting pool), mirrors/stela (mats 12/34), and indoor/shower glass stay byte-identical to Phase 2.
-    bool isOrchidHero = (act == 2u && partId >= 10u && partId <= 35u);
-    bool isSanctuaryPool = (act == 2u && matId == 7u);
-    bool isMirrorOrStela = (matId == 12u || matId == 34u);
-    bool isIndoorGlass = inBath || (act == 2u && partId == 238u);
-    bool phase3Protected = inBath || isOrchidHero || isSanctuaryPool || isMirrorOrStela || isIndoorGlass;
 
     // Save dry roughness BEFORE any wet edits (Lagarde porosity + JCGT Eq. 13 specular AA).
     float roughDry = rough;

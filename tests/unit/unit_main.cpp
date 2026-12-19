@@ -820,7 +820,7 @@ bool testSettingsAndPathRedaction() {
                                         "--no-resolve-firefly-clamp", "--no-horizon-belt", "--no-media-facades",
                                         "--no-river-craft", "--no-far-traffic",
                                         "--no-airspace-corridors", "--no-rooftop-strobes",
-                                        "--lock-quality"}, sw, &swErr));
+                                        "--no-surface-relief", "--lock-quality"}, sw, &swErr));
         BOO_CHECK(sw.graphicsSwitches.noFroxelFog && sw.graphicsSwitches.noPracticalLights &&
                   sw.graphicsSwitches.noWetnessV2 && sw.graphicsSwitches.forceFroxelFog &&
                   sw.graphicsSwitches.noCaDefocusFix && sw.graphicsSwitches.noSkylineStage &&
@@ -829,7 +829,8 @@ bool testSettingsAndPathRedaction() {
                   sw.graphicsSwitches.noResolveFireflyClamp && sw.graphicsSwitches.noHorizonBelt &&
                   sw.graphicsSwitches.noMediaFacades && sw.graphicsSwitches.noRiverCraft &&
                   sw.graphicsSwitches.noFarTraffic && sw.graphicsSwitches.noAirspaceCorridors &&
-                  sw.graphicsSwitches.noRooftopStrobes && sw.lockQuality);
+                  sw.graphicsSwitches.noRooftopStrobes && sw.graphicsSwitches.noSurfaceRelief &&
+                  sw.lockQuality);
         const std::string help = buildCliHelpText();
         BOO_CHECK(help.find("--no-horizon-belt") != std::string::npos);
         BOO_CHECK(help.find("--no-media-facades") != std::string::npos);
@@ -837,6 +838,7 @@ bool testSettingsAndPathRedaction() {
         BOO_CHECK(help.find("--no-far-traffic") != std::string::npos);
         BOO_CHECK(help.find("--no-airspace-corridors") != std::string::npos);
         BOO_CHECK(help.find("--no-rooftop-strobes") != std::string::npos);
+        BOO_CHECK(help.find("--no-surface-relief") != std::string::npos);
     }
     {
         // Phase 4 BTEX format & fallback validation (R16G16_UNORM MS-GGX LUT & R11G11B10_FLOAT local probes)

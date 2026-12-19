@@ -81,6 +81,7 @@ struct GraphicsFeatureSwitches {
     bool noFarTraffic = false;
     bool noAirspaceCorridors = false;
     bool noRooftopStrobes = false;
+    bool noSurfaceRelief = false;
 };
 
 // Neural rendering suite (include/boo/neural_rendering.hpp). Solo shows one feature on its own.
