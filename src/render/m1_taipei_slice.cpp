@@ -5834,6 +5834,7 @@ bool M1TaipeiSliceEffect::renderHeadlessCanvasForTest(
     }, outError);
 
     if (!execOk) {
+        if (d3d_.isWarp()) (void)d3d_.retireGpuForShutdown();
         return false;
     }
 
@@ -6000,6 +6001,7 @@ bool M1TaipeiSliceEffect::readLastRenderedCanvasForTest(
     }, outError);
 
     if (!execOk) {
+        if (d3d_.isWarp()) (void)d3d_.retireGpuForShutdown();
         return false;
     }
 
@@ -6102,6 +6104,7 @@ bool M1TaipeiSliceEffect::renderHeadlessAbCompareForTest(
     }, outError);
 
     if (!execOk) {
+        if (d3d_.isWarp()) (void)d3d_.retireGpuForShutdown();
         return false;
     }
 
@@ -6480,7 +6483,9 @@ bool M1TaipeiSliceEffect::captureClean(const FrameContext& ctx, const std::files
 
 void M1TaipeiSliceEffect::shutdown() noexcept {
     if (!impl_) return;
-    d3d_.waitForGpu("waitForGpu: M1 effect shutdown");
+    if (!d3d_.waitForGpu("waitForGpu: M1 effect shutdown") && d3d_.isWarp()) {
+        (void)d3d_.retireGpuForShutdown();
+    }
     impl_->liveAccel.shutdown();
     impl_.reset();
 }

@@ -34,7 +34,7 @@ using Microsoft::WRL::ComPtr;
 namespace {
 constexpr uint32_t kTimestampsPerFrame = 7;
 constexpr ULONGLONG kGpuWaitTimeoutMs = 5000;
-constexpr ULONGLONG kWarpGpuWaitTimeoutMs = 60000;
+constexpr ULONGLONG kWarpGpuWaitTimeoutMs = 180000;
 // Every shader is built for Shader Model 6.0, which a feature level 11 adapter need not have.
 bool supportsShaderModel6(ID3D12Device* device) noexcept {
     D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_0};
@@ -1015,7 +1015,8 @@ bool D3D12Context::waitForGpu(const char* callerActivity) noexcept {
         if (FAILED(impl_->fence->SetEventOnCompletion(value, impl_->fenceEvent))) {
             return failed();
         }
-        const ULONGLONG deadline = GetTickCount64() +
+        const ULONGLONG waitStart = GetTickCount64();
+        const ULONGLONG deadline = waitStart +
             (isWarp_ ? kWarpGpuWaitTimeoutMs :
              (StartupProgress::instance().active() ? kStartupGpuWaitTimeoutMs : kGpuWaitTimeoutMs));
         for (;;) {
@@ -1023,9 +1024,15 @@ bool D3D12Context::waitForGpu(const char* callerActivity) noexcept {
             const uint64_t completed = impl_->fence->GetCompletedValue();
             if (completed >= value && completed != std::numeric_limits<uint64_t>::max()) break;
             // A viewer closing during beginFrame can leave an earlier completion event registered.
+            const ULONGLONG now = GetTickCount64();
             if ((result != WAIT_OBJECT_0 && result != WAIT_TIMEOUT) ||
                 completed == std::numeric_limits<uint64_t>::max() || FAILED(impl_->device->GetDeviceRemovedReason()) ||
-                GetTickCount64() >= deadline) {
+                now >= deadline) {
+                BOO_LOG_WARN("D3D12", std::string("waitForGpu failed (") + (callerActivity ? callerActivity : "") +
+                    "): elapsed_ms=" + std::to_string(now - waitStart) +
+                    " completed=" + std::to_string(completed) +
+                    " target=" + std::to_string(value) +
+                    " removed=" + hrHex(impl_->device->GetDeviceRemovedReason()));
                 return failed();
             }
         }

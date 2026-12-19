@@ -708,7 +708,7 @@ bool testPsdbForcedStreamRejectionLegacyFallback() {
         TrilogyMeshRenderer trilogy(d3d);
         std::string triErr;
         BOO_CHECK(trilogy.initialize(/*injectMeshFailure=*/false, &triErr, ShowVisualMode::FullFilm360s));
-        (void)d3d.waitForGpu("testPsdbForcedStreamRejectionLegacyFallback: trilogy");
+        BOO_CHECK(d3d.waitForGpu("testPsdbForcedStreamRejectionLegacyFallback: trilogy"));
     }
 
     // 3. End-to-end production M1TaipeiSliceEffect + TrilogyMeshRenderer initialization AND live headless
@@ -737,7 +737,9 @@ bool testPsdbForcedStreamRejectionLegacyFallback() {
     std::vector<uint8_t> canvasRgba;
     uint32_t cw = 0, ch = 0;
     std::string renderErr;
-    BOO_CHECK(fx.renderHeadlessCanvasForTest(fctx, canvasRgba, cw, ch, &renderErr));
+    const bool canvasOk = fx.renderHeadlessCanvasForTest(fctx, canvasRgba, cw, ch, &renderErr);
+    if (!canvasOk) std::cerr << "  renderHeadlessCanvasForTest failed: " << renderErr << "\n";
+    BOO_CHECK(canvasOk);
     BOO_CHECK(cw == liteSpec.renderWidth && ch == liteSpec.renderHeight && canvasRgba.size() == size_t(cw) * ch * 4u);
 
     HudTelemetrySnapshot hud{};
