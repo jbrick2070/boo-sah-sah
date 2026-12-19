@@ -854,6 +854,16 @@ bool testSettingsAndPathRedaction() {
         const Btex fbProbes = buildFallbackLocalProbes(2u);
         BOO_CHECK(fbProbes.dxgiFormat == 26u && fbProbes.width == 4u && fbProbes.height == 4u &&
                   fbProbes.arraySize == 12u && fbProbes.mipCount == 1u && fbProbes.payload.size() == 12u * 64u);
+        Btex heightTex{};
+        BOO_CHECK(loadBtex(resolveResourcePath("assets/textures/pbr_height.btex"), heightTex, &btexErr));
+        BOO_CHECK(heightTex.dxgiFormat == 80u && heightTex.width == 256u && heightTex.height == 256u &&
+                  heightTex.arraySize == 5u && heightTex.mipCount == 9u && heightTex.subresources.size() == 45u);
+        BOO_CHECK(heightTex.subresources[0].rowBytes == 512u && heightTex.subresources[0].numRows == 64u);
+        BOO_CHECK(heightTex.subresources[7].rowBytes == 8u && heightTex.subresources[7].numRows == 1u);
+        BOO_CHECK(heightTex.subresources[8].rowBytes == 8u && heightTex.subresources[8].numRows == 1u);
+        const Btex fbHeight = buildFallbackHeightArray();
+        BOO_CHECK(fbHeight.dxgiFormat == 28u && fbHeight.width == 4u && fbHeight.height == 4u &&
+                  fbHeight.arraySize == 1u && fbHeight.mipCount == 1u && fbHeight.payload.size() == 64u);
     }
     return true;
 }

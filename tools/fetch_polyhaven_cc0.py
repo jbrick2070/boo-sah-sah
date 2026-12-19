@@ -1,11 +1,22 @@
 """Fetch and record SHA-256 provenance for CC0-1.0 PolyHaven PBR materials, plants, and dawn HDRI."""
 from pathlib import Path
+import argparse
 import hashlib
 import json
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "third_party" / "polyhaven_cc0"
+
+DISPLACEMENT_TEXTURES = [
+    "asphalt_02",
+    "concrete_pavers_02",
+    "granite_tile_02",
+    "plastered_wall_02",
+    "clay_plaster",
+    "concrete_moss",
+    "marble_01",
+]
 
 TEXTURES = [
     "white_oak_veneer",
@@ -59,7 +70,39 @@ def pick_png_or_jpg(map_dict: dict) -> tuple[str, str]:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--displacement-only",
+        action="store_true",
+        help="Fetch only 1k Displacement maps for relief materials and update provenance.json in place.",
+    )
+    args = parser.parse_args()
+
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+    prov_path = OUT_DIR / "provenance.json"
+
+    if args.displacement_only:
+        prov = json.loads(prov_path.read_text(encoding="utf-8"))
+        by_id = {rec["id"]: rec for rec in prov.get("assets", [])}
+        for tid in DISPLACEMENT_TEXTURES:
+            if tid not in by_id:
+                raise KeyError(f"Missing {tid} in {prov_path}")
+            files = get_json(f"https://api.polyhaven.com/files/{tid}")
+            if "Displacement" not in files:
+                raise KeyError(f"No Displacement map for {tid} in PolyHaven files")
+            url, ext = pick_png_or_jpg(files["Displacement"])
+            dest = OUT_DIR / "textures" / tid / f"displacement.{ext}"
+            sha = download_file(url, dest)
+            by_id[tid]["files"]["displacement"] = {
+                "path": dest.relative_to(ROOT).as_posix(),
+                "url": url,
+                "sha256": sha,
+            }
+            print(f"[OK] displacement {tid} -> {dest.relative_to(ROOT).as_posix()}")
+        prov_path.write_text(json.dumps(prov, indent=2) + "\n", encoding="utf-8", newline="\n")
+        print(f"Updated {prov_path}")
+        return
+
     records = []
 
     for tid in TEXTURES:

@@ -330,6 +330,26 @@
       "sha256": "30d2cdc1982109b73a3b7bf447552cc66471b8a9f47a6883469c5b3540cfda4e"
     },
     {
+      "id": "tex_pbr_height",
+      "path": "assets/textures/pbr_height.btex",
+      "kind": "texture",
+      "provenance": "5-slice 256x256 BC4_UNORM height array (mats 1, 2, 24, 39, 41) built by tools/gen_pbr_textures.py --height-only from PolyHaven CC0 displacement scans",
+      "source_url": "https://github.com/jbrick2070/boo-sah-sah/blob/main/tools/gen_pbr_textures.py",
+      "author": "Jeffrey A Brick (assembly), Amal Kumar, Charlotte Baglioni, Rob Tuytel (source assets)",
+      "license": "CC0-1.0",
+      "attribution_required": false,
+      "upstream_sources": [
+        "https://polyhaven.com/a/asphalt_02",
+        "https://polyhaven.com/a/clay_plaster",
+        "https://polyhaven.com/a/concrete_moss",
+        "https://polyhaven.com/a/concrete_pavers_02",
+        "https://polyhaven.com/a/granite_tile_02",
+        "https://polyhaven.com/a/marble_01",
+        "https://polyhaven.com/a/plastered_wall_02"
+      ],
+      "sha256": "87a93d467e00e9d5d42ec6284af2c7cb20de0864aa24b7a77403d88d450d89df"
+    },
+    {
       "id": "tex_pbr_ibl_env",
       "path": "assets/textures/pbr_ibl_env.btex",
       "kind": "texture",
@@ -717,7 +737,7 @@
       "author": "Jeffrey A Brick",
       "license": "MIT",
       "attribution_required": true,
-      "sha256": "3d77aa7ab880784010d2af13695a1eb8770655f0b231f8a5f3ff1c47ebae22bd"
+      "sha256": "cd49b536ce2a8ff4743a362cbeaec61826e3afe8e623d373d50cfc0045cb1743"
     },
     {
       "id": "tool_gen_app_icon",
@@ -750,7 +770,7 @@
       "author": "Jeffrey A Brick",
       "license": "MIT",
       "attribution_required": true,
-      "sha256": "36abf63efefdef8df1a861f6d1b368727cfb22e5a2fde424187df2159e3aa8a9"
+      "sha256": "7a730a46ef94cb27488c0f78f20b7d30dccd3cef33bb44616389b322f0bacf08"
     },
     {
       "id": "tool_gen_title_glyphs",

@@ -80,6 +80,11 @@
           "path": "third_party/polyhaven_cc0/textures/plastered_wall_02/arm.png",
           "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/plastered_wall_02/plastered_wall_02_arm_1k.png",
           "sha256": "a4e4f28fc4ac4ba682e694c0c3a5fdb93dbb713e9dfe3644c40acde3b9620e7f"
+        },
+        "displacement": {
+          "path": "third_party/polyhaven_cc0/textures/plastered_wall_02/displacement.png",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/plastered_wall_02/plastered_wall_02_disp_1k.png",
+          "sha256": "116c6b82a7956c45dee9ba67d4ba6d7b7587b5e7c51da29a1d6d23647761ec2d"
         }
       }
     },
@@ -107,6 +112,11 @@
           "path": "third_party/polyhaven_cc0/textures/clay_plaster/arm.png",
           "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/clay_plaster/clay_plaster_arm_1k.png",
           "sha256": "65213e15c115a2575df8153c5bb42c17043d53d36d7a75fc3b7c5e49755352cb"
+        },
+        "displacement": {
+          "path": "third_party/polyhaven_cc0/textures/clay_plaster/displacement.png",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/clay_plaster/clay_plaster_disp_1k.png",
+          "sha256": "7db8ce32804187e54570882a5875df141628b60a39b4148b11b0c7e55f23a37b"
         }
       }
     },
@@ -189,6 +199,11 @@
           "path": "third_party/polyhaven_cc0/textures/marble_01/arm.png",
           "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/marble_01/marble_01_arm_1k.png",
           "sha256": "cb7082108641396d149ca722fefa34a1cacdc62f07905cd5dcc8629587bee6f2"
+        },
+        "displacement": {
+          "path": "third_party/polyhaven_cc0/textures/marble_01/displacement.png",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/marble_01/marble_01_disp_1k.png",
+          "sha256": "4bce4fc17d1e17abadb4041d856524039d1f772b3b7ed1bdc93d5ecebd00982a"
         }
       }
     },
@@ -244,6 +259,11 @@
           "path": "third_party/polyhaven_cc0/textures/granite_tile_02/arm.png",
           "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/granite_tile_02/granite_tile_02_arm_1k.png",
           "sha256": "c8ddd7008d08732c8f551a98b8ad03d139d8e9c3f211ff38e9ba9c7bb4fb93e7"
+        },
+        "displacement": {
+          "path": "third_party/polyhaven_cc0/textures/granite_tile_02/displacement.png",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/granite_tile_02/granite_tile_02_disp_1k.png",
+          "sha256": "6537f2bc4cf5936adc5665b35084f95758b97e68e4fc0bcce987492752445004"
         }
       }
     },
@@ -271,6 +291,11 @@
           "path": "third_party/polyhaven_cc0/textures/concrete_pavers_02/arm.png",
           "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/concrete_pavers_02/concrete_pavers_02_arm_1k.png",
           "sha256": "485bb0e139897f315737095f938d349bc01f58faf75404ae012eadc975c65d64"
+        },
+        "displacement": {
+          "path": "third_party/polyhaven_cc0/textures/concrete_pavers_02/displacement.png",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/concrete_pavers_02/concrete_pavers_02_disp_1k.png",
+          "sha256": "de92fb2fcd87163766eabd49022eb4a64dfa339303c9b8db9bd8483f4d4b3e90"
         }
       }
     },
@@ -298,6 +323,11 @@
           "path": "third_party/polyhaven_cc0/textures/asphalt_02/arm.png",
           "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/asphalt_02/asphalt_02_arm_1k.png",
           "sha256": "7879efd37544030b38578b3797c7a840d06bef2170fcc6953f8d9e3b21a2b6be"
+        },
+        "displacement": {
+          "path": "third_party/polyhaven_cc0/textures/asphalt_02/displacement.png",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/asphalt_02/asphalt_02_disp_1k.png",
+          "sha256": "67138261342f563de924a0c2337300de283bff469d321d21e6fcbeae1bd8cb07"
         }
       }
     },
@@ -325,6 +355,11 @@
           "path": "third_party/polyhaven_cc0/textures/concrete_moss/arm.png",
           "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/concrete_moss/concrete_moss_arm_1k.png",
           "sha256": "b49904c9ed0e984ed9cae07bb413fca716b6b72e3ebee0f56bb4c2de65ff3e8c"
+        },
+        "displacement": {
+          "path": "third_party/polyhaven_cc0/textures/concrete_moss/displacement.png",
+          "url": "https://dl.polyhaven.org/file/ph-assets/Textures/png/1k/concrete_moss/concrete_moss_disp_1k.png",
+          "sha256": "4e73317834ae5b04f3f1d12a52b3f6dd4adf06eefbd33724be5d9ffb137d4671"
         }
       }
     },

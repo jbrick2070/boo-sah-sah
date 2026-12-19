@@ -2,17 +2,20 @@
 
 Run via Blender 5.2 Python (for native OpenImageIO PNG/JPG/EXR linear & sRGB decoding + NumPy 2.3):
   blender --background --factory-startup --python tools/gen_pbr_textures.py
+  blender --background --factory-startup --python tools/gen_pbr_textures.py -- --height-only
 
 Outputs:
   assets/textures/pbr_albedo_alpha.btex  (1024x1024x40, 11 mips, DXGI_FORMAT_BC7_UNORM_SRGB = 99)
   assets/textures/pbr_normal.btex        (1024x1024x40, 11 mips, DXGI_FORMAT_BC5_UNORM      = 83)
   assets/textures/pbr_ormt.btex          (1024x1024x40, 11 mips, DXGI_FORMAT_BC7_UNORM      = 98)
+  assets/textures/pbr_height.btex        (256x256x5,     9 mips, DXGI_FORMAT_BC4_UNORM      = 80)
   assets/textures/pbr_ibl_env.btex       (512x256x3,     9 mips, DXGI_FORMAT_R16G16B16A16_FLOAT = 10)
   build/pbr_cycles_maps/mat_XX_{albedo,normal,ormt}.png  (for exact Cycles reference parity)
 """
 from pathlib import Path
 import json
 import struct
+import sys
 import time
 import zlib
 import bpy
@@ -26,8 +29,12 @@ CYCLES_MAP_DIR = ROOT / "build" / "pbr_cycles_maps"
 RES = 1024
 MIPS = 11  # 1024 -> 1
 NUM_MATS = 42
+HEIGHT_RES = 256
+HEIGHT_MIPS = 9  # 256 -> 1
+HEIGHT_MATS = (1, 2, 24, 39, 41)
 
 DXGI_FORMAT_R16G16B16A16_FLOAT = 10
+DXGI_FORMAT_BC4_UNORM = 80
 DXGI_FORMAT_BC5_UNORM = 83
 DXGI_FORMAT_BC7_UNORM = 98
 DXGI_FORMAT_BC7_UNORM_SRGB = 99
@@ -652,6 +659,52 @@ def encode_bc5_channel(ch: np.ndarray) -> np.ndarray:
     return word
 
 
+def load_displacement(name: str) -> np.ndarray:
+    tdir = CC0_DIR / "textures" / name
+    disp_file = next(tdir.glob("displacement.*"))
+    return load_image_topdown(disp_file, non_color=True)[..., 0]
+
+
+def build_height_layers() -> list[np.ndarray]:
+    def norm_height(h: np.ndarray) -> np.ndarray:
+        lo, hi = float(np.percentile(h, 1.0)), float(np.percentile(h, 99.0))
+        return np.clip((h - lo) / max(hi - lo, 1e-6), 0.0, 1.0).astype(np.float32)
+
+    d1 = load_displacement("asphalt_02")
+    puddle = np.clip((periodic_fbm(RES, 3, 4, 0.55, 100) - 0.52) * 3.2, 0.0, 1.0)
+    h1 = d1 * (1.0 - puddle) + puddle * float(np.percentile(d1, 5.0))
+
+    h2 = 0.65 * load_displacement("concrete_pavers_02") + 0.35 * load_displacement("granite_tile_02")
+
+    blend_p = periodic_fbm(RES, 3, 3, 0.5, 131)
+    h24 = (
+        load_displacement("plastered_wall_02") * (0.65 + 0.25 * blend_p)
+        + load_displacement("clay_plaster") * (0.35 - 0.25 * blend_p)
+    )
+
+    h39 = load_displacement("concrete_moss")
+    h41 = load_displacement("marble_01")
+
+    return [norm_height(h) for h in (h1, h2, h24, h39, h41)]
+
+
+def encode_bc4_unorm(r_uint8: np.ndarray) -> bytes:
+    """r_uint8: (H, W) uint8; pads mips < 4x4 cleanly to 1x1 block."""
+    h, w = r_uint8.shape
+    ph = max(4, ((h + 3) // 4) * 4)
+    pw = max(4, ((w + 3) // 4) * 4)
+    if (h, w) != (ph, pw):
+        pad = np.empty((ph, pw), dtype=np.uint8)
+        pad[:h, :w] = r_uint8
+        pad[h:, :w] = r_uint8[h - 1 : h, :w]
+        pad[:, w:] = pad[:, w - 1 : w]
+        r_uint8 = pad
+    bh, bw = ph // 4, pw // 4
+    blocks = r_uint8.reshape(bh, 4, bw, 4).transpose(0, 2, 1, 3).reshape(bh, bw, 16)
+    w0 = encode_bc5_channel(blocks)
+    return w0.astype("<u8").tobytes()
+
+
 def encode_bc5_unorm(xy_uint8: np.ndarray) -> bytes:
     """xy_uint8: (H, W, 2) uint8; pads mips < 4x4 cleanly to 1x1 block."""
     h, w, _ = xy_uint8.shape
@@ -829,6 +882,23 @@ def build_ibl_env_btex(path: Path) -> None:
 
 def main() -> None:
     t0 = time.perf_counter()
+    extra_args = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+    if "--height-only" in extra_args:
+        assert RES == HEIGHT_RES * 4
+        layers = build_height_layers()
+        height_chunks = []
+        for field in layers:
+            cur = field.reshape(HEIGHT_RES, 4, HEIGHT_RES, 4).mean(axis=(1, 3)).astype(np.float32)
+            for m in range(HEIGHT_MIPS):
+                if m > 0:
+                    cur = 0.25 * (cur[0::2, 0::2] + cur[0::2, 1::2] + cur[1::2, 0::2] + cur[1::2, 1::2])
+                u8 = np.clip(np.round(cur * 255.0), 0, 255).astype(np.uint8)
+                height_chunks.append(encode_bc4_unorm(u8))
+        out_path = OUT_TEX_DIR / "pbr_height.btex"
+        write_btex(out_path, DXGI_FORMAT_BC4_UNORM, HEIGHT_RES, HEIGHT_RES, len(HEIGHT_MATS), HEIGHT_MIPS, height_chunks)
+        print(f"[OK] {out_path.name}: {HEIGHT_RES}x{HEIGHT_RES}x{len(HEIGHT_MATS)} ({HEIGHT_MIPS} mips, BC4_UNORM, {out_path.stat().st_size} bytes) in {time.perf_counter() - t0:.2f}s")
+        return
+
     albedos, normals, ormts = build_all_40_materials()
     t1 = time.perf_counter()
     print(f"Synthesized & calibrated {NUM_MATS} 1024x1024 PBR material sets in {t1 - t0:.2f}s")
@@ -909,7 +979,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    import sys
     import traceback
     try:
         main()

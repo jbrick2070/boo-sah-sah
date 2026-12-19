@@ -555,9 +555,10 @@ struct TrilogyMeshRenderer::Impl {
     std::array<uint32_t, 3> cityLightSetCounts{};
     bool tlasBuiltLastPass = false;
     ComPtr<ID3D12Resource> albedoTex,normalTex,ormtTex,envIblTex,roomTex,fallbackTensorTex;
-    ComPtr<ID3D12Resource> msGgxLutTex,localProbesTex;
+    ComPtr<ID3D12Resource> msGgxLutTex,localProbesTex,heightTex;
     bool msGgxLutReady = false;
     bool localProbesReady = false;
+    bool heightReady = false;
     ComPtr<ID3D12Resource> gbufNormRough,gbufDiffRadHit,gbufSpecRadHit,gbufModViewZ,nrdMv;
     ComPtr<ID3D12Resource> nrdNormRough,nrdViewZ,nrdDiffIn,nrdSpecIn;
     ComPtr<ID3D12DescriptorHeap> rtv,dsv,srvHeap;
@@ -1941,6 +1942,7 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             s.msGgxLutReady = true;
         }
         Btex bProbes;
+        texWhy.clear();
         if (fault || !loadBtex(resolveResourcePath("assets/textures/local_probes.btex"), bProbes, &texWhy) ||
             bProbes.dxgiFormat != DXGI_FORMAT_R11G11B10_FLOAT || bProbes.width != 64u || bProbes.height != 64u ||
             bProbes.arraySize != 12u || bProbes.mipCount != 7u) {
@@ -1951,6 +1953,18 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         } else {
             s.localProbesReady = true;
         }
+        Btex bHeight;
+        texWhy.clear();
+        if (fault || !loadBtex(resolveResourcePath("assets/textures/pbr_height.btex"), bHeight, &texWhy) ||
+            bHeight.dxgiFormat != DXGI_FORMAT_BC4_UNORM || bHeight.width != 256u || bHeight.height != 256u ||
+            bHeight.arraySize != 5u || bHeight.mipCount != 9u) {
+            s.usedFallbackTexture = true;
+            s.heightReady = false;
+            bHeight = buildFallbackHeightArray();
+            BOO_LOG_WARN("M2Tex", "pbr_height.btex fallback: " + (texWhy.empty() ? std::string("format/dimension mismatch") : texWhy));
+        } else {
+            s.heightReady = true;
+        }
         startupStage(StartupWork::Scene);
         s.roomTex = uploadBtexArray(d, s.context, rooms, error);
         s.albedoTex = uploadBtexArray(d, s.context, bAlb, error);
@@ -1959,6 +1973,7 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         s.envIblTex = uploadBtexArray(d, s.context, bEnv, error);
         s.msGgxLutTex    = uploadBtexArray(d, s.context, bMsLut, error);
         s.localProbesTex = uploadBtexArray(d, s.context, bProbes, error);
+        s.heightTex      = uploadBtexArray(d, s.context, bHeight, error);
         startupCheckpoint(); // textures are on the GPU
         startupStep("trilogy textures");
 
@@ -2052,8 +2067,18 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             probeSrv.TextureCubeArray.First2DArrayFace = 0;
             probeSrv.TextureCubeArray.NumCubes = bProbes.arraySize / 6u;
             d->CreateShaderResourceView(s.localProbesTex.Get(), &probeSrv, srvAt(roomIndex + 6u));
+
+            D3D12_SHADER_RESOURCE_VIEW_DESC heightSrv{};
+            heightSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            heightSrv.Format = static_cast<DXGI_FORMAT>(bHeight.dxgiFormat);
+            heightSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+            heightSrv.Texture2DArray.MostDetailedMip = 0;
+            heightSrv.Texture2DArray.MipLevels = bHeight.mipCount;
+            heightSrv.Texture2DArray.FirstArraySlice = 0;
+            heightSrv.Texture2DArray.ArraySize = bHeight.arraySize;
+            d->CreateShaderResourceView(s.heightTex.Get(), &heightSrv, srvAt(roomIndex + 7u));
         }
-        D3D12_DESCRIPTOR_RANGE ranges[7]{};
+        D3D12_DESCRIPTOR_RANGE ranges[8]{};
         ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         ranges[0].NumDescriptors = 5;
         ranges[0].BaseShaderRegister = 3;
@@ -2081,14 +2106,18 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         ranges[6].NumDescriptors = 1;
         ranges[6].BaseShaderRegister = 18;
         ranges[6].OffsetInDescriptorsFromTableStart = roomIndex+6u;
-        static_assert(roomIndex + 6u < 96u, "Phase 4 SRV slots 90/91 must fit inside 96-descriptor M2 srvHeap");
-        // M2 graphics root signature cost budget: must remain exactly 64 DWORDs (0 extra root DWORDs for t15..t18).
+        ranges[7].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        ranges[7].NumDescriptors = 1;
+        ranges[7].BaseShaderRegister = 19;
+        ranges[7].OffsetInDescriptorsFromTableStart = roomIndex+7u;
+        static_assert(roomIndex + 7u < 96u, "SRV slots 90-92 must fit inside 96-descriptor M2 srvHeap");
+        // M2 graphics root signature cost budget: must remain exactly 64 DWORDs (0 extra root DWORDs for t15..t19).
         constexpr UINT kM2RootCostDwords = kSceneDwords + 5u + 3u * 2u + 1u + 2u + 3u * 2u + 2u + 2u;
         static_assert(kM2RootCostDwords == 64u, "M2 root signature cost must remain exactly 64 DWORDs");
         D3D12_ROOT_PARAMETER params[12]{};
         for(UINT i=0;i<2;++i) {params[i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;params[i].Constants.ShaderRegister=i;params[i].Constants.Num32BitValues=i?5:kSceneDwords;}
         for(UINT i=0;i<3;++i) {params[2+i].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[2+i].Descriptor.ShaderRegister=i;}
-        params[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;params[5].DescriptorTable={7,ranges};
+        params[5].ParameterType=D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;params[5].DescriptorTable={8,ranges};
         params[6].ParameterType=D3D12_ROOT_PARAMETER_TYPE_UAV;params[6].Descriptor.ShaderRegister=0;
         params[7].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[7].Descriptor.ShaderRegister=8;
         params[8].ParameterType=D3D12_ROOT_PARAMETER_TYPE_SRV;params[8].Descriptor.ShaderRegister=9;

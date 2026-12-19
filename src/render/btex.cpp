@@ -22,6 +22,12 @@ uint32_t computeCrc32(const uint8_t* p, size_t size) noexcept {
 }
 
 bool computeMipLayout(uint32_t dxgiFormat, uint32_t mw, uint32_t mh, uint32_t& outRowBytes, uint32_t& outNumRows) noexcept {
+    // DXGI_FORMAT_BC4_UNORM = 80 (8 bytes per 4x4 block)
+    if (dxgiFormat == 80u) {
+        outRowBytes = std::max(1u, (mw + 3u) / 4u) * 8u;
+        outNumRows = std::max(1u, (mh + 3u) / 4u);
+        return true;
+    }
     // DXGI_FORMAT_BC5_UNORM = 83, DXGI_FORMAT_BC7_UNORM = 98, DXGI_FORMAT_BC7_UNORM_SRGB = 99
     if (dxgiFormat == 83u || dxgiFormat == 98u || dxgiFormat == 99u) {
         outRowBytes = std::max(1u, (mw + 3u) / 4u) * 16u;
@@ -275,6 +281,11 @@ Btex buildFallbackLocalProbes(uint32_t cubeCount) {
         }
     }
     return tex;
+}
+
+Btex buildFallbackHeightArray() {
+    // DXGI_FORMAT_R8G8B8A8_UNORM = 28; flat top surface (height = 1.0), 1 slice
+    return makeUniformRgba8Fallback(28u, 1u, 255u, 255u, 255u, 255u);
 }
 
 } // namespace boo
