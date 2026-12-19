@@ -9,6 +9,7 @@
 #include "boo/clock.hpp"
 #include "boo/crc32.hpp"
 #include "boo/cues.hpp"
+#include "boo/diagnostics.hpp"
 #include "boo/director.hpp"
 #include "boo/frame_generation.hpp"
 #include "boo/health.hpp"
@@ -123,6 +124,19 @@ bool testJsonParserAndSerializer() {
     const auto bad = parseJson("{\n  \"broken\": [1, 2,\n}");
     BOO_CHECK(!bad.ok);
     BOO_CHECK(bad.line == 3);
+    BOO_CHECK(!parseJson("\"\\uD800\"").ok);
+    BOO_CHECK(!parseJson("\"\\uDC00\"").ok);
+    const auto flower = parseJson("\"\\uD83C\\uDF38\"");
+    BOO_CHECK(flower.ok && flower.value.asString() == "\xF0\x9F\x8C\xB8");
+
+    BOO_CHECK(serializeJson(JsonValue(17280000), 0) == "17280000");
+    for (double value : {0.123456789123, -1234567.875, std::numeric_limits<double>::max()}) {
+        const auto number = parseJson(serializeJson(JsonValue(value), 0));
+        BOO_CHECK(number.ok && number.value.asNumber() == value);
+    }
+    BOO_CHECK(JsonValue(-0x1p63).asInt64(7) == std::numeric_limits<int64_t>::min());
+    BOO_CHECK(JsonValue(0x1p63).asInt64(7) == 7);
+    BOO_CHECK(JsonValue(-1e50).asInt64(7) == 7);
     return true;
 }
 
@@ -700,6 +714,33 @@ bool testScriptedDirectorDeterminismAndBounds() {
     return true;
 }
 
+bool testBenchmarkFileExports() {
+    using namespace boo;
+    const auto dir = std::filesystem::temp_directory_path() /
+        ("boo-report-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto json = dir / "report.json";
+    const auto csv = dir / "report.csv";
+    BenchmarkSuiteReport report{};
+    auto& entry = report.entries.emplace_back();
+    entry.backendName = "Adapter \"A\", primary";
+    entry.primaryScore = 1.23456789;
+    BOO_CHECK(exportBenchmarkJson(json, report));
+    BOO_CHECK(exportBenchmarkCsv(csv, report));
+    const auto data = parseJsonFile(json);
+    BOO_CHECK(data.ok && data.value["benchmarks"].asArray().size() == 1);
+    BOO_CHECK(data.value["benchmarks"].asArray()[0]["primary_score"].asNumber() == entry.primaryScore);
+    {
+        std::ifstream file(csv);
+        const std::string text((std::istreambuf_iterator<char>(file)), {});
+        BOO_CHECK(text.find("\"Adapter \"\"A\"\", primary\"") != std::string::npos);
+    }
+    std::string error;
+    BOO_CHECK(!exportBenchmarkCsv(dir, report, &error) && !error.empty());
+    BOO_CHECK(std::filesystem::remove(json) && std::filesystem::remove(csv));
+    BOO_CHECK(std::filesystem::is_empty(dir) && std::filesystem::remove(dir));
+    return true;
+}
+
 bool testSettingsAndPathRedaction() {
     using namespace boo;
     BOO_CHECK(redactUserPath("C:\\Users\\alice\\Videos\\clip.mp4") == "<USER_HOME>/Videos/clip.mp4");
@@ -758,6 +799,48 @@ bool testSettingsAndPathRedaction() {
     BOO_CHECK(!parseCommandLineArgs({"--duration-seconds", "inf"}, badDuration));
     BOO_CHECK(!parseCommandLineArgs({"--duration-seconds", "3sec"}, badDuration));
     BOO_CHECK(!parseCommandLineArgs({"--duration-seconds", "-1"}, badDuration));
+    {
+        AppSettings options{};
+        std::string error;
+        for (const char* option : {"--width", "--cue", "--config", "--media-input", "--vsync"}) {
+            BOO_CHECK(!parseCommandLineArgs({option, "--no-activate"}, options, &error));
+            BOO_CHECK(error == std::string("Missing argument after ") + option);
+        }
+        BOO_CHECK(!parseCommandLineArgs({"--log-file", "-h"}, options));
+        BOO_CHECK(!parseCommandLineArgs({"--width", "1920px"}, options));
+        BOO_CHECK(!parseCommandLineArgs({"--height", "4294967296"}, options));
+        BOO_CHECK(!parseCommandLineArgs({"--vsync", "sometimes"}, options));
+        BOO_CHECK(!parseCommandLineArgs({"--log-level", "loud"}, options));
+        BOO_CHECK(!parseCommandLineArgs({"--start-seconds", "inf"}, options));
+        BOO_CHECK(!parseCommandLineArgs({"--gpu-workout", "7x"}, options));
+        BOO_CHECK(!parseCommandLineArgs({"--workout-floor-fps", "nan"}, options));
+        BOO_CHECK(!parseCommandLineArgs({"--bench-iterations", "4.5"}, options));
+        BOO_CHECK(parseCommandLineArgs({"--start-seconds", "-3", "--bench-iterations", "-1",
+                                        "--width", "+1280", "--workout-floor-fps", "59.94",
+                                        "--vsync", "off", "--no-activate"}, options));
+        BOO_CHECK(options.startSeconds == 0 && options.benchIterations == 3 && options.width == 1280);
+        BOO_CHECK(options.workoutFloorFps == 59.94f && !options.vsync && options.noActivateWindow);
+    }
+    {
+        const auto config = std::filesystem::temp_directory_path() /
+            ("boo-options-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".toml");
+        AppSettings options{};
+        options.width = 800;
+        for (const char* invalid : {"missing equals", "camera_input = typo", "[audio]\nmaster_volume = nan",
+                                    "[hardware]\ngpu_workout = 3x"}) {
+            std::ofstream(config) << "[display]\nwidth = 640\n[media]\ncamera_input = true\n"
+                                     "input_file = 'test.mp4'\n" << invalid << '\n';
+            std::string error;
+            const bool accepted = loadSettingsFromToml(config, options, &error);
+            std::filesystem::remove(config);
+            BOO_CHECK(!accepted && !error.empty());
+            BOO_CHECK(!options.enableCameraInput && options.mediaInputPath.empty() && options.width == 800);
+        }
+        std::ofstream(config) << "[media]\ncamera_input = true\n[audio]\nmaster_volume = +1.25\n";
+        const bool accepted = loadSettingsFromToml(config, options);
+        std::filesystem::remove(config);
+        BOO_CHECK(accepted && options.enableCameraInput && options.masterVolume == 1.0f && options.width == 800);
+    }
 
     // Neural rendering: off by default so the film is untouched; each network and the solo view parse.
     AppSettings n{};
@@ -4175,6 +4258,7 @@ int main() {
     runTest("LiteStartupAndLadder", testLiteStartupAndLadder);
     runTest("FallbackOrchestratorFaultIsolation", testFallbackOrchestratorFaultIsolation);
     runTest("ScriptedDirectorDeterminismAndBounds", testScriptedDirectorDeterminismAndBounds);
+    runTest("BenchmarkFileExports", testBenchmarkFileExports);
     runTest("SettingsAndPathRedaction", testSettingsAndPathRedaction);
     runTest("OptionalReflex", testOptionalReflex);
     runTest("M1CameraLetterboxAndFlashSafety", testM1CameraLetterboxAndFlashSafety);

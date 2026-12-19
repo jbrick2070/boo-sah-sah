@@ -40,6 +40,13 @@
 #endif
 #include <windows.h>
 
+#ifdef BOO_HAS_AGILITY_SDK
+// Windows selects the runtime from the executable's exports. Match the player
+// so captures can load the same bundled shader cache.
+extern "C" { __declspec(dllexport) extern const UINT D3D12SDKVersion = BOO_AGILITY_SDK_VERSION; }
+extern "C" { __declspec(dllexport) extern const char* D3D12SDKPath = ".\\D3D12\\"; }
+#endif
+
 namespace {
 
 int gTestsRun = 0;
@@ -3201,6 +3208,34 @@ bool testDirectorComparisonCaptures() {
 
 } // namespace
 
+bool testSingleSubmissionFailureRetiresQueue() {
+    using Microsoft::WRL::ComPtr;
+    boo::D3D12Context d3d;
+    std::string error;
+    BOO_CHECK(initializeTestD3D(d3d, nullptr, 64, 64, true, true, &error));
+    auto* device = static_cast<ID3D12Device*>(d3d.deviceRaw());
+    auto* queue = static_cast<ID3D12CommandQueue*>(d3d.commandQueueRaw());
+    ComPtr<ID3D12Fence> gate, marker;
+    BOO_CHECK(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate))));
+    BOO_CHECK(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&marker))));
+
+    bool injected = false;
+    std::jthread releaseGate;
+    const bool succeeded = d3d.executeSingleCommandListAndWait([&](void*) {
+        // Stall the queue after the setup wait, then fail its completion wait.
+        // The caller must be free to destroy temporary resources on return.
+        releaseGate = std::jthread([gate] { Sleep(50); gate->Signal(1); });
+        injected = SUCCEEDED(queue->Wait(gate.Get(), 1)) &&
+                   SUCCEEDED(queue->Signal(marker.Get(), 1)) &&
+                   d3d.injectSynchronizationFailureForTest();
+    }, &error);
+    BOO_CHECK(injected && !succeeded && !error.empty());
+    BOO_CHECK(marker->GetCompletedValue() == 1);
+    BOO_CHECK(!d3d.checkDeviceHealthy() && d3d.retireGpuForShutdown());
+    BOO_CHECK(d3d.debugErrorCount() == 0);
+    return true;
+}
+
 bool testQuarantinedGpuRetirement() {
     using Microsoft::WRL::ComPtr;
     boo::D3D12Context d3d;
@@ -3249,6 +3284,7 @@ int main(int argc, char** argv) {
                       << "  --interactive-captures | --validation-captures | --director-captures\n"
                       << "  --effects-captures | --film-stress | --lifecycle-tests\n"
                       << "  --city-baseline | --city-baseline-raster | --room-baseline\n"
+                      << "  --dred                      Enable D3D12 device removal diagnostics for baseline captures\n"
                       << "  --room-baseline-raster | --show-baseline | --show-baseline-raster\n"
                       << "  --graphics-features | --require-ngx | --baseline-4k\n"
                       << "  --capture-dir <folder> | --film-capture-seconds <seconds>\n"
@@ -3280,6 +3316,7 @@ int main(int argc, char** argv) {
         else if (option == "--require-debug-layer") gRequireDebugLayer = true;
         else if (option == "--trilogy-captures") trilogyCaptures = true;
         else if (option == "--city-baseline") cityBaseline = true;
+        else if (option == "--dred") gCityDred = true;
         else if (option == "--graphics-features") { cityBaseline = true; gGraphicsFeatures = true; }
         else if (option == "--require-ngx") { cityBaseline = true; gGraphicsFeatures = true; gRequireNgx = true; }
         else if (option == "--room-baseline" || option == "--room-baseline-raster") {
@@ -3338,6 +3375,7 @@ int main(int argc, char** argv) {
         else { std::cerr << "Unknown or incomplete option: " << option << "\n"; return 2; }
     }
     if (gBaseline4K && !cityBaseline) { std::cerr << "--baseline-4k requires a baseline capture suite.\n"; return 2; }
+    if (gCityDred && !cityBaseline) { std::cerr << "--dred requires a baseline capture suite.\n"; return 2; }
     if (gHeroCaptureStartSeconds && !heroVideoCapture) { std::cerr << "--capture-start-seconds requires --hero-video-capture.\n"; return 2; }
     if (!gFilmCaptureSeconds.empty() && !filmCaptures) { std::cerr << "--film-capture-seconds requires --film-captures.\n"; return 2; }
     if (int(trilogyCaptures) + int(filmCaptures) + int(heroVideoCapture) + int(interactiveCaptures) + int(validationCaptures) + int(effectsCaptures) + int(directorCaptures) + int(filmStress) + int(lifecycleTests) + int(cityBaseline) + int(phase1Gate) > 1) { std::cerr << "Choose one dedicated integration suite.\n"; return 2; }
@@ -3357,12 +3395,14 @@ int main(int argc, char** argv) {
     if (phase1Gate) { runTest("Phase1BloomAndToneMapGate", testPhase1BloomAndToneMapGate); return gTestsFailed ? 1 : 0; }
     if (lifecycleTests) {
         runTest("QuarantinedGpuRetirement", testQuarantinedGpuRetirement);
+        runTest("SingleSubmissionFailureRetiresQueue", testSingleSubmissionFailureRetiresQueue);
         runTest("Spout2CleanSenderAndLiveD3d11Receiver", testSpout2CleanSenderAndLiveD3d11Receiver);
         return gTestsFailed ? 1 : 0;
     }
     runTest("CapabilityProbeHonestyAndPermutations", testCapabilityProbeHonestyAndPermutations);
     runTest("D3D12HeadlessAndShaderFallback", testD3D12HeadlessAndShaderFallback);
     runTest("QuarantinedGpuRetirement", testQuarantinedGpuRetirement);
+    runTest("SingleSubmissionFailureRetiresQueue", testSingleSubmissionFailureRetiresQueue);
     runTest("AudioAndSilentFallbackClockIntegration", testAudioAndSilentFallbackClockIntegration);
     runTest("WasapiPresentationClockAndMigrationLifecycle", testWasapiPresentationClockAndMigrationLifecycle);
     runTest("AdHocNumericalBenchmarksVerification", testAdHocNumericalBenchmarksVerification);

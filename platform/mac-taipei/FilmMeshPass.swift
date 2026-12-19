@@ -421,6 +421,7 @@ final class FilmMeshRenderer {
     private let psTexRoomFaces: Int
     private let psTexMsGgxLut: Int
     private let psTexLocalProbes: Int
+    private let psTexHeight: Int
     private let psSampLinearClamp: Int
     private let psSampAnisoWrap: Int
     private let psSampEquirect: Int
@@ -530,6 +531,7 @@ final class FilmMeshRenderer {
     private let roomFacesTex: MTLTexture
     private let msGgxLutTex: MTLTexture
     private let localProbesTex: MTLTexture
+    private let heightTex: MTLTexture
     private let tensorFieldTex: MTLTexture
     private let blackTexture: MTLTexture
     private let dummyUiTextTex: MTLTexture
@@ -664,6 +666,7 @@ final class FilmMeshRenderer {
         psTexRoomFaces      = try manifest.texture("m2-mesh-ps", "roomFaces")
         psTexMsGgxLut       = try manifest.texture("m2-mesh-ps", "gMsGgxLut")
         psTexLocalProbes    = try manifest.texture("m2-mesh-ps", "gLocalProbes")
+        psTexHeight         = try manifest.texture("m2-mesh-ps", "gHeightTex")
         psSampLinearClamp   = try manifest.sampler("m2-mesh-ps", "linearClamp")
         psSampAnisoWrap     = try manifest.sampler("m2-mesh-ps", "anisoWrap")
         psSampEquirect      = try manifest.sampler("m2-mesh-ps", "equirectSampler")
@@ -749,13 +752,13 @@ final class FilmMeshRenderer {
         presPsTexUiText      = try manifest.texture("present-fragment", "gUiTextTex")
         presPsSampClamp      = try manifest.sampler("present-fragment", "gLinearClamp")
 
-        // 2. Load & SHA-256-check all 7 shared .btex textures and 8 .bmesh meshes via AssetCatalog (Assets.swift).
+        // 2. Load & SHA-256-check shared .btex textures and .bmesh meshes via AssetCatalog.
         let catalog = try AssetCatalog(resourcesURL: resourcesURL, device: device, queue: queue)
         let evaluator = try BakedPhysicsEvaluator(catalog: catalog)
         try evaluator.preloadAll()
         self.bakedEvaluator = evaluator
 
-        // Shared PBR .btex assets (from src/render/trilogy_renderer.cpp:1900-1958)
+        // Shared PBR .btex assets (see src/render/trilogy_renderer.cpp)
         albedoAlphaTex = try catalog.loadTexture(relativePath: "assets/textures/pbr_albedo_alpha.btex").texture
         normalTex      = try catalog.loadTexture(relativePath: "assets/textures/pbr_normal.btex").texture
         ormtTex        = try catalog.loadTexture(relativePath: "assets/textures/pbr_ormt.btex").texture
@@ -763,6 +766,12 @@ final class FilmMeshRenderer {
         roomFacesTex   = try catalog.loadTexture(relativePath: "assets/textures/city_rooms.btex").texture
         msGgxLutTex    = try catalog.loadTexture(relativePath: "assets/textures/ms_ggx_lut.btex").texture
         localProbesTex = try catalog.loadTexture(relativePath: "assets/textures/local_probes.btex", asCubeArray: true).texture
+        let heightMap = try catalog.loadTexture(relativePath: "assets/textures/pbr_height.btex")
+        guard heightMap.pixelFormat == .bc4_rUnorm, heightMap.width == 256, heightMap.height == 256,
+              heightMap.arraySize == 5, heightMap.mipCount == 9 else {
+            throw PreviewError("Invalid surface relief texture layout.")
+        }
+        heightTex = heightMap.texture
 
         // 320x180 RGBA16F Tensor substitute field (from src/render/m1_taipei_slice.cpp:4142-4165)
         let tensorDesc = MTLTextureDescriptor.texture2DDescriptor(
@@ -2254,6 +2263,8 @@ final class FilmMeshRenderer {
                 colorEnc.setFragmentTexture(roomFacesTex, index: psTexRoomFaces)
                 colorEnc.setFragmentTexture(msGgxLutTex, index: psTexMsGgxLut)
                 colorEnc.setFragmentTexture(localProbesTex, index: psTexLocalProbes)
+                // Metal requires every active texture even when the scene disables surface relief.
+                colorEnc.setFragmentTexture(heightTex, index: psTexHeight)
 
                 colorEnc.setFragmentSamplerState(linearClampSampler, index: psSampLinearClamp)
                 colorEnc.setFragmentSamplerState(anisoWrapSampler, index: psSampAnisoWrap)
@@ -2307,6 +2318,9 @@ final class FilmMeshRenderer {
                     colorEnc.setFragmentTexture(roomFacesTex, index: try t.texture("roomFaces"))
                     colorEnc.setFragmentTexture(msGgxLutTex, index: try t.texture("gMsGgxLut"))
                     colorEnc.setFragmentTexture(localProbesTex, index: try t.texture("gLocalProbes"))
+                    if variant == .opaque {
+                        colorEnc.setFragmentTexture(heightTex, index: try t.texture("gHeightTex"))
+                    }
                     colorEnc.setFragmentSamplerState(linearWrapSampler, index: try t.sampler("linearWrap"))
                 }
                 colorEnc.setRenderPipelineState((variant == .opaque && splitEncoding) ? ray.splitOpaque! : ray.pipelines[variant]!)

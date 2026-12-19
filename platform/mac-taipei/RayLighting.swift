@@ -236,7 +236,8 @@ final class FilmRayLighting {
                 "buffers": ["Scene", "sceneInstances", "meshFirstIndices", "vertices", "indices", "verified", "scene"]
                     + (variant == .sky ? [] : ["Draw", "gCityLights", "gCityLightCells"]),
                 "textures": ["tensorField", "gAlbedoAlphaTex", "gEnvHdrTex"]
-                    + (variant == .sky ? [] : ["gNormalTex", "gOrmtTex", "roomFaces", "gMsGgxLut", "gLocalProbes"]),
+                    + (variant == .sky ? [] : ["gNormalTex", "gOrmtTex", "roomFaces", "gMsGgxLut", "gLocalProbes"])
+                    + (variant == .opaque ? ["gHeightTex"] : []),
                 "samplers": ["linearClamp", "anisoWrap", "equirectSampler"] + (variant == .sky ? [] : ["linearWrap"]),
             ]
             for name in need["buffers"]! { _ = try s.buffer(name) }

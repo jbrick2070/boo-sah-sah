@@ -50,6 +50,7 @@ struct LoadedTexture {
 //   28 = DXGI_FORMAT_R8G8B8A8_UNORM
 //   29 = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
 //   35 = DXGI_FORMAT_R16G16_UNORM
+//   80 = DXGI_FORMAT_BC4_UNORM
 //   83 = DXGI_FORMAT_BC5_UNORM
 //   98 = DXGI_FORMAT_BC7_UNORM
 //   99 = DXGI_FORMAT_BC7_UNORM_SRGB
@@ -60,6 +61,7 @@ func dxgiToMetalPixelFormat(_ dxgiFormat: UInt32) throws -> MTLPixelFormat {
     case 28: return .rgba8Unorm
     case 29: return .rgba8Unorm_srgb
     case 35: return .rg16Unorm
+    case 80: return .bc4_rUnorm
     case 83: return .bc5_rgUnorm
     case 98: return .bc7_rgbaUnorm
     case 99: return .bc7_rgbaUnorm_srgb
@@ -76,6 +78,7 @@ func metalPixelFormatName(_ format: MTLPixelFormat) -> String {
     case .rgba8Unorm: return ".rgba8Unorm"
     case .rgba8Unorm_srgb: return ".rgba8Unorm_srgb"
     case .rg16Unorm: return ".rg16Unorm"
+    case .bc4_rUnorm: return ".bc4_rUnorm"
     case .bc5_rgUnorm: return ".bc5_rgUnorm"
     case .bc7_rgbaUnorm: return ".bc7_rgbaUnorm"
     case .bc7_rgbaUnorm_srgb: return ".bc7_rgbaUnorm_srgb"

@@ -103,12 +103,14 @@ int main(int argc, char** argv) {
 
     printCreativeBenchmarkDashboard(report, !noAnsi);
 
+    bool saved = true;
     if (!outJson.empty()) {
         std::string jerr;
         if (exportBenchmarkJson(outJson, report, &jerr)) {
             std::cout << "Exported JSON report -> " << outJson.string() << "\n";
         } else {
             std::cerr << jerr << "\n";
+            saved = false;
         }
     }
     if (!outCsv.empty()) {
@@ -117,9 +119,10 @@ int main(int argc, char** argv) {
             std::cout << "Exported CSV report  -> " << outCsv.string() << "\n";
         } else {
             std::cerr << cerr << "\n";
+            saved = false;
         }
     }
 
     d3d.shutdown();
-    return 0;
+    return saved ? 0 : 1;
 }

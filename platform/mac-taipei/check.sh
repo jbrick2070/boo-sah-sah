@@ -59,7 +59,7 @@ else:
 
 tech_names = [name for name, _, _ in rows]
 if len(tech_names) != len(set(tech_names)) or not {"Spatial MetalFX", "Metal · Ray tracing",
-                                                 "48 kHz procedural audio clock"}.issubset(tech_names):
+                                                 "Neural caustics", "48 kHz procedural audio clock"}.issubset(tech_names):
     failures += 1
     rows.append(("Technology inventory", "FAIL", "Missing or duplicate technology"))
 disabled = subprocess.run([bin_path, "--lang", "en-US", "--no-metalfx", "--technologies"],
@@ -80,6 +80,9 @@ else:
     rows.append(("Profile 1440p", "OK", f"median {med_m.group(1)} ms, p95 {p95_m.group(1)} ms"))
 
 # 2b. SIREN64 Metal 4 tensor vs --no-tensor scalar fallback check (neural_velvet-118)
+# The CLI probe and the full film compile separate pipelines. If the probe
+# succeeded, comparing two scalar renders would mask a broken film pipeline.
+tensor_probed = any(name == "Neural caustics" and status == "Probe only" for name, status, _ in rows)
 siren_t_png = os.path.join(tmp_dir, "siren_tensor_118.png")
 siren_s_png = os.path.join(tmp_dir, "siren_scalar_118.png")
 rt_run = subprocess.run(
@@ -99,9 +102,13 @@ if (
     or not os.path.isfile(siren_s_png)
     or "hdr_nonfinite=0" not in rt_run.stdout
     or "hdr_nonfinite=0" not in rs_run.stdout
+    or not re.search(r"\bcaustics=(tensor|scalar)\b", rt_run.stdout)
     or "caustics=scalar" not in rs_run.stdout
 ):
     rows.append(("SIREN64 --no-tensor", "FAIL", "tensor or scalar fallback render failed"))
+    failures += 1
+elif tensor_probed and "caustics=tensor" not in rt_run.stdout:
+    rows.append(("SIREN64 --no-tensor", "FAIL", "tensor probe passed but the film used scalar caustics"))
     failures += 1
 else:
     raw_t = subprocess.run(

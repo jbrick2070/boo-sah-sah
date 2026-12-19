@@ -22,6 +22,25 @@ The baseline preset omits Streamline and NGX. For the Reflex-capable package run
 3. Publish the GitHub release with the setup and zip. Then
    `./packaging/New-PackageManifests.ps1 -Version 1.0.0 -Tag v1.0.0` writes the winget and Scoop manifests with the real hashes.
 
+## Compressing a large Windows Store build
+
+If the retail MSIX exceeds the repository size budget, the optional `boo_compress_msix` tool uses the Windows package writer's maximum compression setting. It retains the manifest and payload streams and regenerates the block map. Use an unsigned MakeAppx package and a new destination. From a configured x64 hardware build in a Visual Studio developer shell, run the following commands.
+
+```powershell
+cmake --build build/x64-hardware --target boo_compress_msix
+if ($LASTEXITCODE) { throw "Compressor build failed" }
+$version = (Get-Content VERSION -Raw).Trim()
+$name = "BooSahSah_${version}_x64.msix"
+$source = (Resolve-Path "build/dist/$name").Path
+$folder = New-Item -ItemType Directory -Force -Path build/store-compressed
+$output = Join-Path $folder.FullName $name
+& ./build/x64-hardware/boo_compress_msix.exe $source $output
+if ($LASTEXITCODE) { throw "Compression failed" }
+./scripts/verify_store_package.ps1 -Strict -Path $output
+```
+
+Verify the final file before uploading it. The original and compressed packages have the same name in different folders. The compressor refuses signed inputs and existing destinations.
+
 ## Languages
 
 The Store package declares English plus 24 languages: French, German, Spanish, Italian, Portuguese (Brazil), Japanese, Korean, Chinese (Simplified and Traditional), Russian, Polish, Dutch, Turkish, Swedish, Arabic, Hindi, Thai, Vietnamese, Indonesian, Czech, Ukrainian, Danish, Norwegian and Finnish.

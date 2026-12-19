@@ -197,6 +197,8 @@ private:
                             } else {
                                 return setError("Unpaired UTF-16 high surrogate");
                             }
+                        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+                            return setError("Unpaired UTF-16 low surrogate");
                         }
                         appendUtf8Codepoint(out, cp);
                         break;
@@ -344,12 +346,13 @@ void serializeImpl(std::ostringstream& os, const JsonValue& v, int indentSpaces,
         const double num = v.asNumber();
         if (!std::isfinite(num)) {
             os << "0";
-        } else if (std::floor(num) == num && std::abs(num) < 9007199254740992.0) {
-            os << static_cast<int64_t>(num);
         } else {
+            // Preserve exact sample counts as decimal integers and round-trip fractional telemetry.
             char buf[64]{};
-            std::snprintf(buf, sizeof(buf), "%.6g", num);
-            os << buf;
+            const auto result = std::floor(num) == num && std::abs(num) < 9007199254740992.0
+                ? std::to_chars(buf, buf + sizeof(buf), static_cast<int64_t>(num))
+                : std::to_chars(buf, buf + sizeof(buf), num);
+            os.write(buf, result.ptr - buf);
         }
     } else if (v.isString()) {
         writeEscapedString(os, v.asString());
@@ -396,7 +399,8 @@ void serializeImpl(std::ostringstream& os, const JsonValue& v, int indentSpaces,
 int64_t JsonValue::asInt64(int64_t fallback) const noexcept {
     if (!isNumber()) return fallback;
     const double d = std::get<double>(data_);
-    if (!std::isfinite(d)) return fallback;
+    // INT64_MAX rounds up to 2^63 as a double, so the upper bound is exclusive.
+    if (!std::isfinite(d) || d < -0x1p63 || d >= 0x1p63) return fallback;
     return static_cast<int64_t>(std::llround(d));
 }
 

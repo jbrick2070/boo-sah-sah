@@ -95,9 +95,9 @@ function Assert-StorePackage([string]$path) {
     foreach ($name in $required) {
       if ($entries[$name].Length -le 0) { throw "Missing or empty Store payload: $name" }
     }
-    # Recursively reject any non-redistributable preview/compiler/reproducer files, SQLite WAL/SHM sidecars,
+    # Recursively reject any non-redistributable preview/compiler/reproducer files, SQLite WAL, SHM and rollback journal sidecars,
     # or excluded debug tools at any depth, and forbid any D3D12Core.dll outside D3D12/D3D12Core.dll.
-    $forbiddenPattern = '(?i)(^|/)(D3D12StateObjectCompiler[^/]*|d3d12SDKLayers[^/]*|d3dconfig[^/]*|nvd3d12scx[^/]*|PhysX_[^/]*|nvflow[^/]*|repro-nvd3d12scx)(/|$)|\.sodb$|\.psdb-(shm|wal)$'
+    $forbiddenPattern = '(?i)(^|/)(D3D12StateObjectCompiler[^/]*|d3d12SDKLayers[^/]*|d3dconfig[^/]*|nvd3d12scx[^/]*|PhysX_[^/]*|nvflow[^/]*|repro-nvd3d12scx)(/|$)|\.sodb$|\.psdb-(shm|wal|journal)$'
     foreach ($entryName in $entries.Keys) {
       $norm = $entryName -replace '\\','/'
       if ($norm -match $forbiddenPattern) {
@@ -217,8 +217,8 @@ function Assert-StorePackage([string]$path) {
               $psdbRead += $n
             }
           } finally { $psdbStream.Dispose() }
-          if ($psdbRead -lt 20 -or $psdbHdr[18] -eq 2 -or $psdbHdr[19] -eq 2) {
-            throw "Store package contains WAL-mode SQLite shader cache '$psdbKey' (header bytes 18..19 = $($psdbHdr[18]),$($psdbHdr[19])). Convert with PRAGMA journal_mode=DELETE so read-only WindowsApps installs can open it."
+          if ($psdbRead -lt 20 -or $psdbHdr[18] -ne 1 -or $psdbHdr[19] -ne 1) {
+            throw "Store package contains an invalid SQLite journal header in '$psdbKey' (bytes 18..19 = $($psdbHdr[18]),$($psdbHdr[19])). Expected DELETE mode (1,1)."
           }
         }
         foreach ($tcBlob in @('assets/shaders/neural_ntc_decode_tc_cs.cso', 'assets/shaders/neural_nrc_infer_tc_cs.cso', 'assets/shaders/neural_composite_tc_cs.cso')) {
@@ -317,7 +317,7 @@ if (Test-Path -LiteralPath $layout) {
   if ((Get-Item -LiteralPath $layout -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "$layout is a link. Remove it by hand." }
   Remove-Item -LiteralPath $layout -Recurse -Force
 }
-$dirtyStageSidecars = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Where-Object { $_.Name -match '(?i)\.psdb-(shm|wal)$' })
+$dirtyStageSidecars = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | Where-Object { $_.Name -match '(?i)\.psdb-(shm|wal|journal)$' })
 if ($dirtyStageSidecars.Count -gt 0) {
   throw "Staged folder '$Stage' contains dirty SQLite shader-cache sidecars (was boo_sah_sah.exe run directly in the stage?): $(($dirtyStageSidecars | ForEach-Object FullName) -join ', ')"
 }

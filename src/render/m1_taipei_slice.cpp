@@ -3348,7 +3348,7 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
     startupStep("M1 heaps, pillar resources and canvas");
 
     // Deterministically initialize the Tensor field and particle buffer before any warm-up/render.
-    d3d_.executeSingleCommandListAndWait([&](void* rawCmd) {
+    if (!d3d_.executeSingleCommandListAndWait([&](void* rawCmd) {
         auto* cmd = static_cast<ID3D12GraphicsCommandList*>(rawCmd);
         ID3D12DescriptorHeap* heaps[] = {impl_->srvUavHeap.Get()};
         cmd->SetDescriptorHeaps(1, heaps);
@@ -3369,7 +3369,12 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
         cmd->SetComputeRootDescriptorTable(2, impl_->srvGpuAt(13u));
         cmd->Dispatch(128u, 1u, 1u);
         transitionResource(cmd, impl_->particleGpuBuf.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    });
+    }, &res.humanReadableReason)) {
+        res.status = BackendStatus::Faulted;
+        res.health = HealthState::Faulted;
+        res.diagnosticCode = "M1_PILLAR_INIT_FAILED";
+        return res;
+    }
     impl_->tensorFieldIsSubstitute = true;
     startupStep("M1 first GPU work");
 
@@ -3436,7 +3441,7 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
         warmCtx.filmTimeSeconds = 15.0;
         M1CameraState warmCam{};
         (void)impl_->buildSceneConstants(warmCtx, warmCam);
-        d3d_.executeSingleCommandListAndWait([&](void* rawCmd) {
+        if (!d3d_.executeSingleCommandListAndWait([&](void* rawCmd) {
             auto* cmd = static_cast<ID3D12GraphicsCommandList*>(rawCmd);
             ID3D12DescriptorHeap* heaps[] = {impl_->srvUavHeap.Get()};
             cmd->SetDescriptorHeaps(1, heaps);
@@ -3446,7 +3451,12 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
                 impl_->srvGpuAt(7u).ptr, impl_->canvasW, impl_->canvasH,
                 kHeadlessSlot, true, true);
             cmd->SetDescriptorHeaps(1, heaps);
-        });
+        }, &res.humanReadableReason)) {
+            res.status = BackendStatus::Faulted;
+            res.health = HealthState::Faulted;
+            res.diagnosticCode = "M2_WARMUP_FAILED";
+            return res;
+        }
         impl_->trilogyMesh->retire(kHeadlessSlot);
         startupStep("trilogy warm-up frame");
     }
@@ -5833,10 +5843,7 @@ bool M1TaipeiSliceEffect::renderHeadlessCanvasForTest(
         }
     }, outError);
 
-    if (!execOk) {
-        if (d3d_.isWarp()) (void)d3d_.retireGpuForShutdown();
-        return false;
-    }
+    if (!execOk) return false;
 
     impl_->retireVerifySlot(0u);
     impl_->readRtTimestampSlot(kHeadlessSlot);
@@ -5954,8 +5961,10 @@ bool M1TaipeiSliceEffect::readLastRenderedCanvasForTest(
         return false;
     }
 
-    if (!d3d_.waitForGpu("waitForGpu: canvas readback") || !d3d_.checkDeviceHealthy()) {
-        if (outError) *outError = "Canvas readback aborted: graphics device unavailable";
+    const bool ready = d3d_.waitForGpu("waitForGpu: canvas readback");
+    if (!d3d_.checkDeviceHealthy(outError)) return false;
+    if (!ready) {
+        if (outError) *outError = "Canvas readback fence unavailable";
         return false;
     }
 
@@ -6000,10 +6009,7 @@ bool M1TaipeiSliceEffect::readLastRenderedCanvasForTest(
         transitionResource(cmd, canvas, D3D12_RESOURCE_STATE_COPY_SOURCE, kCanvasReadState);
     }, outError);
 
-    if (!execOk) {
-        if (d3d_.isWarp()) (void)d3d_.retireGpuForShutdown();
-        return false;
-    }
+    if (!execOk) return false;
 
     outWidth = impl_->canvasW;
     outHeight = impl_->canvasH;
@@ -6103,10 +6109,7 @@ bool M1TaipeiSliceEffect::renderHeadlessAbCompareForTest(
         transitionResource(cmd, impl_->canvasAbCompare.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, kCanvasReadState);
     }, outError);
 
-    if (!execOk) {
-        if (d3d_.isWarp()) (void)d3d_.retireGpuForShutdown();
-        return false;
-    }
+    if (!execOk) return false;
 
     impl_->retireVerifySlot(0u);
     impl_->readRtTimestampSlot(kHeadlessSlot);
@@ -6483,7 +6486,7 @@ bool M1TaipeiSliceEffect::captureClean(const FrameContext& ctx, const std::files
 
 void M1TaipeiSliceEffect::shutdown() noexcept {
     if (!impl_) return;
-    if (!d3d_.waitForGpu("waitForGpu: M1 effect shutdown") && d3d_.isWarp()) {
+    if (!d3d_.waitForGpu("waitForGpu: M1 effect shutdown")) {
         (void)d3d_.retireGpuForShutdown();
     }
     impl_->liveAccel.shutdown();

@@ -60,6 +60,37 @@ std::string hrHex(HRESULT hr) {
     return std::string(buf);
 }
 
+// A driver reset may first surface during a fence wait, after Present returned successfully.
+void logDeviceRemoval(ID3D12Device* device, const char* activity, HRESULT reason) noexcept try {
+    BOO_LOG_ERROR("D3D12", std::string(activity ? activity : "GPU work") +
+        " reported device loss, GetDeviceRemovedReason=" + hrHex(reason));
+    ComPtr<ID3D12DeviceRemovedExtendedData1> dred;
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dred)))) return;
+    D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 crumbs{};
+    if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput1(&crumbs))) {
+        uint32_t count = 0;
+        for (auto* node = crumbs.pHeadAutoBreadcrumbNode; node && count < 64; node = node->pNext, ++count) {
+            const UINT completed = node->pLastBreadcrumbValue ? *node->pLastBreadcrumbValue : 0;
+            auto progress = "Command list progress " + std::to_string(completed) + "/" +
+                std::to_string(node->BreadcrumbCount);
+            if (node->pLastBreadcrumbValue && node->pCommandHistory && completed < node->BreadcrumbCount &&
+                node->BreadcrumbCount - completed <= 65536u) {
+                // DRED retains the most recent 65,536 operations in a circular buffer.
+                progress += " next_op=" + std::to_string(static_cast<UINT>(node->pCommandHistory[completed % 65536u]));
+            }
+            BOO_LOG_ERROR("DRED", progress);
+        }
+    }
+    D3D12_DRED_PAGE_FAULT_OUTPUT1 fault{};
+    if (SUCCEEDED(dred->GetPageFaultAllocationOutput1(&fault))) {
+        BOO_LOG_ERROR("DRED", "Page-fault GPU VA: " + std::to_string(fault.PageFaultVA) +
+            " existing=" + (fault.pHeadExistingAllocationNode ? "yes" : "no") +
+            " recently_freed=" + (fault.pHeadRecentFreedAllocationNode ? "yes" : "no"));
+    }
+} catch (...) {
+    BOO_LOG_ERROR("DRED", "Could not collect device removal details.");
+}
+
 class ActivityTagScope {
 public:
     ActivityTagScope(std::atomic<const char*>* tag, const char* value) noexcept : tag_(tag), value_(value) {
@@ -151,6 +182,14 @@ struct D3D12Context::Impl {
     bool frameOpen = false;
     bool occluded = false;
     bool synchronizationFailed = false;
+    std::atomic<bool> removalLogged{false};
+    void reportRemoval(const char* activity) noexcept {
+        if (removalLogged || !device) return;
+        const HRESULT reason = device->GetDeviceRemovedReason();
+        if (FAILED(reason) && !removalLogged.exchange(true)) {
+            logDeviceRemoval(device.Get(), activity, reason);
+        }
+    }
     bool teardownRetired = false;
     bool teardownDrained = false;
     bool injectedDeviceLost = false;
@@ -993,7 +1032,8 @@ void D3D12Context::shutdown() noexcept {
 bool D3D12Context::waitForGpu(const char* callerActivity) noexcept {
     ActivityTagScope activity(impl_ ? impl_->activityTag : nullptr, callerActivity);
     if (!impl_ || !impl_->commandQueue || !impl_->fence || !impl_->fenceEvent) return false;
-    const auto failed = [this]() noexcept {
+    const auto failed = [this, callerActivity]() noexcept {
+        impl_->reportRemoval(callerActivity);
         impl_->synchronizationFailed = true;
         // Teardown (retireGpuForShutdown) drains or, on WARP, refuses to free in-flight
         // resources. Retiring here as well terminated the process while a queue that was
@@ -1046,6 +1086,7 @@ bool D3D12Context::retireGpuForShutdown() noexcept {
     if (impl_->teardownRetired) return impl_->teardownDrained;
     impl_->synchronizationFailed = true; // Never make allocators reusable again.
     const auto finish = [&](bool drained) {
+        if (!drained) impl_->reportRemoval("GPU teardown");
         impl_->teardownRetired = true;
         impl_->teardownDrained = drained;
         if (!drained && isWarp_) {
@@ -1085,7 +1126,10 @@ bool D3D12Context::retireGpuForShutdown() noexcept {
     // RemoveDevice cancels use of this device and signals its fences to UINT64_MAX;
     // that is removal, not successful GPU completion. Device5 was required before
     // queue creation, so all paths with submitted work have this interface.
-    BOO_LOG_ERROR("D3D12", "GPU teardown drain failed; removing D3D12 device before releasing resources.");
+    impl_->reportRemoval("GPU teardown drain");
+    BOO_LOG_ERROR("D3D12", "GPU teardown drain failed; application requesting RemoveDevice. Fence target=" +
+        std::to_string(value) + " completed=" + std::to_string(impl_->fence ? impl_->fence->GetCompletedValue() : 0));
+    impl_->removalLogged = true; // Do not attribute deliberate removal to the driver.
     impl_->removalDevice->RemoveDevice();
     return finish(false);
 }
@@ -1115,7 +1159,10 @@ bool D3D12Context::executeSingleCommandListAndWait(
         return false;
     }
 
-    waitForGpu("waitForGpu: single-command setup");
+    if (!waitForGpu("waitForGpu: single-command setup")) {
+        if (checkDeviceHealthy(outError) && outError) *outError = "Single-command setup fence unavailable";
+        return false;
+    }
     if (!checkDeviceHealthy(outError)) return false;
     HRESULT hr = impl_->commandAllocators[0]->Reset();
     if (FAILED(hr)) {
@@ -1138,7 +1185,11 @@ bool D3D12Context::executeSingleCommandListAndWait(
 
     ID3D12CommandList* lists[] = {impl_->commandList.Get()};
     impl_->commandQueue->ExecuteCommandLists(1, lists);
-    waitForGpu("waitForGpu: single-command completion");
+    if (!waitForGpu("waitForGpu: single-command completion")) {
+        // Upload and readback buffers can be local to the caller. Quarantine
+        // alone would let them go out of scope while the queue still uses them.
+        (void)retireGpuForShutdown();
+    }
     return checkDeviceHealthy(outError);
 }
 
@@ -1506,20 +1557,8 @@ bool D3D12Context::endFrameAndPresent(bool vsync, double& outLastCompletedGpuMs)
     }
 
     if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-        const HRESULT reason = impl_->device->GetDeviceRemovedReason();
-        BOO_LOG_ERROR("D3D12", "DXGI Present reported device lost! GetDeviceRemovedReason=" + hrHex(reason));
-        ComPtr<ID3D12DeviceRemovedExtendedData1> dred;
-        if (SUCCEEDED(impl_->device.As(&dred))) {
-            D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 crumbs{};
-            D3D12_DRED_PAGE_FAULT_OUTPUT1 fault{};
-            if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput1(&crumbs))) {
-                uint32_t count = 0;
-                for (auto* node = crumbs.pHeadAutoBreadcrumbNode; node && count < 64; node = node->pNext, ++count)
-                    BOO_LOG_ERROR("DRED", "Command list progress " + std::to_string(node->pLastBreadcrumbValue ? *node->pLastBreadcrumbValue : 0) + "/" + std::to_string(node->BreadcrumbCount));
-            }
-            if (SUCCEEDED(dred->GetPageFaultAllocationOutput1(&fault)))
-                BOO_LOG_ERROR("DRED", "Page-fault GPU VA: " + std::to_string(fault.PageFaultVA));
-        }
+        impl_->reportRemoval("DXGI Present");
+        impl_->synchronizationFailed = true;
         return false;
     }
     if (FAILED(hr)) {
@@ -1559,17 +1598,18 @@ bool D3D12Context::checkDeviceHealthy(std::string* outReason) const {
         if (outReason) *outReason = "Streamline Frame Generation failed to switch off";
         return false;
     }
-    if (impl_->synchronizationFailed) {
-        if (outReason) *outReason = "GPU synchronization failed";
-        return false;
-    }
     if (impl_->injectedDeviceLost) {
         if (outReason) *outReason = "Injected DXGI_ERROR_DEVICE_REMOVED lifecycle fault";
         return false;
     }
     const HRESULT reason = impl_->device->GetDeviceRemovedReason();
     if (FAILED(reason)) {
+        impl_->reportRemoval("Device health check");
         if (outReason) *outReason = "Device removed (" + hrHex(reason) + ")";
+        return false;
+    }
+    if (impl_->synchronizationFailed) {
+        if (outReason) *outReason = "GPU synchronization failed";
         return false;
     }
     return true;

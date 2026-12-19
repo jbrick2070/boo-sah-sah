@@ -34,7 +34,6 @@
 #include "boo/ui_text.hpp"
 #include "boo/window.hpp"
 #include "boo/workout_governor.hpp"
-#include "../render/bird_flight.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -502,6 +501,20 @@ boo::CueSheet makeEmergencyFallbackCueSheet() {
     cue.audioSection = "silent_safe";
     cs.scenes.push_back(cue);
     return cs;
+}
+
+bool exportRequestedBenchmarks(const boo::AppSettings& settings, const boo::BenchmarkSuiteReport& report) {
+    bool saved = true;
+    std::string error;
+    if (!settings.exportBenchJsonPath.empty() && !boo::exportBenchmarkJson(settings.exportBenchJsonPath, report, &error)) {
+        BOO_LOG_ERROR("Bench", error);
+        saved = false;
+    }
+    if (!settings.exportBenchCsvPath.empty() && !boo::exportBenchmarkCsv(settings.exportBenchCsvPath, report, &error)) {
+        BOO_LOG_ERROR("Bench", error);
+        saved = false;
+    }
+    return saved;
 }
 
 void applyBenchmarkResultsToOrchestrator(
@@ -2080,14 +2093,9 @@ int main(int argc, char** argv) {
         printCreativeBenchmarkDashboard(report, true);
         applyBenchmarkResultsToOrchestrator(report, orchestrator);
 
-        if (!settings.exportBenchJsonPath.empty()) {
-            exportBenchmarkJson(settings.exportBenchJsonPath, report);
-        }
-        if (!settings.exportBenchCsvPath.empty()) {
-            exportBenchmarkCsv(settings.exportBenchCsvPath, report);
-        }
+        const bool saved = exportRequestedBenchmarks(settings, report);
         headlessD3D.shutdown();
-        return 0;
+        return saved ? 0 : 1;
     }
 
     // Headless capability probe mode (--headless-probe)
@@ -2099,7 +2107,11 @@ int main(int argc, char** argv) {
             diag.settings = settings;
             diag.capabilities = caps;
             diag.finalQualityPreset = settings.qualityPreset;
-            exportDiagnosticsJson(settings.exportDiagnosticsPath, diag, orchestrator);
+            std::string error;
+            if (!exportDiagnosticsJson(settings.exportDiagnosticsPath, diag, orchestrator, &error)) {
+                BOO_LOG_ERROR("Diagnostics", error);
+                return 1;
+            }
         }
         return caps.d3d12Available ? 0 : 1;
     }
@@ -4940,13 +4952,11 @@ int main(int argc, char** argv) {
             BOO_LOG_INFO("Diagnostics", "Exported JSON report.");
         } else {
             BOO_LOG_ERROR("Diagnostics", expErr);
+            runtimeExitCode = 1;
         }
     }
-    if (summary.hasBenchmarkReport && !settings.exportBenchJsonPath.empty()) {
-        exportBenchmarkJson(settings.exportBenchJsonPath, summary.benchmarkReport);
-    }
-    if (summary.hasBenchmarkReport && !settings.exportBenchCsvPath.empty()) {
-        exportBenchmarkCsv(settings.exportBenchCsvPath, summary.benchmarkReport);
+    if (summary.hasBenchmarkReport && !exportRequestedBenchmarks(settings, summary.benchmarkReport)) {
+        runtimeExitCode = 1;
     }
 
     BOO_LOG_INFO(

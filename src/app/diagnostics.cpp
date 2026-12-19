@@ -2,13 +2,33 @@
 #include "boo/physx_genres.hpp"
 #include "boo/json.hpp"
 #include "boo/logging.hpp"
+#include "results_export_transaction.hpp"
 
 #include <cstdio>
 #include <fstream>
 #include <iomanip>
+#include <locale>
 #include <sstream>
 
 namespace boo {
+
+namespace {
+bool writeReport(const std::filesystem::path& path, std::string_view content,
+                 const char* description, std::string* outError) {
+    std::error_code ec;
+    const auto destination = std::filesystem::absolute(path, ec);
+    if (!ec) std::filesystem::create_directories(destination.parent_path(), ec);
+    // Keep the previous report intact if a buffered write or the final close fails.
+    const bool saved = !ec && detail::publishResultsFile(destination, [&](const auto& staged) {
+        std::ofstream file(staged);
+        file << content;
+        file.close();
+        return file.good();
+    });
+    if (!saved && outError) *outError = std::string("Unable to save the ") + description + " file.";
+    return saved;
+}
+} // namespace
 
 std::string formatHardwareOrchestraTable(
     const SystemCapabilities& caps,
@@ -443,17 +463,7 @@ bool exportDiagnosticsJson(
     run["gpu_frametime_ms"] = packStats(summary.gpuFrameStats);
     root["runtime"] = std::move(run);
 
-    std::error_code ec;
-    if (path.has_parent_path()) {
-        std::filesystem::create_directories(path.parent_path(), ec);
-    }
-    std::ofstream ofs(path, std::ios::out | std::ios::trunc);
-    if (!ofs) {
-        if (outError) *outError = "Unable to open the diagnostics JSON file for writing.";
-        return false;
-    }
-    ofs << serializeJson(root, 2);
-    return true;
+    return writeReport(path, serializeJson(root, 2), "diagnostics JSON", outError);
 }
 
 bool exportBenchmarkJson(
@@ -495,53 +505,36 @@ bool exportBenchmarkJson(
     }
     root["benchmarks"] = std::move(arr);
 
-    std::error_code ec;
-    if (path.has_parent_path()) {
-        std::filesystem::create_directories(path.parent_path(), ec);
-    }
-    std::ofstream ofs(path, std::ios::out | std::ios::trunc);
-    if (!ofs) {
-        if (outError) *outError = "Unable to open the benchmark JSON file for writing.";
-        return false;
-    }
-    ofs << serializeJson(root, 2);
-    return true;
+    return writeReport(path, serializeJson(root, 2), "benchmark JSON", outError);
 }
 
 bool exportBenchmarkCsv(
     const std::filesystem::path& path,
     const BenchmarkSuiteReport& report,
     std::string* outError) {
-    std::error_code ec;
-    if (path.has_parent_path()) {
-        std::filesystem::create_directories(path.parent_path(), ec);
-    }
-    std::ofstream ofs(path, std::ios::out | std::ios::trunc);
-    if (!ofs) {
-        if (outError) *outError = "Unable to open the benchmark CSV file for writing.";
-        return false;
-    }
+    std::ostringstream ofs;
+    ofs.imbue(std::locale::classic());
     ofs << "category,id,backend,status,is_fallback,executed,verified,primary_score,primary_unit,secondary_score,secondary_unit,cold_init_ms,mean_ms,p50_ms,p95_ms,p99_ms\n";
     for (const auto& e : report.entries) {
         ofs << toString(e.category) << ','
-            << '"' << e.id << "\","
-            << '"' << e.backendName << "\","
+            << std::quoted(e.id, '"', '"') << ','
+            << std::quoted(e.backendName, '"', '"') << ','
             << toString(e.status) << ','
             << (e.isFallbackComparison ? 1 : 0) << ','
             << (e.executed ? 1 : 0) << ','
             << (e.outputVerified ? 1 : 0) << ','
             << std::fixed << std::setprecision(4)
             << e.primaryScore << ','
-            << '"' << e.primaryUnit << "\","
+            << std::quoted(e.primaryUnit, '"', '"') << ','
             << e.secondaryScore << ','
-            << '"' << e.secondaryUnit << "\","
+            << std::quoted(e.secondaryUnit, '"', '"') << ','
             << e.coldInitMs << ','
             << e.timingMs.meanMs << ','
             << e.timingMs.p50Ms << ','
             << e.timingMs.p95Ms << ','
             << e.timingMs.p99Ms << '\n';
     }
-    return true;
+    return writeReport(path, ofs.str(), "benchmark CSV", outError);
 }
 
 } // namespace boo

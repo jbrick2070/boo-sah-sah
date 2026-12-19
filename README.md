@@ -29,7 +29,7 @@ Prerequisites: Visual Studio 2022 C++ x64 Build Tools, Windows 10/11 SDK (`10.0.
 # Hardware Release with optional Reflex and Frame Generation
 python tools/fetch_streamline.py
 # Optional DLSS Super Resolution and Ray Reconstruction
-python tools/fetch_dlss.py
+python tools/fetch_dlss.py build/dependencies/nvidia_dlss
 ./scripts/build.ps1 -Preset x64-hardware-release
 ./build/x64-hardware/boo_sah_sah.exe --reflex on
 ./scripts/package_release.ps1 -Preset x64-hardware-release

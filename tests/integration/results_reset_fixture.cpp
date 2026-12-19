@@ -225,5 +225,15 @@ int main(int argc, char** argv) {
         context.resetStoredEventNameForTest = L"Local\\BooSuspendResetReady_" + std::to_wstring(GetCurrentProcessId());
     }
     context.availability[0] = boo::BenchmarkReason::None;
-    return boo::openResultsDialog(nullptr, context)==!comparison ? 0 : 3;
+    const bool closeViewer = boo::openResultsDialog(nullptr, context);
+    if (closeViewer != !comparison) return 3;
+    if (modeArg == "--notify-reset-exit") {
+        const auto name = L"Local\\BooResetExit_" + std::to_wstring(GetCurrentProcessId());
+        HANDLE event = OpenEventW(EVENT_MODIFY_STATE, FALSE, name.c_str());
+        if (!event) return 8;
+        const BOOL sent = SetEvent(event);
+        CloseHandle(event);
+        if (!sent) return 9;
+    }
+    return 0;
 }

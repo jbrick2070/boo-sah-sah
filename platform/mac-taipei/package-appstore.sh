@@ -15,18 +15,42 @@ src_app="$build/Taipei Preview.app"
 stage_dir="$build/appstore"
 store_app="$stage_dir/BOO SAH SAH.app"
 entitlements="$PWD/BooSahSah.entitlements"
-version="2.4.2"
-build_number="${BOO_BUILD_NUMBER:-1}"
+version="${BOO_VERSION:-$(plutil -extract CFBundleShortVersionString raw Info.plist)}"
+build_number="${BOO_BUILD_NUMBER:-$(plutil -extract CFBundleVersion raw Info.plist)}"
 bundle_id="${BOO_BUNDLE_ID:-}"
 sign_identity="${BOO_SIGN_IDENTITY:-}"
 installer_identity="${BOO_INSTALLER_IDENTITY:-}"
 out_pkg="$stage_dir/BOO-SAH-SAH-${version}.pkg"
 
+# Validate release inputs before rebuilding or replacing any staged artifacts.
+fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+[[ $version =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || fail "Invalid BOO_VERSION"
+[[ $build_number =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || fail "Invalid BOO_BUILD_NUMBER"
+[[ -z "$bundle_id" || $bundle_id =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || fail "Invalid BOO_BUNDLE_ID"
 if [[ ! -f "$entitlements" ]]; then
     echo "ERROR: Missing entitlements file at $entitlements" >&2
     exit 1
 fi
 plutil -lint "$entitlements" >/dev/null
+
+signing_entitlements="$entitlements"
+if [[ -n "${BOO_PROFILE:-}" ]]; then
+    [[ -f "$BOO_PROFILE" ]] || fail "BOO_PROFILE not found: $BOO_PROFILE"
+    profile_dir="$(mktemp -d "${TMPDIR:-/tmp}/boo-profile.XXXXXX")"
+    trap 'rm -rf "$profile_dir"' EXIT
+    cp "$BOO_PROFILE" "$profile_dir/embedded.provisionprofile"
+    profile_plist="$profile_dir/profile.plist"
+    security cms -D -i "$profile_dir/embedded.provisionprofile" > "$profile_plist"
+    profile_appid="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$profile_plist")"
+    profile_team="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.developer.team-identifier' "$profile_plist")"
+    target_id="${bundle_id:-$(plutil -extract CFBundleIdentifier raw Info.plist)}"
+    [[ "$profile_appid" == "$profile_team.$target_id" ]] ||
+        fail "Profile is for $profile_appid but the app bundle ID is $target_id"
+    signing_entitlements="$profile_dir/signing.entitlements"
+    cp "$entitlements" "$signing_entitlements"
+    /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $profile_appid" "$signing_entitlements"
+    /usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string $profile_team" "$signing_entitlements"
+fi
 
 # (a) Release build via build.sh (arm64, macOS 26.0 deployment target)
 echo "==> Building release app (arm64)..."
@@ -94,28 +118,10 @@ while IFS= read -r -d '' inner; do
 done < <(find "$store_app/Contents" -type f -print0)
 
 # Mac App Store builds need an embedded provisioning profile and matching application/team identifiers.
-signing_entitlements="$entitlements"
 if [[ -n "${BOO_PROFILE:-}" ]]; then
-    if [[ ! -f "$BOO_PROFILE" ]]; then
-        echo "ERROR: BOO_PROFILE not found: $BOO_PROFILE" >&2
-        exit 1
-    fi
-    profile_plist="$(mktemp)"
-    security cms -D -i "$BOO_PROFILE" > "$profile_plist"
-    profile_appid="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$profile_plist")"
-    profile_team="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.developer.team-identifier' "$profile_plist")"
-    rm -f "$profile_plist"
-    if [[ -n "$bundle_id" && "$profile_appid" != "$profile_team.$bundle_id" ]]; then
-        echo "ERROR: profile is for $profile_appid but BOO_BUNDLE_ID is $bundle_id" >&2
-        exit 1
-    fi
-    cp "$BOO_PROFILE" "$store_app/Contents/embedded.provisionprofile"
+    cp "$profile_dir/embedded.provisionprofile" "$store_app/Contents/"
     # A browser-downloaded profile carries com.apple.quarantine, which App Store processing rejects (91109).
     xattr -cr "$store_app"
-    signing_entitlements="$(mktemp)"
-    cp "$entitlements" "$signing_entitlements"
-    /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $profile_appid" "$signing_entitlements"
-    /usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string $profile_team" "$signing_entitlements"
     echo "==> Embedded provisioning profile for $profile_appid"
 else
     echo "WARNING: BOO_PROFILE is unset; the bundle has no provisioning profile and will not validate for the Mac App Store."
@@ -124,7 +130,8 @@ fi
 echo "==> Signing app bundle ($effective_sign_identity) with BooSahSah.entitlements..."
 codesign "${sign_flags[@]}" --entitlements "$signing_entitlements" --sign "$effective_sign_identity" "$store_app"
 codesign --verify --deep --strict --verbose=2 "$store_app"
-if xattr -lr "$store_app" | grep -q "com.apple.quarantine"; then
+attributes="$(xattr -lr "$store_app")"
+if [[ "$attributes" == *com.apple.quarantine* ]]; then
     echo "ERROR: quarantine attribute present in the store bundle" >&2
     exit 1
 fi
@@ -148,7 +155,9 @@ cat <<EOF
 ==> Next commands (run manually when ready with your real Apple Developer identities):
   1. Re-package with your real bundle ID, build number, and keychain signing identities:
      BOO_BUNDLE_ID="<your.bundle.id>" \\
+     BOO_VERSION="$version" \\
      BOO_BUILD_NUMBER="<build-number>" \\
+     BOO_PROFILE="/absolute/path/to/app.provisionprofile" \\
      BOO_SIGN_IDENTITY="Apple Distribution: <Your Name> (<TEAMID>)" \\
      BOO_INSTALLER_IDENTITY="3rd Party Mac Developer Installer: <Your Name> (<TEAMID>)" \\
      bash platform/mac-taipei/package-appstore.sh

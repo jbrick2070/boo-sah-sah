@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -38,6 +37,30 @@ bool parseBoolVal(std::string_view raw, bool& out) {
     if (k == "true" || k == "1" || k == "yes" || k == "on")  { out = true; return true; }
     if (k == "false" || k == "0" || k == "no" || k == "off") { out = false; return true; }
     return false;
+}
+
+template <typename T>
+bool readNumber(std::string_view key, std::string_view raw, T& out, std::string* error) {
+    // from_chars handles a leading minus, but TOML also permits an explicit plus.
+    auto token = raw;
+    if (token.starts_with('+') && !token.starts_with("+-")) token.remove_prefix(1);
+    T value{};
+    const auto end = token.data() + token.size();
+    const auto parsed = std::from_chars(token.data(), end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(value)) {
+        if (error) *error = "Invalid value for " + std::string(key) + ": " + std::string(raw);
+        return false;
+    }
+    out = value;
+    return true;
+}
+
+template <typename T>
+bool readClampedInt(std::string_view key, std::string_view raw, T& out, int low, int high, std::string* error) {
+    int value{};
+    if (!readNumber(key, raw, value, error)) return false;
+    out = static_cast<T>(std::clamp(value, low, high));
+    return true;
 }
 
 bool parseEffectsDetail(std::string_view raw, uint32_t& out) {
@@ -226,13 +249,15 @@ void applyTestRigProfile(AppSettings& s) noexcept {
     s.neural.enabled = true;
 }
 
-bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& ioSettings, std::string* outError) {
+bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& destination, std::string* outError) {
     std::ifstream ifs(path);
     if (!ifs) {
         if (outError) *outError = "Config file not found: " + path.string();
         return false;
     }
 
+    // Startup keeps the old settings on failure. Never apply a partial opt-in to camera or media.
+    AppSettings ioSettings = destination;
     std::string section;
     std::string line;
     size_t lineNum = 0;
@@ -277,8 +302,12 @@ bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& ioSett
         else if (fullKey == "app.manifest_file") ioSettings.manifestPath = unquoteTomlString(val);
         else if (fullKey == "app.presets_file") ioSettings.presetsPath = unquoteTomlString(val);
         else if (fullKey == "app.loop") parseBoolVal(val, ioSettings.loop);
-        else if (fullKey == "display.width") ioSettings.width = static_cast<uint32_t>(std::max(320, std::atoi(val.c_str())));
-        else if (fullKey == "display.height") ioSettings.height = static_cast<uint32_t>(std::max(240, std::atoi(val.c_str())));
+        else if (fullKey == "display.width") {
+            if (!readClampedInt(fullKey, val, ioSettings.width, 320, std::numeric_limits<int>::max(), outError)) return false;
+        }
+        else if (fullKey == "display.height") {
+            if (!readClampedInt(fullKey, val, ioSettings.height, 240, std::numeric_limits<int>::max(), outError)) return false;
+        }
         else if (fullKey == "display.fullscreen") parseBoolVal(val, ioSettings.fullscreen);
         else if (fullKey == "display.vsync") parseBoolVal(val, ioSettings.vsync);
         else if (fullKey == "display.quality_preset") parseQualityPreset(unquoteTomlString(val), ioSettings.qualityPreset);
@@ -298,9 +327,14 @@ bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& ioSett
             bool rm = false;
             if (parseBoolVal(val, rm)) ioSettings.motionScale = rm ? 0.35f : 1.0f;
         }
-        else if (fullKey == "audio.sample_rate") ioSettings.sampleRate = std::atoi(val.c_str());
+        else if (fullKey == "audio.sample_rate") {
+            if (!readNumber(fullKey, val, ioSettings.sampleRate, outError)) return false;
+        }
         else if (fullKey == "audio.mute") parseBoolVal(val, ioSettings.mute);
-        else if (fullKey == "audio.master_volume") ioSettings.masterVolume = static_cast<float>(std::atof(val.c_str()));
+        else if (fullKey == "audio.master_volume") {
+            if (!readNumber(fullKey, val, ioSettings.masterVolume, outError)) return false;
+            ioSettings.masterVolume = std::clamp(ioSettings.masterVolume, 0.0f, 1.0f);
+        }
         else if (fullKey == "audio.force_silent_clock") parseBoolVal(val, ioSettings.forceSilentClock);
         else if (fullKey == "audio.audio_file" || fullKey == "audio.music_file") {
             const std::string af = unquoteTomlString(val);
@@ -329,12 +363,11 @@ bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& ioSett
             }
         }
         else if (fullKey == "hardware.gpu_workout") {
-            try { ioSettings.gpuWorkout = static_cast<uint32_t>(std::clamp(std::stoi(trim(val)), 0, 10)); }
-            catch (...) { if (outError) *outError = "Invalid value for gpu_workout: " + val; return false; }
+            if (!readClampedInt(fullKey, val, ioSettings.gpuWorkout, 0, 10, outError)) return false;
         }
         else if (fullKey == "hardware.workout_floor_fps") {
-            try { ioSettings.workoutFloorFps = clampWorkoutFloor(std::stof(trim(val))); }
-            catch (...) { if (outError) *outError = "Invalid value for workout_floor_fps: " + val; return false; }
+            if (!readNumber(fullKey, val, ioSettings.workoutFloorFps, outError)) return false;
+            ioSettings.workoutFloorFps = clampWorkoutFloor(ioSettings.workoutFloorFps);
         }
         else if (fullKey == "hardware.test_rig") {
             bool rig = false;
@@ -355,7 +388,10 @@ bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& ioSett
             if (!mp.empty()) ioSettings.mediaInputPath = mp;
         }
         else if (fullKey == "media.camera_input" || fullKey == "integrations.camera_input") {
-            parseBoolVal(val, ioSettings.enableCameraInput);
+            if (!parseBoolVal(val, ioSettings.enableCameraInput)) {
+                if (outError) *outError = "Invalid value for " + fullKey + ": " + val;
+                return false;
+            }
         }
         else if (fullKey == "diagnostics.log_level") parseLogLevel(unquoteTomlString(val), ioSettings.logLevel);
         else if (fullKey == "diagnostics.log_file") {
@@ -363,12 +399,17 @@ bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& ioSett
             if (!lf.empty()) ioSettings.logFilePath = lf;
         }
     }
+    if (ifs.bad()) {
+        if (outError) *outError = "Could not read config file: " + path.string();
+        return false;
+    }
+    destination = std::move(ioSettings);
     return true;
 }
 
 bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioSettings, std::string* outError) {
     auto requireNext = [&](size_t& idx, std::string_view flag) -> const std::string* {
-        if (idx + 1 >= args.size()) {
+        if (idx + 1 >= args.size() || args[idx + 1].starts_with("--") || args[idx + 1] == "-h") {
             if (outError) *outError = "Missing argument after " + std::string(flag);
             return nullptr;
         }
@@ -418,10 +459,10 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             }
         } else if (a == "--width") {
             const auto* v = requireNext(i, a); if (!v) return false;
-            ioSettings.width = static_cast<uint32_t>(std::max(320, std::atoi(v->c_str())));
+            if (!readClampedInt(a, *v, ioSettings.width, 320, std::numeric_limits<int>::max(), outError)) return false;
         } else if (a == "--height") {
             const auto* v = requireNext(i, a); if (!v) return false;
-            ioSettings.height = static_cast<uint32_t>(std::max(240, std::atoi(v->c_str())));
+            if (!readClampedInt(a, *v, ioSettings.height, 240, std::numeric_limits<int>::max(), outError)) return false;
         } else if (a == "--fullscreen") {
             ioSettings.fullscreen = true;
         } else if (a == "--windowed") {
@@ -430,7 +471,10 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.noActivateWindow = true;
         } else if (a == "--vsync") {
             const auto* v = requireNext(i, a); if (!v) return false;
-            parseBoolVal(*v, ioSettings.vsync);
+            if (!parseBoolVal(*v, ioSettings.vsync)) {
+                if (outError) *outError = "Invalid value for --vsync: " + *v;
+                return false;
+            }
         } else if (a == "--no-vsync") {
             ioSettings.vsync = false;
         } else if (a == "--loop") {
@@ -476,13 +520,12 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
         } else if (a == "--gpu-workout") {
             const auto* value = requireNext(i, a);
             if (!value) return false;
-            try { ioSettings.gpuWorkout = static_cast<uint32_t>(std::clamp(std::stoi(*value), 0, 10)); }
-            catch (...) { if (outError) *outError = "Invalid value for --gpu-workout: " + *value; return false; }
+            if (!readClampedInt(a, *value, ioSettings.gpuWorkout, 0, 10, outError)) return false;
         } else if (a == "--workout-floor-fps") {
             const auto* value = requireNext(i, a);
             if (!value) return false;
-            try { ioSettings.workoutFloorFps = clampWorkoutFloor(std::stof(*value)); }
-            catch (...) { if (outError) *outError = "Invalid value for --workout-floor-fps: " + *value; return false; }
+            if (!readNumber(a, *value, ioSettings.workoutFloorFps, outError)) return false;
+            ioSettings.workoutFloorFps = clampWorkoutFloor(ioSettings.workoutFloorFps);
         } else if (a == "--test-rig") {
             applyTestRigProfile(ioSettings);
         } else if (a == "--disable-rt") {
@@ -503,7 +546,7 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.warpFullPath = true;
         } else if (a == "--slow-driver-ms") {
             const auto* v = requireNext(i, a); if (!v) return false;
-            ioSettings.slowDriverMs = std::clamp(std::atoi(v->c_str()), 0, 60000);
+            if (!readClampedInt(a, *v, ioSettings.slowDriverMs, 0, 60000, outError)) return false;
         } else if (a == "--cold-shader-cache") {
             ioSettings.coldShaderCache = true;
         } else if (a == "--no-shader-cache") {
@@ -585,7 +628,8 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.lockQuality = true;
         } else if (a == "--start-seconds") {
             const auto* v = requireNext(i, a); if (!v) return false;
-            ioSettings.startSeconds = std::max(0.0, std::atof(v->c_str()));
+            if (!readNumber(a, *v, ioSettings.startSeconds, outError)) return false;
+            ioSettings.startSeconds = std::max(0.0, ioSettings.startSeconds);
         } else if (a == "--duration-seconds") {
             const auto* v = requireNext(i, a); if (!v) return false;
             double seconds = 0.0;
@@ -606,7 +650,7 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.runBenchOnStart = true;
         } else if (a == "--bench-iterations") {
             const auto* v = requireNext(i, a); if (!v) return false;
-            ioSettings.benchIterations = static_cast<uint32_t>(std::clamp(std::atoi(v->c_str()), 3, 500));
+            if (!readClampedInt(a, *v, ioSettings.benchIterations, 3, 500, outError)) return false;
         } else if (a == "--export-diagnostics") {
             const auto* v = requireNext(i, a); if (!v) return false;
             ioSettings.exportDiagnosticsPath = *v;
@@ -621,7 +665,10 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.logFilePath = *v;
         } else if (a == "--log-level") {
             const auto* v = requireNext(i, a); if (!v) return false;
-            parseLogLevel(*v, ioSettings.logLevel);
+            if (!parseLogLevel(*v, ioSettings.logLevel)) {
+                if (outError) *outError = "Invalid value for --log-level: " + *v;
+                return false;
+            }
         } else if (a == "--hide-overlay") {
             ioSettings.showOverlay = false;
         } else if (a == "--captions") {
@@ -641,8 +688,8 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.startInExploreMode = true;
         } else if (a == "--explore-preset") {
             const auto* v = requireNext(i, a); if (!v) return false;
+            if (!readClampedInt(a, *v, ioSettings.initialExplorePreset, 1, 6, outError)) return false;
             ioSettings.startInExploreMode = true;
-            ioSettings.initialExplorePreset = static_cast<uint32_t>(std::clamp(std::atoi(v->c_str()), 1, 6));
         } else {
             if (outError) *outError = "Unrecognized command-line argument: " + a;
             return false;

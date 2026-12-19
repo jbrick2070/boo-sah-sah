@@ -3,7 +3,7 @@
 Verifies a staged BOO SAH SAH release directory or packed Store .msix archive.
 
 .DESCRIPTION
-Checks required compiled shaders, forbidden non-Store files/sidecars, retail Agility SDK
+Checks the player and MSIX versions, runtime assets, required compiled shaders, forbidden non-Store files/sidecars, retail Agility SDK
 SHA-256, SM 6.10 LinAlg TC shader blobs, exact 40 precompiled .psdb family names, SQLite
 DELETE-mode headers + read-only app_id version metadata, and the MSIX byte ceiling.
 Run without -Strict in base CI; run with -Strict on Store release packages.
@@ -25,6 +25,9 @@ if ($ExpectedVersion -notmatch '^(\d+)\.(\d+)\.(\d+)\.(\d+)$') {
     throw "ExpectedVersion must be A.B.C.D, got '$ExpectedVersion'."
 }
 $verParts = @([uint64]$Matches[1], [uint64]$Matches[2], [uint64]$Matches[3], [uint64]$Matches[4])
+if (($verParts | Where-Object { $_ -gt 65535 }) -or $verParts[3] -ne 0) {
+    throw "Expected a Store version with 16-bit components and zero revision, got '$ExpectedVersion'."
+}
 $ExpectedPackedVersion = ($verParts[0] -shl 48) -bor ($verParts[1] -shl 32) -bor ($verParts[2] -shl 16) -bor $verParts[3]
 
 $ResolvedPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
@@ -35,6 +38,28 @@ $IsMsix = (Test-Path -LiteralPath $ResolvedPath -PathType Leaf) -and ($ResolvedP
 $IsDir  = Test-Path -LiteralPath $ResolvedPath -PathType Container
 if (-not $IsMsix -and -not $IsDir) {
     throw "Path must be a staged directory or an .msix file: $ResolvedPath"
+}
+
+# Read the actual player resource. A renamed archive or a new package identity
+# must never make an old executable look like a new release.
+if ($IsMsix) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($ResolvedPath)
+    $tempExe = Join-Path ([IO.Path]::GetTempPath()) ("boo-version-{0}.exe" -f [Guid]::NewGuid())
+    try {
+        $entry = $archive.GetEntry('boo_sah_sah.exe')
+        if (-not $entry) { throw "Missing player in MSIX." }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $tempExe)
+        $playerVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($tempExe).FileVersion
+    } finally {
+        $archive.Dispose()
+        if (Test-Path -LiteralPath $tempExe) { Remove-Item -LiteralPath $tempExe -Force }
+    }
+} else {
+    $playerVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $ResolvedPath 'boo_sah_sah.exe')).FileVersion
+}
+if ($playerVersion -ne $ExpectedVersion) {
+    throw "Player version '$playerVersion' does not match expected '$ExpectedVersion'."
 }
 
 $ExpectedAgilitySha256 = '156098A8827828F378FC62D1A148B44CD062429E7DEC14F109540F7B5B2048DF'
@@ -131,6 +156,7 @@ $ForbiddenPattern = '(?i)(^|/)(D3D12StateObjectCompiler[^/]*|d3d12SDKLayers[^/]*
 
 $pyScript = @'
 import hashlib, json, os, re, shutil, sqlite3, sys, tempfile, zipfile
+from xml.etree import ElementTree
 from pathlib import Path
 
 target = Path(sys.argv[1])
@@ -153,12 +179,14 @@ tmp_dir = None
 try:
     if is_msix:
         zf = zipfile.ZipFile(target, "r")
+        folded_names = set()
         for info in zf.infolist():
             if info.is_dir():
                 continue
             norm = info.filename.replace("\\", "/")
-            if norm in entries:
+            if norm.casefold() in folded_names:
                 errors.append(f"Duplicate archive entry: {norm}")
+            folded_names.add(norm.casefold())
             entries[norm] = info.file_size
     else:
         for p in target.rglob("*"):
@@ -185,6 +213,22 @@ try:
         if is_msix:
             return zf.read(rel)
         return (target / rel).read_bytes()
+
+    if is_msix:
+        manifest = ElementTree.fromstring(read_bytes("AppxManifest.xml"))
+        identity = manifest.find("{http://schemas.microsoft.com/appx/manifest/foundation/windows10}Identity")
+        if identity is None or identity.get("Version") != expected_ver_str or identity.get("ProcessorArchitecture") != "x64":
+            errors.append(f"AppxManifest.xml must declare x64 version {expected_ver_str}")
+
+    assets = json.loads(read_bytes("assets/manifest.json"))["assets"]
+    if not assets:
+        errors.append("Empty runtime asset manifest")
+    for asset in assets:
+        rel = asset["path"]
+        if entries.get(rel, 0) <= 0:
+            errors.append(f"Missing or empty registered asset: {rel}")
+        elif hashlib.sha256(read_bytes(rel)).hexdigest() != asset["sha256"]:
+            errors.append(f"Runtime asset SHA-256 mismatch: {rel}")
 
     agility_rel = "D3D12/D3D12Core.dll"
     if agility_rel in entries:
@@ -229,11 +273,11 @@ try:
             if len(hdr) < 20 or hdr[:16] != b"SQLite format 3\x00":
                 errors.append(f"{rel}: not a valid SQLite 3 database")
                 continue
-            if hdr[18] == 2 or hdr[19] == 2:
-                errors.append(f"{rel}: WAL-mode SQLite header (bytes 18..19 = {hdr[18]},{hdr[19]}); must be DELETE mode (1,1)")
+            if hdr[18:20] != bytes((1, 1)):
+                errors.append(f"{rel}: invalid SQLite journal header (bytes 18..19 = {hdr[18]},{hdr[19]}); must be DELETE mode (1,1)")
                 continue
 
-            uri = f"file:{db_path.as_posix()}?mode=ro&immutable=1"
+            uri = db_path.resolve().as_uri() + "?mode=ro&immutable=1"
             con = None
             try:
                 con = sqlite3.connect(uri, uri=True)

@@ -300,9 +300,11 @@ if ($MustPackageAgility -or (Test-Path -LiteralPath $AgilityDll) -or (Test-Path 
 $PsdbSourceDir = if (-not [string]::IsNullOrWhiteSpace($ShaderCacheDir)) { $ShaderCacheDir } else { Join-Path $BuildDir 'shader_cache' }
 $StagedPsdbCount = 0
 if (Test-Path -LiteralPath $PsdbSourceDir) {
-    $dirtyWal = @(Get-ChildItem -LiteralPath $PsdbSourceDir -File -Filter '*.psdb-wal' | Where-Object { $_.Length -gt 0 })
-    if ($dirtyWal.Count -gt 0) {
-        throw "Refusing to stage shader caches with non-empty SQLite WAL sidecars in '$PsdbSourceDir': $(($dirtyWal | ForEach-Object Name) -join ', ')"
+    $dirtyJournals = @(Get-ChildItem -LiteralPath $PsdbSourceDir -File | Where-Object {
+        $_.Name -match '\.psdb-(wal|journal)$' -and $_.Length -gt 0
+    })
+    if ($dirtyJournals.Count -gt 0) {
+        throw "Refusing to stage shader caches with non-empty SQLite journals in '$PsdbSourceDir': $(($dirtyJournals | ForEach-Object Name) -join ', ')"
     }
     $psdbFiles = @(Get-ChildItem -LiteralPath $PsdbSourceDir -File -Filter '*.psdb')
     if ($psdbFiles.Count -gt 0) {
@@ -319,8 +321,8 @@ if (Test-Path -LiteralPath $PsdbSourceDir) {
                     $psdbRead += $n
                 }
             } finally { $psdbFs.Dispose() }
-            if ($psdbRead -lt 20 -or $psdbHdr[18] -eq 2 -or $psdbHdr[19] -eq 2) {
-                throw "Refusing to stage WAL-mode SQLite shader cache '$($psdb.Name)' (header bytes 18..19 = $($psdbHdr[18]),$($psdbHdr[19])). Convert with PRAGMA journal_mode=DELETE so read-only installs can open it without -shm sidecars."
+            if ($psdbRead -lt 20 -or $psdbHdr[18] -ne 1 -or $psdbHdr[19] -ne 1) {
+                throw "Refusing to stage shader cache '$($psdb.Name)' with invalid SQLite journal header (bytes 18..19 = $($psdbHdr[18]),$($psdbHdr[19])). Expected DELETE mode (1,1)."
             }
             Copy-Item -LiteralPath $psdb.FullName -Destination (Join-Path $PsdbStage $psdb.Name) -ErrorAction Stop
             $StagedPsdbCount++
@@ -363,7 +365,7 @@ Copy-Item -Force (Join-Path $RepoRoot "docs\quality_upgrade_report.md") (Join-Pa
 Copy-Item -Force (Join-Path $RepoRoot "docs\quality_timings.json") (Join-Path $StageDir "docs\quality_timings.json")
 
 # Recursive forbidden-file audit across the entire staged payload (before packing Setup or ZIP).
-$ForbiddenPattern = '(?i)(^|[\\/])(D3D12StateObjectCompiler[^\\/]*|d3d12SDKLayers[^\\/]*|d3dconfig[^\\/]*|nvd3d12scx[^\\/]*|PhysX_[^\\/]*|nvflow[^\\/]*|repro-nvd3d12scx)([\\/]|$)|\.sodb$|\.psdb-(shm|wal)$'
+$ForbiddenPattern = '(?i)(^|[\\/])(D3D12StateObjectCompiler[^\\/]*|d3d12SDKLayers[^\\/]*|d3dconfig[^\\/]*|nvd3d12scx[^\\/]*|PhysX_[^\\/]*|nvflow[^\\/]*|repro-nvd3d12scx)([\\/]|$)|\.sodb$|\.psdb-(shm|wal|journal)$'
 $ForbiddenStaged = @(Get-ChildItem -LiteralPath $StageDir -Recurse -File | Where-Object {
     $rel = ($_.FullName.Substring($StageDir.Length).TrimStart('\','/')) -replace '\\','/'
     ($rel -match $ForbiddenPattern) -or ($_.Name -ieq 'D3D12Core.dll' -and $rel -ine 'D3D12/D3D12Core.dll')

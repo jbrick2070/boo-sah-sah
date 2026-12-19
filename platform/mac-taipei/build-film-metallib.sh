@@ -215,8 +215,9 @@ for stage in "${stages[@]}"; do
             ;;
     esac
 
-    if ! timeout 300 xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c "$msl" -o "$air" >"$tmp_log" 2>&1; then
-        rc=$?
+    timeout 300 xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c "$msl" -o "$air" >"$tmp_log" 2>&1
+    rc=$?
+    if (( rc != 0 )); then
         if [[ $rc -eq 124 ]]; then
             echo "$stage: FAIL metal compile timed out (300s)"
         else
@@ -322,8 +323,9 @@ else
     air_files+=("$split_air")
 fi
 
-if ! timeout 300 xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c "SirenCaustics.metal" -o "$build/film-siren.air" >"$tmp_log" 2>&1; then
-    rc=$?
+timeout 300 xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c "SirenCaustics.metal" -o "$build/film-siren.air" >"$tmp_log" 2>&1
+rc=$?
+if (( rc != 0 )); then
     if [[ $rc -eq 124 ]]; then
         echo "siren: FAIL metal compile timed out (300s)"
     else
@@ -425,6 +427,11 @@ for stage in stages:
                 stage_record[plural][raw_name] = exp_idx
             printable.append((short_name, exp_kind, exp_idx))
 
+    # A new shader texture must not silently disappear from the generated manifest
+    # when the checked-in reflection predates the current HLSL.
+    for name, (kind, index) in msl_map.items():
+        if kind == "texture" and name not in stage_record["textures"]:
+            errors.append(f"{stage}: texture '{name}' at {index} missing from reflection; regenerate {refl_path}")
     all_stage_bindings[stage] = stage_record
     if not quiet:
         summary = ", ".join(f"{n} -> {k}({i})" for n, k, i in printable) if printable else "(no resources)"

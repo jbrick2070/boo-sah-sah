@@ -389,6 +389,7 @@ void testFixtureCard(HDESK desktop,std::wstring name,const std::filesystem::path
     si.lpDesktop = name.data();
     auto args = L"\"" + exe.wstring() + L"\" --no-activate --mute" + (stalled ? L" --stall-cleanup" : L"");
     if (comparison) args+=L" --comparison";
+    if (!stalled && !comparison) args+=L" --notify-reset-exit";
     require(CreateProcessW(exe.c_str(),args.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,exe.parent_path().c_str(),&si,&viewer.pi),
         "Could not launch reset fixture");
     HWND dialog{};
@@ -492,11 +493,30 @@ void testFixtureCard(HDESK desktop,std::wstring name,const std::filesystem::path
         require(rows[i]==row.label+L"\r\n"+expected.headings[1]+L"  —  "+row.values[0].text+
             L"\r\n"+expected.headings[2]+L"  —  "+row.values[1].text,"Reset table cell differs from export");
     }
-    if (!stalled) testResetSave(desktop,viewer.pi.dwProcessId,dialog,boo::resultsCardText(expected));
-    PostMessageW(dialog,WM_COMMAND,IDCANCEL,0);
+    struct ExitNotice {
+        HANDLE event{};
+        ~ExitNotice() { if (event) CloseHandle(event); }
+    } notice;
+    if (!stalled) {
+        const auto eventName = L"Local\\BooResetExit_" + std::to_wstring(viewer.pi.dwProcessId);
+        notice.event = CreateEventW(nullptr, TRUE, FALSE, eventName.c_str());
+        require(notice.event != nullptr, "Could not create reset exit event");
+        testResetSave(desktop,viewer.pi.dwProcessId,dialog,boo::resultsCardText(expected));
+    }
+    require(PostMessageW(dialog,WM_COMMAND,IDCANCEL,0) != FALSE, "Could not post Close to reset dialog");
+    // Save As loads shell components that can outlive the dialog. Measure the
+    // close-viewer decision directly, then bound process cleanup separately.
+    // The stalled-worker case still requires full process exit within 1.8 s.
+    if (notice.event) {
+        require(WaitForSingleObject(notice.event, 1800) == WAIT_OBJECT_0 && !IsWindow(dialog),
+                "Reset dialog did not close and request session exit within 1.8 s");
+    }
     DWORD code{};
-    require(WaitForSingleObject(viewer.pi.hProcess,1800)==WAIT_OBJECT_0 && GetExitCodeProcess(viewer.pi.hProcess,&code) && code==0,
-        "Reset did not request bounded session exit");
+    require(WaitForSingleObject(viewer.pi.hProcess, stalled ? 1800 : 8000) == WAIT_OBJECT_0,
+            "Reset fixture did not exit within the cleanup deadline");
+    require(GetExitCodeProcess(viewer.pi.hProcess,&code) != FALSE, "Could not read reset exit code");
+    if (code) std::cerr << "Reset fixture exit code " << code << '\n';
+    require(code == 0, "Reset fixture returned a failure");
     std::cout << (stalled ? "Cancel during failed teardown" : "Save and close after reported reset") << " passed\n";
 }
 

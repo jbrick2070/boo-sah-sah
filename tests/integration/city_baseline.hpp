@@ -1,6 +1,7 @@
 // Included by integration_main.cpp after film_capture_gate.hpp for the verified WIC
 // PNG writer and deterministic film context. This suite never shows its swapchain HWND.
 bool gCityForceRaster = false;
+bool gCityDred = false;
 bool gRoomBaseline = false;
 bool gWholeShowBaseline = false;
 bool gBaseline4K = false;
@@ -166,9 +167,16 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
     }
     std::vector<uint32_t> settled;
     std::vector<uint8_t> settledRgba;
-    uint32_t settledW=0, settledH=0;
-    BOO_CHECK(fx.readLastRenderedCanvasForTest(settledRgba,settledW,settledH,&error,&settled));
-    BOO_CHECK(settledW==fx.canvasWidth() && settledH==fx.canvasHeight());
+    auto readCanvas = [&](const char* stage, std::vector<uint8_t>& rgba, std::vector<uint32_t>& rgb10) {
+        uint32_t w = 0, h = 0;
+        if (!fx.readLastRenderedCanvasForTest(rgba, w, h, &error, &rgb10)) {
+            std::cerr << shot.name << " " << stage << " readback failed: " << error << '\n';
+            return false;
+        }
+        BOO_CHECK(w == fx.canvasWidth() && h == fx.canvasHeight());
+        return true;
+    };
+    BOO_CHECK(readCanvas("settled", settledRgba, settled));
     const std::string settledName=std::string(shot.name)+"-settled";
     const auto writeWords = [&](const std::string& name,const std::vector<uint32_t>& words) {
         std::ofstream file(directory / (name+".rgb10"),std::ios::binary);
@@ -176,7 +184,7 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
         file.close();
         return file.good();
     };
-    BOO_CHECK(writeCapturePng(directory/(settledName+".png"),settledRgba,settledW,settledH));
+    BOO_CHECK(writeCapturePng(directory/(settledName+".png"), settledRgba, fx.canvasWidth(), fx.canvasHeight()));
     BOO_CHECK(writeWords(settledName,settled));
     const auto settledLuma=computeRgba8LumaMetrics(settledRgba);
     BOO_CHECK(settledLuma.meanLuma>.008 && settledLuma.p99Luma-settledLuma.p10Luma>.04);
@@ -204,26 +212,25 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
 
     // Compare the post-seek live CanvasClean with an independently re-entered
     // reference at the same sample. Capture/readback never overlaps the measured window.
-    auto captureAnchor = [&](std::vector<uint8_t>& rgba, std::vector<uint32_t>& rgb10) {
+    auto captureAnchor = [&](const char* stage, std::vector<uint8_t>& rgba, std::vector<uint32_t>& rgb10) {
         const auto ctx = context(0);
         fx.resetTo(ctx.filmTimeSeconds);
-        BOO_CHECK(d3d.beginFrame() && present(ctx));
-        uint32_t w = 0, h = 0;
-        BOO_CHECK(fx.readLastRenderedCanvasForTest(rgba, w, h, &error, &rgb10));
-        BOO_CHECK(w == fx.canvasWidth() && h == fx.canvasHeight());
-        return true;
+        BOO_CHECK(d3d.beginFrame());
+        BOO_CHECK(present(ctx));
+        return readCanvas(stage, rgba, rgb10);
     };
     std::vector<uint32_t> reference, replay;
     std::vector<uint8_t> rgba;
-    BOO_CHECK(captureAnchor(rgba, reference));
+    BOO_CHECK(captureAnchor("reference", rgba, reference));
     entry["reset_dlss_state"] = rendererFeatureLabel(fx.dlssState());
     entry["reset_ray_reconstruction_state"] = rendererFeatureLabel(fx.rayReconstructionState());
     entry["reset_rgb10"] = std::string(shot.name)+".rgb10";
     BOO_CHECK(writeWords(shot.name,reference));
     std::vector<uint8_t> replayRgba;
     fx.resetTo(context(-warmup).filmTimeSeconds);
-    BOO_CHECK(d3d.beginFrame() && present(context(-warmup)));
-    BOO_CHECK(captureAnchor(replayRgba, replay) && replay.size() == reference.size());
+    BOO_CHECK(d3d.beginFrame());
+    BOO_CHECK(present(context(-warmup)));
+    BOO_CHECK(captureAnchor("replay", replayRgba, replay) && replay.size() == reference.size());
     uint32_t changedPixels = 0, maxCodeDelta = 0;
     for (size_t i = 0; i < reference.size(); ++i) {
         if (reference[i] == replay[i]) continue;
@@ -373,8 +380,13 @@ bool testCityBaseline() {
     std::error_code ec;
     std::filesystem::create_directories(directory, ec);
     BOO_CHECK(!ec);
-    if (gRequireDebugLayer) {
-        BOO_CHECK(Logger::instance().openLogFile(directory / "d3d12-validation.log"));
+    BOO_CHECK(Logger::instance().openLogFile(directory / (gRequireDebugLayer ? "d3d12-validation.log" : "d3d12.log")));
+    if (gCityDred) {
+        // Collect breadcrumbs without requiring the optional Graphics Tools debug layer.
+        Microsoft::WRL::ComPtr<ID3D12DeviceRemovedExtendedDataSettings> dred;
+        BOO_CHECK(SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&dred))));
+        dred->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+        dred->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
     }
     JsonValue report(JsonValue::Object{});
     report["schema"] = 1;
@@ -401,6 +413,7 @@ bool testCityBaseline() {
     report["adapter"] = d3d.adapterName();
     report["driver_version"] = captureDriverVersion(d3d);
     report["debug_layer"] = d3d.debugLayerActive();
+    report["dred_requested"] = gCityDred || gRequireDebugLayer;
     report["preset"] = gBaseline4K ? "4K Experimental" : "Showcase";
     report["edition"] = "Family";
     report["sample_rate"] = 48000;

@@ -780,6 +780,10 @@ add_dependencies(boo_sah_sah boo_stage_assets)
 boo_apply_compiler_flags(boo_sah_sah)
 
 # 2. Standalone Cue & Manifest Validator CLI Tool
+add_executable(boo_compress_msix EXCLUDE_FROM_ALL packaging/msix/compress-msix.cpp)
+target_link_libraries(boo_compress_msix PRIVATE ole32 shlwapi urlmon)
+boo_apply_compiler_flags(boo_compress_msix)
+
 add_executable(boo_cue_validate tools/cue_validate/main.cpp)
 target_link_libraries(boo_cue_validate PRIVATE boo_core)
 add_dependencies(boo_cue_validate boo_stage_assets)
@@ -822,6 +826,7 @@ if(BOO_BUILD_TESTS)
     add_executable(boo_results_reset_fixture tests/integration/results_reset_fixture.cpp src/app/results_dialog.rc)
     target_link_libraries(boo_results_reset_fixture PRIVATE boo_core)
     boo_apply_compiler_flags(boo_results_reset_fixture)
+    add_dependencies(boo_results_dialog_test boo_sah_sah boo_results_reset_fixture)
     add_test(NAME BooResultsDialog COMMAND boo_results_dialog_test "$<TARGET_FILE:boo_sah_sah>" "$<TARGET_FILE:boo_results_reset_fixture>" --software-only)
     set_tests_properties(BooResultsDialog PROPERTIES LABELS "integration;native-ui;software" TIMEOUT 85 RUN_SERIAL TRUE)
 
@@ -877,6 +882,9 @@ if(BOO_BUILD_TESTS)
 
     add_executable(boo_integration_tests tests/integration/integration_main.cpp)
     target_link_libraries(boo_integration_tests PRIVATE boo_core windowscodecs gdi32)
+    if(BOO_HAS_AGILITY_SDK)
+        target_compile_definitions(boo_integration_tests PRIVATE BOO_HAS_AGILITY_SDK=1 BOO_AGILITY_SDK_VERSION=621)
+    endif()
     add_dependencies(boo_integration_tests boo_stage_assets)
     boo_apply_compiler_flags(boo_integration_tests)
 
