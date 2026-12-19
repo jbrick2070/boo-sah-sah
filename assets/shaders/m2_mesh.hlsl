@@ -3310,22 +3310,23 @@ void hexTileSample(float2 uv, float slice, float2 dUVdx, float2 dUVdy,
     w /= max(w.x + w.y + w.z, 1e-6f);
 
     float inv = 1.0f / 4294967296.0f;
-    float2 o1 = float2((float)hashCell(v1), (float)hashCell(v1 + int2(7, 13))) * inv;
-    float2 o2 = float2((float)hashCell(v2), (float)hashCell(v2 + int2(7, 13))) * inv;
-    float2 o3 = float2((float)hashCell(v3), (float)hashCell(v3 + int2(7, 13))) * inv;
+    float2 o = float2((float)hashCell(v1), (float)hashCell(v1 + int2(7, 13))) * inv;
+    float3 tc = float3(uv + o, slice);
+    alb = gAlbedoAlphaTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy) * w.x;
+    nor = gNormalTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy).xy * w.x;
+    orm = gOrmtTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy) * w.x;
 
-    float3 tc1 = float3(uv + o1, slice);
-    float3 tc2 = float3(uv + o2, slice);
-    float3 tc3 = float3(uv + o3, slice);
-    alb = gAlbedoAlphaTex.SampleGrad(anisoWrap, tc1, dUVdx, dUVdy) * w.x
-        + gAlbedoAlphaTex.SampleGrad(anisoWrap, tc2, dUVdx, dUVdy) * w.y
-        + gAlbedoAlphaTex.SampleGrad(anisoWrap, tc3, dUVdx, dUVdy) * w.z;
-    nor = gNormalTex.SampleGrad(anisoWrap, tc1, dUVdx, dUVdy).xy * w.x
-        + gNormalTex.SampleGrad(anisoWrap, tc2, dUVdx, dUVdy).xy * w.y
-        + gNormalTex.SampleGrad(anisoWrap, tc3, dUVdx, dUVdy).xy * w.z;
-    orm = gOrmtTex.SampleGrad(anisoWrap, tc1, dUVdx, dUVdy) * w.x
-        + gOrmtTex.SampleGrad(anisoWrap, tc2, dUVdx, dUVdy) * w.y
-        + gOrmtTex.SampleGrad(anisoWrap, tc3, dUVdx, dUVdy) * w.z;
+    o = float2((float)hashCell(v2), (float)hashCell(v2 + int2(7, 13))) * inv;
+    tc = float3(uv + o, slice);
+    alb += gAlbedoAlphaTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy) * w.y;
+    nor += gNormalTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy).xy * w.y;
+    orm += gOrmtTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy) * w.y;
+
+    o = float2((float)hashCell(v3), (float)hashCell(v3 + int2(7, 13))) * inv;
+    tc = float3(uv + o, slice);
+    alb += gAlbedoAlphaTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy) * w.z;
+    nor += gNormalTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy).xy * w.z;
+    orm += gOrmtTex.SampleGrad(anisoWrap, tc, dUVdx, dUVdy) * w.z;
 }
 #endif
 
@@ -3385,12 +3386,12 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     [branch] if (surfaceReliefEnabled()) {
         int rSlice = reliefSlice(matId);
         bool reliefActive = rSlice >= 0 && !phase3Protected &&
-                            !districtFacade && !aircraft && tLen2 > 1e-8f && dist < 10.0f;
+                            !districtFacade && !aircraft && tLen2 > 1e-8f && dist < 6.0f;
         [branch] if (reliefActive) {
             float2 dx256 = dUVdx * 256.0f;
             float2 dy256 = dUVdy * 256.0f;
             float reliefLod = max(0.0f, 0.5f * log2(max(max(dot(dx256, dx256), dot(dy256, dy256)), 1e-8f)));
-            float fade = saturate((10.0f - dist) / 2.0f);
+            float fade = saturate((6.0f - dist) / 2.0f);
             float metresPerUv = max(length(worldFootprint), 1e-6f) / max(length(uvWidth), 1e-7f);
             float depthUv = min(reliefDepthMeters(matId) * fade / metresPerUv, 0.05f);
             float bToV = dot(B, dPdx) * dUVdx.y + dot(B, dPdy) * dUVdy.y;
@@ -3402,7 +3403,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
             norSample = gNormalTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy).xy;
             ormSample = gOrmtTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy);
         } else if (!phase3Protected && matId == 1u) {
-            float hexW = smoothstep(10.0f, 14.0f, dist);
+            float hexW = smoothstep(14.0f, 18.0f, dist);
             [branch] if (hexW > 0.0f) {
                 float4 hexAlb;
                 float2 hexNor;
