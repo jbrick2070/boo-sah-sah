@@ -3254,6 +3254,79 @@ float2 parallaxOcclusionUv(float2 uv, float slice, float3 viewTS, float depthUv,
     float weight = (denom > 1e-6f) ? saturate(beforeDiff / denom) : 1.0f;
     return lerp(prevUv, curUv, weight);
 }
+
+uint hashCell(int2 c) {
+    uint h = ((uint)c.x * 0x8da6b343u) ^ ((uint)c.y * 0xd8163841u);
+    h ^= h >> 13u;
+    h *= 0x85ebca6bu;
+    h ^= h >> 16u;
+    return h;
+}
+
+float groundValueNoise(float2 p) {
+    float2 fp = floor(p);
+    int2 c0 = (int2)fp;
+    float2 f = p - fp;
+    float2 s = f * f * (3.0f - 2.0f * f);
+    float inv = 1.0f / 4294967296.0f;
+    float v00 = (float)hashCell(c0) * inv;
+    float v10 = (float)hashCell(c0 + int2(1, 0)) * inv;
+    float v01 = (float)hashCell(c0 + int2(0, 1)) * inv;
+    float v11 = (float)hashCell(c0 + int2(1, 1)) * inv;
+    return lerp(lerp(v00, v10, s.x), lerp(v01, v11, s.x), s.y);
+}
+
+float groundMacro(float2 xz) {
+    float n7 = groundValueNoise(xz * (1.0f / 7.0f));
+    float n23 = groundValueNoise(xz * (1.0f / 23.0f));
+    return (0.6f * n7 + 0.4f * n23) * 2.0f - 1.0f;
+}
+
+void hexTileSample(float2 uv, float slice, float2 dUVdx, float2 dUVdy,
+                   out float4 alb, out float2 nor, out float4 orm) {
+    // Mikkelsen (JCGT 11(2), 2022, sec. 2) equilateral triangle grid at 2.0 cells per UV unit.
+    float2 p = uv * 2.0f;
+    float2 skewed = float2(p.x - 0.57735027f * p.y, 1.15470054f * p.y);
+    float2 baseF = floor(skewed);
+    int2 baseId = (int2)baseF;
+    float2 f = skewed - baseF;
+    float z = 1.0f - f.x - f.y;
+
+    int2 v1, v2, v3;
+    float3 w;
+    if (z > 0.0f) {
+        v1 = baseId;
+        v2 = baseId + int2(1, 0);
+        v3 = baseId + int2(0, 1);
+        w = float3(z, f.x, f.y);
+    } else {
+        v1 = baseId + int2(1, 1);
+        v2 = baseId + int2(1, 0);
+        v3 = baseId + int2(0, 1);
+        w = float3(-z, 1.0f - f.y, 1.0f - f.x);
+    }
+
+    w = w * w * w;
+    w /= max(w.x + w.y + w.z, 1e-6f);
+
+    float inv = 1.0f / 4294967296.0f;
+    float2 o1 = float2((float)hashCell(v1), (float)hashCell(v1 + int2(7, 13))) * inv;
+    float2 o2 = float2((float)hashCell(v2), (float)hashCell(v2 + int2(7, 13))) * inv;
+    float2 o3 = float2((float)hashCell(v3), (float)hashCell(v3 + int2(7, 13))) * inv;
+
+    float3 tc1 = float3(uv + o1, slice);
+    float3 tc2 = float3(uv + o2, slice);
+    float3 tc3 = float3(uv + o3, slice);
+    alb = gAlbedoAlphaTex.SampleGrad(anisoWrap, tc1, dUVdx, dUVdy) * w.x
+        + gAlbedoAlphaTex.SampleGrad(anisoWrap, tc2, dUVdx, dUVdy) * w.y
+        + gAlbedoAlphaTex.SampleGrad(anisoWrap, tc3, dUVdx, dUVdy) * w.z;
+    nor = gNormalTex.SampleGrad(anisoWrap, tc1, dUVdx, dUVdy).xy * w.x
+        + gNormalTex.SampleGrad(anisoWrap, tc2, dUVdx, dUVdy).xy * w.y
+        + gNormalTex.SampleGrad(anisoWrap, tc3, dUVdx, dUVdy).xy * w.z;
+    orm = gOrmtTex.SampleGrad(anisoWrap, tc1, dUVdx, dUVdy) * w.x
+        + gOrmtTex.SampleGrad(anisoWrap, tc2, dUVdx, dUVdy) * w.y
+        + gOrmtTex.SampleGrad(anisoWrap, tc3, dUVdx, dUVdy) * w.z;
+}
 #endif
 
 [earlydepthstencil]
@@ -3328,6 +3401,17 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
             albSample = gAlbedoAlphaTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy);
             norSample = gNormalTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy).xy;
             ormSample = gOrmtTex.SampleGrad(anisoWrap, reliefTexCoord, dUVdx, dUVdy);
+        } else if (!phase3Protected && matId == 1u) {
+            float hexW = smoothstep(10.0f, 14.0f, dist);
+            [branch] if (hexW > 0.0f) {
+                float4 hexAlb;
+                float2 hexNor;
+                float4 hexOrm;
+                hexTileSample(i.uv.xy, (float)matId, dUVdx, dUVdy, hexAlb, hexNor, hexOrm);
+                albSample = lerp(albSample, hexAlb, hexW);
+                norSample = lerp(norSample, hexNor, hexW);
+                ormSample = lerp(ormSample, hexOrm, hexW);
+            }
         }
     }
 #endif
@@ -3339,6 +3423,15 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
 #endif
 
     float3 base = albSample.rgb;
+    float m = 0.0f;
+#if !defined(BOO_ALPHA_CUTOUT) && !defined(BOO_GLASS_REFRACTION)
+    bool groundMacroActive = surfaceReliefEnabled() && !phase3Protected &&
+                             (matId == 1u || matId == 2u || matId == 39u);
+    [branch] if (groundMacroActive) {
+        m = groundMacro(i.world.xz);
+        base *= 1.0f + 0.10f * m;
+    }
+#endif
     bool furnitureGlows = streetFurniture(partId, matId, i.localY, i.seed, base, ormSample);
     // A reflecting pool is deep, dark-bottomed water: at dusk its body would otherwise be lit by the low sun
     // and the warm sky and swamp the few per cent the surface reflects, which is all a pool can reflect
@@ -3357,6 +3450,11 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     float wetPuddle = (matId == 1u) ? puddleMask(i.world.xz) : 0.0;
     float texAO = ormSample.x;
     float rough = clamp(ormSample.y, 0.020, 0.98);
+#if !defined(BOO_ALPHA_CUTOUT) && !defined(BOO_GLASS_REFRACTION)
+    if (groundMacroActive) {
+        rough = clamp(rough + 0.04f * m, 0.020f, 0.98f);
+    }
+#endif
     float metallic = saturate(ormSample.z);
     float auxVal = ormSample.w;
     float mirrorSteam = 0.0f;
