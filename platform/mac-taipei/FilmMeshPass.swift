@@ -755,7 +755,7 @@ final class FilmMeshRenderer {
         // 2. Load & SHA-256-check shared .btex textures and .bmesh meshes via AssetCatalog.
         let catalog = try AssetCatalog(resourcesURL: resourcesURL, device: device, queue: queue)
         let evaluator = try BakedPhysicsEvaluator(catalog: catalog)
-        try evaluator.preloadAll()
+        try StartupTrace.span("baked physics") { try evaluator.preloadAll() }
         self.bakedEvaluator = evaluator
 
         // Shared PBR .btex assets (see src/render/trilogy_renderer.cpp)
@@ -830,7 +830,7 @@ final class FilmMeshRenderer {
             let fileURL = resourcesURL.appendingPathComponent(rel)
             var view = BooBmeshView()
             var errBuf = [CChar](repeating: 0, count: 256)
-            guard let rawHandle = boo_bmesh_load(fileURL.path, &view, &errBuf, errBuf.count) else {
+            guard let rawHandle = StartupTrace.span("mesh parse", { boo_bmesh_load(fileURL.path, &view, &errBuf, errBuf.count) }) else {
                 throw PreviewError("boo_bmesh_load failed for \(rel): \(String(cString: errBuf))")
             }
             guard view.vertex_stride == 64 else {
@@ -844,9 +844,9 @@ final class FilmMeshRenderer {
         // Assemble unified vertex/index/meshFirstIndices/cityLights/mediaFacades buffers (trilogy_renderer.cpp:1454-1870)
         var staticBufs = BooFilmStaticBuffers()
         var sceneErr = [CChar](repeating: 0, count: 256)
-        let rawScene: OpaquePointer? = bmeshViews.withUnsafeBufferPointer { viewsPtr in
+        let rawScene: OpaquePointer? = StartupTrace.span("scene geometry assembly") { bmeshViews.withUnsafeBufferPointer { viewsPtr in
             boo_film_scene_create(viewsPtr.baseAddress, UInt32(viewsPtr.count), true, &staticBufs, &sceneErr, sceneErr.count)
-        }
+        } }
         guard let validScene = rawScene else {
             throw PreviewError("boo_film_scene_create failed: \(String(cString: sceneErr))")
         }
@@ -866,6 +866,7 @@ final class FilmMeshRenderer {
             throw PreviewError("Invalid static buffers returned by boo_film_scene_create.")
         }
 
+        let staticStart = DispatchTime.now().uptimeNanoseconds
         let vbBytes = Int(staticBufs.vertex_count) * Int(staticBufs.vertex_stride)
         let ibBytes = Int(staticBufs.index_count) * MemoryLayout<UInt32>.stride
         let fbBytes = Int(staticBufs.first_index_count) * MemoryLayout<UInt32>.stride
@@ -942,6 +943,7 @@ final class FilmMeshRenderer {
             boo_film_scene_destroy(validScene)
             throw PreviewError("Film static buffer upload failed: \(String(describing: uploadCmd.error))")
         }
+        StartupTrace.record("scene buffer upload", since: staticStart)
 
         self.vertexBuffer = vb
         self.indexBuffer = ib
@@ -1025,23 +1027,29 @@ final class FilmMeshRenderer {
 
         // 4. Load film.metallib & build explicit PSOs and DepthStencilStates (trilogy_renderer.cpp:2133-2303; m1_taipei_slice.cpp:1666-1768, 3147-3215)
         let filmLibURL = resourcesURL.appendingPathComponent("film.metallib")
-        let filmLibrary = try device.makeLibrary(URL: filmLibURL)
+        let filmLibrary = try StartupTrace.span("library film.metallib") { try device.makeLibrary(URL: filmLibURL) }
         func filmFn(_ name: String) throws -> MTLFunction {
             guard let fn = filmLibrary.makeFunction(name: name) else {
                 throw PreviewError("film.metallib is missing function '\(name)'.")
             }
             return fn
         }
+        func computePipeline(_ name: String) throws -> MTLComputePipelineState {
+            try StartupTrace.span("pipeline Film \(name)") { try device.makeComputePipelineState(function: filmFn(name)) }
+        }
+        func renderPipeline(_ desc: MTLRenderPipelineDescriptor) throws -> MTLRenderPipelineState {
+            try StartupTrace.span("pipeline \(desc.label ?? "")") { try device.makeRenderPipelineState(descriptor: desc) }
+        }
         if device.supportsFamily(.apple10),
-           let tensorPso = try? device.makeComputePipelineState(function: filmFn("taipeiSirenCaustics")),
+           let tensorPso = try? computePipeline("taipeiSirenCaustics"),
            tensorPso.threadExecutionWidth == 32 {
             sirenTensorPipeline = tensorPso
         } else {
             sirenTensorPipeline = nil
         }
-        sirenScalarPipeline = try device.makeComputePipelineState(function: try filmFn("taipeiSirenCausticsScalar"))
-        tensorSubPipeline = try device.makeComputePipelineState(function: try filmFn("CSLiveTensorSub"))
-        particlesSubPipeline = try device.makeComputePipelineState(function: try filmFn("CSLiveParticlesSub"))
+        sirenScalarPipeline = try computePipeline("taipeiSirenCausticsScalar")
+        tensorSubPipeline = try computePipeline("CSLiveTensorSub")
+        particlesSubPipeline = try computePipeline("CSLiveParticlesSub")
 
         let vsParticles = try filmFn("VSLiveParticles")
         let psParticles = try filmFn("PSLiveParticles")
@@ -1075,11 +1083,11 @@ final class FilmMeshRenderer {
         depthDesc.isRasterizationEnabled = true
         depthDesc.depthAttachmentPixelFormat = .depth32Float
         depthDesc.stencilAttachmentPixelFormat = .invalid
-        depthOpaquePipeline = try device.makeRenderPipelineState(descriptor: depthDesc)
+        depthOpaquePipeline = try renderPipeline(depthDesc)
 
         depthDesc.label = "Film depthCutout"
         depthDesc.fragmentFunction = psDepthCutout
-        depthCutoutPipeline = try device.makeRenderPipelineState(descriptor: depthDesc)
+        depthCutoutPipeline = try renderPipeline(depthDesc)
 
         // Mesh opaque, cutout, and sky PSOs (src/render/trilogy_renderer.cpp:2200-2208, 2238, 2297-2302):
         //   BlendEnable = FALSE, RenderTargetWriteMask = ALL,
@@ -1115,18 +1123,18 @@ final class FilmMeshRenderer {
         configureColorAttachments(meshDesc)
         meshDesc.depthAttachmentPixelFormat = .depth32Float
         meshDesc.stencilAttachmentPixelFormat = .invalid
-        meshOpaquePipeline = try device.makeRenderPipelineState(descriptor: meshDesc)
+        meshOpaquePipeline = try renderPipeline(meshDesc)
 
         meshDesc.label = "Film rasterCutout"
         meshDesc.fragmentFunction = psMainCutout
-        meshCutoutPipeline = try device.makeRenderPipelineState(descriptor: meshDesc)
+        meshCutoutPipeline = try renderPipeline(meshDesc)
 
         // Media facade PSO (src/render/trilogy_renderer.cpp:2216-2222):
         //   facadeDesc = pd; facadeDesc.PS = m2_facade_ps;
         //   BlendEnable = FALSE, RenderTargetWriteMask = ALL, CullMode = NONE, DepthFunc = EQUAL, DepthWriteMask = ZERO
         meshDesc.label = "Film mediaFacade"
         meshDesc.fragmentFunction = psMediaFacade
-        facadePipeline = try device.makeRenderPipelineState(descriptor: meshDesc)
+        facadePipeline = try renderPipeline(meshDesc)
 
         // Refractive glass PSO (src/render/trilogy_renderer.cpp:2224-2236):
         //   pane = pd; pane.PS = m2_mesh_glass_ps;
@@ -1134,7 +1142,7 @@ final class FilmMeshRenderer {
         //   DepthWriteMask = ALL, DepthFunc = LESS_EQUAL; CullMode = BACK (s.rasterGlass) or NONE for twoSided (s.rasterGlassTwoSided)
         meshDesc.label = "Film rasterGlass"
         meshDesc.fragmentFunction = psMainGlass
-        meshGlassPipeline = try device.makeRenderPipelineState(descriptor: meshDesc)
+        meshGlassPipeline = try renderPipeline(meshDesc)
 
         let skyDesc = MTLRenderPipelineDescriptor()
         skyDesc.label = "Film sky"
@@ -1148,12 +1156,12 @@ final class FilmMeshRenderer {
         configureColorAttachments(skyDesc)
         skyDesc.depthAttachmentPixelFormat = .depth32Float
         skyDesc.stencilAttachmentPixelFormat = .invalid
-        skyPipeline = try device.makeRenderPipelineState(descriptor: skyDesc)
+        skyPipeline = try renderPipeline(skyDesc)
 
         // Orbital cutaway sky PSO (src/render/trilogy_renderer.cpp:2298-2302: DepthEnable = FALSE, DSVFormat = UNKNOWN)
         skyDesc.label = "Film orbitalSky"
         skyDesc.depthAttachmentPixelFormat = .invalid
-        orbitalSkyPipeline = try device.makeRenderPipelineState(descriptor: skyDesc)
+        orbitalSkyPipeline = try renderPipeline(skyDesc)
 
         // Depth-stencil states mirrored explicitly from src/render/trilogy_renderer.cpp:2135, 2204, 2297, 2300
         func makeDepthState(label: String, compare: MTLCompareFunction, write: Bool) throws -> MTLDepthStencilState {
@@ -1216,7 +1224,7 @@ final class FilmMeshRenderer {
             } else {
                 c0.isBlendingEnabled = false
             }
-            return try device.makeRenderPipelineState(descriptor: pd)
+            return try renderPipeline(pd)
         }
 
         // psoParticles3D: RGBA16F SceneHDR, additive blend ONE+ONE (alpha ONE+ZERO), DepthEnable=FALSE (src/render/m1_taipei_slice.cpp:3154-3161, 3215-3217, 4470)
@@ -1448,7 +1456,7 @@ final class FilmMeshRenderer {
             guard let fn = filmLibrary.makeFunction(name: name) else { throw PreviewError("film.metallib is missing '\(name)'.") }
             vertexFunctions[name] = fn
         }
-        let atlas = try makeReceiverAtlas()
+        let atlas = try StartupTrace.span("ray atlas tables") { try makeReceiverAtlas() }
         let ray = try FilmRayLighting.make(device: device, vertexFunctions: vertexFunctions, atlas: atlas,
                                            libraryURL: libraryURL, conversionURL: conversionURL)
         atlas.startPreparation()

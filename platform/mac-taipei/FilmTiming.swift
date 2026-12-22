@@ -1,6 +1,57 @@
 import Foundation
 import os
 
+/// Start-up stages for `--profile`, `--profile-film` and timed runs (`--duration`). Recording is a clock read per
+/// stage; nothing is printed on an ordinary launch and nothing here reaches the picture.
+enum StartupTrace {
+    private struct Stage { let name: String; let start, end: UInt64 }
+    private static let stages = OSAllocatedUnfairLock(initialState: [Stage]())
+
+    @discardableResult static func span<T>(_ name: String, _ body: () throws -> T) rethrows -> T {
+        let start = DispatchTime.now().uptimeNanoseconds
+        defer { record(name, since: start) }
+        return try body()
+    }
+
+    static func record(_ name: String, since start: UInt64) {
+        let end = DispatchTime.now().uptimeNanoseconds
+        stages.withLock { $0.append(Stage(name: name, start: start, end: end)) }
+    }
+
+    /// Time the kernel spent before `main` (exec, dyld), from the process start time.
+    private static func beforeMain(_ launch: UInt64) -> Double {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&mib, 4, &info, &size, nil, 0) == 0 else { return 0 }
+        let started = Double(info.kp_proc.p_starttime.tv_sec) + Double(info.kp_proc.p_starttime.tv_usec) / 1e6
+        let sinceMain = Double(DispatchTime.now().uptimeNanoseconds &- launch) / 1e9
+        return max(0, Date().timeIntervalSince1970 - sinceMain - started) * 1000
+    }
+
+    /// One line per stage name: when it first began, how long it covered on the clock and how much work it summed.
+    static func report(launch: UInt64, through label: String) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        func ms(_ t: UInt64) -> Double { Double(t &- launch) / 1e6 }
+        let all = stages.withLock { $0 }
+        var order: [String] = []
+        var groups: [String: [Stage]] = [:]
+        for stage in all {
+            if groups[stage.name] == nil { order.append(stage.name) }
+            groups[stage.name, default: []].append(stage)
+        }
+        print(String(format: "startup | before main %.1f ms | %@ %.1f ms after main", beforeMain(launch), label, ms(now)))
+        for name in order.sorted(by: { groups[$0]!.map(\.start).min()! < groups[$1]!.map(\.start).min()! }) {
+            let group = groups[name]!
+            let first = group.map(\.start).min()!, last = group.map(\.end).max()!
+            let work = group.reduce(0.0) { $0 + Double($1.end - $1.start) / 1e6 }
+            print(String(format: "startup | %8.1f ms | span %8.1f ms | work %8.1f ms | %3d x | %@",
+                         ms(first), Double(last - first) / 1e6, work, group.count, name))
+        }
+        fflush(stdout)
+    }
+}
+
 /// HUD samples only. Metal's drawable callbacks can arrive on a different
 /// thread, out of order, and can report a skipped presentation (time zero).
 final class FilmTiming: Sendable {

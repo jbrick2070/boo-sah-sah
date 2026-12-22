@@ -97,7 +97,9 @@ final class FilmRaySplitResolve {
             d.colorAttachments[0].pixelFormat = format
             blend(d.colorAttachments[0])
             var reflection: MTLRenderPipelineReflection?
-            let pso = try device.makeRenderPipelineState(descriptor: d, options: [.bindingInfo], reflection: &reflection)
+            let pso = try StartupTrace.span("pipeline \(label)") {
+                try device.makeRenderPipelineState(descriptor: d, options: [.bindingInfo], reflection: &reflection)
+            }
             for binding in reflection?.fragmentBindings.filter(\.isUsed) ?? [] {
                 let kind: String
                 switch binding.type {

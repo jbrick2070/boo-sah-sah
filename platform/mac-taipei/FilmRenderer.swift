@@ -204,7 +204,9 @@ final class FilmRenderer {
         self.seed = info.seed > 0 ? info.seed : 266203
 
         let device = pipeline.device
-        let overlayLibrary = try device.makeLibrary(source: filmOverlayShaderSource, options: nil)
+        let overlayLibrary = try StartupTrace.span("overlay shader from source") {
+            try device.makeLibrary(source: filmOverlayShaderSource, options: nil)
+        }
         guard let vertexFn = overlayLibrary.makeFunction(name: "filmOverlayVertex"),
               let fragmentFn = overlayLibrary.makeFunction(name: "filmOverlayFragment") else {
             throw PreviewError("Could not build the film overlay Metal shader.")
@@ -221,7 +223,7 @@ final class FilmRenderer {
         attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
         attachment.sourceAlphaBlendFactor = .one
         attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        overlayPipeline = try device.makeRenderPipelineState(descriptor: desc)
+        overlayPipeline = try StartupTrace.span("pipeline Film scene overlay") { try device.makeRenderPipelineState(descriptor: desc) }
 
         let samplerDesc = MTLSamplerDescriptor()
         samplerDesc.minFilter = .linear
@@ -412,13 +414,13 @@ final class FilmRenderer {
 
     private func ensureFilmMeshRenderer() throws -> FilmMeshRenderer {
         if let existing = filmMeshRenderer { return existing }
-        let created = try FilmMeshRenderer(
+        let created = try StartupTrace.span("film renderer, all") { try FilmMeshRenderer(
             device: pipeline.device,
             queue: pipeline.queue,
             resourcesURL: resourcesURL,
             seed: seed,
             useTensorCaustics: neuralCausticsEnabled,
-            useMetalFX: useMetalFX)
+            useMetalFX: useMetalFX) }
         created.renderHeightLimit = renderHeightLimit
         created.particlesEnabled = particlesEnabled
         created.bloomEnabled = bloomEnabled
@@ -499,7 +501,8 @@ final class FilmRenderer {
         filmSeconds: Float,
         codecHijackActive: Bool? = nil,
         live: FilmLiveControls? = nil
-    ) throws -> (gpuMilliseconds: Double, scene: FilmSceneState) {
+    ) throws -> (gpuMilliseconds: Double, scene: FilmSceneState, cpuMilliseconds: Double) {
+        let cpuStart = DispatchTime.now().uptimeNanoseconds
         guard let command = pipeline.queue.makeCommandBuffer() else {
             throw PreviewError("Could not create the film raster Metal command buffer.")
         }
@@ -516,11 +519,12 @@ final class FilmRenderer {
             codecHijackActive: codecHijackActive,
             live: live)
         command.commit()
+        let cpuMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - cpuStart) / 1e6
         command.waitUntilCompleted()
         guard command.status == .completed else {
             throw PreviewError("Metal failed to render film raster frame: \(String(describing: command.error))")
         }
-        return ((command.gpuEndTime - command.gpuStartTime) * 1000.0, scene)
+        return ((command.gpuEndTime - command.gpuStartTime) * 1000.0, scene, cpuMilliseconds)
     }
 
     /// Export the clean RGB10A2 frame before dither, broadcast effects or UI.

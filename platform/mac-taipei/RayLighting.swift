@@ -263,7 +263,9 @@ final class FilmRayLighting {
             desc.depthAttachmentPixelFormat = .depth32Float
             desc.stencilAttachmentPixelFormat = .invalid
             var reflection: MTLRenderPipelineReflection?
-            let pso = try device.makeRenderPipelineState(descriptor: desc, options: [.bindingInfo, .bufferTypeInfo], reflection: &reflection)
+            let pso = try StartupTrace.span("pipeline \(desc.label ?? "")") {
+                try device.makeRenderPipelineState(descriptor: desc, options: [.bindingInfo, .bufferTypeInfo], reflection: &reflection)
+            }
             guard let reflection else { throw PreviewError("No pipeline reflection for \(variant.fragmentName).") }
             let active = reflection.fragmentBindings.filter(\.isUsed)
             for binding in active {
@@ -330,7 +332,9 @@ final class FilmRayLighting {
         for idx in [0, 1, 2, 3, 4, 5, 7] { desc.colorAttachments[idx].writeMask = .all }
         desc.depthAttachmentPixelFormat = .depth32Float
         var reflection: MTLRenderPipelineReflection?
-        let pso = try device.makeRenderPipelineState(descriptor: desc, options: [.bindingInfo, .bufferTypeInfo], reflection: &reflection)
+        let pso = try StartupTrace.span("pipeline \(desc.label ?? "")") {
+                try device.makeRenderPipelineState(descriptor: desc, options: [.bindingInfo, .bufferTypeInfo], reflection: &reflection)
+            }
         guard let table = slots[.opaque], let reflection else { throw PreviewError("No split reflection.") }
         for binding in reflection.fragmentBindings.filter(\.isUsed) {
             let wanted: Int?
@@ -393,7 +397,9 @@ final class FilmRayLighting {
         for idx in [0, 1, 2, 3, 4, 5, 7] { desc.colorAttachments[idx].writeMask = .all }
         desc.depthAttachmentPixelFormat = .depth32Float
         var reflection: MTLRenderPipelineReflection?
-        let pso = try device.makeRenderPipelineState(descriptor: desc, options: [.bindingInfo, .bufferTypeInfo], reflection: &reflection)
+        let pso = try StartupTrace.span("pipeline \(desc.label ?? "")") {
+                try device.makeRenderPipelineState(descriptor: desc, options: [.bindingInfo, .bufferTypeInfo], reflection: &reflection)
+            }
         guard let reflection else { throw PreviewError("No reflection for the split raster companion.") }
         let active = reflection.fragmentBindings.filter(\.isUsed)
         for binding in active {

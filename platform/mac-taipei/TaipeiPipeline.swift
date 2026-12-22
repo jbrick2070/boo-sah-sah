@@ -45,13 +45,14 @@ final class TaipeiPipeline {
     func makeFunction(named name: String) -> MTLFunction? { library.makeFunction(name: name) }
 
     init(libraryURL: URL, useNeuralCaustics: Bool) throws {
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+        guard let device = StartupTrace.span("Metal device", { MTLCreateSystemDefaultDevice() }),
+              let queue = device.makeCommandQueue() else {
             throw PreviewError("A Metal device is required.")
         }
         self.device = device
         self.queue = queue
         queue.label = "Taipei render queue"
-        let library = try device.makeLibrary(URL: libraryURL)
+        let library = try StartupTrace.span("library Taipei.metallib") { try device.makeLibrary(URL: libraryURL) }
         self.library = library
 
         func function(_ name: String) throws -> MTLFunction {
@@ -78,12 +79,14 @@ final class TaipeiPipeline {
                 color.sourceAlphaBlendFactor = .one
                 color.destinationAlphaBlendFactor = .zero
             }
-            return try device.makeRenderPipelineState(descriptor: descriptor)
+            return try StartupTrace.span("pipeline M1 \(fragment)") { try device.makeRenderPipelineState(descriptor: descriptor) }
         }
 
         let byteCount = Int(TaipeiSirenHalfWords) * MemoryLayout<UInt16>.stride
         if useNeuralCaustics, device.supportsFamily(.apple10),
-           let tensor = try? device.makeComputePipelineState(function: function("taipeiSirenCaustics")),
+           let tensor = try? StartupTrace.span("pipeline M1 taipeiSirenCaustics", {
+               try device.makeComputePipelineState(function: function("taipeiSirenCaustics"))
+           }),
            tensor.threadExecutionWidth == 32,
            let weights = device.makeBuffer(length: byteCount, options: .storageModeShared) {
             weights.label = "Boo Sah Sah SIREN weights"

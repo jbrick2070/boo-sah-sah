@@ -120,7 +120,7 @@ final class AssetCatalog {
         }
         let targetURL = fileURL ?? resourcesURL.appendingPathComponent(relativePath)
         let data = try Data(contentsOf: targetURL, options: .mappedIfSafe)
-        let digest = SHA256.hash(data: data)
+        let digest = StartupTrace.span("asset read + SHA-256") { SHA256.hash(data: data) }
         let actualHex = digest.map { String(format: "%02x", $0) }.joined()
         let expectedHex = entry.sha256.lowercased()
         if actualHex != expectedHex {
@@ -160,7 +160,7 @@ final class AssetCatalog {
     fileprivate func uploadMesh(from fileURL: URL, label: String) throws -> LoadedMesh {
         var view = BooBmeshView()
         var errBuf = [CChar](repeating: 0, count: 256)
-        guard let handle = boo_bmesh_load(fileURL.path, &view, &errBuf, errBuf.count) else {
+        guard let handle = StartupTrace.span("mesh parse", { boo_bmesh_load(fileURL.path, &view, &errBuf, errBuf.count) }) else {
             let reason = String(cString: errBuf)
             throw PreviewError("Could not load mesh \(label): \(reason)")
         }
@@ -177,6 +177,8 @@ final class AssetCatalog {
             throw PreviewError("Empty vertex or index payload in \(label).")
         }
 
+        let uploadStart = DispatchTime.now().uptimeNanoseconds
+        defer { StartupTrace.record("mesh upload", since: uploadStart) }
         guard let vertexStaging = device.makeBuffer(bytes: verticesPtr, length: vertexBytes, options: .storageModeShared),
               let indexStaging = device.makeBuffer(bytes: indicesPtr, length: indexBytes, options: .storageModeShared),
               let vertexPrivate = device.makeBuffer(length: vertexBytes, options: .storageModePrivate),
@@ -233,7 +235,7 @@ final class AssetCatalog {
     fileprivate func uploadTexture(from fileURL: URL, label: String, asCubeArray: Bool) throws -> LoadedTexture {
         var view = BooBtexView()
         var errBuf = [CChar](repeating: 0, count: 256)
-        guard let handle = boo_btex_load(fileURL.path, &view, &errBuf, errBuf.count) else {
+        guard let handle = StartupTrace.span("texture parse", { boo_btex_load(fileURL.path, &view, &errBuf, errBuf.count) }) else {
             let reason = String(cString: errBuf)
             throw PreviewError("Could not load texture \(label): \(reason)")
         }
@@ -272,6 +274,8 @@ final class AssetCatalog {
         descriptor.storageMode = .private
         descriptor.usage = .shaderRead
 
+        let uploadStart = DispatchTime.now().uptimeNanoseconds
+        defer { StartupTrace.record("texture upload", since: uploadStart) }
         guard let staging = device.makeBuffer(bytes: payloadPtr, length: payloadBytes, options: .storageModeShared),
               let texture = device.makeTexture(descriptor: descriptor) else {
             throw PreviewError("Could not allocate Metal texture for \(label).")
