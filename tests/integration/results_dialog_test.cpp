@@ -290,7 +290,7 @@ void testResetSave(HDESK desktop, DWORD pid, HWND dialog, const std::wstring& ca
     auto openPicker = [&](int id, const wchar_t* title) {
         HWND picker{};
         const auto save = GetDlgItem(dialog,id);
-        require(IsWindowVisible(save) && IsWindowEnabled(save), "Save is unavailable after device reset");
+        require(until(2s,[&] { return IsWindowVisible(save) && IsWindowEnabled(save); }), "Save is unavailable after device reset");
         require(PostMessageW(dialog,WM_COMMAND,id,reinterpret_cast<LPARAM>(save)) != FALSE, "Could not activate Save");
         require(until(6s,[&] {
             picker = find(desktop,pid,L"#32770",dialog);

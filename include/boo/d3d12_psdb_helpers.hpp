@@ -4,6 +4,13 @@
 
 namespace boo {
 
+// Tells the D3D12 runtime which app this is, which the bundled shader databases are looked up by.
+// Call it before ANY ID3D12Device exists in the process, even a throwaway one. Measured with Agility SDK
+// 1.621.0 and NVIDIA driver 621.47: when a device exists first, nothing compiled in that process is found
+// again by the next launch, so every launch compiles as if it were the first (2.4.2 to 2.5.0 did, about
+// 25 s each on an RTX 5080 Laptop GPU). Only the first call does anything.
+void declareD3D12ApplicationIdentity() noexcept;
+
 // Returns true when an explicit device-default PSDB session is attached to `device`.
 // On Agility SDK 1.621.0 + NVIDIA driver 621.47, calling ID3D12Device::CreateRootSignature
 // before creating the first PSO for that root signature blob causes subsequent explicit-PSDB

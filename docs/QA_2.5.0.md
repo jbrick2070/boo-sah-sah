@@ -31,7 +31,7 @@ Windows 2.5.0.0 follows Microsoft Store submission 16 (2.4.3.0). It adds the cin
 
 SHA-256 of the package: `d45c7c43f05a1e5e0d5cd85b82689e778db2fe657386da65d7030703035f1a18`
 
-About 28 of the 32 start-up seconds go into loading the city. That is not new in this version.
+About 25 of the start-up seconds go into compiling the two ray-traced city shaders, on every start and not only the first. That began in 2.4.2 and is fixed after this release; see "Unreleased" in [CHANGELOG.md](../CHANGELOG.md).
 
 ## Second review
 

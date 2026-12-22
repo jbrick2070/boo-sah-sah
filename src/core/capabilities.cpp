@@ -13,6 +13,8 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include "boo/d3d12_psdb_helpers.hpp"
+
 #include <initguid.h>
 #include <cfgmgr32.h>
 #include <devpkey.h>
@@ -424,6 +426,8 @@ SystemCapabilities probeSystemCapabilities(const ProbeFlags& flags) {
     if (GlobalMemoryStatusEx(&memStatus)) {
         caps.totalSystemRamBytes = memStatus.ullTotalPhys;
     }
+
+    declareD3D12ApplicationIdentity(); // the loop below makes this process's first D3D12 devices
 
     // 1. Enumerate DXGI adapters with high-performance preference (Section 3.3)
     ComPtr<IDXGIFactory6> factory6;

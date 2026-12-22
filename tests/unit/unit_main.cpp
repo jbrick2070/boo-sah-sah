@@ -2544,6 +2544,25 @@ bool testAudioReactiveFollowerBeatAndFlashSafety() {
     return true;
 }
 
+// A D3D12 device made before the app identity is declared costs the app its on-disk shader cache: every launch
+// then compiles the ray-traced city again, about 25 s on an RTX 5080 Laptop GPU (see d3d12_psdb_helpers.hpp).
+bool testAppIdentityPrecedesEveryDevice() {
+    size_t creators = 0;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator("src")) {
+        if (entry.path().extension() != ".cpp") continue;
+        std::ifstream file(entry.path(), std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(file)), {});
+        const size_t device = text.find("D3D12CreateDevice(");
+        if (device == std::string::npos) continue;
+        ++creators;
+        if (text.find("    declareD3D12ApplicationIdentity();") > device) {
+            std::cerr << entry.path().string() << " creates a D3D12 device without declaring the app identity first\n";
+            return false;
+        }
+    }
+    return creators >= 2; // the capability probe and the renderer
+}
+
 // Every shipped shader must run on every Direct3D 12 GPU the app supports. Intel Iris Xe graphics has no
 // double-precision or 64-bit integer math: a shader that asks for either cannot be built there, and the app
 // falls back to its test picture (Store versions 1.0.0 to 1.1.12 did). DXC types a choice between two plain
@@ -4241,6 +4260,7 @@ int main() {
     runTest("WorkoutGovernor", testWorkoutGovernor);
     runTest("StartupProgress", testStartupProgress);
     runTest("ShadersRunOnEveryGpu", testShadersRunOnEveryGpu);
+    runTest("AppIdentityPrecedesEveryDevice", testAppIdentityPrecedesEveryDevice);
     runTest("PhysxSuite", testPhysxSuite);
     runTest("LastLight", testLastLight);
     runTest("TrilogyMeshAudioAndCamera",testTrilogyMeshAudioAndCamera);

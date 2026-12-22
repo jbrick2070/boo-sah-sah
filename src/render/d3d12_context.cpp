@@ -25,6 +25,7 @@
 #include <cwctype>
 #include <filesystem>
 #include <limits>
+#include <mutex>
 #include <iostream>
 
 namespace boo {
@@ -544,7 +545,7 @@ bool D3D12Context::initialize(
     impl_ = std::make_unique<Impl>();
     impl_->activityTag = activityTag_;
     impl_->headless = (hwnd == nullptr);
-    setD3D12ApplicationIdentityIfSupported();
+    declareD3D12ApplicationIdentity(); // before this process's first device; see the header
     bool streamlineAttempted=false;
 
     if (enableDebugLayer) {
@@ -1705,6 +1706,11 @@ bool D3D12Context::debugLayerActive() const noexcept {
 
 GpuPassTimingsMs D3D12Context::lastPassTimings() const noexcept {
     return impl_ ? impl_->lastPassTimings : GpuPassTimingsMs{};
+}
+
+void declareD3D12ApplicationIdentity() noexcept {
+    static std::once_flag once; // a second caller waits until the identity is in place
+    std::call_once(once, setD3D12ApplicationIdentityIfSupported);
 }
 
 bool hasActiveExplicitPsdb(ID3D12Device* device) noexcept {
