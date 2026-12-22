@@ -1734,6 +1734,7 @@ void taipeiGround(float3 world, float upward, float footprint, inout float3 base
     float kind = hash21(float2(col, row) + 0.31);
     float tone = hash21(float2(row, col) + 7.9);
     float fine = 1.0 - smoothstep(0.35, 1.3, w);
+    float medium = 1.0 - smoothstep(0.9, 3.6, w); // cars, roof pitches and courts settle to their average from high up
 
     float edge = min(toLane.x, toLane.y);
     float lane = 1.0 - smoothstep(2.6 - 0.5 * w, 2.6 + 0.5 * w, edge);
@@ -1763,8 +1764,8 @@ void taipeiGround(float3 world, float upward, float footprint, inout float3 base
                      : pick > 0.60 ? float3(0.26, 0.035, 0.03) : pick > 0.52 ? float3(0.04, 0.07, 0.15) : float3(0.035, 0.036, 0.04);
         paint = lerp(paint, float3(0.02, 0.025, 0.03), smoothstep(0.55, 0.75, abs(at.y)) * (1.0 - smoothstep(1.15, 1.35, abs(at.y))));
         float shade = (1.0 - smoothstep(1.0, 1.35 + w, abs(at.x))) * (1.0 - smoothstep(2.3, 2.6 + w, abs(at.y))) * step(0.34, pick);
-        c = lerp(c * (1.0 - 0.6 * shade), paint, car * step(abs(bay.y), 2.6));
-    } else if (kind < 0.90) {
+        c = lerp(c * 0.80, lerp(c * (1.0 - 0.6 * shade), paint, car * step(abs(bay.y), 2.6)), medium);
+    } else if (kind < 0.95) {
         // Sheds and low houses: tin roofs in the green, blue and rust of the city's rooftops, pitched two ways.
         float2 plot = size / (tone > 0.5 ? float2(3.0, 2.0) : float2(4.0, 2.0));
         float2 id = floor(p / plot);
@@ -1775,7 +1776,7 @@ void taipeiGround(float3 world, float upward, float footprint, inout float3 base
         float roof = 1.0 - smoothstep(-0.5 * w, 0.5 * w, max(over.x, over.y));
         float3 tin = pick < 0.30 ? float3(0.055, 0.125, 0.10) : pick < 0.48 ? float3(0.055, 0.095, 0.16)
                    : pick < 0.66 ? float3(0.17, 0.075, 0.048) : float3(0.17, 0.17, 0.165);
-        tin *= (at.x > 0.0 ? 1.22 : 0.70) * lerp(1.0, 0.86 + 0.28 * facadeStripe(at.y / 0.9, 0.5, w / 0.9), fine);
+        tin *= lerp(0.96, at.x > 0.0 ? 1.22 : 0.70, medium) * lerp(1.0, 0.86 + 0.28 * facadeStripe(at.y / 0.9, 0.5, w / 0.9), fine);
         c = lerp(float3(0.030, 0.030, 0.032), tin, roof);
         // A lit doorway or window here and there, spilling into the alley.
         float2 door = at - float2(half2.x + 0.5, (frac(pick * 11.0) - 0.5) * half2.y);
@@ -1788,7 +1789,7 @@ void taipeiGround(float3 world, float upward, float footprint, inout float3 base
         float mark = 1.0 - smoothstep(0.09, 0.09 + w, min(min(abs(max(over.x, over.y) + 0.3), abs(at.x)), abs(length(at) - 1.8)));
         float key = (1.0 - smoothstep(2.4, 2.4 + w, abs(at.y))) * smoothstep(8.2 - w, 8.2, abs(at.x));
         c = lerp(c, lerp(lerp(float3(0.045, 0.13, 0.085), float3(0.20, 0.06, 0.04), key), 0.5.xxx, mark * fine), inside);
-        glow = c * float3(0.80, 0.92, 1.0) * (1.15 * exp(-0.0022 * dot(at, at)));
+        glow = c * float3(0.80, 0.92, 1.0) * (1.15 * exp(-0.0022 * dot(at, at)) * lerp(0.25, 1.0, medium));
     }
     c = lerp(float3(0.15, 0.147, 0.14), c, yard);
     c = lerp(c, float3(0.045, 0.047, 0.051), lane);
