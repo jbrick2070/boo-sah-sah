@@ -99,3 +99,6 @@ if ($WithRays) {
     Compile-RayStage PSAccumResolve PSAccumResolve ps_6_0 @('-DBOO_ACCUM=1')
     Compile-RayStage PSDeterministicResolve PSDeterministicResolve ps_6_0 @('-DBOO_DENOISE_RESOLVE=1')
 }
+
+# The caller reads $LASTEXITCODE, which stays unset when no compiler ran in this process.
+exit 0
