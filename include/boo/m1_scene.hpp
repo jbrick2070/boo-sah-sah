@@ -25,10 +25,11 @@ inline constexpr float kEvtolRotorPivots[6][3] = {
 EvtolPose evaluateEvtolPose(ShowVisualMode mode, float filmSeconds) noexcept;
 bool isOrbitalCutaway(ShowVisualMode mode, const FrameContext& frame) noexcept;
 inline constexpr double kCrownOrbitStartSeconds = 301.0;
-inline constexpr double kCrownOrbitEndSeconds = 331.0;
+inline constexpr double kCrownOrbitEndSeconds = 331.0;     // where the gentle camera cuts back to the terrace
+inline constexpr double kCrownExteriorEndSeconds = 338.5;  // kKeepsakeDoorway: the flight home has no cut before it
 inline bool isCrownOrbitWindow(ShowVisualMode mode, float filmTime) noexcept {
     return mode == ShowVisualMode::FullFilm360s &&
-           filmTime >= kCrownOrbitStartSeconds && filmTime < kCrownOrbitEndSeconds;
+           filmTime >= kCrownOrbitStartSeconds && filmTime < kCrownExteriorEndSeconds;
 }
 inline bool isHorizonBeltActive(ShowVisualMode mode, uint32_t act, float filmTime,
                                 bool orbital, bool isBenchmark,

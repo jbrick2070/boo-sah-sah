@@ -2,6 +2,14 @@
 
 All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 
+## Unreleased — Camera flights that keep a secret
+
+- **Six flights rewritten for suspense.** Each one hides something and then shows it: a night heron seen only in a mirror (0:48), the flower out of frame while the caption asks "friend or trouble?" (1:40), a ring of light that closes round you (3:27), home over a dark wall (4:35), a gold light inside Taipei 101 (5:01), and a flower that turns out to stand in a bathroom vase (5:38.5). Film length, story order and captions are unchanged.
+- **On the music.** The flights' key moments land on the bars and beats of the two songs the film plays. See `docs/film_shot_list.md`.
+- **One move from the tower to the flower.** The city keeps its lights and haze until the scene really changes at 5:38.5, where it used to dim at the old 5:31 cut.
+- **The bathroom arrives in one frame.** The terrace no longer slides away while the vanity comes up. Reduced Motion gets the same clean cut and otherwise keeps its gentle cameras. Walking in Explore uses the bathroom's pace from the same moment.
+- The macOS player flies the same paths.
+
 ## 2.5.1.0 — Fast starts again
 
 - **Every start after the first shows the film in about 6 s instead of 34** (RTX 5080 Laptop GPU). Since 2.4.2 the app created a short-lived Direct3D device before telling Direct3D which app it is, and the shader cache was then never reused: every launch compiled the two ray-traced city shaders again, about 25 s. The app now says who it is first. The first start after an app or driver update still takes about 34 s.

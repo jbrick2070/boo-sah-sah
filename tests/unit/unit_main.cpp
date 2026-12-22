@@ -1156,7 +1156,7 @@ bool testFilmOrbits() {
     struct Orbit { double start, end, centerX, centerZ, minRadius, maxRadius; };
     for (const Orbit orbit : {Orbit{46.0, 80.0, 0.0, 5.5, 2.8, 3.25},
                               Orbit{301.5, 330.5, 18.5, 60.0, 15.0, 30.0}}) {
-        for (const float motion : {1.0f, 0.35f, 0.f}) {
+        for (const float motion : {0.35f, 0.f}) { // full motion flies instead: film_flight_tests.hpp
             std::vector<M1CameraState> poses;
             double previousAngle = 0.0, signedSweep = 0.0, totalTravel = 0.0;
             double minSweep = 0.0, maxSweep = 0.0;
@@ -1186,7 +1186,7 @@ bool testFilmOrbits() {
                             currentLength2 += currentDirection * currentDirection;
                             previousLength2 += previousDirection * previousDirection;
                         }
-                        const double maxAngle = (motion < 1.f ? 12.0 : 26.0) * 0.25 * tau / 360.0;
+                        const double maxAngle = 12.0 * 0.25 * tau / 360.0;
                         BOO_CHECK(dot > std::cos(maxAngle) * std::sqrt(currentLength2 * previousLength2));
                     }
                     signedSweep += delta;
@@ -1197,10 +1197,7 @@ bool testFilmOrbits() {
                 previousAngle = angle;
                 poses.push_back(cam);
             }
-            if (motion == 1.0f) {
-                BOO_CHECK(std::abs(std::abs(signedSweep) - tau) < 0.001);
-                BOO_CHECK(std::abs(totalTravel - tau) < 0.001);
-            } else if (motion > 0.f) {
+            if (motion > 0.f) {
                 BOO_CHECK(maxSweep - minSweep > 0.05 && maxSweep - minSweep < 0.45);
                 BOO_CHECK(totalTravel < 0.9);
             } else {
@@ -1230,7 +1227,7 @@ bool testMirrorWitnessFrustum() {
     using namespace boo;
     const Bmesh bird = buildCityBird(CityBirdSpecies::NightHeron);
     BOO_CHECK(!bird.vertices.empty());
-    const float scale = mirrorWitnessPose(59.5f, 1.f).scale;
+    const float scale = mirrorWitnessPose(kMirrorWitnessCrossing, 1.f).scale;
     const float halfSpan = std::max(std::abs(bird.bounds[0]), std::abs(bird.bounds[3])) * scale;
     const float yExtent = std::max(std::abs(bird.bounds[1]), std::abs(bird.bounds[4]));
     const float zExtent = std::max(std::abs(bird.bounds[2]), std::abs(bird.bounds[5]));
@@ -1267,7 +1264,9 @@ bool testMirrorWitnessFrustum() {
                     const bool outside = depth < -radius ||
                         x - depth * tanX > radius * std::sqrt(1.f + tanX * tanX) ||
                         y - depth * tanY > radius * std::sqrt(1.f + tanY * tanY);
-                    BOO_CHECK(outside);
+                    // Seen only in the mirror until the camera turns round; then in plain sight as it leaves.
+                    if (time <= 64.8f) BOO_CHECK(outside);
+                    if (time >= 67.2f && time <= 68.4f) BOO_CHECK(depth > 0.f && x < depth * tanX && y < depth * tanY);
                 }
             }
         }
@@ -1278,8 +1277,8 @@ bool testMirrorWitnessFrustum() {
     // Sample triangles and interpolated smooth normals of the actual stela 205
     // pane at the hold, then trace each reflected ray against the actual body.
     const auto cam = evaluateShowCamera(ShowVisualMode::FullFilm360s,
-        int64_t(59.5f * 48000.f), 48000, .5f, false, 1.f);
-    const auto birdAtHold = mirrorWitnessPose(59.5f, 1.f);
+        int64_t(kMirrorWitnessCrossing * 48000.f), 48000, .5f, false, 1.f);
+    const auto birdAtHold = mirrorWitnessPose(kMirrorWitnessCrossing, 1.f);
     float model[12];
     writeModelTransform(model, birdAtHold.center.data(), birdAtHold.yaw, birdAtHold.pitch,
                         birdAtHold.roll, birdAtHold.scale);
@@ -1869,7 +1868,7 @@ bool testShowVisualModeRoutingAndEnamelMicrocosmKit() {
 
     // Check continuous movements within each shot. Camera edits between cities and
     // the cut out of the ribbon insert at 140 seconds have their own coverage.
-    for (const int64_t boundary : {1920000LL, 4320000LL, 6480000LL, 9360000LL}) {
+    for (const int64_t boundary : {1920000LL, 6480000LL, 9360000LL}) {
         const auto a = evaluateShowCamera(ShowVisualMode::FullFilm360s, boundary - 1);
         const auto b = evaluateShowCamera(ShowVisualMode::FullFilm360s, boundary);
         for (int i = 0; i < 3; ++i) {
@@ -3558,7 +3557,7 @@ static_assert(checkProceduralPartIdRegistry(), "Procedural part IDs must be pair
 bool testTaipeiHorizonBeltAndPartRegistry() {
     using namespace boo;
     GraphicsFeatureSwitches sw{};
-    // Pure visibility gate truth table: FullFilm crown orbit [301, 331) only.
+    // Pure visibility gate truth table: FullFilm crown flight [301, 338.5) only.
     BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 8.0f, false, false, sw));
     BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 45.0f, false, false, sw));
     BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 0u, 86.0f, false, false, sw));
@@ -3572,8 +3571,8 @@ bool testTaipeiHorizonBeltAndPartRegistry() {
     BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 300.99f, false, false, sw));
     BOO_CHECK(isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 301.0f, false, false, sw));
     BOO_CHECK(isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 318.0f, false, false, sw));
-    BOO_CHECK(isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 330.99f, false, false, sw));
-    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 331.0f, false, false, sw));
+    BOO_CHECK(isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 338.49f, false, false, sw));
+    BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 338.5f, false, false, sw));
     BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 352.0f, false, false, sw));
     // Benchmark, orbital, other acts, Trilogy, Solo modes, and --no-horizon-belt stay off.
     BOO_CHECK(!isHorizonBeltActive(ShowVisualMode::FullFilm360s, 2u, 318.0f, false, true, sw));
@@ -3683,7 +3682,7 @@ bool testCityMediaFacadesAndGate() {
     BOO_CHECK(tp3009Explore.active && tp3009Explore.mode == 2u && tp3009Explore.fade01 == 255u);
     BOO_CHECK(tp3011Explore.active && tp3011Explore.mode == 2u && tp3011Explore.fade01 == 255u);
     // All protected beats, Dawn, non-facade shots, Trilogy, Solo, Lite, LampsOff, AOV, Benchmark, and switch -> off.
-    for (float tOff : {8.0f, 44.9f, 63.0f, 95.0f, 103.0f, 134.0f, 145.0f, 168.0f, 176.0f, 225.0f, 235.0f, 331.0f, 352.0f}) {
+    for (float tOff : {8.0f, 44.9f, 63.0f, 95.0f, 103.0f, 134.0f, 145.0f, 168.0f, 176.0f, 225.0f, 235.0f, 338.5f, 352.0f}) {
         BOO_CHECK(!evaluateMediaFacadeState(kFull, 2u, tOff, false, true, false, false, 0u, kShow, sw).active);
     }
     BOO_CHECK(!evaluateMediaFacadeState(kFull, 1u, 258.0f, false, true, true,  false, 0u, kShow, sw).active); // benchmark
@@ -3913,12 +3912,12 @@ bool testPhase4AirspaceAndRooftopStrobes() {
     GraphicsFeatureSwitches sw{};
 
     // 1. Gating truth tables: strictly OFF across all 4 protected intervals, 63s/95s/235s, Trilogy, Solo, benchmark, lampsOff, AOV!=0, and rollback switches.
-    for (float t : {8.0f, 44.9f, 63.0f, 95.0f, 103.0f, 134.0f, 168.0f, 176.0f, 195.0f, 235.0f, 298.0f, 300.9f, 331.0f, 352.0f}) {
+    for (float t : {8.0f, 44.9f, 63.0f, 95.0f, 103.0f, 134.0f, 168.0f, 176.0f, 195.0f, 235.0f, 298.0f, 300.9f, 338.5f, 352.0f}) {
         const bool orb = (t >= 295.0f && t < 301.0f);
         BOO_CHECK(!isAirspaceCorridorsActive(ShowVisualMode::FullFilm360s, 2u, t, orb, false, false, false, sw));
         BOO_CHECK(!isRooftopStrobesActive(ShowVisualMode::FullFilm360s, 2u, t, orb, false, false, false, false, 0u, sw));
     }
-    // Active beats in FullFilm360s: Shanghai river beat, Shenzhen [245,275), Taipei crown [301,331).
+    // Active beats in FullFilm360s: Shanghai river beat, Shenzhen [245,275), Taipei crown [301,338.5).
     BOO_CHECK(isAirspaceCorridorsActive(ShowVisualMode::FullFilm360s, 0u, 86.0f, false, true, false, false, sw));
     BOO_CHECK(!isAirspaceCorridorsActive(ShowVisualMode::FullFilm360s, 0u, 86.0f, false, false, false, false, sw));
     BOO_CHECK(isAirspaceCorridorsActive(ShowVisualMode::FullFilm360s, 1u, 258.0f, false, false, false, false, sw));
@@ -4062,7 +4061,7 @@ bool testPhase4AirspaceAndRooftopStrobes() {
             BOO_CHECK(vis258 && minEv >= 450.0f && minRel >= 500.0f);
         }
     }
-    // 4c. Taipei Songshan jet: exact anchor at 318s for all m, visible & >= 170 px clear of 101 spire tip across [301, 331) at m=1.0.
+    // 4c. Taipei Songshan jet: exact anchor at 318s for all m; at m=1.0 the tower flight sees it at 310s, >= 170 px clear of 101's spire tip across [301, 331).
     for (float m : {1.0f, 0.45f, 0.0f}) {
         const auto p318 = taipeiSongshanJetPose(318.0f, m);
         BOO_CHECK(p318.center[0] == 108.0f && p318.center[1] == 68.0f && p318.center[2] == -125.0f);
@@ -4070,19 +4069,19 @@ bool testPhase4AirspaceAndRooftopStrobes() {
     {
         constexpr float kSpireTip[3]{18.5f, 40.64f, 60.0f};
         float minSpireSep = 1e9f;
-        bool vis318 = false;
+        bool vis310 = false;
         for (int step = 0; step <= 60; ++step) {
             const float ft = 301.0f + float(step) * 0.5f;
             const int64_t sample = static_cast<int64_t>(std::llround(double(ft) * 48000.0));
             const M1CameraState cam = evaluateShowCamera(ShowVisualMode::FullFilm360s, sample, 48000, 0.5f, false, 1.0f);
             const auto jp = taipeiSongshanJetPose(ft, 1.0f);
             float jpx[2]{}, spx[2]{};
-            if (project2560(jp.center.data(), cam, jpx) && project2560(kSpireTip, cam, spx)) {
+            if (!project2560(jp.center.data(), cam, jpx)) continue;
+            if (std::abs(ft - 310.0f) < 1e-4f) vis310 = true;
+            if (project2560(kSpireTip, cam, spx))
                 minSpireSep = std::min(minSpireSep, std::hypot(jpx[0] - spx[0], jpx[1] - spx[1]));
-                if (std::abs(ft - 318.0f) < 1e-4f) vis318 = true;
-            }
         }
-        BOO_CHECK(vis318 && minSpireSep >= 170.0f);
+        BOO_CHECK(vis310 && minSpireSep >= 170.0f);
     }
 
     // 5. Real-asset rooftop warning beacon test across all 3 .bmesh kits (after appendCityModules):

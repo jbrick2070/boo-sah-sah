@@ -56,7 +56,7 @@ func runFilmTemporalGate(_ film: FilmRenderer) throws {
     }
     print("Motion evidence | moving \(moving) | independent \(independent) | offscreen \(offscreen) | disocclusions \(occluded) | deform \(cloth)")
     try check(moving > 0 && independent > 0 && offscreen > 0 && occluded > 0 && cloth > 0, "missing motion class")
-    for cut: Float in [82, 90, 150, 195, 245, 331] {
+    for cut: Float in [82, 90, 150, 195, 245, 338.5] {
         _ = try frame(cut - step)
         _ = try frame(cut)
         try check(mesh.lastTemporal?.reset == true, "cut at \(cut)")

@@ -8,6 +8,7 @@
 #include "boo/cues.hpp"
 #include "boo/diagnostics.hpp"
 #include "boo/director.hpp"
+#include "boo/film_flights.hpp"
 #include "boo/gamepad.hpp"
 #include "boo/gpu_sensors.hpp"
 #include "boo/health.hpp"
@@ -1611,7 +1612,7 @@ struct InteractiveExploreController {
             }
 
             if (std::abs(moveF) > 0.001f || std::abs(moveR) > 0.001f || std::abs(moveU) > 0.001f) {
-                const bool inMetricRoom = (showMode == boo::ShowVisualMode::FullFilm360s && ioCtx.filmTimeSeconds >= 335.5);
+                const bool inMetricRoom = (showMode == boo::ShowVisualMode::FullFilm360s && ioCtx.filmTimeSeconds >= boo::kKeepsakeDoorway);
                 float speed = inMetricRoom ? 1.65f : 4.60f;
                 if (snap.shiftDown || padOut.boostHeld) speed *= 2.85f;
                 if (snap.altDown)   speed *= 0.22f;
@@ -1631,7 +1632,7 @@ struct InteractiveExploreController {
             cameraOrLightChanged = true;
         }
 
-        const bool inDawnBathroom = (showMode == boo::ShowVisualMode::FullFilm360s && ioCtx.filmTimeSeconds >= 335.5);
+        const bool inDawnBathroom = (showMode == boo::ShowVisualMode::FullFilm360s && ioCtx.filmTimeSeconds >= boo::kKeepsakeDoorway);
         if (marbleCount > 0u) {
             stepMarbles(wallDt, inDawnBathroom);
         }
@@ -4038,7 +4039,7 @@ int main(int argc, char** argv) {
                     if (!interactiveCtrl.exploreActive) {
                         interactiveCtrl.enterExplore(curVis, clock, audio, audioClockReady, window, settings, 0.5f);
                     }
-                    const bool inBath = (curVis == ShowVisualMode::FullFilm360s && clock.currentSeconds() >= 335.5);
+                    const bool inBath = (curVis == ShowVisualMode::FullFilm360s && clock.currentSeconds() >= boo::kKeepsakeDoorway);
                     interactiveCtrl.spawnMarbles(inBath);
                     BOO_LOG_INFO("Explore", "Spawned 10 ray-traced Marbles RTX rigid-body spheres [Y / F10 / M]");
                     break;
@@ -4382,7 +4383,7 @@ int main(int argc, char** argv) {
                 if (physxMarbles->ok()) {
                     interactiveCtrl.physxMarbles = physxMarbles.get();
                     interactiveCtrl.handMarblesToPhysx(resolveShowVisualMode(cueSheet, settings.playbackMode) == ShowVisualMode::FullFilm360s &&
-                                                       tick.filmTimeSeconds >= 335.5);
+                                                       tick.filmTimeSeconds >= boo::kKeepsakeDoorway);
                 } else {
                     physxMarbles.reset();
                 }

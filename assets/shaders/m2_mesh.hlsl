@@ -402,7 +402,8 @@ float3 sceneSunDir() {
     // Over the open city the moon stands lower (30 degrees, from the south-south-east), so the towers'
     // faces take a raking light and keep their form at night. The terrace keeps its high key.
     if (act == 2u && ((showFlags & 64u) != 0u || showFlags == 0u)) {   // cityExterior(), defined below
-        return norm(float3(0.36, 0.52, -0.78));
+        // On the way home from Taipei 101 it climbs back, so the orchid is lit as the terrace always lights it.
+        return norm(lerp(float3(0.36, 0.52, -0.78), float3(-0.44, 0.74, -0.32), smoothstep(319.0, 334.0, time)));
     }
     return norm(float3(-0.44, 0.74, -0.32));
 }

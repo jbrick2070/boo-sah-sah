@@ -121,7 +121,7 @@ bool captureCityBaselineShot(boo::D3D12Context& d3d, boo::M1TaipeiSliceEffect& f
         ((shot.seconds >= 0 && shot.seconds < 45) ||
          (shot.seconds >= 82 && shot.seconds < 90) ||
          (shot.seconds >= 245 && shot.seconds < 275) ||
-         (shot.seconds >= 301 && shot.seconds < 331));
+         (shot.seconds >= 301 && shot.seconds < 338.5));
     const bool presetEligible = preset == QualityPresetId::Balanced ||
         preset == QualityPresetId::Showcase || preset == QualityPresetId::Experimental4K;
     const bool adapterDxrCapable = !d3d.isWarp() && d3d.rayTracingAllowed();
