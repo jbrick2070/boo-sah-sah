@@ -48,6 +48,17 @@
       "sha256": "c8ba94e4b7dfad05c9de79f157d7e395e25f78c222340cc5c54776e5a3ec7e59"
     },
     {
+      "id": "shader_motion_blur",
+      "path": "assets/shaders/motion_blur.hlsl",
+      "kind": "shader",
+      "provenance": "Original D3D12 compute shader for the film camera's motion blur",
+      "source_url": "https://github.com/jbrick2070/boo-sah-sah/blob/main/assets/shaders/motion_blur.hlsl",
+      "author": "Jeffrey A Brick",
+      "license": "MIT",
+      "attribution_required": true,
+      "sha256": "6dd2991c4d8a48c4103695ce6016cde4ead48161d9612dc0229ddabde4ceb6e4"
+    },
+    {
       "id": "shader_dlss_depth_resolve",
       "path": "assets/shaders/dlss_resolve.hlsl",
       "kind": "shader",

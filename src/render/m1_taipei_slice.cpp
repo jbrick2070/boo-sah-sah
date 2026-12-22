@@ -11,6 +11,7 @@
 #include "boo/neural_rendering.hpp"
 #include "boo/flow_smoke.hpp"
 #include "froxel_fog.hpp"
+#include "motion_blur.hpp"
 #include "boo/wind_field.hpp"
 #include "bird_flight.hpp"
 #include "boo/trilogy_renderer.hpp"
@@ -1268,6 +1269,7 @@ struct M1TaipeiSliceEffect::Impl {
     bool hardwareUploadUnavailable = false;
     std::unique_ptr<TrilogyMeshRenderer> trilogyMesh;
     std::unique_ptr<FroxelFogPass> froxelFog;
+    std::unique_ptr<MotionBlurPass> motionBlur;
     bool lastFroxelFogActive = false;
     std::unique_ptr<NeuralRenderingSuite> neural;
     std::unique_ptr<FlowSmoke> smoke; // PhysX suite: NVIDIA Flow smoke
@@ -4226,6 +4228,7 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
     const bool dofActive = sceneDofDepth && ctx.interactive.aovMode == 0u &&
         ctx.qualityPreset != QualityPresetId::Lite && ctx.qualityPreset != QualityPresetId::Safe;
     bool renderedOrbital = false;
+    bool motionBlurWanted = false;
     if(trilogyMesh) {
         const bool solo = ctx.playbackMode == PlaybackMode::SoloRT || ctx.playbackMode == PlaybackMode::SoloTensor ||
                           ctx.playbackMode == PlaybackMode::SoloNPU || ctx.playbackMode == PlaybackMode::SoloCUDA ||
@@ -4262,8 +4265,14 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
             const bool frameGeneration = isCanonicalPass && slot != kHeadlessSlot && eligible && !ctx.paused && !ctx.seeking &&
                 d3d.frameGenerationInputsNeeded();
             const float zeroJitter[2]{};
-            const float* jitter = sr ? dlss.jitter() : (frameGeneration ? zeroJitter : nullptr);
             const auto& gsw = trilogyMesh->graphicsFeatureSwitches();
+            // The film camera only: not a walk around the city, a comparison view, or Reduced Motion.
+            motionBlurWanted = gsw.motionBlur && isCanonicalPass && eligible && !solo && !d3d.benchmark() &&
+                !ctx.interactive.exploreActive && !ctx.interactive.renderTileEnabled &&
+                !ctx.reducedFlash && ctx.motionScale > 0.99f &&
+                ctx.qualityPreset != QualityPresetId::Lite && ctx.qualityPreset != QualityPresetId::Safe;
+            // Zero jitter asks for motion vectors without moving the picture.
+            const float* jitter = sr ? dlss.jitter() : (frameGeneration || motionBlurWanted ? zeroJitter : nullptr);
             const bool isPtBenchmark = d3d.benchmark() && d3d.benchmark()->mode == BenchmarkMode::PathTracing;
             const float filmTimeSec = static_cast<float>(double(ctx.samplePosition) / std::max(ctx.sampleRate, 1));
             const bool inFogWindow = (visualMode == ShowVisualMode::FullFilm360s) && !orbital &&
@@ -4603,6 +4612,15 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
         cmd->SetDescriptorHeaps(1, heaps);
     } else if (neural && isCanonicalPass) {
         neural->clearActiveForSkippedFrame();
+    }
+
+    // Before bloom, focus and grading, so highlights streak like light on film. HUD, captions and text are
+    // drawn later, in the present pass. A cut or seek has no usable motion, and keeps the sharp picture.
+    if (motionBlurWanted && !trilogyMesh->dlssHistoryReset()) {
+        if (!motionBlur) motionBlur = std::make_unique<MotionBlurPass>(d3d);
+        motionBlur->record(cmd, sceneHdr.Get(), sceneDepth.Get(), trilogyMesh->dlssMotionResource(), slot,
+                           trilogyMesh->motionFrameSeconds());
+        cmd->SetDescriptorHeaps(1, heaps);
     }
 
     if (recordTimestamps) {

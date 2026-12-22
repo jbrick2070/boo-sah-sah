@@ -82,6 +82,8 @@ struct GraphicsFeatureSwitches {
     bool noAirspaceCorridors = false;
     bool noRooftopStrobes = false;
     bool noSurfaceRelief = false;
+    // Look upgrades waiting for approval: off unless asked for, and never in a benchmark.
+    bool motionBlur = false;
 };
 
 // Neural rendering suite (include/boo/neural_rendering.hpp). Solo shows one feature on its own.
