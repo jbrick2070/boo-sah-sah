@@ -1,3 +1,4 @@
+#include "boo/film_flights.hpp"
 #include "boo/trilogy_renderer.hpp"
 #include "froxel_fog.hpp"
 #include "boo/startup_progress.hpp"
@@ -1103,11 +1104,11 @@ struct TrilogyMeshRenderer::Impl {
             return p.kit==1; // Act 5 Signal Hijack over Shenzhen Bay eVTOL
         }
         if(time<338.5f) {
-            return p.kit==2||p.kit==3||(hero&&((pt>=200&&pt<=207)||(pt>=210&&pt<=227)||(time>=335.5f&&pt>=230&&pt<=249)));
+            return p.kit==2||p.kit==3||(hero&&((pt>=200&&pt<=207)||(pt>=210&&pt<=227)));
         }
         // Dawn Bathroom / Alcove finale: show distant Taipei 101, Xinyi skyline & Taipei Basin ground/ridges (excluding street trees & rooftop altar)
         if(p.kit==2) return pt==0u||pt==3u||pt==4u||pt==6u||pt==kTaipeiDamperPart;
-        return p.kit==3||(hero&&((pt>=210&&pt<=215&&time<341.8f)||(pt>=230&&pt<=249)));
+        return p.kit==3||(hero&&pt>=230&&pt<=249);
     }
     // The buildings of one city as world-space boxes (see TrilogyMeshRenderer::cityCollision).
     void computeCityCollision(uint32_t forAct, const float* kitRows, std::vector<CityCollisionBox>& out) const {
@@ -1185,7 +1186,7 @@ struct TrilogyMeshRenderer::Impl {
             scale=.080f;x=18.5f;z=60.0f;
             if(visualMode==ShowVisualMode::FullFilm360s&&time>=335.5f) {
                 // Elevate Dawn Bathroom to 18th-floor Taipei penthouse: frame bamboo modules, 88F golden TMD & 508m spire cleanly in picture window
-                const float care=smoother((time-335.5f)/6.0f);
+                const float care=keepsakeCare(time);
                 scale=.080f-.016f*care;
                 x=18.5f+14.5f*care;
                 y=-9.6f*care;
@@ -1196,7 +1197,7 @@ struct TrilogyMeshRenderer::Impl {
             x=0;y=5.85f;z=5.5f;scale=1.05f;yaw=-.10f;
             if(visualMode==ShowVisualMode::FullFilm360s) {
                 // Settle delicate 1:1 miniature keepsake Glass Orchid stem directly through the throat of the celadon bud vase (0.395, 3.550, 6.250)
-                const float care=smoother((time-335.5f)/6.0f);
+                const float care=keepsakeCare(time);
                 scale*=1.f-.962f*care;
                 x=0.402f*care;
                 y-=2.113f*care;
@@ -1267,20 +1268,12 @@ struct TrilogyMeshRenderer::Impl {
             if(pt>=200&&pt<=207) {
                 // Grounded architectural feet: optical variation belongs in the material, not whole-vault sway.
                 yaw=0.f;
-                if(visualMode==ShowVisualMode::FullFilm360s&&time>=335.5f) {
-                    y=-6.2f*smoother((time-335.5f)/3.0f);
-                }
             } else if(pt>=210&&pt<=215) {
                 if(visualMode==ShowVisualMode::FullFilm360s&&time<45.f) {
                     y=-4.5f*(1.f-smoother((time-30.5f)/7.5f));
                 }
-                if(visualMode==ShowVisualMode::FullFilm360s&&time>=335.5f)
-                    y=-9.f*smoother((time-335.5f)/6.0f);
             } else if(pt>=216&&pt<=219) {
                 y=0.14f*std::sin(time*0.85f+float(pt-216)*1.15f);
-                if(visualMode==ShowVisualMode::FullFilm360s&&time>=335.5f) {
-                    y+=5.5f*smoother((time-335.5f)/3.0f);
-                }
             } else if(pt>=220&&pt<=223) {
                 const float iris=std::clamp(f.moodIrisAngle,0.f,1.f);
                 const float dir=(pt&1u)?-1.f:1.f;
@@ -1296,9 +1289,6 @@ struct TrilogyMeshRenderer::Impl {
                 const float bloom=smoother((localT-20.f)/6.5f);
                 // Rooted terraces stay on the floor; only foliage warmth is modulated by the director.
                 (void)bloom;
-            } else if(pt>=230&&pt<=249) {
-                const float rise=smoother((time-335.5f)/6.0f);
-                y=-4.8f*(1.f-rise);
             }
         }
         float lineLength=1.f;
@@ -3908,6 +3898,11 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         if (s.visualMode == ShowVisualMode::SoloNPU ||
             (s.visualMode == ShowVisualMode::FullFilm360s && filmTime >= 150.f && filmTime < 195.f))
             c.showFlags |= s.visualMode == ShowVisualMode::FullFilm360s && f.playbackMode == PlaybackMode::FullFilm ? 32u | 256u : 32u;
+        // The night heron is in flight (drawn below under the same conditions): without rays, m2_mesh.hlsl
+        // draws its reflection in the mirrors.
+        if (s.visualMode == ShowVisualMode::FullFilm360s && act == 2 && f.motionScale >= 1.f &&
+            filmTime >= kMirrorWitnessStart && filmTime <= kMirrorWitnessEnd)
+            c.showFlags |= 512u;
         c.moodAccent=isHijack?0.5f:std::clamp(f.moodPaletteAccent,0.0f,1.0f);
         c.moodBloom=isHijack?0.35f:std::clamp(f.moodBloomStrength,0.f,1.f);
         c.moodLight=isHijack?0.35f:std::clamp(f.moodIntensity,0.f,1.f);
@@ -3985,7 +3980,7 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     }
     const bool accumulate = temporalAllowed && (curAov == 0u) && iv.accumulate && s.accum && s.accumBlend && s.w == width && s.h == height;
     // Per-draw stateless froxel fog admission (Phase 2B): decided ONLY once this draw has a usable TLAS,
-    // inside the 4 exterior windows (Taipei 0-45s, Shanghai 82-90s, Shenzhen 245-275s, Taipei crown 301-331s).
+    // inside the 4 exterior windows (Taipei 0-45s, Shanghai 82-90s, Shenzhen 245-275s, Taipei crown 301-338.5s).
     const bool fogWindow = (s.visualMode == ShowVisualMode::FullFilm360s) && !orbital && !isM2 &&
         (filmTime < 45.0f || riverSample >= 0 ||
          (filmTime >= 245.0f && filmTime < 275.0f) ||
@@ -4069,7 +4064,8 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
             for (int k = 0; k < 3; ++k) fp.sunRadiance[k] = sunCol[k] * vis;
         } else {
             if (c.act == 2u) {
-                fp.sunDir[0] = 0.36f; fp.sunDir[1] = 0.52f; fp.sunDir[2] = -0.78f;
+                const float home = smoothstepF(319.0f, 334.0f, c.time);  // m2_mesh.hlsl sceneSunDir()
+                fp.sunDir[0] = std::lerp(0.36f, -0.44f, home); fp.sunDir[1] = std::lerp(0.52f, 0.74f, home); fp.sunDir[2] = std::lerp(-0.78f, -0.32f, home);
             } else {
                 fp.sunDir[0] = -0.44f; fp.sunDir[1] = 0.74f; fp.sunDir[2] = -0.32f;
             }

@@ -4,6 +4,7 @@
 #include "boo/bmesh.hpp"
 #include "boo/canopy_cloth.hpp"
 #include "boo/city_modules.hpp"
+#include "boo/film_flights.hpp"
 #include "boo/last_light.hpp"
 #include "boo/m1_scene.hpp"
 #include "boo/wind_banner.hpp"
@@ -580,6 +581,16 @@ BooFilmSceneHandle* boo_film_scene_create(
         auto h = std::make_unique<BooFilmSceneHandle>();
         auto& s = *h;
 
+        // The files hold about nine tenths of the finished scene; the rest is built below. Reserving room for all of it
+        // saves copying the growing arrays (147 MB of vertices in the end) every time they fill up.
+        size_t fileVertices = 0, fileIndices = 0;
+        for (uint32_t m = 0; m < mesh_count; ++m) {
+            fileVertices += meshes[m].vertex_count;
+            fileIndices += meshes[m].index_count;
+        }
+        s.vertices.reserve(fileVertices + fileVertices / 4u);
+        s.indices.reserve(fileIndices + fileIndices / 4u);
+
         // from src/render/trilogy_renderer.cpp:1455-1464
         auto appendMesh = [&](const Bmesh& source, uint32_t kit, std::vector<Part>& destination) {
             const auto baseVertex = static_cast<uint32_t>(s.vertices.size());
@@ -915,7 +926,7 @@ bool boo_director_eligible(float seconds) {
     const auto& cue = film360Acts()[findFilmActIndexAtSample(ctx.samplePosition)];
     // Last Light before the handoff, the river and space cutaways, and the
     // completed Dawn move have no director-controlled camera or stage.
-    return cue.allowDirectorModulation && seconds >= kLastLightKeys.back().t && seconds < 341.8f &&
+    return cue.allowDirectorModulation && seconds >= kLastLightKeys.back().t && seconds < float(kKeepsakeDoorway) &&
            shanghaiRiverSample(mode, ctx) < 0 && !isOrbitalCutaway(mode, ctx);
 }
 

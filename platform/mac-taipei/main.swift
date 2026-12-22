@@ -857,6 +857,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
                         let completedNanos = DispatchTime.now().uptimeNanoseconds
                         if self.firstLiveFrameNanos == nil {
                             self.firstLiveFrameNanos = completedNanos
+                            StartupTrace.report(launch: processLaunchNanos, through: "first live frame")
                         }
                         self.liveGpuMilliseconds.append((cmd.gpuEndTime - cmd.gpuStartTime) * 1000.0)
                     }
@@ -996,20 +997,46 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         }
     }
 
-    func profileFilmRaster(heights: [Int], explicitSeconds: Float? = nil) throws {
+    /// `explicitSeconds` plays 120 consecutive film frames from that time, as playback would. Without it, the nine fixed
+    /// moments are measured. GPU time is the command buffer's own; CPU time is the encode call alone.
+    func profileFilmRaster(heights: [Int], explicitSeconds: Float? = nil, rays: Bool = false) throws {
         try filmRenderer.preloadFilmRaster()
         let moments: [Float]
         let labelNote: String
         if let t = explicitSeconds {
-            moments = [t]
-            labelNote = String(format: "t=%.2fs", t)
+            moments = (0..<120).map { t + Float($0) / 60 }
+            labelNote = String(format: "t=%.2fs, 120 frames", t)
         } else {
             moments = [16, 64, 118, 166, 213, 256, 284, 298, 326]
             labelNote = "9 film moments"
         }
-        let passes = explicitSeconds != nil ? 30 : 4
+        if rays, let mesh = filmRenderer.demoMesh {
+            let root = resourcesURL.appendingPathComponent("ray-materials")
+            let ray = try StartupTrace.span("ray lighting, all") {
+                let ray = try mesh.makeDemoRays(libraryURL: root.appendingPathComponent("boo-ray-materials.metallib"),
+                                                conversionURL: root.appendingPathComponent("conversion.json"))
+                // As in the HUD: a refused spatial resolve is reported and the Ray tracing switch still works.
+                do {
+                    try ray.enableSplitResolve(device: mesh.device, historyDirectory: resourcesURL.appendingPathComponent("ray-history"),
+                                               rasterCompanion: mesh.splitRasterCompanionSource())
+                } catch { print("spatial resolve unavailable: \(error)") }
+                _ = try StartupTrace.span("ray wait for structures") { try ray.atlas.diagnosticWait(timeout: 60) }
+                return ray
+            }
+            // The HUD's Ray tracing switch on its own: rays, without paths, traced glass or the spatial resolve.
+            ray.highDiffusePath = false
+            ray.traceGlass = false
+            ray.splitGuides = false
+            mesh.installDemoRays(ray)
+        }
+        let passes = explicitSeconds != nil ? 1 : 4
         let causticsMode = filmRenderer.usesFilmTensorCaustics ? "Metal 4 SIREN" : "scalar SIREN fallback"
-        print("\(pipeline.device.name) | film-raster (\(labelNote)) | \(causticsMode)")
+        print("\(pipeline.device.name) | film-raster (\(labelNote)) | \(causticsMode)\(rays ? " | ray tracing" : "")")
+        func percentiles(_ values: [Double]) -> (median: Double, p95: Double, max: Double) {
+            let v = values.sorted()
+            return (v[v.count / 2], v[(v.count * 95 + 99) / 100 - 1], v[v.count - 1])
+        }
+        var reported = false
         for height in heights {
             let width = height * 16 / 9
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(
@@ -1020,16 +1047,34 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
                 throw PreviewError("Could not create the film raster profile target.")
             }
             for seconds in moments {
-                _ = try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: seconds)
+                try autoreleasepool {
+                    if reported {
+                        _ = try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: seconds)
+                    } else {
+                        _ = try StartupTrace.span("first frame") { try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: seconds) }
+                        StartupTrace.report(launch: processLaunchNanos, through: "first frame")
+                        reported = true
+                    }
+                }
             }
-            let timings = try (0..<passes).flatMap { _ in
-                try moments.map { try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: $0).gpuMilliseconds }
-            }.sorted()
-            let median = timings[timings.count / 2]
-            let p95 = timings[(timings.count * 95 + 99) / 100 - 1]
-            print(String(format: "%dx%d | %d frames | median %.2f ms | p95 %.2f ms | max %.2f ms",
-                         width, height, timings.count, median, p95, timings[timings.count - 1]))
+            var gpu: [Double] = [], cpu: [Double] = [], rayFrames = 0
+            for _ in 0..<passes {
+                for seconds in moments {
+                    try autoreleasepool {
+                        let frame = try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: seconds)
+                        gpu.append(frame.gpuMilliseconds)
+                        cpu.append(frame.cpuMilliseconds)
+                        if filmRenderer.demoMesh?.rayLighting?.lastReport.usedRay == true { rayFrames += 1 }
+                    }
+                }
+            }
+            let g = percentiles(gpu), c = percentiles(cpu)
+            print(String(format: "%dx%d | %d frames | median %.2f ms | p95 %.2f ms | max %.2f ms | CPU median %.3f ms | CPU p95 %.3f ms%@",
+                         width, height, gpu.count, g.median, g.p95, g.max, c.median, c.p95,
+                         rays ? " | \(rayFrames) ray frames" : ""))
         }
+        let mem = processMemoryFootprintMB()
+        print(String(format: "footprint %.1f MB (peak %.1f MB)", mem.currentMB, mem.peakMB))
     }
 
     @discardableResult
@@ -1076,8 +1121,11 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         ]
 
         // Render first frame to measure launch-to-first-frame loading cost.
-        _ = try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: samples[0].seconds)
+        _ = try StartupTrace.span("first frame") {
+            try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: samples[0].seconds)
+        }
         let firstFrameNanos = DispatchTime.now().uptimeNanoseconds
+        StartupTrace.report(launch: launchStartNanos, through: "first frame")
         let launchToFirstFrameMs = Double(firstFrameNanos &- launchStartNanos) / 1_000_000.0
 
         let causticsMode = filmRenderer.usesFilmTensorCaustics ? "Metal 4 SIREN" : "scalar SIREN fallback"
@@ -1491,7 +1539,9 @@ func printHelp() {
       --selftest-sandbox           Verify assets, languages, Metal/MetalFX, 3 frames, 2s audio
       --selftest-live-input        With --duration, dispatch scene jump (4) and +5s scrub keys
       --profile-film               Profile 21 film samples at 1440p against 16.6 ms p95
-      --profile <h>...             Profile render heights (film raster; --m1-slice for M1)
+      --profile <h>...             Profile render heights (film raster; --m1-slice for M1) and print the
+                                   start-up stages; --seconds <t> plays 120 frames from <t>
+      --profile-rays               With --profile, light with Metal rays (needs the parity preview's libraries)
 
     Live controls:
       Space                        Play / Pause
@@ -1661,7 +1711,7 @@ func printHelp() {
         resources = executable.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources")
     }
     let timelineURL = resources.appendingPathComponent("film_360s.json")
-    guard boo_timeline_load(timelineURL.path) else {
+    guard StartupTrace.span("cue timeline", { boo_timeline_load(timelineURL.path) }) else {
         throw PreviewError("Could not load cue timeline at \(timelineURL.path).")
     }
     if arguments == ["--selftest-captions"] {
@@ -1741,7 +1791,7 @@ func printHelp() {
         }
         return
     }
-    let strings = UiStringsCatalog(resourcesURL: resources, preferredLanguage: preferredLanguage)
+    let strings = StartupTrace.span("strings") { UiStringsCatalog(resourcesURL: resources, preferredLanguage: preferredLanguage) }
     if arguments == ["--trace-orchid"] {
         try checkOrchid(resources: resources)
         return
@@ -1846,6 +1896,7 @@ func printHelp() {
     var liveDurationSeconds: Double?
     var profileHeights: [Int]?
     var runProfileFilm = false
+    var profileRays = false
     var runReceiverCheck = false
     var rayLightingGate: (library: URL, conversion: URL)?
     var rayDeformGate: (library: URL, conversion: URL)?
@@ -1901,6 +1952,9 @@ func printHelp() {
             index += 1
         case "--profile-film":
             runProfileFilm = true
+            index += 1
+        case "--profile-rays":
+            profileRays = true
             index += 1
         case "--selftest-ray-receivers":
             runReceiverCheck = true
@@ -2018,6 +2072,7 @@ func printHelp() {
         }
     }
     renderer.useM1Slice = useM1Slice
+    if useM1Slice { try renderer.pipeline.prepareSlice() }
     renderer.showOverlay = showOverlay
     renderer.flipFilmRaster = flipFilmRaster
     renderer.enableSignalHijack = enableSignalHijack
@@ -2109,7 +2164,7 @@ func printHelp() {
             } else {
                 profSec = nil
             }
-            try renderer.profileFilmRaster(heights: profileHeights, explicitSeconds: profSec)
+            try renderer.profileFilmRaster(heights: profileHeights, explicitSeconds: profSec, rays: profileRays)
         } else {
             try renderer.profile(heights: profileHeights)
         }
@@ -2178,6 +2233,14 @@ func printHelp() {
         if let height = explicitHeight, liveDurationSeconds == nil || height > 1440 {
             throw PreviewError("Use --height with --out or a timed run (--duration, maximum output height 1440).")
         }
+        // The score opens while the film loads.
+        let expectedDuration = renderer.filmRenderer.durationSeconds
+        let scoreVolume: Float = muted ? 0 : 1
+        let scoreLoading = Background { [edition] in
+            try StartupTrace.span("film score player") {
+                try loadScorePlayer(for: edition, resourcesURL: resources, expectedDuration: expectedDuration, volume: scoreVolume)
+            }
+        }
         if !useM1Slice {
             try renderer.filmRenderer.preloadFilmRaster()
             #if BOO_FILM_CLEAN
@@ -2203,13 +2266,7 @@ func printHelp() {
         if liveDurationSeconds != nil {
             renderer.presentationAudit = FilmPresentationAudit()
         }
-        let expectedDuration = renderer.filmRenderer.durationSeconds
-        let score = try loadScorePlayer(
-            for: edition,
-            resourcesURL: resources,
-            expectedDuration: expectedDuration,
-            volume: muted ? 0 : 1
-        )
+        let score = try scoreLoading.value()
         let transportClock = FilmTransportClock(playhead: score,
                                                 sampleRate: renderer.filmRenderer.sampleRate,
                                                 durationSamples: renderer.filmRenderer.durationSamples)
@@ -2228,7 +2285,7 @@ func printHelp() {
         }
         renderer.soundtrack = soundtrack
         renderer.captionStrings = strings
-        soundtrack.select(1)
+        StartupTrace.span("first song player") { soundtrack.select(1) }
         let app = NSApplication.shared
         let delegate = PreviewAppDelegate()
         delegate.timedRunPending = liveDurationSeconds != nil
@@ -2451,9 +2508,9 @@ func printHelp() {
             }
         }
         window.center()
-        window.makeKeyAndOrderFront(nil)
+        StartupTrace.span("window on screen") { window.makeKeyAndOrderFront(nil) }
         window.makeFirstResponder(view)
-        guard transportClock.resume() else { throw PreviewError("Could not start the film score.") }
+        guard StartupTrace.span("audio start", { transportClock.resume() }) else { throw PreviewError("Could not start the film score.") }
         soundtrack.apply()
         soundtrack.startFollowing()
         app.activate()

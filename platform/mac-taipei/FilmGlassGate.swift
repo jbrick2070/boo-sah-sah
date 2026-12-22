@@ -44,7 +44,7 @@ func runFilmGlassGate(_ film: FilmRenderer) throws {
     _ = try ray.atlas.diagnosticWait(timeout: 60)
     mesh.installDemoRays(ray)
     try check(!ray.traceGlass, "glass should start off")
-    let cues: [Float] = [8, 95, 105, Float(8999) / 60, 150, 154, Float(11699) / 60, 195, 197, 250, 333]
+    let cues: [Float] = [8, 95, 105, Float(8999) / 60, 150, 154, Float(11699) / 60, 195, 197, 250, 336]
     for t in cues {
         ray.traceGlass = false
         let hybrid = try frame(t)

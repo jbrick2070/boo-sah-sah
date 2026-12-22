@@ -405,7 +405,8 @@ float3 sceneSunDir() {
     // Over the open city the moon stands lower (30 degrees, from the south-south-east), so the towers'
     // faces take a raking light and keep their form at night. The terrace keeps its high key.
     if (act == 2u && ((showFlags & 64u) != 0u || showFlags == 0u)) {   // cityExterior(), defined below
-        return norm(float3(0.36, 0.52, -0.78));
+        // On the way home from Taipei 101 it climbs back, so the orchid is lit as the terrace always lights it.
+        return norm(lerp(float3(0.36, 0.52, -0.78), float3(-0.44, 0.74, -0.32), smoothstep(319.0, 334.0, time)));
     }
     return norm(float3(-0.44, 0.74, -0.32));
 }
@@ -3454,6 +3455,40 @@ float groundMacro(float2 xz) {
 #endif
 
 [earlydepthstencil]
+#if !defined(M2_RT)
+// Distance from a ray to a segment; `along` is how far along the ray.
+float raySegmentDistance(float3 origin, float3 ray, float3 a, float3 b, out float along) {
+    float3 ab = b - a, w = origin - a;
+    float across = dot(ray, ab), back = dot(ray, w);
+    float s = saturate((dot(ab, w) - back * across) / max(dot(ab, ab) - across * across, 1e-5f));
+    along = s * across - back;
+    return length(w + ray * along - ab * s);
+}
+
+// The night heron that crosses the obsidian mirror at 1:00.5, for GPUs that cannot trace it: how much of the
+// reflected ray it covers. The bird is mirrorWitnessPose() in bird_flight.hpp (a unit test compares the numbers).
+// Bit 512 of showFlags is set while it flies.
+float mirrorWitnessCover(float3 origin, float3 ray) {
+    float dt = time - 60.46f;
+    float3 velocity = float3(-0.685f, -0.35f, -2.555f);
+    float3 bird = float3(-2.40f, 13.825f, -0.83f) + velocity * dt;
+    float3 ahead = normalize(velocity);
+    float3 right = normalize(cross(float3(0.0f, 1.0f, 0.0f), ahead)), up = cross(ahead, right);
+    float stroke = dt * 15.1f + 0.55f;
+    float lift = 0.08f + 0.52f * sin(stroke), hand = lift - 0.12f - 0.30f * cos(stroke);
+    float along, reach = raySegmentDistance(origin, ray, bird - ahead * 0.26f, bird + ahead * 0.25f, along) - 0.065f;
+    for (float side = -1.0f; side <= 1.0f; side += 2.0f) {
+        float3 shoulder = bird + right * (side * 0.058f);
+        float3 wrist = shoulder + (right * (side * cos(lift)) + up * sin(lift)) * 0.28f;
+        float3 tip = wrist + (right * (side * cos(hand)) + up * sin(hand)) * 0.21f;
+        float ignored;
+        reach = min(reach, raySegmentDistance(origin, ray, shoulder, wrist, ignored) - 0.050f);
+        reach = min(reach, raySegmentDistance(origin, ray, wrist, tip, ignored) - 0.032f);
+    }
+    return along > 0.0f ? 1.0f - smoothstep(-0.012f, 0.012f, reach) : 0.0f;
+}
+#endif
+
 Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     uint matId = min(i.mat, 41u);
     uint partId = i.flags & 0xffffu;
@@ -4424,6 +4459,11 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     float skyWeight = smoothstep(0.008, 0.17, weatherRay.y) * (1.0 - smoothstep(0.20, 0.42, rough));
     if (cityWeatherLighting() && skyWeight > 0.01) {
         iblSpecEnv = lerp(iblSpecEnv, skyImpl(weatherRay, i.world, !liteMode()), skyWeight);
+    }
+    [branch] if (matId == 12u && partId >= 200u && partId <= 207u && (showFlags & 512u) != 0u) {
+        float seen = 1.0f - 0.93f * mirrorWitnessCover(i.world, reflDir);
+        iblSpecEnv *= seen;
+        coatRefl *= seen;
     }
 #endif
     if (inBath) iblSpecEnv *= (0.18 + 0.82 * rtContactAO);

@@ -78,7 +78,7 @@ final class FilmFog {
             } else if let f = lib.makeFunction(name: name) {
                 fn = f
             } else { throw PreviewError("Missing \(name)") }
-            let pso = try device.makeComputePipelineState(function: fn)
+            let pso = try StartupTrace.span("pipeline \(name)") { try device.makeComputePipelineState(function: fn) }
             guard pso.maxTotalThreadsPerThreadgroup >= threads else {
                 throw PreviewError("Unsupported threadgroup for \(name)")
             }

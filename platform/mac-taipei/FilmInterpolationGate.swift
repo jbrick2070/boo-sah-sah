@@ -86,7 +86,7 @@ func runFilmInterpolationGate(_ film: FilmRenderer) throws {
     mesh.interpolate = false
     let control = try frame(105)
     mesh.interpolate = true
-    for cut: Float in [82, 90, 150, 195, 245, 331] {
+    for cut: Float in [82, 90, 150, 195, 245, 338.5] {
         _ = try frame(cut - dt)
         _ = try frame(cut)
         try check(mesh.interpolation?.pair == nil, "shot cut \(cut)")

@@ -225,7 +225,7 @@ final class FilmRayReceiverAtlas {
         guard first else { return }
         DispatchQueue.global(qos: .utility).async { [self] in
             let outcome: Preparation
-            do { outcome = .ready(try buildCatalogue()) } catch { outcome = .failed(String(describing: error)) }
+            do { outcome = .ready(try StartupTrace.span("ray acceleration structures") { try buildCatalogue() }) } catch { outcome = .failed(String(describing: error)) }
             state.withLock { $0 = outcome }
             settled.leave()
         }

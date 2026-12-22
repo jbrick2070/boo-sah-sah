@@ -4,6 +4,7 @@
 #include "boo/baked_physics.hpp"
 #include "boo/canopy_cloth.hpp"
 #include "boo/city_modules.hpp"
+#include "boo/film_flights.hpp"
 #include "boo/last_light.hpp"
 #include "boo/m1_scene.hpp"
 #include "boo/wind_banner.hpp"
@@ -79,12 +80,6 @@ void composeAffine(const float* outer, const float* inner, float* result) noexce
         }
         result[4 * row + 3] += a[3];
     }
-}
-
-float smoother01(float v) noexcept
-{
-    v = std::clamp(v, 0.0f, 1.0f);
-    return v * v * v * (v * (v * 6.0f - 15.0f) + 10.0f);
 }
 
 void quatToMat3(const float q[4], float r[9]) noexcept
@@ -433,7 +428,7 @@ bool boo_bphys_eval_taipei_damper(const BooBakedPhysicsHandle* handle,
         float scale = 0.080f;
         float pos[3] = {18.5f, 0.0f, 60.0f};
         if (time >= 335.5f) {
-            const float care = smoother01((time - 335.5f) / 6.0f);
+            const float care = boo::keepsakeCare(time);
             scale = 0.080f - 0.016f * care;
             pos[0] = 18.5f + 14.5f * care;
             pos[1] = -9.6f * care;

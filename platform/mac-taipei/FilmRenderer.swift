@@ -181,7 +181,8 @@ final class FilmRenderer {
     private static let labelTexWidth = 860
     private static let labelTexHeight = 80
 
-    private let overlayPipeline: MTLRenderPipelineState
+    /// Compiled from source beside the film's own pipelines; `preloadFilmRaster` reports a failure.
+    private let overlayPipeline: Background<MTLRenderPipelineState>
     private let overlaySampler: MTLSamplerState
     // Immutable once published: every text change allocates a new texture, so a command buffer still
     // in flight keeps reading the one it was encoded with.
@@ -193,7 +194,7 @@ final class FilmRenderer {
 
     init(pipeline: TaipeiPipeline, resourcesURL: URL, edition: FilmEdition = .family) throws {
         self.pipeline = pipeline
-        neuralCausticsEnabled = pipeline.usesNeuralCaustics
+        neuralCausticsEnabled = pipeline.wantsNeuralCaustics
         self.resourcesURL = resourcesURL
         self.edition = edition
         let info = boo_timeline_info()
@@ -204,24 +205,28 @@ final class FilmRenderer {
         self.seed = info.seed > 0 ? info.seed : 266203
 
         let device = pipeline.device
-        let overlayLibrary = try device.makeLibrary(source: filmOverlayShaderSource, options: nil)
-        guard let vertexFn = overlayLibrary.makeFunction(name: "filmOverlayVertex"),
-              let fragmentFn = overlayLibrary.makeFunction(name: "filmOverlayFragment") else {
-            throw PreviewError("Could not build the film overlay Metal shader.")
-        }
+        overlayPipeline = Background {
+            let overlayLibrary = try StartupTrace.span("overlay shader from source") {
+                try device.makeLibrary(source: filmOverlayShaderSource, options: nil)
+            }
+            guard let vertexFn = overlayLibrary.makeFunction(name: "filmOverlayVertex"),
+                  let fragmentFn = overlayLibrary.makeFunction(name: "filmOverlayFragment") else {
+                throw PreviewError("Could not build the film overlay Metal shader.")
+            }
 
-        let desc = MTLRenderPipelineDescriptor()
-        desc.label = "Film scene overlay"
-        desc.vertexFunction = vertexFn
-        desc.fragmentFunction = fragmentFn
-        let attachment = desc.colorAttachments[0]!
-        attachment.pixelFormat = .bgra8Unorm
-        attachment.isBlendingEnabled = true
-        attachment.sourceRGBBlendFactor = .one
-        attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
-        attachment.sourceAlphaBlendFactor = .one
-        attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        overlayPipeline = try device.makeRenderPipelineState(descriptor: desc)
+            let desc = MTLRenderPipelineDescriptor()
+            desc.label = "Film scene overlay"
+            desc.vertexFunction = vertexFn
+            desc.fragmentFunction = fragmentFn
+            let attachment = desc.colorAttachments[0]!
+            attachment.pixelFormat = .bgra8Unorm
+            attachment.isBlendingEnabled = true
+            attachment.sourceRGBBlendFactor = .one
+            attachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            attachment.sourceAlphaBlendFactor = .one
+            attachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+            return try StartupTrace.span("pipeline Film scene overlay") { try device.makeRenderPipelineState(descriptor: desc) }
+        }
 
         let samplerDesc = MTLSamplerDescriptor()
         samplerDesc.minFilter = .linear
@@ -358,6 +363,7 @@ final class FilmRenderer {
 
     func preloadFilmRaster() throws {
         _ = try ensureFilmMeshRenderer()
+        _ = try overlayPipeline.value()
     }
 
     var tensorCausticsSupported: Bool {
@@ -412,13 +418,13 @@ final class FilmRenderer {
 
     private func ensureFilmMeshRenderer() throws -> FilmMeshRenderer {
         if let existing = filmMeshRenderer { return existing }
-        let created = try FilmMeshRenderer(
+        let created = try StartupTrace.span("film renderer, all") { try FilmMeshRenderer(
             device: pipeline.device,
             queue: pipeline.queue,
             resourcesURL: resourcesURL,
             seed: seed,
             useTensorCaustics: neuralCausticsEnabled,
-            useMetalFX: useMetalFX)
+            useMetalFX: useMetalFX) }
         created.renderHeightLimit = renderHeightLimit
         created.particlesEnabled = particlesEnabled
         created.bloomEnabled = bloomEnabled
@@ -499,7 +505,8 @@ final class FilmRenderer {
         filmSeconds: Float,
         codecHijackActive: Bool? = nil,
         live: FilmLiveControls? = nil
-    ) throws -> (gpuMilliseconds: Double, scene: FilmSceneState) {
+    ) throws -> (gpuMilliseconds: Double, scene: FilmSceneState, cpuMilliseconds: Double) {
+        let cpuStart = DispatchTime.now().uptimeNanoseconds
         guard let command = pipeline.queue.makeCommandBuffer() else {
             throw PreviewError("Could not create the film raster Metal command buffer.")
         }
@@ -516,11 +523,12 @@ final class FilmRenderer {
             codecHijackActive: codecHijackActive,
             live: live)
         command.commit()
+        let cpuMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - cpuStart) / 1e6
         command.waitUntilCompleted()
         guard command.status == .completed else {
             throw PreviewError("Metal failed to render film raster frame: \(String(describing: command.error))")
         }
-        return ((command.gpuEndTime - command.gpuStartTime) * 1000.0, scene)
+        return ((command.gpuEndTime - command.gpuStartTime) * 1000.0, scene, cpuMilliseconds)
     }
 
     /// Export the clean RGB10A2 frame before dither, broadcast effects or UI.
@@ -646,11 +654,12 @@ final class FilmRenderer {
         pass.colorAttachments[0].texture = destination
         pass.colorAttachments[0].loadAction = .load
         pass.colorAttachments[0].storeAction = .store
+        let pipelineState = try overlayPipeline.value()
         guard let encoder = cmd.makeRenderCommandEncoder(descriptor: pass) else {
             throw PreviewError("Could not start the film overlay render pass.")
         }
         encoder.label = "Film scene overlay"
-        encoder.setRenderPipelineState(overlayPipeline)
+        encoder.setRenderPipelineState(pipelineState)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<FilmOverlayUniforms>.stride, index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FilmOverlayUniforms>.stride, index: 0)
         encoder.setFragmentTexture(labelTexture, index: 0)

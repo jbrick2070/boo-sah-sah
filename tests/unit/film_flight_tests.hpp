@@ -30,7 +30,8 @@ inline Vec aim(const M1CameraState& c) {
 }
 
 struct Window { double start, end; };
-inline constexpr Window kFlights[] = {{90.0, 207.0}, {226.0, 245.0}, {275.0, 295.0}, {301.0, 331.0}, {331.0, 335.5}};
+inline constexpr Window kFlights[] = {{48.0, 82.0}, {90.0, 224.4}, {226.0, 245.0}, {275.0, 295.0}, {301.0, 319.0}, {319.0, kKeepsakeDoorway},
+                                    {kKeepsakeDoorway, 343.4}};
 
 // Distance from a point to a triangle (Ericson, Real-Time Collision Detection 5.1.5).
 inline float distanceToTriangle(Vec p, Vec a, Vec b, Vec c) {
@@ -97,7 +98,7 @@ bool testFilmFlightsAreSmooth() {
         }
     }
     // Taken up from the film camera and handed back to it without a jump.
-    for (const double join : {90.0, 207.0, 226.0, 335.5}) {
+    for (const double join : {48.0, 224.4, 226.0, 319.0, 343.4}) {
         const auto a = film(join - 1.0 / 240.0), b = film(join + 1.0 / 240.0);
         BOO_CHECK(length(sub(eye(a), eye(b))) < 0.05f && dot(aim(a), aim(b)) > 0.9998f);
         BOO_CHECK(std::abs(a.fovYRadians - b.fovYRadians) < 0.01f);
@@ -109,6 +110,28 @@ bool testFilmFlightsAreSmooth() {
                         float(kGlassDoorwayFocus[2]) - c.eye[2]};
         BOO_CHECK(length(toLip) < 1.2f && dot(toLip, aim(c)) / length(toLip) > 0.97f && c.fovYRadians < 0.55f);
     }
+    // Terrace to bathroom: the flower keeps its size and place on screen while everything behind it changes.
+    const auto framed = [](double t) {
+        const auto c = film(t);
+        const auto& at = keepsakeCare(t) > 0.f ? kKeepsakeFlower : kTerraceFlower;
+        const double size = keepsakeCare(t) > 0.f ? kKeepsakeScale : 1.0;
+        const Vec to{float(at[0]) - c.eye[0], float(at[1]) - c.eye[1], float(at[2]) - c.eye[2]};
+        return std::pair{double(length(to)) / size, double(dot(to, aim(c)) / length(to))};
+    };
+    const auto terrace = framed(kKeepsakeDoorway - 1.0 / 240.0), room = framed(kKeepsakeDoorway + 1.0 / 240.0);
+    BOO_CHECK(std::abs(terrace.first / room.first - 1.0) < 0.01 && terrace.second > 0.999 && room.second > 0.999);
+    BOO_CHECK(std::abs(film(kKeepsakeDoorway - 1.0 / 240.0).fovYRadians - film(kKeepsakeDoorway + 1.0 / 240.0).fovYRadians) < 0.01f);
+    // Round Taipei 101 one way only, always on its axis, closing in on the lit deck.
+    double sweep = 0.0;
+    for (double t = kCrownStart; t < kPullBackStart - step; t += step) {
+        const Vec axis{18.5f, 0.f, 60.f}, a = sub(eye(film(t)), axis), b = sub(eye(film(t + step)), axis);
+        const double turn = std::remainder(std::atan2(b[0], -b[2]) - std::atan2(a[0], -a[2]), 6.283185307179586);
+        BOO_CHECK(turn > -1e-5 && std::hypot(b[0], b[2]) > 9.0 && std::hypot(b[0], b[2]) < 30.0);
+        const auto c = film(t);
+        BOO_CHECK(std::hypot(c.target[0] - axis[0], c.target[2] - axis[2]) < 0.1 * std::hypot(a[0], a[2]));
+        sweep += turn;
+    }
+    BOO_CHECK(sweep > 3.8);
     // Reduced Motion never flies: the camera stays level and slow.
     for (const auto& flight : kFlights) {
         for (double t = flight.start; t < flight.end; t += 0.5) {
@@ -166,7 +189,7 @@ bool testCityBitangentsKeepRoomsUpright() {
 bool testFilmFlightsClearTheSet() {
     using namespace boo;
     using namespace film_flight_tests;
-    constexpr float cell = 4.f, reach = 0.4f;
+    constexpr float cell = 4.f, reach = 0.4f, roomReach = 0.12f; // the bathroom flower is a hand's width
     struct Sample { double t; Vec eye; };
     std::map<std::pair<int, int>, std::vector<Sample>> path;
     for (const auto& flight : kFlights) {
@@ -177,6 +200,7 @@ bool testFilmFlightsClearTheSet() {
     }
     const int minX = path.begin()->first.first, maxX = path.rbegin()->first.first;
     const auto shown = [](uint32_t mesh, uint32_t part, double t) { // isPartActiveInShow() in the renderer
+        if (mesh == 5u || t >= kKeepsakeDoorway) return mesh == 5u && t >= kKeepsakeDoorway;
         const bool all = t >= 275.0;
         if (mesh == 1u && part >= 200u && part <= 207u) return t < 100.0 || all;
         if (mesh == 1u && part >= 216u && part <= 219u) return (t >= 100.0 && t < 150.0) || all;
@@ -204,7 +228,7 @@ bool testFilmFlightsClearTheSet() {
                             if (s.eye[0] < low[0] || s.eye[0] > high[0] || s.eye[1] < low[1] || s.eye[1] > high[1] ||
                                 s.eye[2] < low[2] || s.eye[2] > high[2] || !shown(id, piece.part, s.t)) continue;
                             const float gap = distanceToTriangle(s.eye, p[0], p[1], p[2]);
-                            if (gap < reach && clear) {
+                            if (gap < (id == 5u ? roomReach : reach) && clear) {
                                 std::cerr << "Flight at " << s.t << " s passes " << gap << " m from mesh " << id << " part " << piece.part << '\n';
                                 clear = false;
                             }
@@ -234,6 +258,8 @@ bool testFilmFlightsClearTheSet() {
     std::erase_if(mesh.submeshes, [](const auto& s) { return s.part >= 220u && s.part <= 223u; });
     test(ring, iris, 2u);
     test(mesh, still, 2u);
+    BOO_CHECK(load("dawn_alcove", mesh));
+    test(mesh, still, 5u);
     BOO_CHECK(load("taipei_101_hero", mesh));
     CityModuleLayout layout;
     appendCityModules(layout, 2u, mesh);

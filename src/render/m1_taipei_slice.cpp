@@ -187,7 +187,7 @@ constexpr ActGradeKey kActGrades[] = {
     {275.f,&kGradeSignal}, {275.f,&kGradeTerrace},
     {295.f,&kGradeTerrace}, {295.f,&kGradeNeutral},
     {301.f,&kGradeNeutral}, {301.f,&kGradeCrown},
-    {331.f,&kGradeCrown}, {331.f,&kGradeTerrace},
+    {331.f,&kGradeCrown},
     {335.5f,&kGradeTerrace}, {341.5f,&kGradeDawn}
 };
 
@@ -4278,7 +4278,7 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
             const bool inFogWindow = (visualMode == ShowVisualMode::FullFilm360s) && !orbital &&
                 (filmTimeSec < 45.0f || shanghaiRiverSample(visualMode, ctx) >= 0 ||
                  (filmTimeSec >= 245.0f && filmTimeSec < 275.0f) ||
-                 (filmTimeSec >= kCrownOrbitStartSeconds && filmTimeSec < kCrownOrbitEndSeconds));
+                 isCrownOrbitWindow(visualMode, filmTimeSec));
             bool allowFroxelFog = false;
             if (useDxr && inFogWindow && !gsw.noFroxelFog && !isPtBenchmark &&
                 ctx.interactive.aovMode == 0u && !ctx.interactive.renderTileEnabled && !ctx.interactive.accumulate &&

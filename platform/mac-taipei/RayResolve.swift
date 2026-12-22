@@ -16,7 +16,7 @@ import Metal
 ///   spatial pass  : source 16-tap resolve ADDED to the private base only (never to fully lit HDR).
 ///   copy pass     : private base copied to the graph HDR by its own alpha, so uncovered pixels keep the graph's raster.
 final class FilmRaySplitResolve {
-    static let pinnedMeshHash = "f8bd412fd1bedd8178a74a629fbd9f99c6bf6147b74d649ae8bde95d95ff3b97"
+    static let pinnedMeshHash = "e3a103c4ca074a2b31e36874fdac9a3c0f9a58f8fd3fd53561818dbaf104eb1e"
     /// `asuint(600000.0)`: the source far sentinel in the packed view-depth channel.
     static let farViewDepthBits: UInt32 = Float(600000).bitPattern
 
@@ -97,7 +97,9 @@ final class FilmRaySplitResolve {
             d.colorAttachments[0].pixelFormat = format
             blend(d.colorAttachments[0])
             var reflection: MTLRenderPipelineReflection?
-            let pso = try device.makeRenderPipelineState(descriptor: d, options: [.bindingInfo], reflection: &reflection)
+            let pso = try StartupTrace.span("pipeline \(label)") {
+                try device.makeRenderPipelineState(descriptor: d, options: [.bindingInfo], reflection: &reflection)
+            }
             for binding in reflection?.fragmentBindings.filter(\.isUsed) ?? [] {
                 let kind: String
                 switch binding.type {

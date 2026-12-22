@@ -100,7 +100,7 @@ func runFilmFogGate(_ film: FilmRenderer) throws {
     }
     let baseline = try motion(from: analytic)
     mesh.fogEnabled = true
-    for (start, end): (Float, Float) in [(0, 45), (82, 90), (245, 275), (301, 331)] {
+    for (start, end): (Float, Float) in [(0, 45), (82, 90), (245, 275), (301, 338.5)] {
         for t in [start, end - 1/60, end] {
             _ = try frame(t, small: true)
             try check((mesh.lastFog != nil) == (t < end) && !mesh.fogFallback, "cue boundary \(t)")

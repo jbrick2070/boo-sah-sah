@@ -26,34 +26,60 @@ private struct TaipeiTargets {
     }
 }
 
+/// The Metal device and queue every renderer shares, and the stand-alone 60 s Taipei slice.
 final class TaipeiPipeline {
+    /// What the slice draws with.
+    private struct Slice {
+        let tensorPipeline: MTLComputePipelineState
+        let sirenWeights: MTLBuffer?
+        let scenePipeline: MTLRenderPipelineState
+        let bloomDown: MTLRenderPipelineState
+        let bloomUp: MTLRenderPipelineState
+        let composite: MTLRenderPipelineState
+        let tensorField: MTLTexture
+        let linearClamp: MTLSamplerState
+    }
+
     let device: MTLDevice
     let queue: MTLCommandQueue
+    /// The tensor network was asked for and this GPU family has it. The film then checks its own pipeline.
+    let wantsNeuralCaustics: Bool
     private let library: MTLLibrary
-    private let tensorPipeline: MTLComputePipelineState
-    private let sirenWeights: MTLBuffer?
-    private let scenePipeline: MTLRenderPipelineState
-    private let bloomDown: MTLRenderPipelineState
-    private let bloomUp: MTLRenderPipelineState
-    private let composite: MTLRenderPipelineState
-    private let tensorField: MTLTexture
-    private let linearClamp: MTLSamplerState
+    private let sliceLock = NSLock()
+    private var builtSlice: Slice?
     private var targets: TaipeiTargets?
 
-    var usesNeuralCaustics: Bool { sirenWeights != nil }
+    var usesNeuralCaustics: Bool { (try? slice())?.sirenWeights != nil }
 
     func makeFunction(named name: String) -> MTLFunction? { library.makeFunction(name: name) }
 
     init(libraryURL: URL, useNeuralCaustics: Bool) throws {
-        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+        guard let device = StartupTrace.span("Metal device", { MTLCreateSystemDefaultDevice() }),
+              let queue = device.makeCommandQueue() else {
             throw PreviewError("A Metal device is required.")
         }
         self.device = device
         self.queue = queue
         queue.label = "Taipei render queue"
-        let library = try device.makeLibrary(URL: libraryURL)
-        self.library = library
+        wantsNeuralCaustics = useNeuralCaustics && device.supportsFamily(.apple10)
+        library = try StartupTrace.span("library Taipei.metallib") { try device.makeLibrary(URL: libraryURL) }
+    }
 
+    /// Only `--m1-slice` and the technology probes draw with the slice, so it is built when one of them first asks and
+    /// an ordinary launch does not compile its shaders.
+    private func slice() throws -> Slice {
+        sliceLock.lock()
+        defer { sliceLock.unlock() }
+        if let builtSlice { return builtSlice }
+        let slice = try makeSlice()
+        builtSlice = slice
+        return slice
+    }
+
+    /// Reports a slice that cannot be built before any window opens.
+    func prepareSlice() throws { _ = try slice() }
+
+    private func makeSlice() throws -> Slice {
         func function(_ name: String) throws -> MTLFunction {
             guard let function = library.makeFunction(name: name) else {
                 throw PreviewError("The Metal library is missing \(name).")
@@ -78,12 +104,16 @@ final class TaipeiPipeline {
                 color.sourceAlphaBlendFactor = .one
                 color.destinationAlphaBlendFactor = .zero
             }
-            return try device.makeRenderPipelineState(descriptor: descriptor)
+            return try StartupTrace.span("pipeline M1 \(fragment)") { try device.makeRenderPipelineState(descriptor: descriptor) }
         }
 
         let byteCount = Int(TaipeiSirenHalfWords) * MemoryLayout<UInt16>.stride
-        if useNeuralCaustics, device.supportsFamily(.apple10),
-           let tensor = try? device.makeComputePipelineState(function: function("taipeiSirenCaustics")),
+        let sirenWeights: MTLBuffer?
+        let tensorPipeline: MTLComputePipelineState
+        if wantsNeuralCaustics,
+           let tensor = try? StartupTrace.span("pipeline M1 taipeiSirenCaustics", {
+               try device.makeComputePipelineState(function: function("taipeiSirenCaustics"))
+           }),
            tensor.threadExecutionWidth == 32,
            let weights = device.makeBuffer(length: byteCount, options: .storageModeShared) {
             weights.label = "Boo Sah Sah SIREN weights"
@@ -94,10 +124,10 @@ final class TaipeiPipeline {
             sirenWeights = nil
             tensorPipeline = try device.makeComputePipelineState(function: function("CSLiveTensorSub"))
         }
-        scenePipeline = try renderPipeline("PSRasterTaipeiScene", formats: [.rgba16Float, .r32Float])
-        bloomDown = try renderPipeline("PSBloomDownsample", formats: [.rgba16Float])
-        bloomUp = try renderPipeline("PSBloomUpsample", formats: [.rgba16Float], additive: true)
-        composite = try renderPipeline("PSCompositeCanvas", vertex: "VSCompositeCanvas", formats: [.bgra8Unorm])
+        let scenePipeline = try renderPipeline("PSRasterTaipeiScene", formats: [.rgba16Float, .r32Float])
+        let bloomDown = try renderPipeline("PSBloomDownsample", formats: [.rgba16Float])
+        let bloomUp = try renderPipeline("PSBloomUpsample", formats: [.rgba16Float], additive: true)
+        let composite = try renderPipeline("PSCompositeCanvas", vertex: "VSCompositeCanvas", formats: [.bgra8Unorm])
 
         let tensorDescriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .rgba16Float, width: 320, height: 180, mipmapped: false)
@@ -107,7 +137,6 @@ final class TaipeiPipeline {
             throw PreviewError("Could not allocate the Tensor substitute field.")
         }
         tensorField.label = "Tensor substitute field"
-        self.tensorField = tensorField
 
         let sampler = MTLSamplerDescriptor()
         sampler.minFilter = .linear
@@ -117,13 +146,16 @@ final class TaipeiPipeline {
         guard let linearClamp = device.makeSamplerState(descriptor: sampler) else {
             throw PreviewError("Could not create the bloom and composite sampler.")
         }
-        self.linearClamp = linearClamp
+        return Slice(tensorPipeline: tensorPipeline, sirenWeights: sirenWeights, scenePipeline: scenePipeline,
+                     bloomDown: bloomDown, bloomUp: bloomUp, composite: composite,
+                     tensorField: tensorField, linearClamp: linearClamp)
     }
 
     func encode(_ command: MTLCommandBuffer, to output: MTLRenderPassDescriptor, seconds: Float) throws {
         guard let destination = output.colorAttachments[0].texture else {
             throw PreviewError("The Taipei render needs an output texture.")
         }
+        let slice = try self.slice()
         let width = destination.width
         let height = destination.height
         if targets?.hdr.width != width || targets?.hdr.height != height {
@@ -141,11 +173,11 @@ final class TaipeiPipeline {
         scenePass.colorAttachments[1].texture = targets.distance
         scenePass.colorAttachments[1].loadAction = .dontCare
         scenePass.colorAttachments[1].storeAction = .store
-        let scene = try renderEncoder(command, pass: scenePass, pipeline: scenePipeline)
+        let scene = try renderEncoder(command, pass: scenePass, pipeline: slice.scenePipeline)
         sceneWords.withUnsafeBytes {
             scene.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0)
         }
-        scene.setFragmentTexture(tensorField, index: 0)
+        scene.setFragmentTexture(slice.tensorField, index: 0)
         drawFullscreen(scene)
 
         var postWords = [UInt32](repeating: 0, count: Int(TaipeiPostWordCount))
@@ -163,7 +195,7 @@ final class TaipeiPipeline {
         }
 
         taipeiComposite(UInt32(width), UInt32(height), seconds, reveal, &postWords)
-        let canvas = try renderEncoder(command, pass: output, pipeline: composite)
+        let canvas = try renderEncoder(command, pass: output, pipeline: slice.composite)
         postWords.withUnsafeBytes {
             canvas.setVertexBytes($0.baseAddress!, length: $0.count, index: 0)
             canvas.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0)
@@ -174,7 +206,7 @@ final class TaipeiPipeline {
         canvas.setFragmentTexture(targets.distance, index: 2)
         canvas.setFragmentTexture(targets.bloom[2], index: 3)
         canvas.setFragmentTexture(targets.bloom[3], index: 4)
-        canvas.setFragmentSamplerState(linearClamp, index: 0)
+        canvas.setFragmentSamplerState(slice.linearClamp, index: 0)
         drawFullscreen(canvas)
     }
 
@@ -207,9 +239,11 @@ final class TaipeiPipeline {
     }
 
     func probeNeuralCaustics() throws -> Float {
+        let slice = try self.slice()
+        let tensorField = slice.tensorField
         let rowBytes = tensorField.width * 4 * MemoryLayout<UInt16>.stride
         let size = MTLSize(width: tensorField.width, height: tensorField.height, depth: 1)
-        guard let weights = sirenWeights,
+        guard let weights = slice.sirenWeights,
               let readback = device.makeBuffer(length: rowBytes * size.height, options: .storageModeShared),
               let command = queue.makeCommandBuffer() else {
             throw PreviewError("Could not create the SIREN verification command.")
@@ -253,14 +287,16 @@ final class TaipeiPipeline {
     }
 
     private func encodeTensorField(_ command: MTLCommandBuffer, seconds: Float, reveal: Float) throws {
+        let slice = try self.slice()
+        let tensorField = slice.tensorField
         guard let encoder = command.makeComputeCommandEncoder() else {
             throw PreviewError("Could not start the Tensor substitute pass.")
         }
-        encoder.setComputePipelineState(tensorPipeline)
+        encoder.setComputePipelineState(slice.tensorPipeline)
         var constants = SIMD4<Float>(seconds, reveal, causticPhase(seconds), 0)
         encoder.setBytes(&constants, length: MemoryLayout.size(ofValue: constants), index: 0)
         encoder.setTexture(tensorField, index: 0)
-        if let sirenWeights {
+        if let sirenWeights = slice.sirenWeights {
             encoder.label = "SIREN neural caustics"
             encoder.setBuffer(sirenWeights, offset: 0, index: 1)
             encoder.dispatchThreadgroups(MTLSize(width: tensorField.width / 32, height: tensorField.height, depth: 1),
@@ -275,13 +311,14 @@ final class TaipeiPipeline {
 
     private func encodeBloom(_ command: MTLCommandBuffer, source: MTLTexture, target: MTLTexture,
                              words: [UInt32], upsample: Bool) throws {
+        let slice = try self.slice()
         let pass = renderPass(to: target, load: upsample ? .load : .dontCare)
-        let encoder = try renderEncoder(command, pass: pass, pipeline: upsample ? bloomUp : bloomDown)
+        let encoder = try renderEncoder(command, pass: pass, pipeline: upsample ? slice.bloomUp : slice.bloomDown)
         words.withUnsafeBytes {
             encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0)
         }
         encoder.setFragmentTexture(source, index: 0)
-        encoder.setFragmentSamplerState(linearClamp, index: 0)
+        encoder.setFragmentSamplerState(slice.linearClamp, index: 0)
         drawFullscreen(encoder)
     }
 

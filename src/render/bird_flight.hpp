@@ -79,9 +79,10 @@ struct BirdFlightPose {
 
 // The solitary night heron flies away from the mirror on film time.
 // It is rendered only at full motion, where the camera reaches the hold.
-inline constexpr float kMirrorWitnessStart = 58.5f, kMirrorWitnessEnd = 66.f;
+inline constexpr float kMirrorWitnessCrossing = 60.46f; // on the soundtrack's beat (docs/film_shot_list.md)
+inline constexpr float kMirrorWitnessStart = kMirrorWitnessCrossing - 1.f, kMirrorWitnessEnd = kMirrorWitnessCrossing + 11.5f;
 inline BirdFlightPose mirrorWitnessPose(float filmTime, float motionScale) noexcept {
-    const float dt = filmTime - 59.5f;
+    const float dt = filmTime - kMirrorWitnessCrossing;
     const float motion = std::clamp(motionScale, 0.f, 1.f);
     const float stroke = dt * 15.1f * std::max(motion, 0.35f) + 0.55f;
     return {{-2.40f - 0.685f * dt, 13.825f - 0.35f * dt, -0.83f - 2.555f * dt},

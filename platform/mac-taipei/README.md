@@ -35,6 +35,11 @@ Print the technology report, profile the 21-sample 1440p budget, and run the aut
 bash check.sh
 ```
 
+`--profile <heights> --seconds <t>` plays 120 frames from one film time and prints GPU and CPU times. The profile modes and
+timed runs (`--duration`) also list the start-up stages. A first start compiles the Metal shaders and later starts reuse
+them from `$(getconf DARWIN_USER_CACHE_DIR)<bundle id>/com.apple.metal`; to measure a first start, give a copy of the
+app its own bundle identifier.
+
 Third-party attributions and credits appear in **About BOO SAH SAH** (app menu), at the bottom of the **Technologies** panel (`Cmd-T`), and via `TaipeiPreview --credits`.
 
 ## Local sandbox package for the full HUD
@@ -254,7 +259,7 @@ The test counts queries from glass draws separately, compares the clean canvas w
 
 Pause at 250 seconds and select **Froxel volumetric fog** or **FOG** in the compact HUD. Once the ray scene is ready the row shows **LIVE** and the last completed frame's volume shadow query count. Toggle fog to compare the same shot with analytic haze. Ray tracing and ray-traced glass stay enabled after this comparison. Switching either one off clears fog. Use **Restore defaults** to return to raster lighting.
 
-The four exterior windows are 0–45, 82–90, 245–275 and 301–331 seconds, each ending before the listed end time. Shanghai uses broad skylight and local lamps, so the row shows **96×54×48** and **⌘T** reports zero shadow queries. The control is idle outside those windows and while refining a paused frame. If a draw lacks a current acceleration structure, complete pane coverage or volume resources, it keeps analytic fog. A missing library or failed pipeline makes the control unavailable.
+The four exterior windows are 0–45, 82–90, 245–275 and 301–338.5 seconds, each ending before the listed end time. Shanghai uses broad skylight and local lamps, so the row shows **96×54×48** and **⌘T** reports zero shadow queries. The control is idle outside those windows and while refining a paused frame. If a draw lacks a current acceleration structure, complete pane coverage or volume resources, it keeps analytic fog. A missing library or failed pipeline makes the control unavailable.
 
 The Metal kernels use the Windows `froxel_fog.hlsl` grid with logarithmic depth slices, directional shadows, cloud attenuation, city lights and the same phase functions. Three separable filters precede integration along the view ray. The scene keeps its distant haze. The volume covers the near segment once, after primary glass and before particles, neural processing and bloom. Each draw rebuilds the grid from scratch. On Mac the composite uses the internal scene resolution before spatial MetalFX. Windows with DLSS resolves before fog. Compare at native resolution.
 
