@@ -1,6 +1,6 @@
 # Motion blur, pool light and ground life QA, 22 December 2026
 
-This covers "Motion, water and a living city floor" in [CHANGELOG.md](../CHANGELOG.md). Nothing here has gone to a store.
+This covers "Motion, water and a living city floor" in [CHANGELOG.md](../CHANGELOG.md). It was released in 2.6.0; see [that record](QA_2.6.0.md).
 
 ## Results
 

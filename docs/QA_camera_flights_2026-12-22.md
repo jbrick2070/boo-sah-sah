@@ -1,6 +1,6 @@
 # Camera flights and Mac speed QA, 22 December 2026
 
-This covers the "Unreleased" entries in [CHANGELOG.md](../CHANGELOG.md): six camera flights paced with the soundtrack, the night heron in the mirror on every graphics card, and the faster Mac start. Nothing here has gone to a store.
+This covers three parts of 2.6.0 in [CHANGELOG.md](../CHANGELOG.md): six camera flights paced with the soundtrack, the night heron in the mirror on every graphics card, and the faster Mac start. They were released in 2.6.0; see [that record](QA_2.6.0.md).
 
 ## Results
 
