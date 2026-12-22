@@ -3,6 +3,7 @@
 #include "boo/canopy_cloth.hpp"
 #include "boo/city_modules.hpp"
 #include "boo/last_light.hpp"
+#include "boo/film_flights.hpp"
 #include "bird_flight.hpp"
 
 #include <algorithm>
@@ -617,6 +618,76 @@ Bmesh buildEnamelMicrocosmKit() {
     return m;
 }
 
+namespace {
+// The film's long flights at full motion (include/boo/film_flights.hpp). `film` is the film's own camera,
+// which the flights leave and rejoin at its own speed. Returns false outside them.
+template <typename FilmCamera>
+bool flyFilmCamera(double t, const FilmCamera& film, bool reducedFlash, M1CameraState& out) noexcept {
+    using namespace film_flight_detail;
+    const auto keyAt = [&](double time) {
+        const M1CameraState c = film(time);
+        return FlightKey{time, {c.eye[0], c.eye[1], c.eye[2]}, {c.target[0], c.target[1], c.target[2]}, c.fovYRadians};
+    };
+    // Joins the film camera at `time`, measuring its speed on the side it plays (before = -1, after = +1).
+    const auto joinAt = [&](double time, double side) {
+        constexpr double step = 0.05;
+        FlightJoin join{keyAt(time)};
+        const FlightKey other = keyAt(time + side * step);
+        const double rate = side / step;
+        for (size_t axis = 0; axis < 3; ++axis) join.eyeSpeed[axis] = (other.eye[axis] - join.key.eye[axis]) * rate;
+        join.panSpeed = (wrapNear(panOf(other), panOf(join.key)) - panOf(join.key)) * rate;
+        join.tiltSpeed = (tiltOf(other) - tiltOf(join.key)) * rate;
+        join.fovSpeed = (other.fov - join.key.fov) * rate;
+        return join;
+    };
+    FlightPose pose{};
+    double bank = 0.0;
+    if (t >= kOneTakeStart && t < kOneTakeEnd) {
+        // Come back from Shanghai already pulling away from the flower.
+        FlightJoin start{keyAt(kOneTakeStart)};
+        start.eyeSpeed = {-0.30, -0.08, -0.80};
+        const FlightJoin end = joinAt(kOneTakeEnd, 1.0);
+        pose = fly(&start, kOneTakeKeys.data(), kOneTakeKeys.size(), &end, t);
+    } else if (t >= kKiteFlightStart && t < kKiteFlightEnd && !reducedFlash) {
+        // Reduced Flash slows the birds, which puts them elsewhere on their route: it keeps the film's own insert.
+        const FlightJoin start = joinAt(kKiteFlightStart, -1.0);
+        pose = fly(&start, kKiteFlightKeys.data(), kKiteFlightKeys.size(), nullptr, t);
+        // Keep the leading pair in frame as they cross and climb away.
+        const float now = static_cast<float>(t);
+        const auto lead = birdFlightPose(2, 0, now, 1.f, false).center;
+        const auto wing = birdFlightPose(2, 1, now, 1.f, false).center;
+        const double follow = 0.65 * smootherstep01((t - 230.0) / 4.0);
+        for (size_t axis = 0; axis < 3; ++axis)
+            pose.look[axis] = std::lerp(pose.look[axis], 0.5 * (double(lead[axis]) + double(wing[axis])), follow);
+        bank = pose.bank * smootherstep01((t - kKiteFlightStart) / 3.0);
+    } else if (t >= kHomecomingStart && t < kHomecomingEnd) {
+        pose = fly(nullptr, kHomecomingKeys.data(), kHomecomingKeys.size(), nullptr, t);
+        bank = pose.bank;
+    } else if (t >= kSettleStart && t < kSettleEnd) {
+        const FlightJoin end{keyAt(kSettleEnd)};
+        pose = fly(nullptr, kSettleKeys.data(), kSettleKeys.size(), &end, t);
+    } else {
+        return false;
+    }
+    for (int axis = 0; axis < 3; ++axis) {
+        out.eye[axis] = static_cast<float>(pose.eye[axis]);
+        out.target[axis] = static_cast<float>(pose.look[axis]);
+    }
+    out.fovYRadians = static_cast<float>(pose.fov);
+    // The camera runs straight through the film's inserts, so nothing here is a cut.
+    out.insert = FilmCameraInsert::None;
+    if (bank != 0.0) {
+        // Lean into the turn: tip the up vector towards the camera's right.
+        const double dx = pose.look[0] - pose.eye[0], dz = pose.look[2] - pose.eye[2];
+        const double level = std::max(1e-6, std::hypot(dx, dz));
+        out.up[0] = static_cast<float>(std::sin(bank) * dz / level);
+        out.up[1] = static_cast<float>(std::cos(bank));
+        out.up[2] = static_cast<float>(-std::sin(bank) * dx / level);
+    }
+    return true;
+}
+} // namespace
+
 M1CameraState evaluateShowCamera(
     ShowVisualMode mode,
     int64_t samplePosition,
@@ -946,11 +1017,24 @@ M1CameraState evaluateShowCamera(
                 c.target[1] = static_cast<float>(31.0 + 1.65 * lantern);
                 c.target[2] = 60.0f;
                 c.fovYRadians = static_cast<float>(0.98 - 0.48 * lantern);
+                if (mScale >= 1.0) {
+                    // Come down from orbit, close in on the lantern, then back away towards the terrace.
+                    const CrownKey flight = crownFlight(t);
+                    c.eye[0] = static_cast<float>(18.5 + flight.radius * std::sin(heading));
+                    c.eye[1] = static_cast<float>(flight.height);
+                    c.eye[2] = static_cast<float>(60.0 - flight.radius * std::cos(heading));
+                    c.target[1] = static_cast<float>(flight.aim);
+                    c.fovYRadians = static_cast<float>(flight.fov);
+                }
             }
             c.revealOpen01 = 1.0f;
         }
-        // Film-time focus cues. Distances follow the evaluated camera and the same
-        // scene poses used by the geometry; smooth envelopes hand back to autofocus.
+        return c;
+    };
+
+    // Film-time focus cues. Distances follow the evaluated camera and the same
+    // scene poses used by the geometry; smooth envelopes hand back to autofocus.
+    const auto applyFocusCues = [&](M1CameraState& c, double t) noexcept {
         const auto distanceTo = [&](float x, float y, float z) {
             return std::hypot(x - c.eye[0], y - c.eye[1], z - c.eye[2]);
         };
@@ -1006,11 +1090,23 @@ M1CameraState evaluateShowCamera(
         if ((t >= 57.5 && t < 63.5) || (t >= 130.5 && t < 139.5) ||
             (t >= 167.5 && t < 178.5) || (t >= 334.5 && t < 346.5))
             c.anamorphicWeight = c.focusWeight;
-        return c;
     };
 
     const double tClamped = std::clamp(tSec, 0.0, 360.0);
     M1CameraState out = evalFilmAt(tClamped);
+    if (mScale >= 1.0 && flyFilmCamera(tClamped, evalFilmAt, reducedFlash, out)) {
+        applyFocusCues(out, tClamped);
+        for (const double doorway : kGlassDoorways) {
+            // Hold the lip sharp and let the changing sanctuary fall out of focus behind it.
+            const double away = std::abs(tClamped - doorway);
+            if (away >= 2.5) continue;
+            out.focusDistance = std::hypot(kGlassDoorwayFocus[0] - out.eye[0], kGlassDoorwayFocus[1] - out.eye[1],
+                                           kGlassDoorwayFocus[2] - out.eye[2]);
+            out.focusWeight = static_cast<float>(1.0 - smootherstep01((away - 1.0) / 1.5));
+        }
+        return out;
+    }
+    applyFocusCues(out, tClamped);
 
     // Blend adjacent terrace compositions. Shenzhen has its own world coordinates.
     static constexpr double kCuts[] = {45.0, 100.0, 150.0, 195.0};

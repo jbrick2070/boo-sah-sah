@@ -111,7 +111,7 @@
       "author": "Jeffrey A Brick",
       "license": "MIT",
       "attribution_required": true,
-      "sha256": "62640d2947f6eae77cb5e567e3aa8158831ffc4b3177795a8d9019c95ba7dc5a"
+      "sha256": "1367e0966ba1c4838515944e75a1df337aaa7a022ff5a1f7749a2697e1ac75a5"
     },
     {
       "id": "cue_m1_taipei_60s",
@@ -213,7 +213,7 @@
       "upstream_sources": [
         "https://github.com/NVIDIA-RTX/RTXDI"
       ],
-      "sha256": "f8bd412fd1bedd8178a74a629fbd9f99c6bf6147b74d649ae8bde95d95ff3b97"
+      "sha256": "e7d8f6bb2a83ded61c634b262892e6f07352df237f080f2cf10be81639e8bffb"
     },
     {
       "id": "model_madame_n_director_xml",
@@ -781,7 +781,7 @@
       "author": "Jeffrey A Brick",
       "license": "MIT",
       "attribution_required": true,
-      "sha256": "770fc23662696deb54c43a9f19b6fb271641c0e48ab7835108243621cb3c8542"
+      "sha256": "4a1188fa07b3499ed4667c06ae31304bdd6f62b81526375630af88a9e664569b"
     },
     {
       "id": "tool_gen_trilogy_meshes",
@@ -803,7 +803,7 @@
       "author": "Jeffrey A Brick",
       "license": "MIT",
       "attribution_required": true,
-      "sha256": "bd0b124d6cc4995f44dfb0b8be47c74d097243fa5806b6b9a33d05ed8e81457c"
+      "sha256": "ab91ce9cfa149e14c3368535b8d8139d9acb70a42f10d52c128a3bf48847a32e"
     },
     {
       "id": "tool_refresh_asset_hashes",

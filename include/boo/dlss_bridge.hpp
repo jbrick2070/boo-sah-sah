@@ -26,6 +26,8 @@ public:
     void resolve(ID3D12GraphicsCommandList* cmd, const TrilogyMeshRenderer& scene, float frameSeconds,
                  bool spatialOnly = false, bool evaluateDlss = true);
     void reset() noexcept;
+    // Drops the references to the full-size targets before they are rebuilt. The GPU must be idle.
+    void releaseTargets() noexcept;
     void rejectInputSize() noexcept;
     bool renderNoisyRays() const noexcept;
     RendererFeatureState state() const noexcept;

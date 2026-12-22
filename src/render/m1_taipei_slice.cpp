@@ -2146,8 +2146,8 @@ bool M1TaipeiSliceEffect::Impl::buildRequestedCanvas(
         return false;
     }
     rejectedCanvas = RejectedCanvas{request, minimumBudgetBytes};
-    activeSpec = QualityPresetSpec{QualityPresetId::Lite, "Lite", fallback.width, fallback.height, 30,
-                                  false, false, false, false, 0, 2048, 4, 1536ULL * 1024ULL * 1024ULL};
+    activeSpec = QualityPresetSpec{QualityPresetId::Lite, "Lite", fallback.width, fallback.height,
+                                  false, false, false, false, 2048, 1536ULL * 1024ULL * 1024ULL};
     return true;
 }
 
@@ -3560,10 +3560,9 @@ bool M1TaipeiSliceEffect::syncPresetBeforeFrame(const QualityPresetSpec& spec, b
 
     const bool previouslyAllowedDxr = activeSpec_.allowDxr;
     if (allowImmediateResize && needsCanvasResize(spec)) {
-        if (!d3d_.waitForGpu("waitForGpu: M1 canvas rebuild") ||
-            !impl_->buildRequestedCanvas(d3d_, spec, activeSpec_, true)) {
-            return false;
-        }
+        if (!d3d_.waitForGpu("waitForGpu: M1 canvas rebuild")) return false;
+        impl_->dlss.releaseTargets(); // or the old canvas stays allocated while DLSS is off
+        if (!impl_->buildRequestedCanvas(d3d_, spec, activeSpec_, true)) return false;
         if (impl_->trilogyMesh && (d3d_.integratedAdapter() || d3d_.isWarp()) &&
             !impl_->trilogyMesh->resize(impl_->canvasW, impl_->canvasH)) {
             return false;

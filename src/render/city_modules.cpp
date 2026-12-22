@@ -64,7 +64,7 @@ struct ModuleBuilder {
             std::copy_n(tangent.begin(),3,vertex.tangentSign);
             vertex.positionMaterial[3] = static_cast<float>(mat);
             vertex.normalPart[3] = static_cast<float>(part);
-            vertex.tangentSign[3] = 1.f;
+            vertex.tangentSign[3] = bitangentSign();
             vertex.uvThicknessRoughness[0] = i == 1 || i == 2 ? uSpan : 0.f;
             vertex.uvThicknessRoughness[1] = i >= 2 ? vSpan : 0.f;
             vertex.uvThicknessRoughness[2] = .015f;
@@ -93,6 +93,9 @@ struct ModuleBuilder {
     void box(uint32_t mat, float x, float z, float w, float d, float bottom, float top) {
         loft(mat,{x,z,w,d,bottom},{x,z,w,d,top});
     }
+    // The normal maps' green channel points towards falling v. Parts 60 to 62 keep +1: the rooms behind
+    // their windows stand on the same bitangent, and their glass takes almost nothing from the map.
+    float bitangentSign() const { return part >= 60u && part <= 62u ? 1.f : -1.f; }
     void tri(uint32_t mat, Point a, Point b, Point c) {
         auto& surface = surfaces[{part,mat,detailTier,detailTier ? detailSolid : 0u}];
         const uint32_t first = static_cast<uint32_t>(surface.vertices.size());
@@ -114,7 +117,7 @@ struct ModuleBuilder {
             std::copy_n(tangent.begin(),3,vertex.tangentSign);
             vertex.positionMaterial[3] = static_cast<float>(mat);
             vertex.normalPart[3] = static_cast<float>(part);
-            vertex.tangentSign[3] = 1.f;
+            vertex.tangentSign[3] = bitangentSign();
             vertex.uvThicknessRoughness[0] = uv[i][0];
             vertex.uvThicknessRoughness[1] = uv[i][1];
             vertex.uvThicknessRoughness[2] = .015f;
@@ -128,6 +131,20 @@ struct ModuleBuilder {
     void blob(uint32_t mat, Point c, Point r, uint32_t segments, uint32_t rings, uint32_t seed, float jitter) {
         if(detailTier) ++detailSolid;
         constexpr float pi = 3.14159265f;
+        // Shade the crown as one rounded mass: every corner takes the ellipsoid's own normal, so the
+        // facets show only in the outline.
+        auto roundLast = [&](size_t corners) {
+            auto& vertices = surfaces[{part,mat,detailTier,detailTier ? detailSolid : 0u}].vertices;
+            for (size_t i = vertices.size()-corners; i < vertices.size(); ++i) {
+                BmeshVertex& v = vertices[i];
+                const Point n = unit({(v.positionMaterial[0]-c[0])/(r[0]*r[0]), (v.positionMaterial[1]-c[1])/(r[1]*r[1]),
+                                      (v.positionMaterial[2]-c[2])/(r[2]*r[2])});
+                const float along = n[0]*v.tangentSign[0]+n[1]*v.tangentSign[1]+n[2]*v.tangentSign[2];
+                const Point t = unit({v.tangentSign[0]-n[0]*along, v.tangentSign[1]-n[1]*along, v.tangentSign[2]-n[2]*along});
+                std::copy_n(n.begin(),3,v.normalPart);
+                std::copy_n(t.begin(),3,v.tangentSign);
+            }
+        };
         auto wobble = [&](uint32_t k) {
             return 1.f + jitter*(float(mixBits(seed*0x9e3779b9u + k)&1023u)/1023.f - .5f);
         };
@@ -146,13 +163,16 @@ struct ModuleBuilder {
         for (uint32_t j = 0; j < segments; ++j) {
             const uint32_t n = (j+1)%segments;
             tri(mat,grid[j],grid[n],top);
+            roundLast(3);
             for (uint32_t k = 0; k + 2 < rings; ++k) {
                 const Point* upper = &grid[size_t(k)*segments];
                 const Point* lower = &grid[size_t(k+1)*segments];
                 quad(mat,lower[j],lower[n],upper[n],upper[j]);
+                roundLast(4);
             }
             const Point* last = &grid[size_t(rings-2)*segments];
             tri(mat,last[n],last[j],bottom);
+            roundLast(3);
         }
     }
     void tank(uint32_t mat,float x,float z,float w,float d,float bottom,float top) {

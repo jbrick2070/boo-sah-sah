@@ -649,10 +649,15 @@ bool SpoutSender::recordCleanPublish(
     }
 
     if (canvasWidth != impl_->width || canvasHeight != impl_->height) {
-        if (!d3d.waitForGpu("waitForGpu: Spout texture resize") || !impl_->allocateSharedTexture(dev, canvasWidth, canvasHeight)) {
+        const bool retired = d3d.waitForGpu("waitForGpu: Spout texture resize");
+        if (!retired) impl_->statusReason = "Spout2 texture resize failed: the GPU did not finish.";
+        if (!retired || !impl_->allocateSharedTexture(dev, canvasWidth, canvasHeight)) {
             BOO_LOG_WARN("Spout", "Disabling Spout2 sender after resize failure: " + impl_->statusReason);
-            impl_->active = false;
+            // Unregister the name too, or receivers keep opening a dead share handle.
+            const std::string keepReason = impl_->statusReason;
             (void)completePublish();
+            shutdown();
+            impl_->statusReason = keepReason;
             return false;
         }
     }

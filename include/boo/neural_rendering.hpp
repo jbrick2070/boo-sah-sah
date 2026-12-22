@@ -50,10 +50,6 @@ struct NeuralRenderingStats {
     uint32_t cacheParameters = 0;
 };
 
-// Enables D3D12 experimental shader models for the SM 6.10 tensor-core path. Call once before any D3D12
-// device is created. No-op (false) in builds without ENABLE_LINALG_PREVIEW.
-bool enableNeuralPreviewFeatures() noexcept;
-
 class NeuralRenderingSuite {
 public:
     explicit NeuralRenderingSuite(D3D12Context& d3d);
@@ -76,7 +72,6 @@ public:
     void clearActiveForSkippedFrame() noexcept;
 
     NeuralRenderingStats stats() const;
-    void resetCache() noexcept;
     void shutdown() noexcept;
 
     static constexpr uint32_t kCacheSamplesPerFrame = 16384u;

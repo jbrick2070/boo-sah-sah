@@ -193,6 +193,7 @@ public:
     bool consumeResizeFlag() noexcept;
 
     void pushCommandFromWndProc(TransportCommand cmd);
+    void pushMarbleKeyFromWndProc(); // Shift clears the marbles
     void onResizeFromWndProc(uint32_t w, uint32_t h, bool minimized);
 
     void setExploreKeyCapture(bool enabled) noexcept { exploreKeyCapture_ = enabled; }

@@ -101,6 +101,9 @@ final class FilmTransportClock {
     // Drawing may stop while the window is hidden, so keep the position fresh without it.
     private var positionTimer: Timer?
     private var playerDelegate: AudioPlayerDelegateBridge?
+    /// Set by the live player only: gates and reports drive the clock with no picture to keep on screen.
+    var keepsDisplayAwake = false
+    private var displayActivity: NSObjectProtocol?
 
     init(playhead: AudioPlayhead, sampleRate: Int32, durationSamples: Int64) {
         self.playhead = playhead
@@ -114,7 +117,10 @@ final class FilmTransportClock {
         self.reachedEnd = !playhead.isPlaying && self.durationSeconds > 0 && playhead.currentTime >= self.durationSeconds - eps
         attachDelegateIfNeeded(for: playhead)
         if playhead.isPlaying { notePosition() }
-        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.syncEndStateIfNeeded() }
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.syncEndStateIfNeeded()
+            self?.updateDisplayWake()
+        }
         RunLoop.main.add(timer, forMode: .common)
         positionTimer = timer
     }
@@ -122,6 +128,20 @@ final class FilmTransportClock {
     deinit {
         positionTimer?.invalidate()
         detachDelegateIfNeeded(from: playhead)
+        if let displayActivity { ProcessInfo.processInfo.endActivity(displayActivity) }
+    }
+
+    /// The display idle timer must not blank a playing film. This follows the audio itself, so every way of
+    /// starting or stopping is covered and one activity is never begun or ended twice.
+    private func updateDisplayWake() {
+        let wanted = keepsDisplayAwake && playhead.isPlaying
+        if wanted, displayActivity == nil {
+            displayActivity = ProcessInfo.processInfo.beginActivity(
+                options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled], reason: "Film playback")
+        } else if !wanted, let activity = displayActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            displayActivity = nil
+        }
     }
 
     private func attachDelegateIfNeeded(for target: AudioPlayhead) {
@@ -214,6 +234,7 @@ final class FilmTransportClock {
         if playhead.isPlaying {
             playhead.pause()
         }
+        updateDisplayWake() // At once: a quit or a render failure does not wait for the timer.
     }
 
     @discardableResult

@@ -109,21 +109,7 @@ HardwareResult FallbackOrchestrator::initializeEffects(bool injectPrimaryFailure
     return fallbackRes;
 }
 
-void FallbackOrchestrator::onSceneBoundary(uint32_t newActIndex, double filmTimeSeconds, bool retryQuarantined) {
-    if (retryQuarantined && primaryFaulted_ && primaryEffect_) {
-        try {
-            const HardwareResult retryRes = primaryEffect_->probeAndInitialize();
-            if (retryRes.status != BackendStatus::Faulted && retryRes.status != BackendStatus::Unavailable) {
-                primaryFaulted_ = false;
-                usingFallback_ = false;
-                syncLiveEngineStatuses();
-                BOO_LOG_INFO("Health", "Recovered primary effect at safe scene boundary.");
-            }
-        } catch (...) {
-            // Keep quarantined until next explicit retry
-        }
-    }
-
+void FallbackOrchestrator::onSceneBoundary(uint32_t newActIndex, double filmTimeSeconds) {
     if (!usingFallback_ && primaryEffect_) {
         primaryEffect_->onSceneBoundary(newActIndex, filmTimeSeconds);
     } else if (fallbackEffect_) {

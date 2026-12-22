@@ -258,6 +258,11 @@ bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& destin
 
     // Startup keeps the old settings on failure. Never apply a partial opt-in to camera or media.
     AppSettings ioSettings = destination;
+    // Report a misspelled switch or name, but keep reading: one typo must not lose the other settings.
+    const auto known = [&](bool valid, const std::string& key, const std::string& value) {
+        if (!valid && outError && outError->empty()) *outError = "Invalid value for " + key + ": " + value;
+        return valid;
+    };
     std::string section;
     std::string line;
     size_t lineNum = 0;
@@ -290,29 +295,29 @@ bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& destin
         const std::string fullKey = section.empty() ? key : (section + "." + key);
 
         if (fullKey == "app.title") ioSettings.title = unquoteTomlString(val);
-        else if (fullKey == "app.edition") parseEdition(unquoteTomlString(val), ioSettings.edition);
+        else if (fullKey == "app.edition") known(parseEdition(unquoteTomlString(val), ioSettings.edition), fullKey, val);
         else if (fullKey == "display.effects_detail") {
             if (!parseEffectsDetail(unquoteTomlString(val), ioSettings.effectsDetail)) {
                 if (outError) *outError = "display.effects_detail must be low, normal or high";
                 return false;
             }
         }
-        else if (fullKey == "app.playback_mode") parsePlaybackMode(unquoteTomlString(val), ioSettings.playbackMode);
+        else if (fullKey == "app.playback_mode") known(parsePlaybackMode(unquoteTomlString(val), ioSettings.playbackMode), fullKey, val);
         else if (fullKey == "app.cue_file") ioSettings.cuePath = unquoteTomlString(val);
         else if (fullKey == "app.manifest_file") ioSettings.manifestPath = unquoteTomlString(val);
         else if (fullKey == "app.presets_file") ioSettings.presetsPath = unquoteTomlString(val);
-        else if (fullKey == "app.loop") parseBoolVal(val, ioSettings.loop);
+        else if (fullKey == "app.loop") known(parseBoolVal(val, ioSettings.loop), fullKey, val);
         else if (fullKey == "display.width") {
             if (!readClampedInt(fullKey, val, ioSettings.width, 320, std::numeric_limits<int>::max(), outError)) return false;
         }
         else if (fullKey == "display.height") {
             if (!readClampedInt(fullKey, val, ioSettings.height, 240, std::numeric_limits<int>::max(), outError)) return false;
         }
-        else if (fullKey == "display.fullscreen") parseBoolVal(val, ioSettings.fullscreen);
-        else if (fullKey == "display.vsync") parseBoolVal(val, ioSettings.vsync);
-        else if (fullKey == "display.quality_preset") parseQualityPreset(unquoteTomlString(val), ioSettings.qualityPreset);
-        else if (fullKey == "display.lock_quality") parseBoolVal(val, ioSettings.lockQuality);
-        else if (fullKey == "display.show_overlay") parseBoolVal(val, ioSettings.showOverlay);
+        else if (fullKey == "display.fullscreen") known(parseBoolVal(val, ioSettings.fullscreen), fullKey, val);
+        else if (fullKey == "display.vsync") known(parseBoolVal(val, ioSettings.vsync), fullKey, val);
+        else if (fullKey == "display.quality_preset") known(parseQualityPreset(unquoteTomlString(val), ioSettings.qualityPreset), fullKey, val);
+        else if (fullKey == "display.lock_quality") known(parseBoolVal(val, ioSettings.lockQuality), fullKey, val);
+        else if (fullKey == "display.show_overlay") known(parseBoolVal(val, ioSettings.showOverlay), fullKey, val);
         else if (fullKey == "display.dashboard") {
             constexpr std::array<std::string_view, 3> panels{"full", "mini", "hidden"};
             if (!readMode(unquoteTomlString(val), panels, ioSettings.dashboardPanel)) {
@@ -320,28 +325,25 @@ bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& destin
                 return false;
             }
         }
-        else if (fullKey == "display.captions") parseBoolVal(val, ioSettings.showCaptions);
+        else if (fullKey == "display.captions") known(parseBoolVal(val, ioSettings.showCaptions), fullKey, val);
         else if (fullKey == "display.language") ioSettings.language = unquoteTomlString(val);
-        else if (fullKey == "display.reduced_flash") parseBoolVal(val, ioSettings.reducedFlash);
+        else if (fullKey == "display.reduced_flash") known(parseBoolVal(val, ioSettings.reducedFlash), fullKey, val);
         else if (fullKey == "display.reduced_motion") {
             bool rm = false;
-            if (parseBoolVal(val, rm)) ioSettings.motionScale = rm ? 0.35f : 1.0f;
+            if (known(parseBoolVal(val, rm), fullKey, val)) ioSettings.motionScale = rm ? 0.35f : 1.0f;
         }
-        else if (fullKey == "audio.sample_rate") {
-            if (!readNumber(fullKey, val, ioSettings.sampleRate, outError)) return false;
-        }
-        else if (fullKey == "audio.mute") parseBoolVal(val, ioSettings.mute);
+        else if (fullKey == "audio.mute") known(parseBoolVal(val, ioSettings.mute), fullKey, val);
         else if (fullKey == "audio.master_volume") {
             if (!readNumber(fullKey, val, ioSettings.masterVolume, outError)) return false;
             ioSettings.masterVolume = std::clamp(ioSettings.masterVolume, 0.0f, 1.0f);
         }
-        else if (fullKey == "audio.force_silent_clock") parseBoolVal(val, ioSettings.forceSilentClock);
+        else if (fullKey == "audio.force_silent_clock") known(parseBoolVal(val, ioSettings.forceSilentClock), fullKey, val);
         else if (fullKey == "audio.audio_file" || fullKey == "audio.music_file") {
             const std::string af = unquoteTomlString(val);
             if (!af.empty()) ioSettings.audioInputPath = af;
         }
-        else if (fullKey == "hardware.enable_signal_hijack") parseBoolVal(val, ioSettings.enableSignalHijack);
-        else if (fullKey == "hardware.disable_streamline") parseBoolVal(val, ioSettings.disableStreamline);
+        else if (fullKey == "hardware.enable_signal_hijack") known(parseBoolVal(val, ioSettings.enableSignalHijack), fullKey, val);
+        else if (fullKey == "hardware.disable_streamline") known(parseBoolVal(val, ioSettings.disableStreamline), fullKey, val);
         else if (fullKey == "hardware.path_tracing" || fullKey == "hardware.dlss" || fullKey == "hardware.frame_generation" ||
                  fullKey == "hardware.reflex" || fullKey == "hardware.ray_reconstruction" ||
                  fullKey == "hardware.neural_rendering" || fullKey == "hardware.neural_shading" ||
@@ -355,7 +357,7 @@ bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& destin
                 return false;
             }
         }
-        else if (fullKey == "hardware.bird_cam") parseBoolVal(val, ioSettings.birdCam);
+        else if (fullKey == "hardware.bird_cam") known(parseBoolVal(val, ioSettings.birdCam), fullKey, val);
         else if (fullKey == "hardware.physx") {
             if (!readMode(unquoteTomlString(val), kPhysxNames, ioSettings.physxGenre)) {
                 if (outError) *outError = "Invalid value for physx: " + val;
@@ -371,14 +373,14 @@ bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& destin
         }
         else if (fullKey == "hardware.test_rig") {
             bool rig = false;
-            if (parseBoolVal(val, rig) && rig) applyTestRigProfile(ioSettings);
+            if (known(parseBoolVal(val, rig), fullKey, val) && rig) applyTestRigProfile(ioSettings);
         }
-        else if (fullKey == "hardware.disable_rt") parseBoolVal(val, ioSettings.disableRT);
-        else if (fullKey == "hardware.disable_cuda") parseBoolVal(val, ioSettings.disableCUDA);
-        else if (fullKey == "hardware.disable_tensor") parseBoolVal(val, ioSettings.disableTensor);
-        else if (fullKey == "hardware.disable_npu") parseBoolVal(val, ioSettings.disableNPU);
-        else if (fullKey == "hardware.disable_nvenc") parseBoolVal(val, ioSettings.disableNVENC);
-        else if (fullKey == "integrations.enable_spout" || fullKey == "hardware.enable_spout") parseBoolVal(val, ioSettings.enableSpout);
+        else if (fullKey == "hardware.disable_rt") known(parseBoolVal(val, ioSettings.disableRT), fullKey, val);
+        else if (fullKey == "hardware.disable_cuda") known(parseBoolVal(val, ioSettings.disableCUDA), fullKey, val);
+        else if (fullKey == "hardware.disable_tensor") known(parseBoolVal(val, ioSettings.disableTensor), fullKey, val);
+        else if (fullKey == "hardware.disable_npu") known(parseBoolVal(val, ioSettings.disableNPU), fullKey, val);
+        else if (fullKey == "hardware.disable_nvenc") known(parseBoolVal(val, ioSettings.disableNVENC), fullKey, val);
+        else if (fullKey == "integrations.enable_spout" || fullKey == "hardware.enable_spout") known(parseBoolVal(val, ioSettings.enableSpout), fullKey, val);
         else if (fullKey == "integrations.spout_sender_name" || fullKey == "hardware.spout_sender_name") {
             const std::string sn = unquoteTomlString(val);
             if (!sn.empty()) ioSettings.spoutSenderName = sn;
@@ -388,12 +390,9 @@ bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& destin
             if (!mp.empty()) ioSettings.mediaInputPath = mp;
         }
         else if (fullKey == "media.camera_input" || fullKey == "integrations.camera_input") {
-            if (!parseBoolVal(val, ioSettings.enableCameraInput)) {
-                if (outError) *outError = "Invalid value for " + fullKey + ": " + val;
-                return false;
-            }
+            if (!known(parseBoolVal(val, ioSettings.enableCameraInput), fullKey, val)) return false;
         }
-        else if (fullKey == "diagnostics.log_level") parseLogLevel(unquoteTomlString(val), ioSettings.logLevel);
+        else if (fullKey == "diagnostics.log_level") known(parseLogLevel(unquoteTomlString(val), ioSettings.logLevel), fullKey, val);
         else if (fullKey == "diagnostics.log_file") {
             const std::string lf = unquoteTomlString(val);
             if (!lf.empty()) ioSettings.logFilePath = lf;
@@ -834,25 +833,22 @@ std::vector<QualityPresetSpec> loadQualityPresets(const std::filesystem::path& p
                 spec.label = item["label"].asStringOr("Balanced");
                 spec.renderWidth = static_cast<uint32_t>(item["render_width"].asInt64(1920));
                 spec.renderHeight = static_cast<uint32_t>(item["render_height"].asInt64(1080));
-                spec.targetFps = static_cast<uint32_t>(item["target_fps"].asInt64(60));
                 spec.allowDxr = item["allow_dxr"].asBool(true);
                 spec.allowCuda = item["allow_cuda"].asBool(true);
                 spec.allowTensor = item["allow_tensor"].asBool(true);
                 spec.allowNpu = item["allow_npu"].asBool(true);
-                spec.rtBounces = static_cast<uint32_t>(item["rt_bounces"].asInt64(1));
                 spec.particleBudget = static_cast<uint32_t>(item["particle_budget"].asInt64(100000));
-                spec.tensorResolutionDivisor = static_cast<uint32_t>(item["tensor_resolution_divisor"].asInt64(2));
                 spec.softVramLimitBytes = static_cast<uint64_t>(item["soft_vram_limit_mb"].asInt64(12288)) * 1024ULL * 1024ULL;
                 out.push_back(std::move(spec));
             }
         }
     }
     if (out.empty()) {
-        out.push_back(QualityPresetSpec{QualityPresetId::Lite, "Lite", 960, 540, 30, false, false, false, false, 0, 2048, 4, 1536ULL * 1024ULL * 1024ULL});
-        out.push_back(QualityPresetSpec{QualityPresetId::Safe, "Safe", 1280, 720, 30, false, false, false, false, 0, 25000, 4, 4ULL << 30});
-        out.push_back(QualityPresetSpec{QualityPresetId::Balanced, "Balanced", 1920, 1080, 60, true, true, true, true, 1, 100000, 2, 12ULL << 30});
-        out.push_back(QualityPresetSpec{QualityPresetId::Showcase, "Showcase", 2560, 1440, 60, true, true, true, true, 2, 500000, 2, 14ULL << 30});
-        out.push_back(QualityPresetSpec{QualityPresetId::Experimental4K, "4K Experimental", 3840, 2160, 60, true, true, true, true, 2, 1000000, 2, 14ULL << 30});
+        out.push_back(QualityPresetSpec{QualityPresetId::Lite, "Lite", 960, 540, false, false, false, false, 2048, 1536ULL * 1024ULL * 1024ULL});
+        out.push_back(QualityPresetSpec{QualityPresetId::Safe, "Safe", 1280, 720, false, false, false, false, 25000, 4ULL << 30});
+        out.push_back(QualityPresetSpec{QualityPresetId::Balanced, "Balanced", 1920, 1080, true, true, true, true, 100000, 12ULL << 30});
+        out.push_back(QualityPresetSpec{QualityPresetId::Showcase, "Showcase", 2560, 1440, true, true, true, true, 500000, 14ULL << 30});
+        out.push_back(QualityPresetSpec{QualityPresetId::Experimental4K, "4K Experimental", 3840, 2160, true, true, true, true, 1000000, 14ULL << 30});
     }
     return out;
 }
@@ -872,10 +868,10 @@ QualityPresetSpec findQualityPresetSpec(const std::vector<QualityPresetSpec>& pr
     }
     // An incomplete preset file must not substitute Balanced for either raster preset.
     if (id == QualityPresetId::Lite) {
-        return QualityPresetSpec{QualityPresetId::Lite, "Lite", 960, 540, 30, false, false, false, false, 0, 2048, 4, 1536ULL * 1024ULL * 1024ULL};
+        return QualityPresetSpec{QualityPresetId::Lite, "Lite", 960, 540, false, false, false, false, 2048, 1536ULL * 1024ULL * 1024ULL};
     }
     if (id == QualityPresetId::Safe) {
-        return QualityPresetSpec{QualityPresetId::Safe, "Safe", 1280, 720, 30, false, false, false, false, 0, 25000, 4, 4ULL << 30};
+        return QualityPresetSpec{QualityPresetId::Safe, "Safe", 1280, 720, false, false, false, false, 25000, 4ULL << 30};
     }
     return QualityPresetSpec{};
 }

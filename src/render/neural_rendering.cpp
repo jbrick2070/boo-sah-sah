@@ -571,11 +571,6 @@ bool NeuralRenderingSuite::Impl::initTensorBuffers(const char* weightsSrc, bool&
 #endif
 }
 
-bool enableNeuralPreviewFeatures() noexcept {
-    // Retail Shader Model 6.10 LinAlg in Agility SDK 1.621.0 requires no experimental features or Developer Mode.
-    return false;
-}
-
 bool NeuralRenderingSuite::Impl::bindTargets(ID3D12Resource* hdr, ID3D12Resource* depth, uint32_t w, uint32_t h, uint64_t canvasGeneration) {
     const uint32_t halfW = (w + 1u) / 2u, halfH = (h + 1u) / 2u;
     if (canvasGeneration != 0u && canvasGeneration == boundGeneration &&
@@ -667,12 +662,6 @@ void NeuralRenderingSuite::skip(std::string reason) {
     if (impl_->ready) return;
     impl_->published = NeuralRenderingStats{};
     impl_->published.unavailableReason = std::move(reason);
-}
-
-void NeuralRenderingSuite::resetCache() noexcept {
-    impl_->cacheNeedsInit = true;
-    impl_->adamStep = 0;
-    impl_->published.cacheTrainingSteps = 0;
 }
 
 void NeuralRenderingSuite::shutdown() noexcept {

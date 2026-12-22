@@ -37,9 +37,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'CTest software label failed' }
           ctest --test-dir "$dir" --output-on-failure --no-tests=error -R '^BooResultsCard$'
           if ($LASTEXITCODE -ne 0) { throw 'BooResultsCard failed' }
-          & "$dir/boo_sah_sah.exe" --verify-film-benchmark warp --no-activate --mute
+          # The player is a GUI-subsystem exe, so a bare call neither waits nor sets $LASTEXITCODE.
+          # Only the WARP case runs here: the other BooFilmBenchmark tests need a hardware adapter.
+          ctest --test-dir "$dir" --output-on-failure --no-tests=error -R '^BooFilmBenchmark-warp$'
           if ($LASTEXITCODE -ne 0) { throw 'WARP film benchmark verification failed' }
-          & "$dir/boo_sah_sah.exe" --validate-cues --no-activate
+          & "$dir/boo_sah_sah.exe" --validate-cues --no-activate | Out-Host
           if ($LASTEXITCODE -ne 0) { throw 'Cue/manifest validation failed' }
       - name: Zero optional SDK static imports
         run: |

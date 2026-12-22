@@ -29,7 +29,7 @@ public:
         std::unique_ptr<IEffect> fallback);
 
     HardwareResult initializeEffects(bool injectPrimaryFailure = false);
-    void onSceneBoundary(uint32_t newActIndex, double filmTimeSeconds, bool retryQuarantined = false);
+    void onSceneBoundary(uint32_t newActIndex, double filmTimeSeconds);
     bool syncPresetBeforeFrame(const QualityPresetSpec& spec, bool allowImmediateResize, double filmTimeSeconds = 0.0);
     void setHudTelemetry(const HudTelemetrySnapshot& snapshot) noexcept;
     void setDisableRt(bool disable) noexcept;

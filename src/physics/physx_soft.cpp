@@ -39,6 +39,7 @@ struct PhysxSoftGenre::Impl {
         physx::PxVec4* restPos = nullptr;
         physx::PxDeformableVolumeMesh* mesh = nullptr; // its own: PhysX does not share a mesh's auxiliary data
         bool resting = false;
+        bool teleported = false; // placed since the last readback
     };
     physx::PxScene* scene = nullptr;
     physx::PxMaterial* stone = nullptr;
@@ -169,6 +170,7 @@ void PhysxSoftGenre::Impl::place(Microbe& m, const float air[3], uint32_t slot) 
     for (size_t i = 0; i < unitSim.size(); ++i) m.simVel[i] = fall;
     PxDeformableVolumeExt::copyToDevice(*m.body, PxDeformableVolumeDataFlag::eALL, m.simPos, m.simVel, m.collPos, m.restPos);
     m.resting = false;
+    m.teleported = true;
 }
 
 bool PhysxSoftGenre::Impl::buildScene(const std::vector<CityCollisionBox>& buildings) {
@@ -346,6 +348,8 @@ void PhysxSoftGenre::frame(double frameSeconds, bool paused, const std::vector<C
     float widestSquash = 0.0f;
     for (uint32_t i = 0; i < n; ++i) {
         auto& microbe = m.microbes[i];
+        const bool teleported = microbe.teleported; // read before this frame can place it again
+        microbe.teleported = false;
         const PxVec4* verts = m.readback.data() + size_t(i) * collVerts;
         PxVec3 mean(0.0f);
         for (uint32_t v = 0; v < collVerts; ++v) mean += PxVec3(verts[v].x, verts[v].y, verts[v].z);
@@ -391,6 +395,11 @@ void PhysxSoftGenre::frame(double frameSeconds, bool paused, const std::vector<C
         // Judged only across a step: at high frame rates many frames take none.
         if (m.stepsLast > 0) microbe.resting = m.havePrevious && moved < 0.002f * float(m.stepsLast);
         if (microbe.resting || centre.y < m.groundY - 5.0f) ++resting;
+        // No motion vector across the jump. After the resting test, which would otherwise see no movement.
+        if (teleported && lastPoses.size() == m.poses.size()) {
+            std::copy(now, now + 8, lastPoses.data() + size_t(i) * 8u);
+            std::copy(s, s + 3, lastStretch.data() + size_t(i) * 3u);
+        }
         // A body the solver has lost (a deep impact can do it) is dropped in afresh, not drawn.
         if (!std::isfinite(centre.x + centre.y + centre.z) || longest > 6.0f * microbe.radius) {
             m.place(microbe, air, uint32_t(m.microbes.size()) + i); // a ring above the others

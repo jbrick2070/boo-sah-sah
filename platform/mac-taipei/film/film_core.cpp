@@ -1136,7 +1136,7 @@ SceneConstants buildSceneConstants(
             c.showFlags |= 64u;
         if (visualMode == ShowVisualMode::SoloNPU ||
             (visualMode == ShowVisualMode::FullFilm360s && filmTime >= 150.f && filmTime < 195.f))
-            c.showFlags |= 32u;
+            c.showFlags |= visualMode == ShowVisualMode::FullFilm360s && f.playbackMode == PlaybackMode::FullFilm ? 32u | 256u : 32u;
         c.moodAccent = isHijack ? 0.5f : std::clamp(f.moodPaletteAccent, 0.0f, 1.0f);
         c.moodBloom = isHijack ? 0.35f : std::clamp(f.moodBloomStrength, 0.f, 1.f);
         c.moodLight = isHijack ? 0.35f : std::clamp(f.moodIntensity, 0.f, 1.f);

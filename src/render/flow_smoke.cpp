@@ -466,7 +466,6 @@ void FlowSmoke::simulate(bool enabled, float dtSeconds, const FlowSmokeSource* s
         m.grid.clear();
         m.gridSerial = 0;
         m.activeVoxels = 0;
-        const std::string reason = m.published.reason;
         m.published = FlowSmokeStats{};
         m.published.state = RendererFeatureState::Off;
         return;

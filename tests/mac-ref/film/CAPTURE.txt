@@ -45,3 +45,9 @@ NOTES
 - Native 960x540 capture is not supported by --film-captures (hardcoded to Showcase 2560x1440); the 28 _raster.png frames (D3D12_Raster_Safe_M1, rt_disabled=true, rt_status=Substituted, seek_repeat_equal=true, hdr_nonfinite_components=0) were Lanczos-downscaled to 960x540.
 - --film-capture-seconds accepts whole integers only, so fractional 10%/35%/60%/85% sample-range timestamps (.25/.5/.75) were rounded half-up to the nearest integer second within each scene.
 - Captured on NVIDIA GeForce RTX 5080 Laptop GPU (driver 32.0.16.2147); Showcase raster fallback disables DXR (Substituted) while keeping Showcase post/CUDA/Tensor defaults (no Lite preset flag on --film-captures).
+
+RECAPTURED 2026-12-22 (2.5.0.0)
+All 28 frames were captured again with build\x64-release\boo_integration_tests.exe and the command above plus --no-surface-relief, because the Mac player ships with surface relief off. The film grain changed in every frame; the camera changed at 92, 105-200, 238, 284, 305 and 326 s.
+Thresholds for those 14 moved frames are the Mac result minus 1 dB PSNR and 0.02 SSIM. The other 14 keep their earlier thresholds.
+Windows draws its CUDA particles in these references and the Mac simulates its own, so frames where the camera is close to particles match less well: 200 s (26.7 dB), 105 s (41.3 dB) and 92 s (43.5 dB). The frames from before this change differ in the same places.
+m1/m1_slice-30.png is the Mac player's own render, renewed for the new grain (at most 6/255 from the previous frame, no change in brightness).

@@ -672,9 +672,9 @@ bool testFallbackOrchestratorFaultIsolation() {
     BOO_CHECK(fbRenders == 1);
 
     // Verify scene boundary toast does not duplicate across repeated scene boundaries
-    orch.onSceneBoundary(1, 45.0, false);
+    orch.onSceneBoundary(1, 45.0);
     const size_t toastCountAfterFirst = orch.toasts().size();
-    orch.onSceneBoundary(2, 100.0, false);
+    orch.onSceneBoundary(2, 100.0);
     BOO_CHECK(orch.toasts().size() == toastCountAfterFirst);
 
     orch.shutdown();
@@ -840,6 +840,15 @@ bool testSettingsAndPathRedaction() {
         const bool accepted = loadSettingsFromToml(config, options);
         std::filesystem::remove(config);
         BOO_CHECK(accepted && options.enableCameraInput && options.masterVolume == 1.0f && options.width == 800);
+        // One misspelled switch is reported and skipped. The settings around it still count.
+        std::ofstream(config) << "[display]\nreduced_motion = true\nvsync = \"yse\"\nreduced_flash = true\n"
+                                 "[app]\nedition = \"midnigt\"\n";
+        AppSettings kept{};
+        std::string skipped;
+        const bool loaded = loadSettingsFromToml(config, kept, &skipped);
+        std::filesystem::remove(config);
+        BOO_CHECK(loaded && skipped.find("display.vsync") != std::string::npos);
+        BOO_CHECK(kept.motionScale == 0.35f && kept.reducedFlash && kept.vsync == AppSettings{}.vsync);
     }
 
     // Neural rendering: off by default so the film is untouched; each network and the solo view parse.
@@ -3431,6 +3440,7 @@ bool testSynthGoldenPcmHash() {
 #include "workout_governor_tests.hpp"
 #include "startup_progress_tests.hpp"
 #include "physx_suite_tests.hpp"
+#include "film_flight_tests.hpp"
 #include "last_light_tests.hpp"
 #include "gamepad_tests.hpp"
 
@@ -4238,6 +4248,10 @@ int main() {
     runTest("MirrorWitnessFrustum", testMirrorWitnessFrustum);
     runTest("DawnEgretFramingAndClearance", testDawnEgretFramingAndClearance);
     runTest("AuthoredFocusCues",testAuthoredFocusCues);
+    runTest("BenchmarkMomentsKeepTheirCamera", testBenchmarkMomentsKeepTheirCamera);
+    runTest("FilmFlightsAreSmooth", testFilmFlightsAreSmooth);
+    runTest("FilmFlightsClearTheSet", testFilmFlightsClearTheSet);
+    runTest("CityBitangentsKeepRoomsUpright", testCityBitangentsKeepRoomsUpright);
     runTest("DawnFocusSightline",testDawnFocusSightline);
     runTest("AircraftHeroFraming",testAircraftHeroFraming);
     runTest("ShowVisualModeRoutingAndEnamelMicrocosmKit", testShowVisualModeRoutingAndEnamelMicrocosmKit);

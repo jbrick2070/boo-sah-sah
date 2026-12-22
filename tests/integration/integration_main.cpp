@@ -411,7 +411,6 @@ bool testM1HeadlessDeterminismAndDxrVerification() {
     safeSpec.renderWidth = 1280;
     safeSpec.renderHeight = 720;
     safeSpec.allowDxr = false;
-    safeSpec.rtBounces = 0;
 
     // 1. Mandatory Raster Verification (runs on every D3D12 adapter including WARP)
     std::vector<uint8_t> img5s, img30s, img48Fresh;
@@ -510,7 +509,6 @@ bool testM1HeadlessDeterminismAndDxrVerification() {
         dxrSpec.id = QualityPresetId::Balanced;
         dxrSpec.label = "Balanced720Test";
         dxrSpec.allowDxr = true;
-        dxrSpec.rtBounces = 1;
 
         // Balanced uses 4 Karis bloom mips while Safe uses 3 (since v2.4.0.0), so compare
         // live RT toggle ('X') byte-for-byte against a fresh Balanced raster instance.
@@ -912,17 +910,15 @@ bool testPhase1BloomAndToneMapGate() {
         BOO_CHECK(neutralOut[0][0] == 0.0f && neutralOut[0][1] == 0.0f && neutralOut[0][2] == 0.0f);
         BOO_CHECK(std::fabs(neutralOut[1][0] - neutralOut[1][1]) < 1e-5f && std::fabs(neutralOut[1][1] - neutralOut[1][2]) < 1e-5f);
         // Verify film-path mid-gray (0.18 -> sRGB(0.26689871) = 0.553458) within 1/1023 of Phase 0 baseline
-        // after cancelling the deterministic IGN grain term at px=(1, 0), seed=42.
+        // after cancelling the deterministic grain term at px=(1, 0), seed=42 (triangularDither in the shader).
         {
-            auto fracF = [](float x) { return x - std::floor(x); };
-            auto ign = [&](float x, float y, uint32_t seed) {
-                const float jx = static_cast<float>(seed & 1023u) * 5.588238f;
-                const float jy = static_cast<float>((seed >> 10u) & 1023u) * 3.14159f;
-                return fracF(52.9829189f * fracF(0.06711056f * (x + jx) + 0.00583715f * (y + jy)));
+            const auto pcg = [](uint32_t v) {
+                const uint32_t state = v * 747796405u + 2891336453u;
+                const uint32_t word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+                return (word >> 22u) ^ word;
             };
-            const uint32_t grainSeed = neutralCb.ditherSeed ^ 0x2545F491u;
-            const float gx = 1.0f * 0.5f + 7.0f, gy = 0.0f * 0.5f + 7.0f;
-            const float triGrain = ign(gx, gy, grainSeed) - ign(gx + 17.0f, gy + 31.0f, grainSeed ^ 0x9E3779B9u);
+            const uint32_t h = pcg(1u + pcg(0u + pcg(neutralCb.ditherSeed ^ 0x2545F491u)));
+            const float triGrain = (float(h & 0xFFFFu) - float(h >> 16u)) / 65536.0f;
             const float baseMid = 0.553458f;
             const float expectedFilmMid = baseMid + triGrain * 0.014f * baseMid * (1.0f - baseMid) * 4.0f;
             BOO_CHECK(std::fabs(neutralOut[1][0] - expectedFilmMid) <= (1.0f / 1023.0f));
@@ -1058,6 +1054,22 @@ bool testNoActivateWindowTransitions() {
         SendMessageW(window.hwnd(), WM_KEYDOWN, key, 0x40000000);
         BOO_CHECK(!window.popCommand(actual));
     }
+    TransportCommand queued;
+    // Windows delivers F10 as a system key, unlike every other function key.
+    SendMessageW(window.hwnd(), WM_SYSKEYDOWN, VK_F10, 0);
+    BOO_CHECK(window.popCommand(queued) && queued == TransportCommand::SpawnMarbles);
+    SendMessageW(window.hwnd(), WM_SYSKEYDOWN, VK_F10, 0x40000000);
+    BOO_CHECK(!window.popCommand(queued));
+    // Playback keys pressed on the loading screen are dropped; Esc closes the app there.
+    {
+        AppWindow loading;
+        BOO_CHECK(loading.create("BOO loading keys test", 640, 360, false, true));
+        loading.showLoading();
+        for (WPARAM key : {WPARAM(VK_SPACE), WPARAM('N'), WPARAM('F')}) SendMessageW(loading.hwnd(), WM_KEYDOWN, key, 0);
+        BOO_CHECK(!loading.popCommand(queued) && !loading.closeRequested());
+        SendMessageW(loading.hwnd(), WM_KEYDOWN, VK_ESCAPE, 0);
+        BOO_CHECK(!loading.popCommand(queued) && loading.closeRequested());
+    }
     D3D12Context d3d;
     std::string error;
     BOO_CHECK(initializeTestD3D(d3d, window.hwnd(), window.clientWidth(), window.clientHeight(), false, true, &error));
@@ -1178,7 +1190,6 @@ bool testLiveFourPillarHardwareAttributionAndAbSplits() {
     spec.allowDxr = true;
     spec.allowCuda = true;
     spec.allowTensor = true;
-    spec.rtBounces = 1;
 
     M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false);
     BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
@@ -2015,6 +2026,45 @@ bool testMadameNNpuOpenVinoAndSoloNpuFailover() {
         d3d.shutdown();
     }
 
+    return true;
+}
+
+// The stage lights fade at the act's edges only while the whole film plays. Madame N's loop inside the film
+// starts at one edge and ends at the other with them on.
+bool testStageLightsFollowPlaybackMode() {
+    using namespace boo;
+    D3D12Context d3d;
+    std::string err;
+    BOO_CHECK(initializeTestD3D(d3d, nullptr, 960, 540, false, true, &err));
+    freezeDriverProfilingForTest(d3d);
+    auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
+    QualityPresetSpec spec = findQualityPresetSpec(presets, QualityPresetId::Showcase);
+    spec.renderWidth = 960;
+    spec.renderHeight = 540;
+    M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, ShowVisualMode::FullFilm360s);
+    BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+    struct Moment { double t; float motion, brighter; };
+    for (const Moment& m : {Moment{150.3, 0.35f, 1.2f}, Moment{193.5, 1.0f, 1.1f}, Moment{160.0, 1.0f, 0.0f}}) {
+        uint32_t w = 0, h = 0;
+        std::vector<uint8_t> film, loop;
+        auto ctx = makeNativeReferenceContext(std::llround(m.t * 48000.0), 0);
+        ctx.motionScale = m.motion;
+        fx.resetTo(ctx.filmTimeSeconds);
+        BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, film, w, h, &err));
+        ctx.playbackMode = PlaybackMode::SoloNPU;
+        ctx.playbackLoopStartSample = 7200000;
+        ctx.playbackLoopEndSample = 9360000;
+        fx.resetTo(ctx.filmTimeSeconds);
+        BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, loop, w, h, &err));
+        const double filmLuma = computeRgba8LumaMetrics(film).meanLuma, loopLuma = computeRgba8LumaMetrics(loop).meanLuma;
+        std::cout << "  Stage lights at " << m.t << " s: film " << filmLuma << ", loop " << loopLuma << "\n";
+        // Between the edges the lights are fully on in both, so the frames must agree exactly.
+        BOO_CHECK(m.brighter > 0.0f ? loopLuma > filmLuma * m.brighter : film == loop);
+    }
+    fx.shutdown();
+    d3d.waitForGpu();
+    BOO_CHECK(d3d.debugErrorCount() == 0);
+    d3d.shutdown();
     return true;
 }
 
@@ -3410,6 +3460,7 @@ int main(int argc, char** argv) {
     runTest("LiveFourPillarHardwareAttributionAndAbSplits", testLiveFourPillarHardwareAttributionAndAbSplits);
     runTest("StandaloneHardwareSolosRtCudaTensor", testStandaloneHardwareSolosRtCudaTensor);
     runTest("MadameNNpuOpenVinoAndSoloNpuFailover", testMadameNNpuOpenVinoAndSoloNpuFailover);
+    runTest("StageLightsFollowPlaybackMode", testStageLightsFollowPlaybackMode);
     runTest("FullFilm360sRevealsEditionsAndM7CombinedFailover", testFullFilm360sRevealsEditionsAndM7CombinedFailover);
     runTest("AudioReactiveDriveReachesCanvasDeterministically", testAudioReactiveDriveReachesCanvasDeterministically);
     runTest("Spout2CleanSenderAndLiveD3d11Receiver", testSpout2CleanSenderAndLiveD3d11Receiver);

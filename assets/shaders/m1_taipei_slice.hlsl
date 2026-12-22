@@ -66,11 +66,21 @@ float interleavedGradientNoise(float2 pixelPos, uint seed)
     return frac(52.9829189 * frac(dot(jittered, float2(0.06711056, 0.00583715))));
 }
 
+uint pcgHash(uint v)
+{
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+// Triangular noise in (-1, 1) with zero mean, from two independent halves of one integer hash.
+// Subtracting two shifted copies of interleaved gradient noise gives only two values (their phase
+// difference is constant), which prints a diagonal hatch over the picture.
 float triangularDither(float2 pixelPos, uint seed)
 {
-    float r0 = interleavedGradientNoise(pixelPos, seed);
-    float r1 = interleavedGradientNoise(pixelPos + float2(17.0, 31.0), seed ^ 0x9E3779B9u);
-    return (r0 - r1);
+    int2 cell = int2(floor(pixelPos));
+    uint h = pcgHash((uint)cell.x + pcgHash((uint)cell.y + pcgHash(seed)));
+    return ((float)(h & 0xFFFFu) - (float)(h >> 16u)) * (1.0 / 65536.0);
 }
 
 #if defined(BOO_TONEMAP_LEGACY)
@@ -2048,7 +2058,7 @@ float4 PSCompositeCanvas(VSCompositeOut pin) : SV_Target
 
         // Luminance-weighted film grain (strongest in the mid-tones, headroom-bounded near peak white).
         float lumS = saturate(dot(sdr, float3(0.2126f, 0.7152f, 0.0722f)));
-        float grain = triangularDither(pxPos * 0.5f + 7.0f, gDitherSeed ^ 0x2545F491u);
+        float grain = triangularDither(pxPos, gDitherSeed ^ 0x2545F491u);
         const float kGrainPeak = 0.014f;
         float grainDelta = grain * kGrainPeak * lumS * (1.0f - lumS) * 4.0f;
         if (grainDelta > 0.0f)
@@ -2059,7 +2069,7 @@ float4 PSCompositeCanvas(VSCompositeOut pin) : SV_Target
         sdr = clamp(sdr + grainDelta.xxx, 0.0f.xxx, 0.9995f.xxx);
     }
 
-    // Sample-deterministic 10-bit Triangular-PDF IGN dither (zero dependency on presentationFrame!)
+    // Sample-deterministic 10-bit triangular dither (zero dependency on presentationFrame!)
     if (!suppressDither)
     {
         float dither = triangularDither(pxPos, gDitherSeed) / 1023.0f;
@@ -5319,13 +5329,6 @@ cbuffer M1SceneCB : register(b0)
 
 RWStructuredBuffer<GpuLiveParticle> gOutParticles : register(u0);
 
-uint pcgHashSub(uint v)
-{
-    uint state = v * 747796405u + 2891336453u;
-    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
-}
-
 float rand01Sub(uint s)
 {
     return (float)(s & 0x00FFFFFFu) * (1.0 / 16777216.0);
@@ -5338,10 +5341,10 @@ void CSLiveParticlesSub(uint3 dtid : SV_DispatchThreadID)
     if (idx >= 8192u)
         return;
 
-    uint h0 = pcgHashSub(idx ^ gDeterministicSeed ^ 0x51A7E201u);
-    uint h1 = pcgHashSub(h0 + 0x9E3779B9u);
-    uint h2 = pcgHashSub(h1 + 0x85EBCA6Bu);
-    uint h3 = pcgHashSub(h2 + 0xC2B2AE35u);
+    uint h0 = pcgHash(idx ^ gDeterministicSeed ^ 0x51A7E201u);
+    uint h1 = pcgHash(h0 + 0x9E3779B9u);
+    uint h2 = pcgHash(h1 + 0x85EBCA6Bu);
+    uint h3 = pcgHash(h2 + 0xC2B2AE35u);
 
     float r0 = rand01Sub(h0);
     float r1 = rand01Sub(h1);

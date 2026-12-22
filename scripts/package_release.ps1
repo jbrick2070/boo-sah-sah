@@ -461,9 +461,11 @@ $VerifyRoot = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ("boo
 $VerifyDir = Join-Path $VerifyRoot 'app space & 100% ! (test)'
 $SavedPath = $env:PATH
 $Succeeded = $false
-function Invoke-Setup([string[]]$ExtraArguments = @(), [int]$ExpectedExit = 0) {
-    $Arguments = @('--silent', '--install-dir', "`"$VerifyDir`"", '--no-shortcuts', '--no-registry', '--no-launch', '--no-activate') + $ExtraArguments
-    $Process = Start-Process -FilePath $SetupPath -ArgumentList $Arguments -Wait -PassThru -WindowStyle Hidden
+function Invoke-Setup([string[]]$ExtraArguments = @(), [int]$ExpectedExit = 0, [string]$Directory = $VerifyDir, [string]$ErrorLog = '') {
+    $Arguments = @('--silent', '--install-dir', "`"$Directory`"", '--no-shortcuts', '--no-registry', '--no-launch', '--no-activate') + $ExtraArguments
+    $Redirect = @{}
+    if ($ErrorLog) { $Redirect.RedirectStandardError = $ErrorLog }
+    $Process = Start-Process -FilePath $SetupPath -ArgumentList $Arguments -Wait -PassThru -WindowStyle Hidden @Redirect
     if ($Process.ExitCode -ne $ExpectedExit) { throw "Setup expected exit $ExpectedExit, got $($Process.ExitCode)." }
 }
 try {
@@ -512,6 +514,9 @@ try {
         Pop-Location
     }
 
+    # Uninstall straight after an upgrade that kept config, so the kept files must be tracked.
+    Invoke-Setup @('--preserve-config')
+
     $TrackedFiles = @(Get-Content -LiteralPath (Join-Path $VerifyDir 'install_manifest.txt') |
         Where-Object { $_.StartsWith('FILE=') } | ForEach-Object { $_.Substring(5) })
     # A locked tracked file must fail synchronously and leave a retryable uninstall.
@@ -545,6 +550,7 @@ try {
         throw "Uninstaller left tracked files: $($Remaining -join ', ')"
     }
     if (-not (Test-Path -LiteralPath $UserFile)) { throw 'Uninstaller deleted untracked user data.' }
+    if (Test-Path -LiteralPath $Config) { throw 'Uninstall after a config-preserving upgrade left config behind.' }
     $InstalledFolders = $TrackedFiles | ForEach-Object { Split-Path -Parent $_ } | Sort-Object -Unique
     foreach ($Folder in $InstalledFolders) {
         if (!$Folder) { continue }
@@ -552,6 +558,35 @@ try {
         if ((Test-Path -LiteralPath $InstalledPath -PathType Container) -and !(Get-ChildItem -LiteralPath $InstalledPath -Force)) {
             throw "Uninstaller left an empty package directory: $Folder"
         }
+    }
+
+    # A folder that is not an install must be refused before anything in it changes.
+    $ForeignDir = Join-Path $VerifyRoot 'foreign project'
+    New-Item -ItemType Directory -Path $ForeignDir | Out-Null
+    $ForeignReadme = Join-Path $ForeignDir 'README.md'
+    [IO.File]::WriteAllText($ForeignReadme, 'Somebody else''s README.')
+    $ForeignHash = (Get-FileHash -LiteralPath $ForeignReadme).Hash
+    $ForeignLog = Join-Path $VerifyRoot 'foreign-setup.log'
+    Invoke-Setup -ExpectedExit 1 -Directory $ForeignDir -ErrorLog $ForeignLog
+    if ((Get-FileHash -LiteralPath $ForeignReadme).Hash -ne $ForeignHash -or
+        @(Get-ChildItem -LiteralPath $ForeignDir -Force).Count -ne 1) {
+        throw 'Setup changed a folder that is not a BOO SAH SAH install.'
+    }
+    if ((Get-Content -Raw -LiteralPath $ForeignLog) -notmatch 'empty or different folder') {
+        throw 'Setup did not say why it refused a foreign folder.'
+    }
+
+    # Earlier uninstallers left config\ behind. Setup must take such a folder back and keep the settings.
+    $LeftoverDir = Join-Path $VerifyRoot 'leftover settings'
+    New-Item -ItemType Directory -Path $LeftoverDir | Out-Null
+    Copy-Item -LiteralPath (Join-Path $StageDir 'config') -Destination $LeftoverDir -Recurse
+    $LeftoverConfig = Join-Path $LeftoverDir 'config\default.toml'
+    [IO.File]::AppendAllText($LeftoverConfig, "`r`n# Kept by the user`r`n")
+    $LeftoverHash = (Get-FileHash -LiteralPath $LeftoverConfig).Hash
+    Invoke-Setup -Directory $LeftoverDir
+    if ((Get-FileHash -LiteralPath $LeftoverConfig).Hash -ne $LeftoverHash -or
+        -not (Test-Path -LiteralPath (Join-Path $LeftoverDir 'install_manifest.txt'))) {
+        throw 'Setup did not reinstall over leftover settings.'
     }
     $Succeeded = $true
 } finally {

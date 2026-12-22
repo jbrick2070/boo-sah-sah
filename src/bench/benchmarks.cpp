@@ -1757,6 +1757,8 @@ BenchResultEntry runHardwareNvencMftBench(
         std::vector<double> perOutputIntervalsMs;
         const auto tEncodeStart = std::chrono::steady_clock::now();
         auto tPrevFrame = tEncodeStart;
+        auto tTimedStart = tEncodeStart; // moves to the last warm-up output
+        uint32_t timedStartFrames = 0;
         const auto readOutput = [&]() -> HRESULT {
             MFT_OUTPUT_DATA_BUFFER odb{};
             ComPtr<IMFSample> sample;
@@ -1776,6 +1778,9 @@ BenchResultEntry runHardwareNvencMftBench(
             if (!inspectOutputSample(sample.Get())) return E_FAIL;
             if (encodedFrames > cfg.warmupIterations) {
                 perOutputIntervalsMs.push_back(std::chrono::duration<double, std::milli>(now - tPrevFrame).count());
+            } else {
+                tTimedStart = now;
+                timedStartFrames = encodedFrames;
             }
             tPrevFrame = now;
             if (cb && ((encodedFrames & 7u) == 0u)) {
@@ -1843,7 +1848,10 @@ BenchResultEntry runHardwareNvencMftBench(
                              encodedFrames == totalFrames && totalCompressedBytes > 0 && annexBStartCodeVerified;
         out.status = out.outputVerified ? BackendStatus::Accelerated : BackendStatus::Faulted;
         if (totalEncodeSec > 0.0 && encodedFrames > 0) {
-            out.primaryScore = static_cast<double>(encodedFrames) / totalEncodeSec; // Sustained 1080p Encode FPS
+            // Sustained 1080p encode FPS over the timed frames, up to the last output (no drain or stall wait).
+            const double timedSec = std::chrono::duration<double>(tPrevFrame - tTimedStart).count();
+            if (timedSec > 0.0 && encodedFrames > timedStartFrames)
+                out.primaryScore = static_cast<double>(encodedFrames - timedStartFrames) / timedSec;
             const double filmDurationSec = static_cast<double>(encodedFrames) / static_cast<double>(kFps);
             out.secondaryScore = (filmDurationSec > 0.0)
                                      ? ((static_cast<double>(totalCompressedBytes) * 8.0) / (filmDurationSec * 1e6))

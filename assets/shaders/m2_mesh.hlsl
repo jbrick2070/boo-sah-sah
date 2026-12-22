@@ -266,6 +266,12 @@ float interleavedGradientNoise(float2 pix) {
     return frac(52.9829189 * frac(0.06711056 * floor(pix.x) + 0.00583715 * floor(pix.y)));
 }
 
+// World position for patterns laid on the ground. Taipei's district moves and shrinks as the film settles
+// into the dawn window; its puddles and paving tones move with it.
+float2 groundPatternXz(float3 p, uint part) {
+    return (act == 2u && part < 200u) ? (p.xz - taipeiKit.xz) * taipeiKit.w + float2(18.5, 60.0) : p.xz;
+}
+
 float puddleMask(float2 xz) {
     float a = 0.5 + 0.5 * sin(xz.x * 0.43 + sin(xz.y * 0.31) * 1.4);
     float b = 0.5 + 0.5 * cos(xz.y * 0.67 - sin(xz.x * 0.52) * 1.2);
@@ -422,6 +428,9 @@ SanctuarySpot sanctuarySpot(float side) {
     float3 cool = side < 0.0 ? float3(0.10, 0.80, 1.00) : float3(0.35, 0.19, 0.85);
     float3 warm = side < 0.0 ? float3(0.96, 0.24, 0.38) : float3(1.00, 0.53, 0.18);
     spot.radiance = lerp(cool, warm, wheel) * (1.05 + 0.80 * (moodBloom - 0.5) * travel);
+    // In the film the stage lights come up after 2:30 and go down before 3:15, so neither act edge shows
+    // them switching. Bit 256 is set only while the whole film plays: Madame N's own loop keeps them on.
+    if ((showFlags & 256u) != 0u) spot.radiance *= smoothstep(150.4, 155.5, time) * (1.0 - smoothstep(191.5, 194.6, time));
     return spot;
 }
 
@@ -436,6 +445,8 @@ float3 sanctuaryBeam(SanctuarySpot spot, float3 ray, float surfaceDistance) {
     float3 radial = path - along * spot.axis;
     float core = exp2(-2.0 * dot(radial, radial) / (radius * radius));
     float reach = smoothstep(0.0, 0.5, along) * (1.0 - smoothstep(4.8, 7.0, along));
+    // Thin the haze right at the lens, so flying through a beam does not wash out the whole frame.
+    reach *= smoothstep(0.1, 1.8, t);
     return spot.radiance * core * reach * (0.36 + 0.48 * moodBloom);
 }
 
@@ -2473,7 +2484,7 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
         outHitGeomNormal = hitNGeom;
         outHitNormal = hitN;
 
-        float wetP = (hm == 1u) ? puddleMask(p.xz) : 0.0;
+        float wetP = (hm == 1u) ? puddleMask(groundPatternXz(p, hitPart)) : 0.0;
         float hRoughDry = clamp(hOrm.y, 0.03, 0.98);
         float hRough = hRoughDry;
         if (hm == 1u) {
@@ -3371,7 +3382,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     bool groundMacroActive = surfaceReliefEnabled() && !phase3Protected &&
                              (matId == 1u || matId == 2u || matId == 39u);
     [branch] if (groundMacroActive) {
-        m = groundMacro(i.world.xz);
+        m = groundMacro(groundPatternXz(i.world, partId));
         base *= 1.0f + 0.10f * m;
     }
 #endif
@@ -3390,7 +3401,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     float nz = sqrt(saturate(1.0 - dot(nxy, nxy)));
     float3 n = norm(T * nxy.x + B * nxy.y + nGeom * nz);
 
-    float wetPuddle = (matId == 1u) ? puddleMask(i.world.xz) : 0.0;
+    float wetPuddle = (matId == 1u) ? puddleMask(groundPatternXz(i.world, partId)) : 0.0;
     float texAO = ormSample.x;
     float rough = clamp(ormSample.y, 0.020, 0.98);
 #if !defined(BOO_ALPHA_CUTOUT) && !defined(BOO_GLASS_REFRACTION)
@@ -4436,11 +4447,12 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
                 float growth = smoothstep(276.0, 328.0, time) * (1.0 - smoothstep(333.0, 337.5, time));
                 float bladeDepth = uBlade + 0.38 * abs(vBlade);
                 float mineral = growth * (1.0 - smoothstep(growth - 0.16, growth + 0.18, bladeDepth));
-                float ribs = 0.5 + 0.5 * cos(kTwoPi * (7.0 * uBlade - 1.7 * vBlade * vBlade));
-                ribs = lerp(ribs, 0.5, smoothstep(0.025, 0.08, uvWidth.x));
-                float3 nacre = lerp(float3(0.09, 0.34, 0.30), float3(0.87, 0.65, 0.40),
-                                     saturate(0.20 + 0.55 * ribs + 0.22 * n.y));
-                glassTrans = lerp(glassTrans, nacre * (0.45 + 0.42 * saturate(dot(n, sunDir))), mineral * 0.76);
+                // Fine growth lines, as in enamel, over a glaze that warms from the root of the blade outwards.
+                float ribs = 0.5 + 0.5 * cos(kTwoPi * (23.0 * uBlade - 5.6 * vBlade * vBlade));
+                ribs = lerp(ribs, 0.5, smoothstep(0.008, 0.024, uvWidth.x));
+                float3 nacre = lerp(float3(0.16, 0.40, 0.38), float3(0.87, 0.68, 0.46),
+                                     saturate(0.10 + 0.62 * uBlade + 0.12 * ribs + 0.22 * n.y));
+                glassTrans = lerp(glassTrans, nacre * (0.45 + 0.42 * saturate(dot(n, sunDir))), mineral * 0.58);
                 glassTrans += enamelSheen(i.uv.xy, uvWidth, n, v, T) * mineral * sheenIrradiance;
             }
             float reflMix = isThinCrystalPetal

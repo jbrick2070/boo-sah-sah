@@ -1854,16 +1854,20 @@ int main(int argc, char** argv) {
 
     // Pre-scan for custom --config before loading defaults
     AppSettings settings{};
+    bool configNamed = false;
     for (size_t i = 0; i + 1 < rawArgs.size(); ++i) {
         if (rawArgs[i] == "--config") {
             settings.configPath = rawArgs[i + 1];
+            configNamed = true;
         }
     }
 
     const auto resolvedConfig = resolveResourcePath(settings.configPath);
     std::string cfgErr;
-    if (!loadSettingsFromToml(resolvedConfig, settings, &cfgErr)) {
-        // Non-fatal: built-in defaults remain active
+    const bool configLoaded = loadSettingsFromToml(resolvedConfig, settings, &cfgErr);
+    if (configNamed && !cfgErr.empty()) {
+        std::cerr << "Config error: " << cfgErr << '\n';
+        return 2;
     }
 
     std::string cliErr;
@@ -1940,6 +1944,7 @@ int main(int argc, char** argv) {
         BOO_LOG_WARN("Reflex", "Frame Warp unavailable. Requesting Reflex Low Latency On.");
     }
     BOO_LOG_INFO("Startup", "BOO SAH SAH — The Glass Orchid Protocol");
+    if (!cfgErr.empty()) BOO_LOG_WARN("Startup", (configLoaded ? "Setting skipped. " : "Built-in settings in use. ") + cfgErr);
 
     // 1. Load quality presets + validate cue sheet & asset manifest
     const auto presets = loadQualityPresets(resolveResourcePath(settings.presetsPath));
@@ -2571,7 +2576,7 @@ int main(int argc, char** argv) {
     if (audioClockReady && !window.closeRequested()) audio.setPaused(false);
     const int64_t initialSample = clock.currentSample();
     size_t lastActIdx = SIZE_MAX;
-    orchestrator.onSceneBoundary(0, clock.currentSeconds(), false);
+    orchestrator.onSceneBoundary(0, clock.currentSeconds());
 
     if (settings.runBenchOnStart && !window.closeRequested()) {
         startBackgroundBenchSweep();
@@ -3066,6 +3071,7 @@ int main(int argc, char** argv) {
     if (running && lowMemoryLiteStart) {
         showTransientNotice("notice.lite_low_memory", L"Starting in Lite: this PC has little graphics memory");
     }
+    bool holdingDisplay = false; // Released by Windows when this thread ends.
     while (running && !window.closeRequested() && window.pumpMessages() && !checkTimedExit()) {
         auto cpuFrameT0 = std::chrono::steady_clock::now();
         bool manualPresetChanged = false;
@@ -4229,7 +4235,7 @@ int main(int argc, char** argv) {
         const bool sceneChanged = (actIdx != lastActIdx);
         if (sceneChanged) {
             lastActIdx = actIdx;
-            orchestrator.onSceneBoundary(static_cast<uint32_t>(actIdx), tick.filmTimeSeconds, false);
+            orchestrator.onSceneBoundary(static_cast<uint32_t>(actIdx), tick.filmTimeSeconds);
         }
 
         const auto videoMemory = d3d.queryLocalVideoMemory();
@@ -4329,6 +4335,12 @@ int main(int argc, char** argv) {
         fctx.dtSeconds = tick.dtSeconds;
         fctx.seeking = (tick.state == TransportState::Seeking);
         fctx.paused = (clock.state() == TransportState::Paused);
+        // Watching a film is not input, so Windows would dim the screen halfway through it. Hold the display
+        // only while the film runs in a visible window; pausing, ending or minimizing lets it sleep again.
+        if (const bool hold = isTransportActivelyPlaying(clock.state()) && !window.isMinimized(); hold != holdingDisplay) {
+            SetThreadExecutionState(hold ? (ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) : ES_CONTINUOUS);
+            holdingDisplay = hold;
+        }
         fctx.randomSeed = activeCue.deterministicSeed;
         fctx.actIndex = static_cast<uint32_t>(actIdx);
         fctx.actProgress = actProg;

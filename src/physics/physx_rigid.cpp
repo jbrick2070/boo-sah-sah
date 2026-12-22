@@ -226,6 +226,7 @@ void PhysxRigidGenre::frame(double frameSeconds, bool paused, const std::vector<
                 if ((nextShower && body->isSleeping()) || y < m.groundY - 5.0f) {
                     ++lifted;
                     m.place(body, m.radius[idx], air);
+                    m.lastPose[size_t(idx) * 8u + 7u] = 0.0f; // teleported: no motion on its first frame there
                     body->wakeUp();
                     --budget;
                 }

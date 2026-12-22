@@ -77,6 +77,8 @@ void PhysxFluidGenre::Impl::releaseScene() {
     statics.clear();
     scene->release();
     scene = nullptr;
+    previous.clear(); // the next scene's drops have no earlier pose
+    frameOut.count = 0;
     if (water) water->release();
     if (material) material->release();
     water = nullptr;
@@ -226,7 +228,7 @@ void PhysxFluidGenre::frame(double frameSeconds, double filmSeconds, bool paused
                                            sizeof(PxVec4) * kMaxParticles);
     }
     // Water that has pooled in the streets, or run out of the city, falls again as fresh rain.
-    bool respawned = false;
+    std::vector<uint32_t> respawned;
     if (!paused) {
         uint32_t budget = static_cast<uint32_t>(std::min(frameSeconds, 0.1) * 1200.0) + 1u;
         for (uint32_t i = 0; i < kMaxParticles && budget; ++i) {
@@ -234,18 +236,23 @@ void PhysxFluidGenre::frame(double frameSeconds, double filmSeconds, bool paused
             const float dx = p.x - air[0], dz = p.z - air[2];
             if (p.y < m.groundY + 0.8f || dx * dx + dz * dz > 160.0f * 160.0f || !std::isfinite(p.y)) {
                 m.host[i] = m.rainDrop(air);
-                m.hostVelocity[i] = PxVec4(0.0f, -6.0f, 0.0f, 0.0f);
-                respawned = true;
+                respawned.push_back(i);
                 --budget;
             }
         }
     }
-    if (respawned) {
-        // Velocities of untouched particles are left alone: only positions and the reset drops are written.
+    if (!respawned.empty()) {
+        // The upload covers every particle, so the velocities are read back first: only the reset drops change.
         PxScopedCudaLock lock(*cuda);
+        cuda->getCudaContext()->memcpyDtoH(m.hostVelocity.data(), reinterpret_cast<CUdeviceptr>(m.buffer->getVelocities()),
+                                           sizeof(PxVec4) * kMaxParticles);
+        for (const uint32_t i : respawned) m.hostVelocity[i] = PxVec4(0.0f, -6.0f, 0.0f, 0.0f);
+        cuda->getCudaContext()->memcpyHtoD(reinterpret_cast<CUdeviceptr>(m.buffer->getVelocities()), m.hostVelocity.data(),
+                                           sizeof(PxVec4) * kMaxParticles);
         cuda->getCudaContext()->memcpyHtoD(reinterpret_cast<CUdeviceptr>(m.buffer->getPositionInvMasses()), m.host.data(),
                                            sizeof(PxVec4) * kMaxParticles);
         m.buffer->raiseFlags(PxParticleBufferFlag::eUPDATE_POSITION);
+        m.buffer->raiseFlags(PxParticleBufferFlag::eUPDATE_VELOCITY);
     }
     const float windAtAir[3] = {air[0], air[1] + 30.0f, air[2]};
     const auto wind = windAt(windAtAir, static_cast<float>(filmSeconds));
@@ -262,6 +269,8 @@ void PhysxFluidGenre::frame(double frameSeconds, double filmSeconds, bool paused
         out[3] = 0.0f; out[4] = 0.0f; out[5] = 0.0f; out[6] = 1.0f; out[7] = kDrawRadius;
     }
     if (!hadPrevious) m.previous = m.poses;
+    // A fresh drop did not fly there from the street: no motion on its first frame.
+    for (const uint32_t i : respawned) std::copy_n(m.poses.data() + size_t(i) * 8u, 8u, m.previous.data() + size_t(i) * 8u);
     m.frameOut.count = kMaxParticles;
     m.frameOut.poses = m.poses.data();
     m.frameOut.previousPoses = m.previous.data();

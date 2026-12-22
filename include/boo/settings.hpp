@@ -32,14 +32,11 @@ struct QualityPresetSpec {
     std::string label = "Balanced";
     uint32_t renderWidth = 1920;
     uint32_t renderHeight = 1080;
-    uint32_t targetFps = 60;
     bool allowDxr = true;
     bool allowCuda = true;
     bool allowTensor = true;
     bool allowNpu = true;
-    uint32_t rtBounces = 1;
     uint32_t particleBudget = 100000;
-    uint32_t tensorResolutionDivisor = 2;
     uint64_t softVramLimitBytes = 12ULL * 1024ULL * 1024ULL * 1024ULL;
 };
 
@@ -88,7 +85,6 @@ struct AppSettings {
     bool startInExploreMode = false;
     uint32_t initialExplorePreset = 0;
 
-    int32_t sampleRate = 48000;
     bool mute = false;
     float masterVolume = 0.75f;
     bool forceSilentClock = false;
@@ -142,6 +138,7 @@ struct AppSettings {
 };
 
 bool startupTimingShouldSave(const AppSettings& settings) noexcept;
+// False leaves ioSettings untouched. True with an error message means one misspelled value was skipped.
 bool loadSettingsFromToml(const std::filesystem::path& path, AppSettings& ioSettings, std::string* outError = nullptr);
 bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioSettings, std::string* outError = nullptr);
 std::string buildCliHelpText();

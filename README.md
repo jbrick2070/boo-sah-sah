@@ -4,7 +4,7 @@ A six-minute spy-noir film for Windows 11 x64 (Direct3D 12) and [Apple Silicon M
 
 The default presentation (`assets/cues/film_360s.json`) is the **six-minute (`360.000 s`, `17,280,000` samples @ `48 kHz`) seven-act film** spanning Shanghai, Shenzhen, Taipei, the Enamel Microcosm, and the Botanical Glass Orchid Sanctuary, with **Family** and **Midnight** editions, captions, four standalone Hardware Solos (`RT`, `CUDA`, `Tensor`, `NPU`), clean **Spout2** VJ texture sharing, and strictly opt-in **Signal Hijack** video/webcam compression art. The M2 180-second three-city trilogy (`assets/cues/m2_trilogy_180s.json`) and M1 60-second Taipei vertical slice (`assets/cues/m1_taipei_60s.json`) remain directly playable via `--cue`.
 
-This is pure cinema: there is no gameplay, combat, free camera, or picking.
+This is pure cinema: there is no gameplay or combat. Press **F** to leave the film's camera and fly freely (Explore mode).
 
 ---
 
@@ -37,7 +37,7 @@ python tools/fetch_dlss.py build/dependencies/nvidia_dlss
 
 Use [Reflex diagnostics](docs/REFLEX_STATUS.md) to check the effective mode. `--no-streamline` starts without the NVIDIA presentation plugins.
 
-> **One App, One Installer (`BooSahSah-Setup-win64.exe`)**: Running `./scripts/package_release.ps1` packs the unified `boo_sah_sah.exe` application (including `--bench` and `--validate-cues`), compiled DXIL shaders, seven `.bmesh` scenes, cues, configs, and (when `.venv` OpenVINO is present) a compact `openvino\` Intel NPU runtime sidecar into a single LZMS-compressed per-user Windows installer (`%LOCALAPPDATA%\Programs\BooSahSah`, zero UAC elevation required, includes `Uninstall-BooSahSah.exe`). When OpenVINO DLLs are absent, playback uses the deterministic `ScriptedDirector`.
+> **One App, One Installer (`BooSahSah-Setup-win64.exe`)**: Running `./scripts/package_release.ps1` packs the unified `boo_sah_sah.exe` application (including `--bench` and `--validate-cues`), compiled DXIL shaders, eight `.bmesh` meshes, cues, configs, and (when `.venv` OpenVINO is present) a compact `openvino\` Intel NPU runtime sidecar into a single LZMS-compressed per-user Windows installer (`%LOCALAPPDATA%\Programs\BooSahSah`, zero UAC elevation required, includes `Uninstall-BooSahSah.exe`). When OpenVINO DLLs are absent, playback uses the deterministic `ScriptedDirector`.
 
 Setup runs extraction on a worker thread and keeps Cancel responsive. Cancellation waits for the current operation before rolling back. Upgrades preserve existing configuration by default; `--replace-config` explicitly installs the packaged defaults. Close the app before upgrading: setup rejects a running app or locked destination files. The application and native installer use the static MSVC runtime. Release and Debug CI build, validate cues, audit optional imports, and exercise packaging, upgrades, rollback, and native uninstallation.
 
@@ -85,7 +85,7 @@ Debug-layer absence is recorded as unavailable, never as proof of zero warnings.
 | `L` | Toggle looping |
 | `M` | Toggle mute |
 | `-` / `=` (or `Down` / `Up`) | Trim master volume by `5%` (`0–100%`) |
-| `Q` | Cycle quality preset (`Safe` -> `Balanced` -> `Showcase` -> `4K Experimental`) |
+| `Q` | Cycle quality preset (`Safe` -> `Balanced` -> `Showcase` -> `4K Experimental` -> `Lite`) |
 | `E` | Toggle **Family** / **Midnight** edition |
 | `K` | Toggle lower-third captions (`--captions` / `--no-captions`) |
 | `X` | Toggle live **DXR RayQuery** / SM 6.0 raster substitute |
@@ -116,7 +116,7 @@ Capability detection and verified execution are strictly separate across all fiv
 5. **Codec & Opt-In Media (`V`, `W`)**: In-memory Hardware H.264 MFT encode -> Annex-B verification -> H.264 decode round-trip (`1280x720 NV12`), with optional `--media-input <path>` and `--camera-input` (displaying an always-visible crimson `LIVE CAMERA` indicator when webcam is open) and `SHADER SIGNAL` substitute fallback.
 6. **Spout2 Clean Sender (`O`, `--enable-spout`)**: Publishes Pass-3 `CanvasClean` (`16:9`) via LUID-matched shared `BGRA8` texture and `SpoutSenderNames` shared memory—completely free of Pass-4 HUD, captions, and A/B overlays.
 
-The seven-mesh pipeline adds `enamel_cathedral`, `microbial_sanctuary`, and `dawn_alcove` to the four original city/orchid assets. Presentation typography uses 60 original capsule-SDF vector glyphs, including Latin lettering, 台北, and Chinese numerals 一 through 七 paired with Roman act numbers. This is a small title alphabet, not a general Chinese font.
+The eight-mesh pipeline adds `enamel_cathedral`, `microbial_sanctuary`, `dawn_alcove`, and `taipei_basin_relief` to the four original city/orchid assets. The basin relief uses USGS SRTM terrain data distributed through Mapzen Terrain Tiles ([attribution](LICENSES.md)). Presentation typography uses 62 original capsule-SDF vector glyphs, including Latin lettering, 台北, and Chinese numerals 一 through 七 paired with Roman act numbers. This is a small title alphabet, not a general Chinese font.
 
 Glass shading uses a single geometry refraction ray with an environment-dispersion approximation. It is not a multi-bounce spectral path tracer. The raster substitute preserves the film's composition and palette but cannot reproduce full DXR geometry reflections. The score integrates modulated oscillator phase and crossfades edition voices to avoid abrupt changes when seeking or switching editions.
 

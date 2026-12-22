@@ -313,6 +313,8 @@ The row shows the simulation's GPU time (`SIM`), the ray march's GPU time (`RAY`
 
 **The opening, "Last Light".** The full film now opens at dusk on the Taipei terrace. A low camera skims the reflecting pool towards the setting sun, so the water is a sheet of gold (at that grazing angle water reflects nearly half the sky; seen from above it reflects only a few per cent, so the shot is low on purpose). A vermilion silk banner streams in the terrace wind, then the camera turns upwind to a kettle of 32 black kites circling beside Taipei 101 as the sun sets and the city switches on, window by window, before it descends to the orchid as it blooms. The kites lean with the same wind that moves the banner. Thirty-two is deliberate: Taiwan's 2025 survey counted about a thousand black kites in the whole country. The blimp joins the city after the opening.
 
+**Camera flights.** From 1:30 to 3:27 the film is one unbroken take: the camera flies through the orchid's glass between acts, up the woven canopy, over the crown of the arch and out to meet the courier drone. Later it flies with the black kites into the afterglow (3:46), comes home over the gardens (4:35) and spirals down around Taipei 101 (5:01). The camera banks into its turns with the kites and on the way home. Reduced Motion turns all of these flights off and keeps the gentler camera. Reduced Flash keeps the earlier kite shot, because it also slows the birds.
+
 **Physics in the film itself.** Some of the film's own motion is now simulated with PhysX offline and played back from files in `assets/physics`, so it is identical every run and seeks exactly, and needs no physics library to play:
 - The parcel case hangs from the courier drone on a real line and swings with the drone's motion and the wind as it is lowered to the dock (2:43 to 2:53.5), settling exactly on the dock. The honest swing is small, about 4 cm.
 - Madame N's brass iris opens as a geared mechanism: its four vanes turn on their own pivots, coupled to an actuator ring by gear joints, following the stage director's iris value.
@@ -388,7 +390,7 @@ By default, BOO SAH SAH never accesses user media files, cameras, or microphones
 
 - **Photosensitivity & Motion Comfort**:
   - `--reduced-flash` (or `reduced_flash = true` in `config/default.toml`) clamps transient lighting pulses to a smooth envelope.
-  - `--reduced-motion` (or `reduced_motion = true` in `config/default.toml`) dampens orbital camera excursion (`motion_scale = 0.35`).
+  - `--reduced-motion` (or `reduced_motion = true` in `config/default.toml`) dampens orbital camera excursion (`motion_scale = 0.35`) and replaces the camera flights with the gentler camera.
   - `[K]` / `--captions` toggles high-contrast lower-third captions for all narrative beats.
 - **Diagnostics & Reproducible Benchmarks**:
   - Diagnostic JSON/CSV files are written **only** when explicitly requested via `--export-diagnostics <path>`, `--export-bench <path>`, `--export-bench-csv <path>`, or `boo_bench.exe`.

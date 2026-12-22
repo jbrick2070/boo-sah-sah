@@ -28,7 +28,9 @@ struct PreviewError: Error, CustomStringConvertible {
 
 final class PreviewAppDelegate: NSObject, NSApplicationDelegate {
     var timedRunPending = false
+    var onWillTerminate: (() -> Void)?
     func applicationWillTerminate(_ notification: Notification) {
+        onWillTerminate?()
         if timedRunPending {
             fputs("Timed playback ended before the presentation audit finished.\n", stderr)
             exit(1)
@@ -472,7 +474,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
 
     /// Every transport action reaches the song at once; the deck's timer is only a backup and the fade.
     private func transport(seeking: Bool = true, _ action: (FilmTransportClock) -> Void) {
-        guard let clock = transportClock else { return }
+        // After a render failure the picture is frozen for good; sound must not restart over it.
+        guard let clock = transportClock, recordedLiveCommandFailure() == nil else { return }
         onTransport?()
         action(clock)
         var reset = seeking || demoRayMode == .held
@@ -2229,6 +2232,9 @@ func printHelp() {
         let app = NSApplication.shared
         let delegate = PreviewAppDelegate()
         delegate.timedRunPending = liveDurationSeconds != nil
+        // Closing the window also ends here. Pausing releases the display before the process goes.
+        delegate.onWillTerminate = { [weak renderer] in renderer?.transportClock?.pause() }
+        transportClock.keepsDisplayAwake = true
         let technologyPanel = TechnologyPanel(pipeline: renderer.pipeline,
                                               resourcesURL: resources,
                                               strings: strings,

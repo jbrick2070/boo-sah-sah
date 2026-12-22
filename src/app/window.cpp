@@ -130,6 +130,10 @@ LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 return 0;
             }
             if (wParam == VK_MENU) return 0; // Keep Alt available as sun-orbit / slow-camera modifier without menu freeze
+            if (wParam == VK_F10) { // Windows sends F10 as a system key; unhandled, it would open menu mode.
+                if (!(lParam & 0x40000000)) self->pushMarbleKeyFromWndProc();
+                return 0;
+            }
             break;
         }
         case WM_SYSKEYUP: {
@@ -212,10 +216,7 @@ LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                     case VK_F9:
                         self->pushCommandFromWndProc((GetKeyState(VK_SHIFT) & 0x8000) ? TransportCommand::ResetAovMode : TransportCommand::CycleAovMode);
                         return 0;
-                    case 'Y':
-                    case VK_F10:
-                        self->pushCommandFromWndProc((GetKeyState(VK_SHIFT) & 0x8000) ? TransportCommand::ClearMarbles : TransportCommand::SpawnMarbles);
-                        return 0;
+                    case 'Y': self->pushMarbleKeyFromWndProc(); return 0;
                     case 'Z':
                         self->pushCommandFromWndProc((GetKeyState(VK_SHIFT) & 0x8000) ? TransportCommand::PrevMusicTrack : TransportCommand::NextMusicTrack);
                         return 0;
@@ -254,7 +255,7 @@ LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         return 0;
                     case 'M':
                         if (inExplore) {
-                            self->pushCommandFromWndProc((GetKeyState(VK_SHIFT) & 0x8000) ? TransportCommand::ClearMarbles : TransportCommand::SpawnMarbles);
+                            self->pushMarbleKeyFromWndProc();
                         } else {
                             self->pushCommandFromWndProc(TransportCommand::ToggleMute);
                         }
@@ -786,7 +787,19 @@ bool AppWindow::consumeResizeFlag() noexcept {
 void AppWindow::pushCommandFromWndProc(TransportCommand cmd) {
     if (cmd == TransportCommand::ToggleCameraRuntime &&
         (loading_ || closeRequested_ || minimized_ || isInModalLoop() || !isForegroundNow())) return;
+    if (loading_) {
+        // Nothing is playing yet, so a playback key must not wait in the queue and act on the film's first
+        // frame. Closing the app works at once, as the window's close button does.
+        if (cmd == TransportCommand::Quit) { closeWhileLoadingFromWndProc(); return; }
+        if (cmd != TransportCommand::ToggleFullscreen && cmd != TransportCommand::LeaveFullscreen &&
+            cmd != TransportCommand::SystemSuspend && cmd != TransportCommand::SystemResume) return;
+    }
     commandQueue_.push_back(cmd);
+}
+
+void AppWindow::pushMarbleKeyFromWndProc() {
+    pushCommandFromWndProc((GetKeyState(VK_SHIFT) & 0x8000) ? TransportCommand::ClearMarbles
+                                                            : TransportCommand::SpawnMarbles);
 }
 
 void AppWindow::onResizeFromWndProc(uint32_t w, uint32_t h, bool minimized) {

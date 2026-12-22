@@ -564,12 +564,8 @@ bool performInstall(const InstallOptions& opts, std::wstring& outError, InstallP
     if (!progress.checkpoint(outError)) return false;
     progress.update(0);
     std::error_code ec;
-    InstallTransaction transaction(opts.installDir, outError);
-    if (!transaction.begin()) {
-        outError = L"Cannot create destination folder: " + opts.installDir.wstring();
-        return false;
-    }
 
+    // Read every entry before touching the destination, so a refusal changes nothing.
     size_t pos = 0;
     uint32_t fileCount = 0;
     if (!readU32(rawArchive.data(), rawArchive.size(), pos, fileCount) || fileCount == 0 || fileCount > 10000u) {
@@ -577,33 +573,11 @@ bool performInstall(const InstallOptions& opts, std::wstring& outError, InstallP
         return false;
     }
 
-    std::vector<std::wstring> installedRelFiles;
-    installedRelFiles.reserve(fileCount + 2u);
-    uint64_t totalBytesWritten = 0;
+    struct ArchiveFile { fs::path relative; size_t offset; size_t size; };
+    std::vector<ArchiveFile> files;
+    files.reserve(fileCount);
     std::set<std::wstring> archivePaths;
-    std::vector<fs::path> previousFiles;
-    std::vector<fs::path> previousShortcuts;
-    bool previouslyRegistered = false;
-    {
-        std::ifstream oldManifest(opts.installDir / kManifestFile);
-        std::string line;
-        while (std::getline(oldManifest, line)) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            if (line.rfind("FILE=", 0) == 0) {
-                fs::path rel(utf8ToWide(line.substr(5)));
-                if (isSafeRelativeArchivePath(rel)) previousFiles.push_back(rel);
-            } else if (line.rfind("SHORTCUT=", 0) == 0) {
-                const fs::path shortcut(utf8ToWide(line.substr(9)));
-                if (shortcut == knownShortcutFolder(FOLDERID_Programs) / L"BOO SAH SAH.lnk" ||
-                    shortcut == knownShortcutFolder(FOLDERID_Desktop) / L"BOO SAH SAH.lnk") previousShortcuts.push_back(shortcut);
-            } else if (line == "REGISTER_UNINSTALL=1") {
-                previouslyRegistered = true;
-            }
-        }
-    }
-
     for (uint32_t i = 0; i < fileCount; ++i) {
-        if (!progress.checkpoint(outError)) return false;
         uint32_t pathLen = 0;
         if (!readU32(rawArchive.data(), rawArchive.size(), pos, pathLen) || pathLen == 0 || pathLen > 1024u ||
             pos + pathLen > rawArchive.size()) {
@@ -631,19 +605,74 @@ bool performInstall(const InstallOptions& opts, std::wstring& outError, InstallP
             outError = L"Duplicate or reserved archive entry.";
             return false;
         }
+        files.push_back({relPath, pos, static_cast<size_t>(dataLen)});
+        pos += static_cast<size_t>(dataLen);
+    }
+    if (pos != rawArchive.size()) { outError = L"Trailing archive data."; return false; }
+
+    // Without a manifest a same-named file is someone else's: replacing it would destroy it.
+    if (!fs::exists(opts.installDir / kManifestFile, ec)) {
+        // Earlier uninstallers could leave config\ behind. It is ours in the default folder, and in any
+        // folder that holds nothing else.
+        bool ownFolder = fs::exists(opts.installDir / L"config" / L"quality_presets.json", ec);
+        for (const auto& entry : fs::directory_iterator(opts.installDir, ec))
+            ownFolder = ownFolder && _wcsicmp(entry.path().filename().c_str(), L"config") == 0;
+        ownFolder = ownFolder || opts.installDir.lexically_normal() == defaultInstallDirectory().lexically_normal();
+        for (const auto& file : files) {
+            if (ownFolder && _wcsicmp(file.relative.begin()->c_str(), L"config") == 0) continue;
+            if (fs::exists(opts.installDir / file.relative, ec)) {
+                outError = L"This folder is not a BOO SAH SAH installation but already contains " +
+                    (opts.installDir / file.relative).wstring() + L". Choose an empty or different folder.";
+                return false;
+            }
+        }
+    }
+
+    InstallTransaction transaction(opts.installDir, outError);
+    if (!transaction.begin()) {
+        outError = L"Cannot create destination folder: " + opts.installDir.wstring();
+        return false;
+    }
+
+    std::vector<std::wstring> installedRelFiles;
+    installedRelFiles.reserve(fileCount + 2u);
+    uint64_t totalBytesWritten = 0;
+    std::vector<fs::path> previousFiles;
+    std::vector<fs::path> previousShortcuts;
+    bool previouslyRegistered = false;
+    {
+        std::ifstream oldManifest(opts.installDir / kManifestFile);
+        std::string line;
+        while (std::getline(oldManifest, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.rfind("FILE=", 0) == 0) {
+                fs::path rel(utf8ToWide(line.substr(5)));
+                if (isSafeRelativeArchivePath(rel)) previousFiles.push_back(rel);
+            } else if (line.rfind("SHORTCUT=", 0) == 0) {
+                const fs::path shortcut(utf8ToWide(line.substr(9)));
+                if (shortcut == knownShortcutFolder(FOLDERID_Programs) / L"BOO SAH SAH.lnk" ||
+                    shortcut == knownShortcutFolder(FOLDERID_Desktop) / L"BOO SAH SAH.lnk") previousShortcuts.push_back(shortcut);
+            } else if (line == "REGISTER_UNINSTALL=1") {
+                previouslyRegistered = true;
+            }
+        }
+    }
+
+    for (size_t i = 0; i < files.size(); ++i) {
+        if (!progress.checkpoint(outError)) return false;
+        const fs::path& relPath = files[i].relative;
         const fs::path destPath = opts.installDir / relPath;
         const bool keepConfig = opts.preserveConfig && _wcsicmp(relPath.begin()->c_str(), L"config") == 0 && fs::exists(destPath, ec);
-        if (!keepConfig && !transaction.write(relPath, rawArchive.data() + pos, static_cast<size_t>(dataLen))) {
+        if (!keepConfig && !transaction.write(relPath, rawArchive.data() + files[i].offset, files[i].size)) {
             outError = L"Failed writing file (ensure BOO SAH SAH is closed): " + destPath.wstring();
             return false;
         }
 
-        if (!keepConfig) installedRelFiles.push_back(relPath.wstring());
-        totalBytesWritten += dataLen;
-        pos += static_cast<size_t>(dataLen);
-        progress.update(static_cast<int>((i + 1ULL) * 90 / fileCount));
+        // Kept config is still part of the install, so uninstall removes it like a fresh one.
+        installedRelFiles.push_back(relPath.wstring());
+        totalBytesWritten += files[i].size;
+        progress.update(static_cast<int>((i + 1ULL) * 90 / files.size()));
     }
-    if (pos != rawArchive.size()) { outError = L"Trailing archive data."; return false; }
 
     // Write lightweight uninstaller stub (without multi-MB payload)
     if (!progress.checkpoint(outError)) return false;
@@ -1246,6 +1275,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         std::wstring err;
         try { rc = performInstall(opts, err) ? 0 : 1; }
         catch (...) { rc = 1; }
+        // No window in silent mode: give scripts that redirect stderr the reason.
+        const HANDLE errorStream = GetStdHandle(STD_ERROR_HANDLE);
+        if (rc != 0 && errorStream && errorStream != INVALID_HANDLE_VALUE) {
+            const std::string message = wideToUtf8(err) + "\n";
+            DWORD written = 0;
+            WriteFile(errorStream, message.data(), static_cast<DWORD>(message.size()), &written, nullptr);
+        }
     } else {
         rc = runInteractiveSetup(hInstance, opts);
     }

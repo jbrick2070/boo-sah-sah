@@ -84,6 +84,14 @@ void DlssBridge::reset() noexcept {
     impl_->primePresentation = true;
     impl_->sample = 0;
 }
+void DlssBridge::releaseTargets() noexcept {
+#ifdef BOO_HAS_DLSS
+    impl_->fullColor.Reset();
+    impl_->fullDistance.Reset();
+    impl_->fullDofDistance.Reset();
+    impl_->configured = DlssMode::Off; // Rebuild the descriptors before the next dispatch.
+#endif
+}
 void DlssBridge::rejectInputSize() noexcept {
 #ifdef BOO_HAS_DLSS
     impl_->failed = impl_->configured;
