@@ -8,6 +8,7 @@ final class FilmMotionState {
         var previous: BooFilmSceneConstants
         let previousTransforms, previousDeforms: MTLBuffer
         let reset: Bool
+        let seconds: Float // film time since the previous frame, 0 after a reset
         let matched, deformed: Int
     }
 
@@ -95,6 +96,7 @@ final class FilmMotionState {
         var saved = false
         defer { if !saved { reset() } }
         let reuse = continuous(view, command: command)
+        let seconds = reuse ? view.film_time - time : 0
         var previous = reuse ? scene : view.scene_constants
         if !reuse { previous.width = 0 }
         let count = Int(view.instance_count)
@@ -148,6 +150,6 @@ final class FilmMotionState {
         lastCommand = command
         saved = true
         return Frame(previous: previous, previousTransforms: transforms, previousDeforms: deforms,
-                     reset: !reuse, matched: matched, deformed: packet.count - Int(view.deform_patch_count) - 1)
+                     reset: !reuse, seconds: seconds, matched: matched, deformed: packet.count - Int(view.deform_patch_count) - 1)
     }
 }

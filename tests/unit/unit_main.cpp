@@ -3735,7 +3735,7 @@ bool testCityMediaFacadesAndGate() {
 
     // 2. Real-asset conformal mount validation (must produce exact 2/3/2 mounts on real CRCs, validated with checkWinding=true).
     const char* files[3] = {"assets/meshes/shanghai_trestle.bmesh", "assets/meshes/shenzhen_evtol.bmesh", "assets/meshes/taipei_101_hero.bmesh"};
-    const uint32_t expectedCrcs[3] = {0xdf19b672u, 0x300082cdu, 0x252bd557u};
+    const uint32_t expectedCrcs[3] = {0xfe02db70u, 0x300082cdu, 0x252bd557u};
     const size_t expectedCounts[3] = {2u, 3u, 2u};
     uint32_t totalTris = 0u;
     uint64_t posHash = 14695981039346656037ULL;

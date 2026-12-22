@@ -142,14 +142,14 @@ except Exception as exc:
     thresholds_err = str(exc)
 
 ref_items = []
-for group in ("m1", "film"):
+for group in ("m1", "film", "motion"):
     group_dir = os.path.join(ref_dir, group)
     for ref_path in sorted(glob.glob(os.path.join(group_dir, "*.png"))):
         stem = os.path.splitext(os.path.basename(ref_path))[0]
         ref_items.append((group, stem, f"{group}/{stem}", ref_path))
 
 if not ref_items:
-    rows.append(("References", "FAIL", f"no *.png found in {ref_dir}/{{m1,film}}"))
+    rows.append(("References", "FAIL", f"no *.png found in {ref_dir}/{{m1,film,motion}}"))
     failures += 1
 elif thresholds_err is not None:
     rows.append(("Thresholds", "FAIL", thresholds_err))
@@ -181,8 +181,8 @@ else:
                 rows.append((label, "FAIL", "structural threshold entry missing ssim"))
                 failures += 1
                 continue
-            if group == "film" and "full" not in entry:
-                rows.append((label, "FAIL", "film threshold entry missing full {psnr, ssim}"))
+            if group != "m1" and "full" not in entry:
+                rows.append((label, "FAIL", "threshold entry missing full {psnr, ssim}"))
                 failures += 1
                 continue
             if "full" in entry:
@@ -208,10 +208,12 @@ else:
         safe_name = key.replace("/", "_")
         out_png = os.path.join(tmp_dir, f"{safe_name}.png")
 
+        # Motion blur needs a few frames of motion before the picture.
+        lead = ["--lead", "4"] if group == "motion" else []
         if mode == "structural":
             flip_png = os.path.join(tmp_dir, f"{safe_name}_flip.png")
             render = subprocess.run(
-                [bin_path, "--film-raster", "--scene", scene_id, "--seconds", t_arg, "--out", out_png],
+                [bin_path, "--film-raster", "--scene", scene_id, "--seconds", t_arg, *lead, "--out", out_png],
                 capture_output=True,
                 text=True,
             )
@@ -222,7 +224,7 @@ else:
                 continue
 
             render_flip = subprocess.run(
-                [bin_path, "--film-raster", "--film-raster-flip", "--scene", scene_id, "--seconds", t_arg, "--out", flip_png],
+                [bin_path, "--film-raster", "--film-raster-flip", "--scene", scene_id, "--seconds", t_arg, *lead, "--out", flip_png],
                 capture_output=True,
                 text=True,
             )
@@ -293,6 +295,7 @@ else:
                         scene_id,
                         "--seconds",
                         t_arg,
+                        *lead,
                         "--height",
                         "1440",
                         "--out",

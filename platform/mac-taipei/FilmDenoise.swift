@@ -112,7 +112,12 @@ final class FilmDenoise {
         }
         guides = try kernel("filmDenoiseGuides")
         merge = try kernel("filmDenoiseMerge")
-        motionPass = try FilmMotionPass(device: device, resources: resources, material: true)
+        motionPass = try FilmMotionPass(device: device, resources: resources, outputs: .historyAndMaterial)
+    }
+
+    /// The vectors `encode` drew for this frame, for motion blur.
+    func motion(of draw: Draw) -> FilmMotionBlur.Motion? {
+        targets.map { .init(velocity: $0.motion.velocity, seconds: draw.state.seconds) }
     }
 
     func reset() {

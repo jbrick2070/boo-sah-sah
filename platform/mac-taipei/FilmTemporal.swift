@@ -26,7 +26,7 @@ final class FilmTemporal {
     }
 
     init(device: MTLDevice, resources: URL) throws {
-        motionPass = try FilmMotionPass(device: device, resources: resources, material: false)
+        motionPass = try FilmMotionPass(device: device, resources: resources, outputs: .history)
     }
 
     /// The scaler, private depth pair and motion attachments are created only
@@ -129,10 +129,17 @@ final class FilmTemporal {
         }
     }
 
-    func encode(_ cmd: MTLCommandBuffer, draw: Draw, scene: BooFilmSceneConstants, geometry: FilmMotionPass.Geometry,
-                input: MTLTexture, output: MTLTexture) throws -> Report {
+    /// Before the lens passes: motion blur reads the same vectors as the scaler.
+    func drawMotion(_ cmd: MTLCommandBuffer, draw: Draw, scene: BooFilmSceneConstants,
+                    geometry: FilmMotionPass.Geometry) throws -> FilmMotionBlur.Motion {
         guard let s = surfaces else { throw PreviewError("Temporal resources disappeared") }
         try motionPass.encode(cmd, state: draw.state, scene: scene, geometry: geometry, targets: s.targets)
+        return .init(velocity: s.targets.velocity, seconds: draw.state.seconds)
+    }
+
+    func encode(_ cmd: MTLCommandBuffer, draw: Draw, scene: BooFilmSceneConstants,
+                input: MTLTexture, output: MTLTexture) throws -> Report {
+        guard let s = surfaces else { throw PreviewError("Temporal resources disappeared") }
         let fx = s.fx
         fx.colorTexture = input
         fx.outputTexture = output

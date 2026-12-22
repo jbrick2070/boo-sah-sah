@@ -38,16 +38,22 @@ void CSMotionBlur(uint3 id : SV_DispatchThreadID) {
         float2 v = streak(p + int2(float2(kRing[k]) * gMaxPixels * 0.22));
         if (dot(v, v) > dot(longest, longest)) longest = v;
     }
-    if (dot(longest, longest) < 0.5) return;   // under about 0.7 pixels: keep the sharp picture
-
     float4 centre = gScene.Load(int3(p, 0));
+    if (dot(longest, longest) < 0.5) {         // under about 0.7 pixels: keep the sharp picture
+#ifdef BOO_BLUR_TO_NEW_TEXTURE
+        gOut[id.xy] = centre;                  // the Mac player keeps its scene texture read-only
+#endif
+        return;
+    }
     float centreDistance = max(gDistance.Load(int3(p, 0)), 0.05);
     float centreHalf = 0.5 * length(own);
     float jitter = frac(52.9829189 * frac(dot(float2(p), float2(0.06711056, 0.00583715)))) - 0.5;
+    // An even number, no further apart than the longest streak needs: 14 for the longest allowed.
+    uint taps = clamp(2u * uint(ceil(length(longest) * float(kTaps) / (2.0 * gMaxPixels))), 4u, kTaps);
     float3 sum = min(centre.rgb, 64.0);
     float weight = 1.0;
-    [loop] for (uint i = 0u; i < kTaps; ++i) {
-        float t = (float(i) + 0.5 + jitter) / float(kTaps) - 0.5;   // the shutter is centred on the frame
+    [loop] for (uint i = 0u; i < taps; ++i) {
+        float t = (float(i) + 0.5 + jitter) / float(taps) - 0.5;   // the shutter is centred on the frame
         float2 offset = ((i & 1u) != 0u ? longest : own) * t;
         float2 at = float2(p) + 0.5 + offset;
         int2 q = clamp(int2(at), int2(0, 0), int2(gCanvas) - 1);

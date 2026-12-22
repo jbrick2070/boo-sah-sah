@@ -4,6 +4,7 @@ std::filesystem::path gFilmCaptureDirectory = "build/film_captures";
 std::optional<uint32_t> gHeroCaptureStartSeconds;
 // --film-capture-seconds: a quick look pass. Only the full film, family edition, at these seconds.
 std::vector<int> gFilmCaptureSeconds;
+int gFilmCaptureLead = 0; // consecutive 60 fps frames drawn before each capture, so motion blur has motion
 bool gRequireDebugLayer = false;
 
 struct CaptureComScope {
@@ -252,8 +253,18 @@ bool testFullFilmCaptureGate() {
                 std::vector<uint8_t> rgba, repeat, canonical;
                 std::vector<uint32_t> rgb10, repeated10, canonical10;
                 uint32_t width = 0, height = 0;
+                const auto leadIn = [&] {
+                    for (int k = gFilmCaptureLead; k > 0; --k) {
+                        auto before = makeFilmGateContext(cue, sample - int64_t(k) * cue.sampleRate / 60, edition);
+                        before.dlssMode = ctx.dlssMode; before.rayReconstruction = ctx.rayReconstruction;
+                        BOO_CHECK(fx.renderHeadlessCanvasForTest(before, rgba, width, height, &error, &rgb10));
+                    }
+                    return true;
+                };
+                BOO_CHECK(sample * 60 >= int64_t(gFilmCaptureLead) * cue.sampleRate);
                 for (const bool raster : {false, true}) {
                     fx.setDisableRt(raster); fx.resetTo(ctx.filmTimeSeconds);
+                    BOO_CHECK(leadIn());
                     BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgba, width, height, &error, &rgb10));
                     BOO_CHECK(width == 2560 && height == 1440);
                     uint64_t nonFinite = 0;
@@ -262,6 +273,9 @@ bool testFullFilmCaptureGate() {
                     BOO_CHECK(std::isfinite(metrics.meanLuma) && metrics.meanLuma > 0.008 && metrics.p99Luma - metrics.p10Luma > 0.04);
                     // Travel away before replay so equality checks actual reset/seek state.
                     fx.resetTo(0.0); auto repeated = ctx; repeated.presentationFrame = 991;
+                    const auto first = rgba; const auto first10 = rgb10;
+                    BOO_CHECK(leadIn());
+                    rgba = first; rgb10 = first10;
                     BOO_CHECK(fx.renderHeadlessCanvasForTest(repeated, repeat, width, height, &error, &repeated10));
                     BOO_CHECK(rgb10 == repeated10 && rgba == repeat);
                     HardwareResult rt;
@@ -279,13 +293,15 @@ bool testFullFilmCaptureGate() {
                     entry["seed"] = ctx.randomSeed; entry["rt_disabled"] = raster; entry["rt_status"] = toString(rt.status);
                     entry["rt_backend"] = rt.activeBackend; entry["rt_verified"] = rt.successfullyExecutedTestWork;
                     entry["rgb10_hash"] = capturePixelHash(rgb10); entry["mean_luma"] = metrics.meanLuma;
-                    entry["seek_repeat_equal"] = true; entry["pass"] = "CanvasClean";
+                    entry["seek_repeat_equal"] = true; entry["pass"] = "CanvasClean"; entry["lead_frames"] = gFilmCaptureLead;
                     entry["wipe_eligible"] = false;
                     entry["hdr_nonfinite_components"] = nonFinite;
                     report["frames"].asArrayMut().push_back(std::move(entry));
                     if (!raster) { canonical = rgba; canonical10 = rgb10; }
                 }
                 fx.setDisableRt(false);
+                // A frame drawn again has no motion, so the comparisons below need still pictures.
+                if (gFilmCaptureLead) continue;
                 // Pass-4 HUD, captions, camera badge and A/B must not alter clean bytes.
                 HudTelemetrySnapshot hud{}; hud.durationSeconds = double(cue.durationSamples) / cue.sampleRate;
                 hud.filmTimeSeconds = seconds; hud.edition = edition; hud.actIndex = ctx.actIndex;

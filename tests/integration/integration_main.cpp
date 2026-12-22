@@ -1466,6 +1466,10 @@ bool testM2LiveNoActivateSwapchainDeterminism() {
 
     M1TaipeiSliceEffect fx(d3d, showcaseSpec, false, false, false, false, false, false, true);
     BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+    // Every path below must reach one exact picture, and motion blur depends on the path (testFilmMotionBlur).
+    auto switches = fx.graphicsFeatureSwitches();
+    switches.noMotionBlur = true;
+    fx.setGraphicsFeatureSwitches(switches);
 
     auto buildLiveCtx = [&](int64_t samplePos, uint64_t frameNo, uint32_t hudMode, bool overlay) {
         const size_t actIdx = findSceneIndexAtSample(cueSheet, samplePos);
@@ -3183,6 +3187,72 @@ bool testAudioReactiveDriveReachesCanvasDeterministically() {
 }
 
 #include "film_capture_gate.hpp"
+
+// When the film blurs and when it must stay sharp, and that the same frames always give the same picture.
+// The Mac player's counterpart is runFilmMotionBlurGate (platform/mac-taipei/FilmMotionBlurGate.swift).
+bool testFilmMotionBlur() {
+    using namespace boo;
+    D3D12Context d3d; std::string error;
+    BOO_CHECK(initializeTestD3D(d3d, nullptr, 960, 540, false, true, &error));
+    freezeDriverProfilingForTest(d3d);
+    const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
+    auto spec = findQualityPresetSpec(presets, QualityPresetId::Showcase);
+    spec.renderWidth = 960; spec.renderHeight = 540;
+    CueSheet cue; ValidationReport validation;
+    BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
+    M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, ShowVisualMode::FullFilm360s);
+    BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+    const auto original = fx.graphicsFeatureSwitches();
+
+    using Picture = std::vector<uint32_t>;
+    std::vector<uint8_t> rgba;
+    const auto blur = [&](bool on) { auto s = original; s.noMotionBlur = !on; fx.setGraphicsFeatureSwitches(s); };
+    const auto draw = [&](int64_t sample, Picture& out, bool reduced = false) {
+        auto ctx = makeFilmGateContext(cue, sample, Edition::Family);
+        ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
+        if (reduced) ctx.motionScale = 0.35f;
+        uint32_t w = 0, h = 0;
+        BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error, &out) && w == 960 && h == 540);
+        return true;
+    };
+    // Mean difference in 10-bit steps.
+    const auto difference = [](const Picture& a, const Picture& b) {
+        uint64_t sum = 0;
+        for (size_t i = 0; i < a.size(); ++i) for (int shift : {0, 10, 20})
+            sum += static_cast<uint64_t>(std::abs(int((a[i] >> shift) & 1023u) - int((b[i] >> shift) & 1023u)));
+        return double(sum) / double(std::max<size_t>(1, a.size() * 3));
+    };
+    constexpr int64_t kFrame = 800; // 1/60 s
+    for (const int64_t second : {86, 236, 306}) {
+        const int64_t t = second * cue.sampleRate;
+        Picture lead, sharp, seek, moving, repeat, replay, other, reduced, reducedSharp;
+        blur(false); BOO_CHECK(draw(t, sharp));
+        blur(true);
+        fx.resetTo(double(second)); BOO_CHECK(draw(t, seek) && seek == sharp);
+        BOO_CHECK(draw(t - kFrame, lead) && draw(t, moving));
+        const double amount = difference(moving, sharp);
+        BOO_CHECK(amount > 0.2);
+        BOO_CHECK(draw(t, repeat) && repeat == sharp); // no film time has passed: a held picture is sharp
+        BOO_CHECK(draw(t - kFrame, lead) && draw(t, replay) && replay == moving);
+        // The shutter is open for 1/60 s of film whatever the frame rate.
+        for (const int64_t step : {kFrame * 2, kFrame / 2})
+            BOO_CHECK(draw(t - step, lead) && draw(t, other) && difference(other, moving) < amount * 0.35);
+        BOO_CHECK(draw(t - kFrame, lead, true) && draw(t, reduced, true));
+        blur(false); BOO_CHECK(draw(t, reducedSharp, true) && reduced == reducedSharp);
+        std::cout << "  MotionBlur " << second << "s mean change " << amount << "/1023\n";
+    }
+    for (const double cut : {82.0, 90.0, 150.0, 195.0, 245.0, 298.0, 338.5}) {
+        const auto t = static_cast<int64_t>(cut * cue.sampleRate);
+        Picture lead, after, sharp;
+        blur(true); BOO_CHECK(draw(t - kFrame, lead) && draw(t, after));
+        blur(false); BOO_CHECK(draw(t, sharp) && after == sharp);
+    }
+    d3d.waitForGpu();
+    fx.shutdown();
+    BOO_CHECK(d3d.debugErrorCount() == 0);
+    d3d.shutdown();
+    return true;
+}
 #include "city_baseline.hpp"
 #include "film_stress_gate.hpp"
 
@@ -3347,6 +3417,7 @@ int main(int argc, char** argv) {
                       << "  --room-baseline-raster | --show-baseline | --show-baseline-raster\n"
                       << "  --graphics-features | --require-ngx | --baseline-4k\n"
                       << "  --capture-dir <folder> | --film-capture-seconds <seconds>\n"
+                      << "  --film-capture-lead <frames>  Draw these 60 fps frames first, for motion blur\n"
                       << "  --capture-start-seconds <seconds> | --stress-iterations <count>\n"
                       << "  --no-froxel-fog | --no-practical-lights | --no-wetness-v2 | --force-froxel-fog\n"
                       << "  --no-ca-defocus-fix | --no-skyline-stage | --no-aniso-metals\n"
@@ -3429,6 +3500,13 @@ int main(int argc, char** argv) {
                 start = end + 1;
             }
         }
+        else if (option == "--film-capture-lead" && arg + 1 < argc) {
+            const std::string value = argv[++arg];
+            const auto result = std::from_chars(value.data(), value.data() + value.size(), gFilmCaptureLead);
+            if (result.ec != std::errc{} || result.ptr != value.data() + value.size() || gFilmCaptureLead < 1 || gFilmCaptureLead > 60) {
+                std::cerr << "--film-capture-lead must be an integer in [1, 60].\n"; return 2;
+            }
+        }
         else if (option == "--stress-iterations" && arg + 1 < argc) {
             const std::string value = argv[++arg];
             const auto result = std::from_chars(value.data(), value.data() + value.size(), gFilmStressIterations);
@@ -3442,6 +3520,7 @@ int main(int argc, char** argv) {
     if (gCityDred && !cityBaseline) { std::cerr << "--dred requires a baseline capture suite.\n"; return 2; }
     if (gHeroCaptureStartSeconds && !heroVideoCapture) { std::cerr << "--capture-start-seconds requires --hero-video-capture.\n"; return 2; }
     if (!gFilmCaptureSeconds.empty() && !filmCaptures) { std::cerr << "--film-capture-seconds requires --film-captures.\n"; return 2; }
+    if (gFilmCaptureLead && gFilmCaptureSeconds.empty()) { std::cerr << "--film-capture-lead requires --film-capture-seconds.\n"; return 2; }
     if (int(trilogyCaptures) + int(filmCaptures) + int(heroVideoCapture) + int(interactiveCaptures) + int(validationCaptures) + int(effectsCaptures) + int(directorCaptures) + int(filmStress) + int(lifecycleTests) + int(cityBaseline) + int(phase1Gate) > 1) { std::cerr << "Choose one dedicated integration suite.\n"; return 2; }
     if ((trilogyCaptures || filmCaptures || heroVideoCapture || interactiveCaptures || validationCaptures || effectsCaptures || directorCaptures || filmStress || lifecycleTests || cityBaseline || phase1Gate) && !noActivate) {
         std::cerr << "Automated integration gates require --no-activate.\n";
@@ -3476,6 +3555,7 @@ int main(int argc, char** argv) {
     runTest("MadameNNpuOpenVinoAndSoloNpuFailover", testMadameNNpuOpenVinoAndSoloNpuFailover);
     runTest("StageLightsFollowPlaybackMode", testStageLightsFollowPlaybackMode);
     runTest("FullFilm360sRevealsEditionsAndM7CombinedFailover", testFullFilm360sRevealsEditionsAndM7CombinedFailover);
+    runTest("FilmMotionBlur", testFilmMotionBlur);
     runTest("AudioReactiveDriveReachesCanvasDeterministically", testAudioReactiveDriveReachesCanvasDeterministically);
     runTest("Spout2CleanSenderAndLiveD3d11Receiver", testSpout2CleanSenderAndLiveD3d11Receiver);
     runTest("SignalHijackMediaIngestCameraPrivacyAndFallback", testSignalHijackMediaIngestCameraPrivacyAndFallback);

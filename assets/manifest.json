@@ -56,7 +56,7 @@
       "author": "Jeffrey A Brick",
       "license": "MIT",
       "attribution_required": true,
-      "sha256": "6dd2991c4d8a48c4103695ce6016cde4ead48161d9612dc0229ddabde4ceb6e4"
+      "sha256": "434eb72755d0792f2e7eee7d045de252f621538d57a0852c615ad3a615f2f4cb"
     },
     {
       "id": "shader_dlss_depth_resolve",
@@ -383,7 +383,7 @@
       "author": "Jeffrey A Brick",
       "license": "CC0-1.0",
       "attribution_required": false,
-      "sha256": "4269b834e07ccd80a138f0f2d0346b800e117306ecd6407ce42a350e69520e92"
+      "sha256": "a0b2f0e0f7730126a63f9f89e5d5f0bb1fe0ea326d58f00fe51af44d15f0bb3d"
     },
     {
       "id": "mesh_shenzhen_evtol",
@@ -803,7 +803,7 @@
       "author": "Jeffrey A Brick",
       "license": "MIT",
       "attribution_required": true,
-      "sha256": "4a9b319c3d7fc09ec0d2eb34b37cf557b8e7c75a8e6a63635339ac4c75494c47"
+      "sha256": "c289c09be2fdc53d7e4e2e4ea4bd6ad85707699665c755a49bc4321475db7027"
     },
     {
       "id": "tool_installer_setup_main",

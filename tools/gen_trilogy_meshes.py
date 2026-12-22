@@ -657,7 +657,8 @@ def shanghai():
     # Low Waterfront Exhibition & Ferry Pavilions along Pudong Promenade (y = 70.5)
     for pv_x in [-19.0, 1.5, 16.0, 32.0]:
         box('pudong_pavilion', (pv_x, 70.5, 1.45), (9.5, 4.2, 2.3), 14, part=5, bevel=.12, rough=.22)
-        box('pudong_pavilion_glow', (pv_x, 68.5, 1.05), (7.6, 0.20, 0.95), 15, part=5, rough=.22)
+        # 8 cm proud of the pavilion's front (y = 68.4), or the two faces flicker through each other.
+        box('pudong_pavilion_glow', (pv_x, 68.42, 1.05), (7.6, 0.20, 0.95), 15, part=5, rough=.22)
 
     # The moving train sees the vertical side frames at close range. A second
     # flange and diagonal lacing give these posts depth from either direction.
