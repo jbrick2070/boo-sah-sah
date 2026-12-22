@@ -86,7 +86,44 @@ func metalPixelFormatName(_ format: MTLPixelFormat) -> String {
     }
 }
 
-final class AssetCatalog {
+/// A checked .bmesh in memory; `view` points into it, so keep this alive while using the view.
+final class ParsedMesh: @unchecked Sendable {
+    let view: BooBmeshView
+    private let handle: OpaquePointer
+
+    fileprivate init(fileURL: URL, label: String) throws {
+        var view = BooBmeshView()
+        var errBuf = [CChar](repeating: 0, count: 256)
+        guard let handle = StartupTrace.span("mesh parse", { boo_bmesh_load(fileURL.path, &view, &errBuf, errBuf.count) }) else {
+            throw PreviewError("Could not load mesh \(label): \(String(cString: errBuf))")
+        }
+        self.view = view
+        self.handle = handle
+    }
+
+    deinit { boo_bmesh_free(handle) }
+}
+
+/// A checked .btex in memory; `view` points into it.
+private final class ParsedTexture {
+    let view: BooBtexView
+    private let handle: OpaquePointer
+
+    init(fileURL: URL, label: String) throws {
+        var view = BooBtexView()
+        var errBuf = [CChar](repeating: 0, count: 256)
+        guard let handle = StartupTrace.span("texture parse", { boo_btex_load(fileURL.path, &view, &errBuf, errBuf.count) }) else {
+            throw PreviewError("Could not load texture \(label): \(String(cString: errBuf))")
+        }
+        self.view = view
+        self.handle = handle
+    }
+
+    deinit { boo_btex_free(handle) }
+}
+
+/// Immutable after `init`, so several files can load at once.
+final class AssetCatalog: @unchecked Sendable {
     let resourcesURL: URL
     let device: MTLDevice
     let queue: MTLCommandQueue
@@ -130,22 +167,28 @@ final class AssetCatalog {
         return (true, data.count)
     }
 
-    func loadMesh(relativePath: String) throws -> LoadedMesh {
+    /// Hashes the file on another thread while `parse` reads it here. The parsed asset is handed out, and so uploaded,
+    /// only after the hash has matched the manifest.
+    private func verified<Asset>(_ kind: String, _ relativePath: String, parse: (URL) throws -> Asset) throws -> Asset {
         let fileURL = resourcesURL.appendingPathComponent(relativePath)
-        let (matched, _) = try verifySHA256(relativePath: relativePath, fileURL: fileURL)
-        guard matched else {
-            throw PreviewError("SHA-256 mismatch for mesh \(relativePath).")
-        }
-        return try uploadMesh(from: fileURL, label: relativePath)
+        let hash = Background { try self.verifySHA256(relativePath: relativePath, fileURL: fileURL).matched }
+        let parsed = Result { try parse(fileURL) }
+        guard try hash.value() else { throw PreviewError("SHA-256 mismatch for \(kind) \(relativePath).") }
+        return try parsed.get()
+    }
+
+    /// Hash check and parse only, for callers that do not draw this mesh from its own GPU buffers.
+    func parseMesh(relativePath: String) throws -> ParsedMesh {
+        try verified("mesh", relativePath) { try ParsedMesh(fileURL: $0, label: relativePath) }
+    }
+
+    func loadMesh(relativePath: String) throws -> LoadedMesh {
+        try uploadMesh(parseMesh(relativePath: relativePath), label: relativePath)
     }
 
     func loadTexture(relativePath: String, asCubeArray: Bool = false) throws -> LoadedTexture {
-        let fileURL = resourcesURL.appendingPathComponent(relativePath)
-        let (matched, _) = try verifySHA256(relativePath: relativePath, fileURL: fileURL)
-        guard matched else {
-            throw PreviewError("SHA-256 mismatch for texture \(relativePath).")
-        }
-        return try uploadTexture(from: fileURL, label: relativePath, asCubeArray: asCubeArray)
+        let parsed = try verified("texture", relativePath) { try ParsedTexture(fileURL: $0, label: relativePath) }
+        return try uploadTexture(parsed, label: relativePath, asCubeArray: asCubeArray)
     }
 
     func loadPhysicsBytes(relativePath: String) throws -> Data {
@@ -157,14 +200,9 @@ final class AssetCatalog {
         return try Data(contentsOf: fileURL)
     }
 
-    fileprivate func uploadMesh(from fileURL: URL, label: String) throws -> LoadedMesh {
-        var view = BooBmeshView()
-        var errBuf = [CChar](repeating: 0, count: 256)
-        guard let handle = StartupTrace.span("mesh parse", { boo_bmesh_load(fileURL.path, &view, &errBuf, errBuf.count) }) else {
-            let reason = String(cString: errBuf)
-            throw PreviewError("Could not load mesh \(label): \(reason)")
-        }
-        defer { boo_bmesh_free(handle) }
+    fileprivate func uploadMesh(_ mesh: ParsedMesh, label: String) throws -> LoadedMesh {
+        let view = mesh.view
+        defer { withExtendedLifetime(mesh) {} }
 
         let vertexCount = Int(view.vertex_count)
         let vertexStride = Int(view.vertex_stride)
@@ -232,14 +270,9 @@ final class AssetCatalog {
         )
     }
 
-    fileprivate func uploadTexture(from fileURL: URL, label: String, asCubeArray: Bool) throws -> LoadedTexture {
-        var view = BooBtexView()
-        var errBuf = [CChar](repeating: 0, count: 256)
-        guard let handle = StartupTrace.span("texture parse", { boo_btex_load(fileURL.path, &view, &errBuf, errBuf.count) }) else {
-            let reason = String(cString: errBuf)
-            throw PreviewError("Could not load texture \(label): \(reason)")
-        }
-        defer { boo_btex_free(handle) }
+    fileprivate func uploadTexture(_ parsed: ParsedTexture, label: String, asCubeArray: Bool) throws -> LoadedTexture {
+        let view = parsed.view
+        defer { withExtendedLifetime(parsed) {} }
 
         let pixelFormat = try dxgiToMetalPixelFormat(view.dxgi_format)
         let width = Int(view.width)
@@ -356,7 +389,7 @@ func runAssetsReport(resourcesURL: URL) throws {
             }
             let (hashOK, _) = try catalog.verifySHA256(relativePath: entry.path, fileURL: bundledURL)
             do {
-                let mesh = try catalog.uploadMesh(from: bundledURL, label: entry.path)
+                let mesh = try catalog.uploadMesh(ParsedMesh(fileURL: bundledURL, label: entry.path), label: entry.path)
                 let status = hashOK ? "OK" : "HASH-MISMATCH"
                 print("\(entry.id) | \(entry.kind) | \(entry.path) | \(mesh.vertexCount) vertices + \(mesh.indexCount) indices | \(status)")
                 if hashOK { okCount += 1 } else { failedCount += 1 }
@@ -376,7 +409,7 @@ func runAssetsReport(resourcesURL: URL) throws {
             let (hashOK, _) = try catalog.verifySHA256(relativePath: entry.path, fileURL: bundledURL)
             do {
                 let asCubeArray = (entry.id == "tex_local_probes")
-                let tex = try catalog.uploadTexture(from: bundledURL, label: entry.path, asCubeArray: asCubeArray)
+                let tex = try catalog.uploadTexture(ParsedTexture(fileURL: bundledURL, label: entry.path), label: entry.path, asCubeArray: asCubeArray)
                 let status = hashOK ? "OK" : "HASH-MISMATCH"
                 let detail = "\(tex.width)x\(tex.height), \(tex.mipCount) mips, \(metalPixelFormatName(tex.pixelFormat))"
                 print("\(entry.id) | \(entry.kind) | \(entry.path) | \(detail) | \(status)")

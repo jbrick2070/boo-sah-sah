@@ -763,7 +763,8 @@ final class FilmMeshRenderer {
         }
         // On a Mac's first start Metal compiles every pipeline (0.5 s each for the three big mesh shaders; later starts
         // read them from its cache). They do not depend on each other, so all of them compile at the same time while
-        // the assets load, and are collected at the end. Descriptors are reused between pipelines, so each compile works on its own copy.
+        // the assets load, and are collected at the end. Descriptors are reused between pipelines, so each compile works
+        // on its own copy.
         func computePipeline(_ name: String) throws -> Background<MTLComputePipelineState> {
             let function = try filmFn(name)
             return Background {
@@ -999,24 +1000,38 @@ final class FilmMeshRenderer {
 
         // 3. Load & SHA-256-check shared .btex textures and .bmesh meshes via AssetCatalog.
         let catalog = try AssetCatalog(resourcesURL: resourcesURL, device: device, queue: queue)
+        // The files do not depend on each other, so they are read, checked and uploaded side by side.
+        func texture(_ name: String, asCubeArray: Bool = false) -> Background<LoadedTexture> {
+            Background { try catalog.loadTexture(relativePath: "assets/textures/\(name).btex", asCubeArray: asCubeArray) }
+        }
+        // Except the three 58 MB surface maps: one after the other they reuse the same buffers, and side by side they
+        // would leave the app about 200 MB larger.
+        let surfaceMaps = Background {
+            try ["pbr_albedo_alpha", "pbr_normal", "pbr_ormt"].map { name in
+                try autoreleasepool { try catalog.loadTexture(relativePath: "assets/textures/\(name).btex").texture }
+            }
+        }
+        let envHdr = texture("pbr_ibl_env")
+        let roomFaces = texture("city_rooms")
+        let msGgxLut = texture("ms_ggx_lut")
+        let localProbes = texture("local_probes", asCubeArray: true)
+        let height = texture("pbr_height")
+        let meshStems = [
+            "shanghai_trestle",
+            "shenzhen_evtol",
+            "taipei_101_hero",
+            "taipei_basin_relief",
+            "glass_orchid_hero",
+            "enamel_cathedral",
+            "microbial_sanctuary",
+            "dawn_alcove"
+        ]
+        let meshFiles = meshStems.map { stem in
+            Background { try catalog.parseMesh(relativePath: "assets/meshes/\(stem).bmesh") }
+        }
         let evaluator = try BakedPhysicsEvaluator(catalog: catalog)
         try StartupTrace.span("baked physics") { try evaluator.preloadAll() }
         self.bakedEvaluator = evaluator
-
-        // Shared PBR .btex assets (see src/render/trilogy_renderer.cpp)
-        albedoAlphaTex = try catalog.loadTexture(relativePath: "assets/textures/pbr_albedo_alpha.btex").texture
-        normalTex      = try catalog.loadTexture(relativePath: "assets/textures/pbr_normal.btex").texture
-        ormtTex        = try catalog.loadTexture(relativePath: "assets/textures/pbr_ormt.btex").texture
-        envHdrTex      = try catalog.loadTexture(relativePath: "assets/textures/pbr_ibl_env.btex").texture
-        roomFacesTex   = try catalog.loadTexture(relativePath: "assets/textures/city_rooms.btex").texture
-        msGgxLutTex    = try catalog.loadTexture(relativePath: "assets/textures/ms_ggx_lut.btex").texture
-        localProbesTex = try catalog.loadTexture(relativePath: "assets/textures/local_probes.btex", asCubeArray: true).texture
-        let heightMap = try catalog.loadTexture(relativePath: "assets/textures/pbr_height.btex")
-        guard heightMap.pixelFormat == .bc4_rUnorm, heightMap.width == 256, heightMap.height == 256,
-              heightMap.arraySize == 5, heightMap.mipCount == 9 else {
-            throw PreviewError("Invalid surface relief texture layout.")
-        }
-        heightTex = heightMap.texture
 
         // 320x180 RGBA16F Tensor substitute field (from src/render/m1_taipei_slice.cpp:4142-4165)
         let tensorDesc = MTLTextureDescriptor.texture2DDescriptor(
@@ -1049,42 +1064,14 @@ final class FilmMeshRenderer {
         blackTexture = codecDummy
         dummyUiTextTex = uiTextDummy
 
-        // Verify all 8 committed .bmesh files through AssetCatalog (SHA-256 + 64 B vertex stride check)
+        // All 8 committed .bmesh files, checked through AssetCatalog (SHA-256 + 64 B vertex stride check)
         // matching Vertex {p@0, n@16, uv@32, tangent@48} in docs/shader-reflection/m2-mesh-vs.json and film_core.h:210-214.
-        let meshStems = [
-            "shanghai_trestle",
-            "shenzhen_evtol",
-            "taipei_101_hero",
-            "taipei_basin_relief",
-            "glass_orchid_hero",
-            "enamel_cathedral",
-            "microbial_sanctuary",
-            "dawn_alcove"
-        ]
-        var bmeshHandles: [OpaquePointer] = []
-        var bmeshViews: [BooBmeshView] = []
-        defer {
-            for h in bmeshHandles { boo_bmesh_free(h) }
+        let meshes = try meshFiles.map { try $0.value() }
+        defer { withExtendedLifetime(meshes) {} }
+        for (stem, mesh) in zip(meshStems, meshes) where mesh.view.vertex_stride != 64 {
+            throw PreviewError("Mesh \(stem) vertex stride is \(mesh.view.vertex_stride), expected 64 B.")
         }
-        for stem in meshStems {
-            let rel = "assets/meshes/\(stem).bmesh"
-            let loadedMesh = try catalog.loadMesh(relativePath: rel)
-            guard loadedMesh.vertexStride == 64 else {
-                throw PreviewError("Mesh \(rel) vertex stride is \(loadedMesh.vertexStride), expected 64 B.")
-            }
-            let fileURL = resourcesURL.appendingPathComponent(rel)
-            var view = BooBmeshView()
-            var errBuf = [CChar](repeating: 0, count: 256)
-            guard let rawHandle = StartupTrace.span("mesh parse", { boo_bmesh_load(fileURL.path, &view, &errBuf, errBuf.count) }) else {
-                throw PreviewError("boo_bmesh_load failed for \(rel): \(String(cString: errBuf))")
-            }
-            guard view.vertex_stride == 64 else {
-                boo_bmesh_free(rawHandle)
-                throw PreviewError("BooBmeshView stride mismatch for \(rel).")
-            }
-            bmeshHandles.append(rawHandle)
-            bmeshViews.append(view)
-        }
+        let bmeshViews = meshes.map(\.view)
 
         // Assemble unified vertex/index/meshFirstIndices/cityLights/mediaFacades buffers (trilogy_renderer.cpp:1454-1870)
         var staticBufs = BooFilmStaticBuffers()
@@ -1270,7 +1257,22 @@ final class FilmMeshRenderer {
             sAddr: .repeat, tAddr: .repeat, rAddr: .repeat,
             maxAniso: 1, lodBias: 0.25)
 
-        // 5. Wait for the pipelines started in step 2.
+        // 5. Wait for the textures and the pipelines started above.
+        // Shared PBR .btex assets (see src/render/trilogy_renderer.cpp)
+        let maps = try surfaceMaps.value()
+        albedoAlphaTex = maps[0]
+        normalTex = maps[1]
+        ormtTex = maps[2]
+        envHdrTex = try envHdr.value().texture
+        roomFacesTex = try roomFaces.value().texture
+        msGgxLutTex = try msGgxLut.value().texture
+        localProbesTex = try localProbes.value().texture
+        let heightMap = try height.value()
+        guard heightMap.pixelFormat == .bc4_rUnorm, heightMap.width == 256, heightMap.height == 256,
+              heightMap.arraySize == 5, heightMap.mipCount == 9 else {
+            throw PreviewError("Invalid surface relief texture layout.")
+        }
+        heightTex = heightMap.texture
         if let pipeline = try? sirenTensor?.value(), pipeline.threadExecutionWidth == 32 {
             sirenTensorPipeline = pipeline
         } else {

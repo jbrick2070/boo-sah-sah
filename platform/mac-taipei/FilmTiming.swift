@@ -61,7 +61,8 @@ final class Background<Value>: @unchecked Sendable {
     init(_ work: @escaping () throws -> Value) {
         done.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            self.result = Result(catching: work)
+            // Dispatch does not promise when it drains a worker thread's own pool; upload buffers are let go here.
+            self.result = autoreleasepool { Result(catching: work) }
             self.done.leave()
         }
     }
