@@ -13,7 +13,8 @@ param(
     [switch]$Strict,
     [string]$ExpectedVersion = "",
     # 2.4.0.0 baseline was 503,331,554 B; 2.4.1.0 is 506,375,758 B (506.38 MB, +3.04 MB: +2.83 MB across 40 PSDBs from Phases 1-4 HLSL codegen, +118 KB compressed for ms_ggx_lut.btex + local_probes.btex [64^2 R11G11B10_FLOAT], +67 KB DXIL, +26 KB exe/manifest; 0 unexplained growth). Approved +0.59 MB Phase 5 budget amendment over the 2.45 MB sprint plan estimate because Phases 1-4 HLSL codegen expanded all 40 vendor PSDBs by +70.8 KB/family on average.
-    [int64]$MaxMsixBytes = 508000000
+    # 2.6.0.0 is about 509.5 MB, 2.3 MB more than 2.5.1.0 (507,192,877 B), mostly in the 40 PSDBs: one more pipeline (motion blur) and larger scene shaders. The owner approved 511,000,000 B on 2026-12-22. This is our own guard against unexplained growth; the Store allows far more.
+    [int64]$MaxMsixBytes = 511000000
 )
 
 $ErrorActionPreference = 'Stop'
