@@ -2,6 +2,13 @@
 
 All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 
+## Unreleased (macOS)
+
+- **The Mac film starts about three times sooner.** On an M6 Mac mini the first frame of a live launch takes about 1.0 s on the first start (3.0 s before) and 0.34 s on later starts (0.69 s before). The Metal shaders now compile side by side while the files load, each mesh is read once instead of twice, and shaders the film never draws with are left until something asks for them. Every file is still checked against its SHA-256 before it is used, and the picture is byte-identical.
+- **Memory**: the app settles 30 to 95 MB smaller.
+- **Ray tracing in the parity preview** is ready 26 s after it is first switched on, instead of 37 s.
+- `--profile`, `--profile-film` and timed runs list the start-up stages, and `--profile` also reports CPU time. `--profile-rays` measures with ray tracing.
+
 ## 2.5.1.0 — Fast starts again
 
 - **Every start after the first shows the film in about 6 s instead of 34** (RTX 5080 Laptop GPU). Since 2.4.2 the app created a short-lived Direct3D device before telling Direct3D which app it is, and the shader cache was then never reused: every launch compiled the two ray-traced city shaders again, about 25 s. The app now says who it is first. The first start after an app or driver update still takes about 34 s.
