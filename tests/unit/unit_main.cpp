@@ -2562,6 +2562,42 @@ bool testAppIdentityPrecedesEveryDevice() {
     return creators >= 2; // the capability probe and the renderer
 }
 
+// Without ray tracing, m2_mesh.hlsl draws the night heron's reflection from its own copy of the bird's flight.
+bool testMirrorWitnessMatchesItsReflection() {
+    std::ifstream file(boo::resolveResourcePath("assets/shaders/m2_mesh.hlsl"), std::ios::binary);
+    const std::string source((std::istreambuf_iterator<char>(file)), {});
+    const auto from = source.find("float mirrorWitnessCover("), to = source.find("Targets PSMain(", from);
+    BOO_CHECK(from != std::string::npos && to != std::string::npos);
+    const std::string shader = source.substr(from, to - from);
+    const auto numbersAfter = [&](std::string_view what, size_t count) {
+        std::vector<float> numbers;
+        size_t at = shader.find(what);
+        if (at != std::string::npos) at += what.size();
+        while (at < shader.size() && numbers.size() < count) {
+            if (std::isdigit(static_cast<unsigned char>(shader[at])) || shader[at] == '-') {
+                size_t used = 0;
+                try { numbers.push_back(std::stof(shader.substr(at, 16), &used)); } catch (...) { used = 1; }
+                at += used;
+            } else ++at;
+        }
+        numbers.resize(count);
+        return numbers;
+    };
+    const float crossing = numbersAfter("dt = time -", 1)[0];
+    const auto speed = numbersAfter("velocity = float3(", 3), start = numbersAfter("bird = float3(", 3);
+    const auto stroke = numbersAfter("stroke = dt *", 2), lift = numbersAfter("lift =", 2), bend = numbersAfter("hand = lift -", 2);
+    BOO_CHECK(crossing == boo::kMirrorWitnessCrossing);
+    for (float dt : {-1.f, -0.3f, 0.f, 0.4f, 1.9f}) {
+        const auto pose = boo::mirrorWitnessPose(crossing + dt, 1.f);
+        const float beat = dt * stroke[0] + stroke[1];
+        for (size_t axis = 0; axis < 3; ++axis)
+            BOO_CHECK(std::abs(start[axis] + speed[axis] * dt - pose.center[axis]) < 1e-3f);
+        BOO_CHECK(std::abs(lift[0] + lift[1] * std::sin(beat) - pose.wingLift) < 1e-3f);
+        BOO_CHECK(std::abs(-bend[0] - bend[1] * std::cos(beat) - pose.wingFlex) < 1e-3f);
+    }
+    return true;
+}
+
 // Every shipped shader must run on every Direct3D 12 GPU the app supports. Intel Iris Xe graphics has no
 // double-precision or 64-bit integer math: a shader that asks for either cannot be built there, and the app
 // falls back to its test picture (Store versions 1.0.0 to 1.1.12 did). DXC types a choice between two plain
@@ -4269,6 +4305,7 @@ int main() {
     runTest("AuthoredFocusCues",testAuthoredFocusCues);
     runTest("BenchmarkMomentsKeepTheirCamera", testBenchmarkMomentsKeepTheirCamera);
     runTest("FilmFlightsAreSmooth", testFilmFlightsAreSmooth);
+    runTest("MirrorWitnessMatchesItsReflection", testMirrorWitnessMatchesItsReflection);
     runTest("FilmFlightsClearTheSet", testFilmFlightsClearTheSet);
     runTest("CityBitangentsKeepRoomsUpright", testCityBitangentsKeepRoomsUpright);
     runTest("DawnFocusSightline",testDawnFocusSightline);

@@ -8,6 +8,8 @@ All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 - **On the music.** The flights' key moments land on the bars and beats of the two songs the film plays. See `docs/film_shot_list.md`.
 - **One move from the tower to the flower.** The city keeps its lights and haze until the scene really changes at 5:38.5, where it used to dim at the old 5:31 cut.
 - **The bathroom arrives in one frame.** The terrace no longer slides away while the vanity comes up. Reduced Motion gets the same clean cut and otherwise keeps its gentle cameras. Walking in Explore uses the bathroom's pace from the same moment.
+- **The heron crosses the mirror on every graphics card.** Its reflection used to need ray tracing. Without it, on a Mac or an older card, the glass stayed empty.
+- During the first flight (0:48 to 1:22) Madame N, the stage director, no longer shifts the camera, as was already so from 1:30.
 - The macOS player flies the same paths.
 
 ## Unreleased (macOS)

@@ -1,6 +1,6 @@
 # The Glass Orchid Protocol — six-minute film shot list
 
-Times are elapsed from the start of the full film with the film camera active. From 1:30 to 3:44 the film is one unbroken take, and from 5:01 to 5:43 there is one more. Set changes happen while the orchid fills the frame. The flights are authored in `include/boo/film_flights.hpp`: speed and acceleration are continuous, the kite and homecoming flights bank into their turns, and unit tests check every flight against the shipped geometry.
+Times are elapsed from the start of the full film with the film camera active. From 1:30 to 3:44 the film is one unbroken take, and from 5:01 to 5:43 there is one more. Set changes happen while the orchid fills the frame. The flights are authored in `include/boo/film_flights.hpp`: speed and acceleration are continuous, the kite and homecoming flights bank into their turns, and unit tests check every flight against the shipped geometry. Madame N, the stage director, shifts the camera only between the flights.
 
 Each flight withholds something and then shows it. That is the reason for every move in the table, and no two flights in a row use the same one.
 
@@ -9,7 +9,7 @@ Each flight withholds something and then shows it. That is the reason for every 
 | 0:00–0:32 | Last light | Skim the reflecting pool towards the setting sun as the silk banner catches the wind, turn upwind and crane up to the kites circling beside Taipei 101, and watch the city switch on. Full specification: `shot_spec_last_light.md`. |
 | 0:32–0:45 | Rooftop sanctuary | Descend to flower height as the orchid opens and the enamel arches rise around it. |
 | 0:45–0:48 | Glass Orchid | Settle in front of the open flower. The benchmark's 0:47 view. |
-| 0:48–1:22 | The witness | Go in past the petal's edge to a dark mirror. At 1:00.5 a black shape crosses the rippled glass, too broken up to name. Turn round at 1:05: it was a night heron, and by 1:08 it is leaving. Back away between two mirrors until one of them hides the flower. |
+| 0:48–1:22 | The witness | Go in past the petal's edge to a dark mirror. At 1:00.5 a black shape crosses the rippled glass, too broken up to name (ray traced, or drawn by the mirror's own shader without rays). Turn round at 1:05: it was a night heron, and by 1:08 it is leaving. Back away between two mirrors until one of them hides the flower. |
 | 1:22–1:30 | Shanghai river patrol | Cut to the bridge deck. Move forward past the near rail and pan partway with the police helicopter so its movement remains visible against the Bund. |
 | 1:30–1:40 | Into the flower | Come out from behind the edge of a mirror and push in until the orchid's lip fills the frame. At 1:40 the woven canopy replaces the mirrors behind the glass. |
 | 1:40–2:03 | Friend or trouble? | Sink down the stem until the flower has left the picture, and reach the lit water at 1:54. From 1:58 look up from underneath, where it towers. |
