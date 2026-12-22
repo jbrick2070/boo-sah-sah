@@ -90,6 +90,7 @@ bool msGgxEnabled() { return (interFlags & (1u << 28u)) != 0u; }
 bool localProbesEnabled() { return (interFlags & (1u << 29u)) != 0u; }
 bool surfaceReliefEnabled() { return (interFlags & (1u << 30u)) != 0u; }
 bool poolLightEnabled() { return (interFlags & (1u << 6u)) != 0u; }
+bool birdDetailEnabled() { return (interFlags & (1u << 7u)) != 0u; }
 
 // Phase 1 (#2): Restrained, C1-feathered static Shenzhen skyline staging behind the eVTOL rotor arc (act == 1).
 // Preserves Spring Bamboo tapered supertall landmark (16.5, 69.0, max radius 4.53), vertiport pad (part 1),
@@ -1767,6 +1768,51 @@ bool citySkyFinish(uint part, uint material, inout float3 base, inout float4 orm
     return true;
 }
 
+bool blackKite(uint part) { return part >= 160u && part <= 164u; }
+
+// Plumage of the black kite, in the bird's own frame: x out along the wing, z towards the bill, one unit about
+// the body's length. It carries what a watcher looks for from below: a pale window at the base of the
+// primaries, barred flight feathers and tail, buff-edged coverts and a paler head.
+// Only for birds seen directly: inlined into the traced hits as well, it slowed every frame by over 1 ms.
+void kitePlumage(uint part, uint material, float2 p, float upward, float footprint, inout float3 base) {
+    uint joint = part - 160u; // 0 body, 1 and 2 arms, 3 and 4 hands
+    float fine = 1.0 - smoothstep(0.009, 0.030, footprint);
+    float x = abs(p.x);
+    const float3 buff = float3(0.34, 0.25, 0.155);
+    // Overlapping feathers in staggered rows, each with a pale fringe along its rounded tip.
+    float row = floor(p.y / 0.052);
+    float2 cell = float2(frac(p.x / 0.055 + frac(row * 0.5)) - 0.5, frac(p.y / 0.052));
+    float fringe = smoothstep(0.16, 0.05, abs(length(cell * float2(1.0, 0.85)) - 0.52)) * step(cell.y, 0.62);
+    float bars = 0.5 + 0.5 * sin((joint == 0u ? p.y : x) * 150.0);
+    if (joint == 0u) {
+        if (material != 37u) {
+            base = lerp(base, float3(0.27, 0.215, 0.155), 0.65 * smoothstep(0.07, 0.17, p.y));
+            float tail = smoothstep(-0.20, -0.27, p.y);
+            base *= lerp(1.0, 0.70 + 0.60 * bars, tail * fine);
+            base = lerp(base, buff, 0.40 * fringe * fine * (1.0 - tail));
+        }
+    } else {
+        float trailing = smoothstep(-0.030, -0.055, p.y);
+        base = lerp(base, buff, 0.55 * fringe * fine * (1.0 - trailing));
+        base *= lerp(1.0, 0.70 + 0.60 * bars, trailing * fine);
+        float window = smoothstep(0.56, 0.62, x) * (1.0 - smoothstep(0.69, 0.76, x)) * smoothstep(0.15, -0.35, upward);
+        base = lerp(base, float3(0.50, 0.43, 0.33), 0.70 * window);
+        // Above, the paler median coverts cross the arm as a band.
+        float band = (1.0 - smoothstep(0.018, 0.045, abs(p.y - 0.045 + 0.10 * (x - 0.30)))) * smoothstep(0.0, 0.4, upward);
+        base = lerp(base, float3(0.27, 0.195, 0.12), 0.55 * band * (joint <= 2u ? 1.0 : 0.0));
+    }
+}
+
+// A dark bird against a bright sky: the sky around it fills the plumage, and the thin edges of the feathers
+// pass on the light from behind.
+float3 kiteSkyLight(float3 base, float3 normal, float3 toEye) {
+    float aloft = smoothstep(-0.14, 0.0, -toEye.y); // seen from above, against the city, it stays dark
+    float rim = pow(1.0 - saturate(dot(normal, toEye)), 2.5) * (0.35 + 0.65 * saturate(normal.y + 0.4)) * aloft;
+    float3 beyond = skyAerialFog(norm(normal * 0.35 - toEye + float3(0.0, 0.12, 0.0)));
+    float3 around = skyAerialFog(norm(normal + float3(0.0, 0.35, 0.0)));
+    return base * around * (0.15 + 0.65 * aloft) + beyond * (0.85 * rim);
+}
+
 // Thin white wing vanes scatter some of the open sky through to their undersides.
 float3 egretFeatherScatter(uint part, uint material, float3 normal) {
     if (part < 165u || part > 169u || material != 33u) return 0.0.xxx;
@@ -3059,6 +3105,7 @@ VOut VSMain(uint id : SV_VertexID, uint instanceId : SV_InstanceID) {
     o.objectOrigin = float3(data.world[0].w, data.world[1].w, data.world[2].w);
     o.tangentSign = float4(norm(mul(worldBasis,v.tangent.xyz)), v.tangent.w);
     o.roomMeters = 0.0.xx;
+    if (birdDetailEnabled() && blackKite(data.flags & 0xffffu)) o.roomMeters = v.p.xz; // for kitePlumage()
     if ((data.flags & (1u << 24)) && (o.mat == 5u || o.mat == 13u || o.mat == 14u)) {
         o.roomMeters = roomCoordinates(data, o.world, o.tangentSign.xyz,
             cross(o.normal, o.tangentSign.xyz) * o.tangentSign.w, o.uv.xy);
@@ -3410,6 +3457,8 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     if (matId == 7u && duskOpening()) base *= 0.12;
     float2 nxy = norSample * 2.0 - 1.0;
     if (citySkyFinish(partId, matId, base, ormSample)) nxy = float2(0.0, 0.0);
+    bool birdDetail = birdDetailEnabled() && blackKite(partId);
+    [branch] if (birdDetail) kitePlumage(partId, matId, i.roomMeters, nGeom.y, max(roomWidth.x, roomWidth.y), base);
     float normFade = 1.0 / (1.0 + dist * 0.016);
     if (matId == 34u || matId == 40u) normFade *= 0.03; // Optical silvered mirror & architectural float glass
     if (aircraft && (matId == 11u || matId == 18u)) normFade *= 0.18;
@@ -4300,6 +4349,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     float3 diffIndirectTerm = kd * base * diffIrr * diffOcclusion;
     diffIndirectTerm += egretFeatherScatter(partId, matId, nGeom);
     diffIndirectTerm += policeAirframeFill(partId, matId, nGeom, v);
+    [branch] if (birdDetail) diffIndirectTerm += kiteSkyLight(base, nGeom, v);
     float2 coatBrdf = envBrdfApprox(0.06, ndotv);
     float3 coatWeight = (clearcoat > 0.02) ? ((0.04 * coatBrdf.x + coatBrdf.y) * clearcoat * 0.65).xxx : 0.0.xxx;
     if (hasTracedReflection && clearcoat > 0.02f) {

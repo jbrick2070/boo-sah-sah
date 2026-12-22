@@ -912,7 +912,7 @@ bool testSettingsAndPathRedaction() {
                                         "--no-resolve-firefly-clamp", "--no-horizon-belt", "--no-media-facades",
                                         "--no-river-craft", "--no-far-traffic",
                                         "--no-airspace-corridors", "--no-rooftop-strobes",
-                                        "--no-surface-relief", "--motion-blur", "--pool-light", "--lock-quality"}, sw, &swErr));
+                                        "--no-surface-relief", "--motion-blur", "--pool-light", "--bird-detail", "--lock-quality"}, sw, &swErr));
         BOO_CHECK(sw.graphicsSwitches.noFroxelFog && sw.graphicsSwitches.noPracticalLights &&
                   sw.graphicsSwitches.noWetnessV2 && sw.graphicsSwitches.forceFroxelFog &&
                   sw.graphicsSwitches.noCaDefocusFix && sw.graphicsSwitches.noSkylineStage &&
@@ -923,7 +923,8 @@ bool testSettingsAndPathRedaction() {
                   sw.graphicsSwitches.noFarTraffic && sw.graphicsSwitches.noAirspaceCorridors &&
                   sw.graphicsSwitches.noRooftopStrobes && sw.graphicsSwitches.noSurfaceRelief &&
                   sw.graphicsSwitches.motionBlur && !AppSettings{}.graphicsSwitches.motionBlur &&
-                  sw.graphicsSwitches.poolLight && !AppSettings{}.graphicsSwitches.poolLight && sw.lockQuality);
+                  sw.graphicsSwitches.poolLight && !AppSettings{}.graphicsSwitches.poolLight &&
+                  sw.graphicsSwitches.birdDetail && !AppSettings{}.graphicsSwitches.birdDetail && sw.lockQuality);
         const std::string help = buildCliHelpText();
         BOO_CHECK(help.find("--no-horizon-belt") != std::string::npos);
         BOO_CHECK(help.find("--no-media-facades") != std::string::npos);

@@ -85,6 +85,7 @@ struct GraphicsFeatureSwitches {
     // Look upgrades waiting for approval: off unless asked for, and never in a benchmark.
     bool motionBlur = false;
     bool poolLight = false;
+    bool birdDetail = false;
 };
 
 // Neural rendering suite (include/boo/neural_rendering.hpp). Solo shows one feature on its own.
