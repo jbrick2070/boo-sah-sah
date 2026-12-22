@@ -17,6 +17,22 @@ Windows 2.5.0.0 follows Microsoft Store submission 16 (2.4.3.0). It adds the cin
 | Mac on Apple M6 | 31 image references passed after recapture, as did the transport, film core and caption self-tests |
 | Display stays awake | Windows: the player's own system calls were traced through play, pause, resume, minimize and restore. Mac: `pmset` lists the hold only during playback |
 
+## Store release
+
+| Check | Result |
+|---|---|
+| CI on `b00440f` | All four jobs passed: SM 6.10 shaders, base release, base debug and hardware release. The software benchmark check ran for real for the first time |
+| Shader databases | 40 rebuilt for 2.5.0.0 (21 NVIDIA, 16 AMD, 3 Intel; 2,912 pipelines). All passed the audit, and the 64 packaged shader files are identical to the captured ones |
+| Package | `BooSahSah_2.5.0.0_x64.msix`, 507,171,063 of 508,000,000 bytes, strict verification passed. Same 224 files as 2.4.3 |
+| Installer and ZIP from the same build | All packaging tests passed, including reinstalling over leftover settings |
+| Player from the unpacked MSIX | Six runs: four points in the film, Lite and software rendering. All exited cleanly with no warnings, 70 of 79 start-up pipelines came from the packaged databases, and running changed no package file |
+| Compared with 2.4.3 on the RTX 5080, at 300 s | Start-up 31.6 s in both runs, against 31.3 s and 32.6 s. Median GPU frame 14.0 and 14.3 ms, against 13.9 and 14.5 ms |
+| Microsoft Store | Submission 17 sent for certification on 2026-12-22, set to publish as soon as it passes. "What's new" read back in all 25 languages |
+
+SHA-256 of the package: `d45c7c43f05a1e5e0d5cd85b82689e778db2fe657386da65d7030703035f1a18`
+
+About 28 of the 32 start-up seconds go into loading the city. That is not new in this version.
+
 ## Second review
 
 A fresh Sonnet 5.6 review of the finished change found six points, all confirmed in the code and fixed before the release was built:
