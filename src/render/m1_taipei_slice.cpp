@@ -4267,7 +4267,7 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
             const float zeroJitter[2]{};
             const auto& gsw = trilogyMesh->graphicsFeatureSwitches();
             // The film camera only: not a walk around the city, a comparison view, or Reduced Motion.
-            motionBlurWanted = gsw.motionBlur && isCanonicalPass && eligible && !solo && !d3d.benchmark() &&
+            motionBlurWanted = !gsw.noMotionBlur && isCanonicalPass && eligible && !solo && !d3d.benchmark() &&
                 !ctx.interactive.exploreActive && !ctx.interactive.renderTileEnabled &&
                 !ctx.reducedFlash && ctx.motionScale > 0.99f &&
                 ctx.qualityPreset != QualityPresetId::Lite && ctx.qualityPreset != QualityPresetId::Safe;

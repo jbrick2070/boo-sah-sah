@@ -3955,14 +3955,9 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         !orbital && curAov == 0u && !s.graphicsSwitches.noSurfaceRelief && !s.context.benchmark()) {
         c.interFlags |= 1u << 30u;
     }
-    if (f.qualityPreset != QualityPresetId::Lite && !orbital && curAov == 0u && s.graphicsSwitches.poolLight && !s.context.benchmark()) {
-        c.interFlags |= 1u << 6u; // poolLightEnabled()
-    }
-    if (f.qualityPreset != QualityPresetId::Lite && !orbital && curAov == 0u && s.graphicsSwitches.birdDetail && !s.context.benchmark()) {
-        c.interFlags |= 1u << 7u; // birdDetailEnabled()
-    }
-    if (f.qualityPreset != QualityPresetId::Lite && !orbital && curAov == 0u && s.graphicsSwitches.groundLife && !s.context.benchmark()) {
-        c.interFlags |= 1u << 11u; // groundLifeEnabled()
+    if (f.qualityPreset != QualityPresetId::Lite && !orbital && curAov == 0u && !s.context.benchmark()) {
+        if (!s.graphicsSwitches.noPoolLight) c.interFlags |= 1u << 6u;   // poolLightEnabled()
+        if (!s.graphicsSwitches.noGroundLife) c.interFlags |= 1u << 11u; // groundLifeEnabled()
     }
     if (mediaFacadesActiveThisPass) {
         c.interFlags |= 1u << 31u;
