@@ -2233,6 +2233,14 @@ func printHelp() {
         if let height = explicitHeight, liveDurationSeconds == nil || height > 1440 {
             throw PreviewError("Use --height with --out or a timed run (--duration, maximum output height 1440).")
         }
+        // The score opens while the film loads.
+        let expectedDuration = renderer.filmRenderer.durationSeconds
+        let scoreVolume: Float = muted ? 0 : 1
+        let scoreLoading = Background { [edition] in
+            try StartupTrace.span("film score player") {
+                try loadScorePlayer(for: edition, resourcesURL: resources, expectedDuration: expectedDuration, volume: scoreVolume)
+            }
+        }
         if !useM1Slice {
             try renderer.filmRenderer.preloadFilmRaster()
             #if BOO_FILM_CLEAN
@@ -2258,13 +2266,7 @@ func printHelp() {
         if liveDurationSeconds != nil {
             renderer.presentationAudit = FilmPresentationAudit()
         }
-        let expectedDuration = renderer.filmRenderer.durationSeconds
-        let score = try StartupTrace.span("film score player") { try loadScorePlayer(
-            for: edition,
-            resourcesURL: resources,
-            expectedDuration: expectedDuration,
-            volume: muted ? 0 : 1
-        ) }
+        let score = try scoreLoading.value()
         let transportClock = FilmTransportClock(playhead: score,
                                                 sampleRate: renderer.filmRenderer.sampleRate,
                                                 durationSamples: renderer.filmRenderer.durationSamples)
