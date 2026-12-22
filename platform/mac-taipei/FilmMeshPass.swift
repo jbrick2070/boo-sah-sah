@@ -1034,22 +1034,25 @@ final class FilmMeshRenderer {
             }
             return fn
         }
-        func computePipeline(_ name: String) throws -> MTLComputePipelineState {
-            try StartupTrace.span("pipeline Film \(name)") { try device.makeComputePipelineState(function: filmFn(name)) }
+        // On a Mac's first start Metal compiles every pipeline (0.5 s each for the three big mesh shaders; later starts
+        // read them from its cache). They do not depend on each other, so all of them compile at the same time here and
+        // are collected below. Descriptors are reused between pipelines, so each compile works on its own copy.
+        func computePipeline(_ name: String) throws -> Background<MTLComputePipelineState> {
+            let function = try filmFn(name)
+            return Background {
+                try StartupTrace.span("pipeline Film \(name)") { try device.makeComputePipelineState(function: function) }
+            }
         }
-        func renderPipeline(_ desc: MTLRenderPipelineDescriptor) throws -> MTLRenderPipelineState {
-            try StartupTrace.span("pipeline \(desc.label ?? "")") { try device.makeRenderPipelineState(descriptor: desc) }
+        func renderPipeline(_ shared: MTLRenderPipelineDescriptor) -> Background<MTLRenderPipelineState> {
+            let desc = shared.copy() as! MTLRenderPipelineDescriptor
+            return Background {
+                try StartupTrace.span("pipeline \(desc.label ?? "")") { try device.makeRenderPipelineState(descriptor: desc) }
+            }
         }
-        if device.supportsFamily(.apple10),
-           let tensorPso = try? computePipeline("taipeiSirenCaustics"),
-           tensorPso.threadExecutionWidth == 32 {
-            sirenTensorPipeline = tensorPso
-        } else {
-            sirenTensorPipeline = nil
-        }
-        sirenScalarPipeline = try computePipeline("taipeiSirenCausticsScalar")
-        tensorSubPipeline = try computePipeline("CSLiveTensorSub")
-        particlesSubPipeline = try computePipeline("CSLiveParticlesSub")
+        let sirenTensor = device.supportsFamily(.apple10) ? try? computePipeline("taipeiSirenCaustics") : nil
+        let sirenScalar = try computePipeline("taipeiSirenCausticsScalar")
+        let tensorSub = try computePipeline("CSLiveTensorSub")
+        let particlesSub = try computePipeline("CSLiveParticlesSub")
 
         let vsParticles = try filmFn("VSLiveParticles")
         let psParticles = try filmFn("PSLiveParticles")
@@ -1083,11 +1086,11 @@ final class FilmMeshRenderer {
         depthDesc.isRasterizationEnabled = true
         depthDesc.depthAttachmentPixelFormat = .depth32Float
         depthDesc.stencilAttachmentPixelFormat = .invalid
-        depthOpaquePipeline = try renderPipeline(depthDesc)
+        let depthOpaque = renderPipeline(depthDesc)
 
         depthDesc.label = "Film depthCutout"
         depthDesc.fragmentFunction = psDepthCutout
-        depthCutoutPipeline = try renderPipeline(depthDesc)
+        let depthCutout = renderPipeline(depthDesc)
 
         // Mesh opaque, cutout, and sky PSOs (src/render/trilogy_renderer.cpp:2200-2208, 2238, 2297-2302):
         //   BlendEnable = FALSE, RenderTargetWriteMask = ALL,
@@ -1123,18 +1126,18 @@ final class FilmMeshRenderer {
         configureColorAttachments(meshDesc)
         meshDesc.depthAttachmentPixelFormat = .depth32Float
         meshDesc.stencilAttachmentPixelFormat = .invalid
-        meshOpaquePipeline = try renderPipeline(meshDesc)
+        let meshOpaque = renderPipeline(meshDesc)
 
         meshDesc.label = "Film rasterCutout"
         meshDesc.fragmentFunction = psMainCutout
-        meshCutoutPipeline = try renderPipeline(meshDesc)
+        let meshCutout = renderPipeline(meshDesc)
 
         // Media facade PSO (src/render/trilogy_renderer.cpp:2216-2222):
         //   facadeDesc = pd; facadeDesc.PS = m2_facade_ps;
         //   BlendEnable = FALSE, RenderTargetWriteMask = ALL, CullMode = NONE, DepthFunc = EQUAL, DepthWriteMask = ZERO
         meshDesc.label = "Film mediaFacade"
         meshDesc.fragmentFunction = psMediaFacade
-        facadePipeline = try renderPipeline(meshDesc)
+        let facade = renderPipeline(meshDesc)
 
         // Refractive glass PSO (src/render/trilogy_renderer.cpp:2224-2236):
         //   pane = pd; pane.PS = m2_mesh_glass_ps;
@@ -1142,7 +1145,7 @@ final class FilmMeshRenderer {
         //   DepthWriteMask = ALL, DepthFunc = LESS_EQUAL; CullMode = BACK (s.rasterGlass) or NONE for twoSided (s.rasterGlassTwoSided)
         meshDesc.label = "Film rasterGlass"
         meshDesc.fragmentFunction = psMainGlass
-        meshGlassPipeline = try renderPipeline(meshDesc)
+        let meshGlass = renderPipeline(meshDesc)
 
         let skyDesc = MTLRenderPipelineDescriptor()
         skyDesc.label = "Film sky"
@@ -1156,12 +1159,12 @@ final class FilmMeshRenderer {
         configureColorAttachments(skyDesc)
         skyDesc.depthAttachmentPixelFormat = .depth32Float
         skyDesc.stencilAttachmentPixelFormat = .invalid
-        skyPipeline = try renderPipeline(skyDesc)
+        let sky = renderPipeline(skyDesc)
 
         // Orbital cutaway sky PSO (src/render/trilogy_renderer.cpp:2298-2302: DepthEnable = FALSE, DSVFormat = UNKNOWN)
         skyDesc.label = "Film orbitalSky"
         skyDesc.depthAttachmentPixelFormat = .invalid
-        orbitalSkyPipeline = try renderPipeline(skyDesc)
+        let orbitalSky = renderPipeline(skyDesc)
 
         // Depth-stencil states mirrored explicitly from src/render/trilogy_renderer.cpp:2135, 2204, 2297, 2300
         func makeDepthState(label: String, compare: MTLCompareFunction, write: Bool) throws -> MTLDepthStencilState {
@@ -1192,7 +1195,7 @@ final class FilmMeshRenderer {
             fragment: MTLFunction,
             format: MTLPixelFormat,
             additive: Bool
-        ) throws -> MTLRenderPipelineState {
+        ) -> Background<MTLRenderPipelineState> {
             let pd = MTLRenderPipelineDescriptor()
             pd.label = label
             pd.vertexFunction = vertex
@@ -1224,11 +1227,11 @@ final class FilmMeshRenderer {
             } else {
                 c0.isBlendingEnabled = false
             }
-            return try renderPipeline(pd)
+            return renderPipeline(pd)
         }
 
         // psoParticles3D: RGBA16F SceneHDR, additive blend ONE+ONE (alpha ONE+ZERO), DepthEnable=FALSE (src/render/m1_taipei_slice.cpp:3154-3161, 3215-3217, 4470)
-        particlesRenderPipeline = try makePostPipeline(
+        let particlesRender = makePostPipeline(
             label: "Film PSLiveParticles",
             vertex: vsParticles,
             fragment: psParticles,
@@ -1236,7 +1239,7 @@ final class FilmMeshRenderer {
             additive: true)
 
         // psoBloomDown: RGBA16F, BlendEnable=FALSE (src/render/m1_taipei_slice.cpp:3207-3208)
-        bloomDownPipeline = try makePostPipeline(
+        let bloomDown = makePostPipeline(
             label: "Film PSBloomDownsample",
             vertex: vsFullscreen,
             fragment: psBloomDown,
@@ -1244,7 +1247,7 @@ final class FilmMeshRenderer {
             additive: false)
 
         // psoBloomUpAdditive: RGBA16F, additive blend ONE+ONE (src/render/m1_taipei_slice.cpp:3210-3211)
-        bloomUpPipeline = try makePostPipeline(
+        let bloomUp = makePostPipeline(
             label: "Film PSBloomUpsample",
             vertex: vsFullscreen,
             fragment: psBloomUp,
@@ -1252,7 +1255,7 @@ final class FilmMeshRenderer {
             additive: true)
 
         // psoCompositeCanvas: R10G10B10A2_UNORM (.rgb10a2Unorm), BlendEnable=FALSE (src/render/m1_taipei_slice.cpp:2141-2142, 3213-3214)
-        compositePipeline = try makePostPipeline(
+        let composite = makePostPipeline(
             label: "Film PSCompositeCanvas",
             vertex: vsComposite,
             fragment: psComposite,
@@ -1260,12 +1263,34 @@ final class FilmMeshRenderer {
             additive: false)
 
         // psoPresentClean / psoCaptureClean: 8-bit swapchain/capture (.bgra8Unorm), BlendEnable=FALSE (src/render/m1_taipei_slice.cpp:1749-1764)
-        presentPipeline = try makePostPipeline(
+        let present = makePostPipeline(
             label: "Film PSPresentLetterboxHud (clean)",
             vertex: vsFullscreen,
             fragment: psPresent,
             format: .bgra8Unorm,
             additive: false)
+
+        if let pipeline = try? sirenTensor?.value(), pipeline.threadExecutionWidth == 32 {
+            sirenTensorPipeline = pipeline
+        } else {
+            sirenTensorPipeline = nil
+        }
+        sirenScalarPipeline = try sirenScalar.value()
+        tensorSubPipeline = try tensorSub.value()
+        particlesSubPipeline = try particlesSub.value()
+        depthOpaquePipeline = try depthOpaque.value()
+        depthCutoutPipeline = try depthCutout.value()
+        meshOpaquePipeline = try meshOpaque.value()
+        meshCutoutPipeline = try meshCutout.value()
+        facadePipeline = try facade.value()
+        meshGlassPipeline = try meshGlass.value()
+        skyPipeline = try sky.value()
+        orbitalSkyPipeline = try orbitalSky.value()
+        particlesRenderPipeline = try particlesRender.value()
+        bloomDownPipeline = try bloomDown.value()
+        bloomUpPipeline = try bloomUp.value()
+        compositePipeline = try composite.value()
+        presentPipeline = try present.value()
     }
 
     deinit {

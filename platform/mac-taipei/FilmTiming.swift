@@ -52,6 +52,26 @@ enum StartupTrace {
     }
 }
 
+/// Set-up work that starts at once on another thread. `value()` waits for it and rethrows its error, so a failure is
+/// reported exactly where the serial code would have reported it.
+final class Background<Value>: @unchecked Sendable {
+    private let done = DispatchGroup()
+    private var result: Result<Value, Error>!   // written once, before `done` is left; read only after it
+
+    init(_ work: @escaping () throws -> Value) {
+        done.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            self.result = Result(catching: work)
+            self.done.leave()
+        }
+    }
+
+    func value() throws -> Value {
+        done.wait()
+        return try result.get()
+    }
+}
+
 /// HUD samples only. Metal's drawable callbacks can arrive on a different
 /// thread, out of order, and can report a skipped presentation (time zero).
 final class FilmTiming: Sendable {
