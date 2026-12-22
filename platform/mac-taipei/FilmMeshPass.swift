@@ -752,280 +752,7 @@ final class FilmMeshRenderer {
         presPsTexUiText      = try manifest.texture("present-fragment", "gUiTextTex")
         presPsSampClamp      = try manifest.sampler("present-fragment", "gLinearClamp")
 
-        // 2. Load & SHA-256-check shared .btex textures and .bmesh meshes via AssetCatalog.
-        let catalog = try AssetCatalog(resourcesURL: resourcesURL, device: device, queue: queue)
-        let evaluator = try BakedPhysicsEvaluator(catalog: catalog)
-        try StartupTrace.span("baked physics") { try evaluator.preloadAll() }
-        self.bakedEvaluator = evaluator
-
-        // Shared PBR .btex assets (see src/render/trilogy_renderer.cpp)
-        albedoAlphaTex = try catalog.loadTexture(relativePath: "assets/textures/pbr_albedo_alpha.btex").texture
-        normalTex      = try catalog.loadTexture(relativePath: "assets/textures/pbr_normal.btex").texture
-        ormtTex        = try catalog.loadTexture(relativePath: "assets/textures/pbr_ormt.btex").texture
-        envHdrTex      = try catalog.loadTexture(relativePath: "assets/textures/pbr_ibl_env.btex").texture
-        roomFacesTex   = try catalog.loadTexture(relativePath: "assets/textures/city_rooms.btex").texture
-        msGgxLutTex    = try catalog.loadTexture(relativePath: "assets/textures/ms_ggx_lut.btex").texture
-        localProbesTex = try catalog.loadTexture(relativePath: "assets/textures/local_probes.btex", asCubeArray: true).texture
-        let heightMap = try catalog.loadTexture(relativePath: "assets/textures/pbr_height.btex")
-        guard heightMap.pixelFormat == .bc4_rUnorm, heightMap.width == 256, heightMap.height == 256,
-              heightMap.arraySize == 5, heightMap.mipCount == 9 else {
-            throw PreviewError("Invalid surface relief texture layout.")
-        }
-        heightTex = heightMap.texture
-
-        // 320x180 RGBA16F Tensor substitute field (from src/render/m1_taipei_slice.cpp:4142-4165)
-        let tensorDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba16Float, width: 320, height: 180, mipmapped: false)
-        tensorDesc.storageMode = .private
-        tensorDesc.usage = [.shaderRead, .shaderWrite]
-        guard let tensorTex = device.makeTexture(descriptor: tensorDesc) else {
-            throw PreviewError("Could not allocate film tensorField texture.")
-        }
-        tensorTex.label = "Film tensorField"
-        tensorFieldTex = tensorTex
-
-        // Placeholder textures for PSPresentLetterboxHud unbound slots (src/render/m1_taipei_slice.cpp:1947-1951, 3285-3295):
-        //   t2 gCodecDecodedTex (RGBA8_UNORM; unused when codecHwTexValid==0 -> sampleShaderCodecSubstitute)
-        //   t3 gUiTextTex (R8_UNORM null SRV in English / clean mode when gHudFlags bits 16..17 are 0)
-        let codecDummyDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
-        codecDummyDesc.storageMode = .private
-        codecDummyDesc.usage = [.shaderRead]
-        let uiTextDummyDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .r8Unorm, width: 1, height: 1, mipmapped: false)
-        uiTextDummyDesc.storageMode = .private
-        uiTextDummyDesc.usage = [.shaderRead]
-        guard let codecDummy = device.makeTexture(descriptor: codecDummyDesc),
-              let uiTextDummy = device.makeTexture(descriptor: uiTextDummyDesc) else {
-            throw PreviewError("Could not allocate present-pass placeholder textures.")
-        }
-        codecDummy.label = "Film black pixel (codec and bloom)"
-        uiTextDummy.label = "Film gUiTextTex placeholder"
-        blackTexture = codecDummy
-        dummyUiTextTex = uiTextDummy
-
-        // Verify all 8 committed .bmesh files through AssetCatalog (SHA-256 + 64 B vertex stride check)
-        // matching Vertex {p@0, n@16, uv@32, tangent@48} in docs/shader-reflection/m2-mesh-vs.json and film_core.h:210-214.
-        let meshStems = [
-            "shanghai_trestle",
-            "shenzhen_evtol",
-            "taipei_101_hero",
-            "taipei_basin_relief",
-            "glass_orchid_hero",
-            "enamel_cathedral",
-            "microbial_sanctuary",
-            "dawn_alcove"
-        ]
-        var bmeshHandles: [OpaquePointer] = []
-        var bmeshViews: [BooBmeshView] = []
-        defer {
-            for h in bmeshHandles { boo_bmesh_free(h) }
-        }
-        for stem in meshStems {
-            let rel = "assets/meshes/\(stem).bmesh"
-            let loadedMesh = try catalog.loadMesh(relativePath: rel)
-            guard loadedMesh.vertexStride == 64 else {
-                throw PreviewError("Mesh \(rel) vertex stride is \(loadedMesh.vertexStride), expected 64 B.")
-            }
-            let fileURL = resourcesURL.appendingPathComponent(rel)
-            var view = BooBmeshView()
-            var errBuf = [CChar](repeating: 0, count: 256)
-            guard let rawHandle = StartupTrace.span("mesh parse", { boo_bmesh_load(fileURL.path, &view, &errBuf, errBuf.count) }) else {
-                throw PreviewError("boo_bmesh_load failed for \(rel): \(String(cString: errBuf))")
-            }
-            guard view.vertex_stride == 64 else {
-                boo_bmesh_free(rawHandle)
-                throw PreviewError("BooBmeshView stride mismatch for \(rel).")
-            }
-            bmeshHandles.append(rawHandle)
-            bmeshViews.append(view)
-        }
-
-        // Assemble unified vertex/index/meshFirstIndices/cityLights/mediaFacades buffers (trilogy_renderer.cpp:1454-1870)
-        var staticBufs = BooFilmStaticBuffers()
-        var sceneErr = [CChar](repeating: 0, count: 256)
-        let rawScene: OpaquePointer? = StartupTrace.span("scene geometry assembly") { bmeshViews.withUnsafeBufferPointer { viewsPtr in
-            boo_film_scene_create(viewsPtr.baseAddress, UInt32(viewsPtr.count), true, &staticBufs, &sceneErr, sceneErr.count)
-        } }
-        guard let validScene = rawScene else {
-            throw PreviewError("boo_film_scene_create failed: \(String(cString: sceneErr))")
-        }
-        self.sceneHandle = validScene
-        self.sceneStatic = staticBufs
-
-        guard staticBufs.vertex_stride == 64,
-              staticBufs.city_light_stride == 48,
-              staticBufs.geometry != nil,
-              staticBufs.first_index_count > 0,
-              let vPtr = staticBufs.vertices,
-              let iPtr = staticBufs.indices,
-              let fPtr = staticBufs.first_indices,
-              let lPtr = staticBufs.city_lights,
-              let cPtr = staticBufs.city_light_cells else {
-            boo_film_scene_destroy(validScene)
-            throw PreviewError("Invalid static buffers returned by boo_film_scene_create.")
-        }
-
-        let staticStart = DispatchTime.now().uptimeNanoseconds
-        let vbBytes = Int(staticBufs.vertex_count) * Int(staticBufs.vertex_stride)
-        let ibBytes = Int(staticBufs.index_count) * MemoryLayout<UInt32>.stride
-        let fbBytes = Int(staticBufs.first_index_count) * MemoryLayout<UInt32>.stride
-        let lbBytes = max(48, Int(staticBufs.city_light_count) * Int(staticBufs.city_light_stride))
-        let cbBytes = Int(staticBufs.city_light_cell_count) * MemoryLayout<UInt32>.stride
-
-        let sirenBytes = Int(TaipeiSirenHalfWords) * MemoryLayout<UInt16>.stride
-        let particleBufBytes = Self.maxSubParticles * 32 // GpuLiveParticle = 32 B
-
-        // All static buffers live in .storageModePrivate; per-frame deforming cloth patches (wind_banner /
-        // canopy_cloth, trilogy_renderer.cpp:889-917) stage into a 3-slot ring buffer and copy via GPU blit.
-        guard let vbStage = device.makeBuffer(bytes: vPtr, length: vbBytes, options: .storageModeShared),
-              let ibStage = device.makeBuffer(bytes: iPtr, length: ibBytes, options: .storageModeShared),
-              let fbStage = device.makeBuffer(bytes: fPtr, length: fbBytes, options: .storageModeShared),
-              let lbStage = device.makeBuffer(bytes: lPtr, length: lbBytes, options: .storageModeShared),
-              let cbStage = device.makeBuffer(bytes: cPtr, length: cbBytes, options: .storageModeShared),
-              let sirenStage = device.makeBuffer(length: sirenBytes, options: .storageModeShared),
-              let vb = device.makeBuffer(length: vbBytes, options: .storageModePrivate),
-              let ib = device.makeBuffer(length: ibBytes, options: .storageModePrivate),
-              let fb = device.makeBuffer(length: fbBytes, options: .storageModePrivate),
-              let lb = device.makeBuffer(length: lbBytes, options: .storageModePrivate),
-              let cb = device.makeBuffer(length: cbBytes, options: .storageModePrivate),
-              let sirenBuf = device.makeBuffer(length: sirenBytes, options: .storageModePrivate),
-              let verBuf = device.makeBuffer(length: 64, options: .storageModePrivate) else {
-            boo_film_scene_destroy(validScene)
-            throw PreviewError("Could not allocate film static Metal buffers.")
-        }
-        taipeiSirenWeights(sirenStage.contents().assumingMemoryBound(to: UInt16.self))
-        var pRing: [MTLBuffer] = []
-        for slot in 0..<Self.frameRingSlots {
-            guard let pBuf = device.makeBuffer(length: particleBufBytes, options: .storageModePrivate) else {
-                boo_film_scene_destroy(validScene)
-                throw PreviewError("Could not allocate film live particle buffer [\(slot)].")
-            }
-            pBuf.label = "Film GpuLiveParticle [\(slot)]"
-            pRing.append(pBuf)
-        }
-        vb.label = "Film vertices (64B)"
-        ib.label = "Film indices"
-        fb.label = "Film meshFirstIndices"
-        lb.label = "Film gCityLights"
-        cb.label = "Film gCityLightCells"
-        sirenBuf.label = "Film SIREN64 weights"
-        verBuf.label = "Film verified counters"
-
-        guard let uploadCmd = queue.makeCommandBuffer(),
-              let blit = uploadCmd.makeBlitCommandEncoder() else {
-            boo_film_scene_destroy(validScene)
-            throw PreviewError("Could not create film static buffer blit encoder.")
-        }
-        blit.label = "Upload film static buffers"
-        blit.copy(from: vbStage, sourceOffset: 0, to: vb, destinationOffset: 0, size: vbBytes)
-        blit.copy(from: ibStage, sourceOffset: 0, to: ib, destinationOffset: 0, size: ibBytes)
-        blit.copy(from: fbStage, sourceOffset: 0, to: fb, destinationOffset: 0, size: fbBytes)
-        blit.copy(from: lbStage, sourceOffset: 0, to: lb, destinationOffset: 0, size: lbBytes)
-        blit.copy(from: cbStage, sourceOffset: 0, to: cb, destinationOffset: 0, size: cbBytes)
-        blit.copy(from: sirenStage, sourceOffset: 0, to: sirenBuf, destinationOffset: 0, size: sirenBytes)
-        for pBuf in pRing {
-            blit.fill(buffer: pBuf, range: 0..<particleBufBytes, value: 0)
-        }
-        blit.fill(buffer: verBuf, range: 0..<64, value: 0)
-        let onePixelSize = MTLSize(width: 1, height: 1, depth: 1)
-        let zeroTexOrigin = MTLOrigin(x: 0, y: 0, z: 0)
-        blit.copy(from: verBuf, sourceOffset: 0, sourceBytesPerRow: 4, sourceBytesPerImage: 4,
-                  sourceSize: onePixelSize, to: codecDummy, destinationSlice: 0, destinationLevel: 0,
-                  destinationOrigin: zeroTexOrigin)
-        blit.copy(from: verBuf, sourceOffset: 0, sourceBytesPerRow: 1, sourceBytesPerImage: 1,
-                  sourceSize: onePixelSize, to: uiTextDummy, destinationSlice: 0, destinationLevel: 0,
-                  destinationOrigin: zeroTexOrigin)
-        blit.endEncoding()
-        uploadCmd.commit()
-        uploadCmd.waitUntilCompleted()
-        guard uploadCmd.status == .completed else {
-            boo_film_scene_destroy(validScene)
-            throw PreviewError("Film static buffer upload failed: \(String(describing: uploadCmd.error))")
-        }
-        StartupTrace.record("scene buffer upload", since: staticStart)
-
-        self.vertexBuffer = vb
-        self.indexBuffer = ib
-        self.firstIndicesBuffer = fb
-        self.cityLightsBuffer = lb
-        self.cityLightCellsBuffer = cb
-        self.verifiedBuffer = verBuf
-        self.sirenWeightsBuffer = sirenBuf
-        self.particleBuffers = pRing
-
-        let initialInstCap = 4096
-        let initialDeformBytes = 131072
-        var instRing: [MTLBuffer] = []
-        var deformRing: [MTLBuffer] = []
-        for slot in 0..<Self.frameRingSlots {
-            guard let instBuf = device.makeBuffer(length: initialInstCap * 112, options: .storageModeShared),
-                  let defBuf = device.makeBuffer(length: initialDeformBytes, options: .storageModeShared) else {
-                boo_film_scene_destroy(validScene)
-                throw PreviewError("Could not allocate film per-frame ring buffers.")
-            }
-            instBuf.label = "Film sceneInstances [\(slot)]"
-            defBuf.label = "Film deformStaging [\(slot)]"
-            instRing.append(instBuf)
-            deformRing.append(defBuf)
-        }
-        self.instanceBuffers = instRing
-        self.instanceBufferCapacities = Array(repeating: initialInstCap, count: Self.frameRingSlots)
-        self.deformStagingBuffers = deformRing
-        self.deformStagingCapacities = Array(repeating: initialDeformBytes, count: Self.frameRingSlots)
-
-        // 3. Static samplers mirrored explicitly from src/render/trilogy_renderer.cpp:2096-2127
-        func makeSampler(
-            label: String,
-            sAddr: MTLSamplerAddressMode,
-            tAddr: MTLSamplerAddressMode,
-            rAddr: MTLSamplerAddressMode,
-            maxAniso: Int,
-            lodBias: Float
-        ) throws -> MTLSamplerState {
-            let sd = MTLSamplerDescriptor()
-            sd.label = label
-            sd.minFilter = .linear
-            sd.magFilter = .linear
-            sd.mipFilter = .linear
-            sd.sAddressMode = sAddr
-            sd.tAddressMode = tAddr
-            sd.rAddressMode = rAddr
-            sd.maxAnisotropy = maxAniso
-            sd.lodBias = lodBias
-            sd.lodMinClamp = 0.0
-            sd.lodMaxClamp = .greatestFiniteMagnitude
-            sd.compareFunction = .never
-            sd.borderColor = .transparentBlack
-            sd.normalizedCoordinates = true
-            guard let st = device.makeSamplerState(descriptor: sd) else {
-                throw PreviewError("Could not create static sampler \(label).")
-            }
-            return st
-        }
-
-        // s0: linearClamp (src/render/trilogy_renderer.cpp:2097-2101)
-        linearClampSampler = try makeSampler(
-            label: "s0 linearClamp",
-            sAddr: .clampToEdge, tAddr: .clampToEdge, rAddr: .clampToEdge,
-            maxAniso: 1, lodBias: 0.0)
-        // s1: anisoWrap (src/render/trilogy_renderer.cpp:2103-2109: ANISOTROPIC, WRAP, MipLODBias=-0.25, MaxAnisotropy=16)
-        anisoWrapSampler = try makeSampler(
-            label: "s1 anisoWrap",
-            sAddr: .repeat, tAddr: .repeat, rAddr: .repeat,
-            maxAniso: 16, lodBias: -0.25)
-        // s2: equirectSampler (src/render/trilogy_renderer.cpp:2111-2117: LINEAR, U=WRAP, V=CLAMP, W=CLAMP)
-        equirectSampler = try makeSampler(
-            label: "s2 equirectSampler",
-            sAddr: .repeat, tAddr: .clampToEdge, rAddr: .clampToEdge,
-            maxAniso: 1, lodBias: 0.0)
-        // s3: linearWrap (src/render/trilogy_renderer.cpp:2121-2126: LINEAR, WRAP, MipLODBias=+0.25)
-        linearWrapSampler = try makeSampler(
-            label: "s3 linearWrap",
-            sAddr: .repeat, tAddr: .repeat, rAddr: .repeat,
-            maxAniso: 1, lodBias: 0.25)
-
-        // 4. Load film.metallib & build explicit PSOs and DepthStencilStates (trilogy_renderer.cpp:2133-2303; m1_taipei_slice.cpp:1666-1768, 3147-3215)
+        // 2. Load film.metallib & build explicit PSOs and DepthStencilStates (trilogy_renderer.cpp:2133-2303; m1_taipei_slice.cpp:1666-1768, 3147-3215)
         let filmLibURL = resourcesURL.appendingPathComponent("film.metallib")
         let filmLibrary = try StartupTrace.span("library film.metallib") { try device.makeLibrary(URL: filmLibURL) }
         func filmFn(_ name: String) throws -> MTLFunction {
@@ -1035,8 +762,8 @@ final class FilmMeshRenderer {
             return fn
         }
         // On a Mac's first start Metal compiles every pipeline (0.5 s each for the three big mesh shaders; later starts
-        // read them from its cache). They do not depend on each other, so all of them compile at the same time here and
-        // are collected below. Descriptors are reused between pipelines, so each compile works on its own copy.
+        // read them from its cache). They do not depend on each other, so all of them compile at the same time while
+        // the assets load, and are collected at the end. Descriptors are reused between pipelines, so each compile works on its own copy.
         func computePipeline(_ name: String) throws -> Background<MTLComputePipelineState> {
             let function = try filmFn(name)
             return Background {
@@ -1270,6 +997,280 @@ final class FilmMeshRenderer {
             format: .bgra8Unorm,
             additive: false)
 
+        // 3. Load & SHA-256-check shared .btex textures and .bmesh meshes via AssetCatalog.
+        let catalog = try AssetCatalog(resourcesURL: resourcesURL, device: device, queue: queue)
+        let evaluator = try BakedPhysicsEvaluator(catalog: catalog)
+        try StartupTrace.span("baked physics") { try evaluator.preloadAll() }
+        self.bakedEvaluator = evaluator
+
+        // Shared PBR .btex assets (see src/render/trilogy_renderer.cpp)
+        albedoAlphaTex = try catalog.loadTexture(relativePath: "assets/textures/pbr_albedo_alpha.btex").texture
+        normalTex      = try catalog.loadTexture(relativePath: "assets/textures/pbr_normal.btex").texture
+        ormtTex        = try catalog.loadTexture(relativePath: "assets/textures/pbr_ormt.btex").texture
+        envHdrTex      = try catalog.loadTexture(relativePath: "assets/textures/pbr_ibl_env.btex").texture
+        roomFacesTex   = try catalog.loadTexture(relativePath: "assets/textures/city_rooms.btex").texture
+        msGgxLutTex    = try catalog.loadTexture(relativePath: "assets/textures/ms_ggx_lut.btex").texture
+        localProbesTex = try catalog.loadTexture(relativePath: "assets/textures/local_probes.btex", asCubeArray: true).texture
+        let heightMap = try catalog.loadTexture(relativePath: "assets/textures/pbr_height.btex")
+        guard heightMap.pixelFormat == .bc4_rUnorm, heightMap.width == 256, heightMap.height == 256,
+              heightMap.arraySize == 5, heightMap.mipCount == 9 else {
+            throw PreviewError("Invalid surface relief texture layout.")
+        }
+        heightTex = heightMap.texture
+
+        // 320x180 RGBA16F Tensor substitute field (from src/render/m1_taipei_slice.cpp:4142-4165)
+        let tensorDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float, width: 320, height: 180, mipmapped: false)
+        tensorDesc.storageMode = .private
+        tensorDesc.usage = [.shaderRead, .shaderWrite]
+        guard let tensorTex = device.makeTexture(descriptor: tensorDesc) else {
+            throw PreviewError("Could not allocate film tensorField texture.")
+        }
+        tensorTex.label = "Film tensorField"
+        tensorFieldTex = tensorTex
+
+        // Placeholder textures for PSPresentLetterboxHud unbound slots (src/render/m1_taipei_slice.cpp:1947-1951, 3285-3295):
+        //   t2 gCodecDecodedTex (RGBA8_UNORM; unused when codecHwTexValid==0 -> sampleShaderCodecSubstitute)
+        //   t3 gUiTextTex (R8_UNORM null SRV in English / clean mode when gHudFlags bits 16..17 are 0)
+        let codecDummyDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
+        codecDummyDesc.storageMode = .private
+        codecDummyDesc.usage = [.shaderRead]
+        let uiTextDummyDesc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r8Unorm, width: 1, height: 1, mipmapped: false)
+        uiTextDummyDesc.storageMode = .private
+        uiTextDummyDesc.usage = [.shaderRead]
+        guard let codecDummy = device.makeTexture(descriptor: codecDummyDesc),
+              let uiTextDummy = device.makeTexture(descriptor: uiTextDummyDesc) else {
+            throw PreviewError("Could not allocate present-pass placeholder textures.")
+        }
+        codecDummy.label = "Film black pixel (codec and bloom)"
+        uiTextDummy.label = "Film gUiTextTex placeholder"
+        blackTexture = codecDummy
+        dummyUiTextTex = uiTextDummy
+
+        // Verify all 8 committed .bmesh files through AssetCatalog (SHA-256 + 64 B vertex stride check)
+        // matching Vertex {p@0, n@16, uv@32, tangent@48} in docs/shader-reflection/m2-mesh-vs.json and film_core.h:210-214.
+        let meshStems = [
+            "shanghai_trestle",
+            "shenzhen_evtol",
+            "taipei_101_hero",
+            "taipei_basin_relief",
+            "glass_orchid_hero",
+            "enamel_cathedral",
+            "microbial_sanctuary",
+            "dawn_alcove"
+        ]
+        var bmeshHandles: [OpaquePointer] = []
+        var bmeshViews: [BooBmeshView] = []
+        defer {
+            for h in bmeshHandles { boo_bmesh_free(h) }
+        }
+        for stem in meshStems {
+            let rel = "assets/meshes/\(stem).bmesh"
+            let loadedMesh = try catalog.loadMesh(relativePath: rel)
+            guard loadedMesh.vertexStride == 64 else {
+                throw PreviewError("Mesh \(rel) vertex stride is \(loadedMesh.vertexStride), expected 64 B.")
+            }
+            let fileURL = resourcesURL.appendingPathComponent(rel)
+            var view = BooBmeshView()
+            var errBuf = [CChar](repeating: 0, count: 256)
+            guard let rawHandle = StartupTrace.span("mesh parse", { boo_bmesh_load(fileURL.path, &view, &errBuf, errBuf.count) }) else {
+                throw PreviewError("boo_bmesh_load failed for \(rel): \(String(cString: errBuf))")
+            }
+            guard view.vertex_stride == 64 else {
+                boo_bmesh_free(rawHandle)
+                throw PreviewError("BooBmeshView stride mismatch for \(rel).")
+            }
+            bmeshHandles.append(rawHandle)
+            bmeshViews.append(view)
+        }
+
+        // Assemble unified vertex/index/meshFirstIndices/cityLights/mediaFacades buffers (trilogy_renderer.cpp:1454-1870)
+        var staticBufs = BooFilmStaticBuffers()
+        var sceneErr = [CChar](repeating: 0, count: 256)
+        let rawScene: OpaquePointer? = StartupTrace.span("scene geometry assembly") { bmeshViews.withUnsafeBufferPointer { viewsPtr in
+            boo_film_scene_create(viewsPtr.baseAddress, UInt32(viewsPtr.count), true, &staticBufs, &sceneErr, sceneErr.count)
+        } }
+        guard let validScene = rawScene else {
+            throw PreviewError("boo_film_scene_create failed: \(String(cString: sceneErr))")
+        }
+        self.sceneHandle = validScene
+        self.sceneStatic = staticBufs
+
+        guard staticBufs.vertex_stride == 64,
+              staticBufs.city_light_stride == 48,
+              staticBufs.geometry != nil,
+              staticBufs.first_index_count > 0,
+              let vPtr = staticBufs.vertices,
+              let iPtr = staticBufs.indices,
+              let fPtr = staticBufs.first_indices,
+              let lPtr = staticBufs.city_lights,
+              let cPtr = staticBufs.city_light_cells else {
+            boo_film_scene_destroy(validScene)
+            throw PreviewError("Invalid static buffers returned by boo_film_scene_create.")
+        }
+
+        let staticStart = DispatchTime.now().uptimeNanoseconds
+        let vbBytes = Int(staticBufs.vertex_count) * Int(staticBufs.vertex_stride)
+        let ibBytes = Int(staticBufs.index_count) * MemoryLayout<UInt32>.stride
+        let fbBytes = Int(staticBufs.first_index_count) * MemoryLayout<UInt32>.stride
+        let lbBytes = max(48, Int(staticBufs.city_light_count) * Int(staticBufs.city_light_stride))
+        let cbBytes = Int(staticBufs.city_light_cell_count) * MemoryLayout<UInt32>.stride
+
+        let sirenBytes = Int(TaipeiSirenHalfWords) * MemoryLayout<UInt16>.stride
+        let particleBufBytes = Self.maxSubParticles * 32 // GpuLiveParticle = 32 B
+
+        // All static buffers live in .storageModePrivate; per-frame deforming cloth patches (wind_banner /
+        // canopy_cloth, trilogy_renderer.cpp:889-917) stage into a 3-slot ring buffer and copy via GPU blit.
+        guard let vbStage = device.makeBuffer(bytes: vPtr, length: vbBytes, options: .storageModeShared),
+              let ibStage = device.makeBuffer(bytes: iPtr, length: ibBytes, options: .storageModeShared),
+              let fbStage = device.makeBuffer(bytes: fPtr, length: fbBytes, options: .storageModeShared),
+              let lbStage = device.makeBuffer(bytes: lPtr, length: lbBytes, options: .storageModeShared),
+              let cbStage = device.makeBuffer(bytes: cPtr, length: cbBytes, options: .storageModeShared),
+              let sirenStage = device.makeBuffer(length: sirenBytes, options: .storageModeShared),
+              let vb = device.makeBuffer(length: vbBytes, options: .storageModePrivate),
+              let ib = device.makeBuffer(length: ibBytes, options: .storageModePrivate),
+              let fb = device.makeBuffer(length: fbBytes, options: .storageModePrivate),
+              let lb = device.makeBuffer(length: lbBytes, options: .storageModePrivate),
+              let cb = device.makeBuffer(length: cbBytes, options: .storageModePrivate),
+              let sirenBuf = device.makeBuffer(length: sirenBytes, options: .storageModePrivate),
+              let verBuf = device.makeBuffer(length: 64, options: .storageModePrivate) else {
+            boo_film_scene_destroy(validScene)
+            throw PreviewError("Could not allocate film static Metal buffers.")
+        }
+        taipeiSirenWeights(sirenStage.contents().assumingMemoryBound(to: UInt16.self))
+        var pRing: [MTLBuffer] = []
+        for slot in 0..<Self.frameRingSlots {
+            guard let pBuf = device.makeBuffer(length: particleBufBytes, options: .storageModePrivate) else {
+                boo_film_scene_destroy(validScene)
+                throw PreviewError("Could not allocate film live particle buffer [\(slot)].")
+            }
+            pBuf.label = "Film GpuLiveParticle [\(slot)]"
+            pRing.append(pBuf)
+        }
+        vb.label = "Film vertices (64B)"
+        ib.label = "Film indices"
+        fb.label = "Film meshFirstIndices"
+        lb.label = "Film gCityLights"
+        cb.label = "Film gCityLightCells"
+        sirenBuf.label = "Film SIREN64 weights"
+        verBuf.label = "Film verified counters"
+
+        guard let uploadCmd = queue.makeCommandBuffer(),
+              let blit = uploadCmd.makeBlitCommandEncoder() else {
+            boo_film_scene_destroy(validScene)
+            throw PreviewError("Could not create film static buffer blit encoder.")
+        }
+        blit.label = "Upload film static buffers"
+        blit.copy(from: vbStage, sourceOffset: 0, to: vb, destinationOffset: 0, size: vbBytes)
+        blit.copy(from: ibStage, sourceOffset: 0, to: ib, destinationOffset: 0, size: ibBytes)
+        blit.copy(from: fbStage, sourceOffset: 0, to: fb, destinationOffset: 0, size: fbBytes)
+        blit.copy(from: lbStage, sourceOffset: 0, to: lb, destinationOffset: 0, size: lbBytes)
+        blit.copy(from: cbStage, sourceOffset: 0, to: cb, destinationOffset: 0, size: cbBytes)
+        blit.copy(from: sirenStage, sourceOffset: 0, to: sirenBuf, destinationOffset: 0, size: sirenBytes)
+        for pBuf in pRing {
+            blit.fill(buffer: pBuf, range: 0..<particleBufBytes, value: 0)
+        }
+        blit.fill(buffer: verBuf, range: 0..<64, value: 0)
+        let onePixelSize = MTLSize(width: 1, height: 1, depth: 1)
+        let zeroTexOrigin = MTLOrigin(x: 0, y: 0, z: 0)
+        blit.copy(from: verBuf, sourceOffset: 0, sourceBytesPerRow: 4, sourceBytesPerImage: 4,
+                  sourceSize: onePixelSize, to: codecDummy, destinationSlice: 0, destinationLevel: 0,
+                  destinationOrigin: zeroTexOrigin)
+        blit.copy(from: verBuf, sourceOffset: 0, sourceBytesPerRow: 1, sourceBytesPerImage: 1,
+                  sourceSize: onePixelSize, to: uiTextDummy, destinationSlice: 0, destinationLevel: 0,
+                  destinationOrigin: zeroTexOrigin)
+        blit.endEncoding()
+        uploadCmd.commit()
+        uploadCmd.waitUntilCompleted()
+        guard uploadCmd.status == .completed else {
+            boo_film_scene_destroy(validScene)
+            throw PreviewError("Film static buffer upload failed: \(String(describing: uploadCmd.error))")
+        }
+        StartupTrace.record("scene buffer upload", since: staticStart)
+
+        self.vertexBuffer = vb
+        self.indexBuffer = ib
+        self.firstIndicesBuffer = fb
+        self.cityLightsBuffer = lb
+        self.cityLightCellsBuffer = cb
+        self.verifiedBuffer = verBuf
+        self.sirenWeightsBuffer = sirenBuf
+        self.particleBuffers = pRing
+
+        let initialInstCap = 4096
+        let initialDeformBytes = 131072
+        var instRing: [MTLBuffer] = []
+        var deformRing: [MTLBuffer] = []
+        for slot in 0..<Self.frameRingSlots {
+            guard let instBuf = device.makeBuffer(length: initialInstCap * 112, options: .storageModeShared),
+                  let defBuf = device.makeBuffer(length: initialDeformBytes, options: .storageModeShared) else {
+                boo_film_scene_destroy(validScene)
+                throw PreviewError("Could not allocate film per-frame ring buffers.")
+            }
+            instBuf.label = "Film sceneInstances [\(slot)]"
+            defBuf.label = "Film deformStaging [\(slot)]"
+            instRing.append(instBuf)
+            deformRing.append(defBuf)
+        }
+        self.instanceBuffers = instRing
+        self.instanceBufferCapacities = Array(repeating: initialInstCap, count: Self.frameRingSlots)
+        self.deformStagingBuffers = deformRing
+        self.deformStagingCapacities = Array(repeating: initialDeformBytes, count: Self.frameRingSlots)
+
+        // 4. Static samplers mirrored explicitly from src/render/trilogy_renderer.cpp:2096-2127
+        func makeSampler(
+            label: String,
+            sAddr: MTLSamplerAddressMode,
+            tAddr: MTLSamplerAddressMode,
+            rAddr: MTLSamplerAddressMode,
+            maxAniso: Int,
+            lodBias: Float
+        ) throws -> MTLSamplerState {
+            let sd = MTLSamplerDescriptor()
+            sd.label = label
+            sd.minFilter = .linear
+            sd.magFilter = .linear
+            sd.mipFilter = .linear
+            sd.sAddressMode = sAddr
+            sd.tAddressMode = tAddr
+            sd.rAddressMode = rAddr
+            sd.maxAnisotropy = maxAniso
+            sd.lodBias = lodBias
+            sd.lodMinClamp = 0.0
+            sd.lodMaxClamp = .greatestFiniteMagnitude
+            sd.compareFunction = .never
+            sd.borderColor = .transparentBlack
+            sd.normalizedCoordinates = true
+            guard let st = device.makeSamplerState(descriptor: sd) else {
+                throw PreviewError("Could not create static sampler \(label).")
+            }
+            return st
+        }
+
+        // s0: linearClamp (src/render/trilogy_renderer.cpp:2097-2101)
+        linearClampSampler = try makeSampler(
+            label: "s0 linearClamp",
+            sAddr: .clampToEdge, tAddr: .clampToEdge, rAddr: .clampToEdge,
+            maxAniso: 1, lodBias: 0.0)
+        // s1: anisoWrap (src/render/trilogy_renderer.cpp:2103-2109: ANISOTROPIC, WRAP, MipLODBias=-0.25, MaxAnisotropy=16)
+        anisoWrapSampler = try makeSampler(
+            label: "s1 anisoWrap",
+            sAddr: .repeat, tAddr: .repeat, rAddr: .repeat,
+            maxAniso: 16, lodBias: -0.25)
+        // s2: equirectSampler (src/render/trilogy_renderer.cpp:2111-2117: LINEAR, U=WRAP, V=CLAMP, W=CLAMP)
+        equirectSampler = try makeSampler(
+            label: "s2 equirectSampler",
+            sAddr: .repeat, tAddr: .clampToEdge, rAddr: .clampToEdge,
+            maxAniso: 1, lodBias: 0.0)
+        // s3: linearWrap (src/render/trilogy_renderer.cpp:2121-2126: LINEAR, WRAP, MipLODBias=+0.25)
+        linearWrapSampler = try makeSampler(
+            label: "s3 linearWrap",
+            sAddr: .repeat, tAddr: .repeat, rAddr: .repeat,
+            maxAniso: 1, lodBias: 0.25)
+
+        // 5. Wait for the pipelines started in step 2.
         if let pipeline = try? sirenTensor?.value(), pipeline.threadExecutionWidth == 32 {
             sirenTensorPipeline = pipeline
         } else {
