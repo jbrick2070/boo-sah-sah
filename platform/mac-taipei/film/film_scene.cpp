@@ -4,6 +4,7 @@
 #include "boo/bmesh.hpp"
 #include "boo/canopy_cloth.hpp"
 #include "boo/city_modules.hpp"
+#include "boo/film_flights.hpp"
 #include "boo/last_light.hpp"
 #include "boo/m1_scene.hpp"
 #include "boo/wind_banner.hpp"
@@ -915,7 +916,7 @@ bool boo_director_eligible(float seconds) {
     const auto& cue = film360Acts()[findFilmActIndexAtSample(ctx.samplePosition)];
     // Last Light before the handoff, the river and space cutaways, and the
     // completed Dawn move have no director-controlled camera or stage.
-    return cue.allowDirectorModulation && seconds >= kLastLightKeys.back().t && seconds < 341.8f &&
+    return cue.allowDirectorModulation && seconds >= kLastLightKeys.back().t && seconds < float(kKeepsakeDoorway) &&
            shanghaiRiverSample(mode, ctx) < 0 && !isOrbitalCutaway(mode, ctx);
 }
 
