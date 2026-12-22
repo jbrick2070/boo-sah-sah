@@ -2072,6 +2072,7 @@ func printHelp() {
         }
     }
     renderer.useM1Slice = useM1Slice
+    if useM1Slice { try renderer.pipeline.prepareSlice() }
     renderer.showOverlay = showOverlay
     renderer.flipFilmRaster = flipFilmRaster
     renderer.enableSignalHijack = enableSignalHijack
