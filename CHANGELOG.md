@@ -2,7 +2,7 @@
 
 All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 
-## Unreleased — Motion, water and a living city floor
+## 2.6.0.0 (Windows) / 2.6.0 (macOS) — Motion, water and a living city floor
 
 - **Motion blur.** Fast camera moves and wings streak like film, with a 1/60 s shutter at any frame rate. What the camera follows stays sharp, and so do text, captions, cuts and paused pictures. Reduced Motion and Reduced Flash turn it off.
 - **Light in the sanctuary pool.** Caustic threads move with the ripples, the light fades towards the stone, and the hard seam across the water is gone.
@@ -11,7 +11,7 @@ All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 - **The lit fronts of the Pudong pavilions no longer flicker.** They lay exactly in the wall behind them.
 - The macOS player has all three. At 1440p on an M6 Mac mini they add 0.7 to 1.8 ms a frame.
 
-## Unreleased — Camera flights that keep a secret
+### Camera flights that keep a secret
 
 - **Six flights rewritten for suspense.** Each one hides something and then shows it: a night heron seen only in a mirror (0:48), the flower out of frame while the caption asks "friend or trouble?" (1:40), a ring of light that closes round you (3:27), home over a dark wall (4:35), a gold light inside Taipei 101 (5:01), and a flower that turns out to stand in a bathroom vase (5:38.5). Film length, story order and captions are unchanged.
 - **On the music.** The flights' key moments land on the bars and beats of the two songs the film plays. See `docs/film_shot_list.md`.
@@ -21,7 +21,7 @@ All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 - During the first flight (0:48 to 1:22) Madame N, the stage director, no longer shifts the camera, as was already so from 1:30.
 - The macOS player flies the same paths.
 
-## Unreleased (macOS)
+### macOS
 
 - **The Mac film starts about three times sooner.** On an M6 Mac mini the first frame of a live launch takes about 1.0 s on the first start (3.0 s before) and 0.34 s on later starts (0.69 s before). The Metal shaders now compile side by side while the files load, each mesh is read once instead of twice, and shaders the film never draws with are left until something asks for them. Every file is still checked against its SHA-256 before it is used, and the picture is byte-identical.
 - **Memory**: the app settles 30 to 95 MB smaller.

@@ -7,7 +7,7 @@ Paste each block into the matching Partner Center field. Limits are Partner Cent
 ## Notes for certification (Submission options)
 
 ```
-2.5.1 fixes slow starts: compiled shaders are now reused between launches. Nothing changes in permissions or how the app is used. On integrated graphics and software rendering the app lowers detail when memory is tight or frames run slow.
+2.6.0 adds motion blur and richer lighting to the film, and fixes a flicker. Nothing changes in permissions or how the app is used. On integrated graphics and software rendering the app lowers detail when memory is tight or frames run slow.
 
 Press Q to cycle quality presets (shows the preset & active resolution). Press F (or Xbox Y) to explore (WASD / sticks to fly, F / B to return). Press Ctrl+B (or pause with Xbox A, hold Menu ~1 s, and release) to open the Run benchmark chooser and Results card (plain keyboard B runs the background hardware sweep). Press Xbox B in windowed Film to open the controller Exit confirmation. No account, ads, purchases or network connection; the camera is off unless the viewer presses W.
 ```
