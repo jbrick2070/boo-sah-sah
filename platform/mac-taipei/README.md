@@ -35,6 +35,11 @@ Print the technology report, profile the 21-sample 1440p budget, and run the aut
 bash check.sh
 ```
 
+`--profile <heights> --seconds <t>` plays 120 frames from one film time and prints GPU and CPU times. The profile modes and
+timed runs (`--duration`) also list the start-up stages. A first start compiles the Metal shaders and later starts reuse
+them from `$(getconf DARWIN_USER_CACHE_DIR)<bundle id>/com.apple.metal`; to measure a first start, give a copy of the
+app its own bundle identifier.
+
 Third-party attributions and credits appear in **About BOO SAH SAH** (app menu), at the bottom of the **Technologies** panel (`Cmd-T`), and via `TaipeiPreview --credits`.
 
 ## Local sandbox package for the full HUD
