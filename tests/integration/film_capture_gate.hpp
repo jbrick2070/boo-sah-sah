@@ -235,6 +235,7 @@ bool testFullFilmCaptureGate() {
         const auto mode = resolveShowVisualMode(cue);
         M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, mode);
         BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+        fx.setDisableCuda(gDisableCuda);
         for (const auto edition : {Edition::Family, Edition::Midnight}) {
             if (lookPass && edition != Edition::Family) continue;
             CaptureContactSheet filmSheet;
