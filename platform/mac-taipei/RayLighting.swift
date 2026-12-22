@@ -213,6 +213,9 @@ final class FilmRayLighting {
         var pipelines: [Variant: MTLRenderPipelineState] = [:]
         var slots: [Variant: Slots] = [:]
         var verified: [Variant: MTLBuffer] = [:]
+        // The first compile of PSRay and of PSRayCutout takes 17-20 s each, so the variants compile at the same time.
+        typealias Compiled = (state: MTLRenderPipelineState, reflection: MTLRenderPipelineReflection?)
+        var compiling: [(variant: Variant, slots: Slots, compiled: Background<Compiled>)] = []
         for variant in Variant.allCases {
             guard let vs = vertexFunctions[variant.vertexName], let ps = library.makeFunction(name: variant.fragmentName),
                   let stage = stages[variant.fragmentName] as? [String: Any],
@@ -262,10 +265,16 @@ final class FilmRayLighting {
             for idx in [0, 1, 7] { desc.colorAttachments[idx].writeMask = .all }
             desc.depthAttachmentPixelFormat = .depth32Float
             desc.stencilAttachmentPixelFormat = .invalid
-            var reflection: MTLRenderPipelineReflection?
-            let pso = try StartupTrace.span("pipeline \(desc.label ?? "")") {
-                try device.makeRenderPipelineState(descriptor: desc, options: [.bindingInfo, .bufferTypeInfo], reflection: &reflection)
-            }
+            compiling.append((variant, s, Background {
+                var reflection: MTLRenderPipelineReflection?
+                let state = try StartupTrace.span("pipeline \(desc.label ?? "")") {
+                    try device.makeRenderPipelineState(descriptor: desc, options: [.bindingInfo, .bufferTypeInfo], reflection: &reflection)
+                }
+                return (state, reflection)
+            }))
+        }
+        for (variant, s, compiled) in compiling {
+            let (pso, reflection) = try compiled.value()
             guard let reflection else { throw PreviewError("No pipeline reflection for \(variant.fragmentName).") }
             let active = reflection.fragmentBindings.filter(\.isUsed)
             for binding in active {
