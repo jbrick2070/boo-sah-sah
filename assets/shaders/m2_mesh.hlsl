@@ -91,6 +91,7 @@ bool localProbesEnabled() { return (interFlags & (1u << 29u)) != 0u; }
 bool surfaceReliefEnabled() { return (interFlags & (1u << 30u)) != 0u; }
 bool poolLightEnabled() { return (interFlags & (1u << 6u)) != 0u; }
 bool birdDetailEnabled() { return (interFlags & (1u << 7u)) != 0u; }
+bool groundLifeEnabled() { return (interFlags & (1u << 11u)) != 0u; }
 
 // Phase 1 (#2): Restrained, C1-feathered static Shenzhen skyline staging behind the eVTOL rotor arc (act == 1).
 // Preserves Spring Bamboo tapered supertall landmark (16.5, 69.0, max radius 4.53), vertiport pad (part 1),
@@ -356,7 +357,7 @@ void unpackModViewZ(uint4 m, out float3 diffMod, out float3 specMod, out float v
 }
 
 uint aovMode() {
-    return (interFlags >> 8u) & 0xFu;
+    return (interFlags >> 8u) & 0x7u;
 }
 
 float3 unpackDrawMotion(uint part, uint unused) {
@@ -1710,6 +1711,100 @@ float3 shadeDistrictFacade(uint m, uint buildingSeed, float3 p, float3 geomNorma
 
 bool isAvenue(uint m, uint partId) {
     return (act == 1u || act == 2u) && m == 1u && (partId == 7u || partId == 8u);
+}
+
+// The open ground between Taipei's surveyed buildings (part 6), painted as a low city seen from the air: lanes
+// under sodium lamps round blocks of about 58 by 44 m, and in each block a garden behind its hedge, a car park,
+// tin-roofed sheds or a floodlit court. Metres in the kit's own frame, so it travels with the district.
+void taipeiGround(float3 world, float upward, float footprint, inout float3 base, inout float rough, inout float3 light) {
+    float perUnit = taipeiKit.w / 0.08;
+    float2 m = (world.xz - taipeiKit.xz) * perUnit;
+    float w = max(footprint * perUnit, 0.05);
+    float amount = smoothstep(0.985, 0.998, upward) * (1.0 - smoothstep(6.0, 22.0, (world.y - taipeiKit.y) * perUnit))
+                 * (1.0 - smoothstep(6.0, 24.0, w)) * (1.0 - smoothstep(2400.0, 3400.0, length(m)));
+    if (amount <= 0.0) return;
+
+    const float2 block = float2(58.0, 44.0);
+    float row = floor(m.y / block.y);
+    float shifted = m.x + block.x * hash21(float2(row, 3.7));
+    float col = floor(shifted / block.x);
+    float2 q = float2(shifted, m.y) - float2(col, row) * block; // from the block's corner, on the lanes' centre lines
+    float2 toLane = min(q, block - q);
+    float kind = hash21(float2(col, row) + 0.31);
+    float tone = hash21(float2(row, col) + 7.9);
+    float fine = 1.0 - smoothstep(0.35, 1.3, w);
+
+    float edge = min(toLane.x, toLane.y);
+    float lane = 1.0 - smoothstep(2.6 - 0.5 * w, 2.6 + 0.5 * w, edge);
+    float yard = smoothstep(3.7 - 0.5 * w, 3.7 + 0.5 * w, edge);
+    float2 p = q - 3.7;                          // inside the pavement
+    float2 size = block - 7.4;
+    if (tone > 0.5) { p = p.yx; size = size.yx; } // half the blocks lie the other way
+    float3 c = float3(0.115, 0.112, 0.105) * (0.85 + 0.3 * tone);
+    float3 glow = 0.0.xxx;
+    if (kind < 0.30) {
+        // Garden: lawn, two paths and a hedge.
+        float2 fromMiddle = abs(p - 0.5 * size);
+        float path = 1.0 - smoothstep(0.9, 0.9 + w, min(fromMiddle.x, abs(fromMiddle.y - 6.0)));
+        float hedge = 1.0 - smoothstep(1.5, 1.5 + w, edge - 3.7);
+        c = lerp(float3(0.040, 0.066, 0.026), float3(0.17, 0.155, 0.125), path);
+        c = lerp(c, float3(0.018, 0.040, 0.016), hedge);
+    } else if (kind < 0.52) {
+        // Car park: two bays and an aisle, repeated.
+        float lot = p.y - 16.4 * floor(p.y / 16.4);
+        bool second = lot > 11.2;
+        float2 bay = float2(p.x / 2.7, second ? lot - 13.8 : lot - 2.6);
+        float2 id = float2(floor(bay.x), floor(p.y / 16.4) * 2.0 + (second ? 1.0 : 0.0));
+        float2 at = float2((frac(bay.x) - 0.5) * 2.7, bay.y);
+        float pick = hash21(id + float2(col, row) * 17.0);
+        float car = (1.0 - smoothstep(0.88, 0.88 + w, abs(at.x))) * (1.0 - smoothstep(2.15, 2.15 + w, abs(at.y))) * step(0.34, pick);
+        float3 paint = pick > 0.84 ? float3(0.52, 0.52, 0.50) : pick > 0.68 ? float3(0.22, 0.23, 0.25)
+                     : pick > 0.60 ? float3(0.26, 0.035, 0.03) : pick > 0.52 ? float3(0.04, 0.07, 0.15) : float3(0.035, 0.036, 0.04);
+        paint = lerp(paint, float3(0.02, 0.025, 0.03), smoothstep(0.55, 0.75, abs(at.y)) * (1.0 - smoothstep(1.15, 1.35, abs(at.y))));
+        float shade = (1.0 - smoothstep(1.0, 1.35 + w, abs(at.x))) * (1.0 - smoothstep(2.3, 2.6 + w, abs(at.y))) * step(0.34, pick);
+        c = lerp(c * (1.0 - 0.6 * shade), paint, car * step(abs(bay.y), 2.6));
+    } else if (kind < 0.90) {
+        // Sheds and low houses: tin roofs in the green, blue and rust of the city's rooftops, pitched two ways.
+        float2 plot = size / (tone > 0.5 ? float2(3.0, 2.0) : float2(4.0, 2.0));
+        float2 id = floor(p / plot);
+        float2 at = p - (id + 0.5) * plot;
+        float pick = hash21(id * 5.3 + float2(col, row) * 13.0);
+        float2 half2 = 0.5 * plot - 0.7 - 1.6 * float2(pick, frac(pick * 7.0));
+        float2 over = abs(at) - half2;
+        float roof = 1.0 - smoothstep(-0.5 * w, 0.5 * w, max(over.x, over.y));
+        float3 tin = pick < 0.30 ? float3(0.055, 0.125, 0.10) : pick < 0.48 ? float3(0.055, 0.095, 0.16)
+                   : pick < 0.66 ? float3(0.17, 0.075, 0.048) : float3(0.17, 0.17, 0.165);
+        tin *= (at.x > 0.0 ? 1.22 : 0.70) * lerp(1.0, 0.86 + 0.28 * facadeStripe(at.y / 0.9, 0.5, w / 0.9), fine);
+        c = lerp(float3(0.030, 0.030, 0.032), tin, roof);
+        // A lit doorway or window here and there, spilling into the alley.
+        float2 door = at - float2(half2.x + 0.5, (frac(pick * 11.0) - 0.5) * half2.y);
+        glow = float3(1.0, 0.62, 0.30) * (exp(-dot(door, door) / (1.2 + w * w)) * step(0.45, frac(pick * 29.0)) * 0.55);
+    } else {
+        // A floodlit court.
+        float2 at = p - 0.5 * size;
+        float2 over = abs(at) - float2(14.0, 7.5);
+        float inside = 1.0 - smoothstep(0.0, w, max(over.x, over.y));
+        float mark = 1.0 - smoothstep(0.09, 0.09 + w, min(min(abs(max(over.x, over.y) + 0.3), abs(at.x)), abs(length(at) - 1.8)));
+        float key = (1.0 - smoothstep(2.4, 2.4 + w, abs(at.y))) * smoothstep(8.2 - w, 8.2, abs(at.x));
+        c = lerp(c, lerp(lerp(float3(0.045, 0.13, 0.085), float3(0.20, 0.06, 0.04), key), 0.5.xxx, mark * fine), inside);
+        glow = c * float3(0.80, 0.92, 1.0) * (1.15 * exp(-0.0022 * dot(at, at)));
+    }
+    c = lerp(float3(0.15, 0.147, 0.14), c, yard);
+    c = lerp(c, float3(0.045, 0.047, 0.051), lane);
+
+    // A lamp about every 20 m along the lanes: its pool on the ground, and the luminaire itself as a point.
+    float2 step2 = block / float2(3.0, 2.0);
+    float2 along = q - round(q / step2) * step2;
+    float2 r2 = float2(along.x * along.x + toLane.y * toLane.y, toLane.x * toLane.x + along.y * along.y);
+    float near = min(r2.x, r2.y);
+    float poolOfLight = 1.0 / ((1.0 + near / 30.0) * (1.0 + near / 30.0));
+    float bulb = exp(-near / (0.20 + 0.35 * w * w)) * 0.20 / (0.20 + 0.35 * w * w);
+    float3 sodium = lerp(float3(1.0, 0.63, 0.30), float3(0.92, 0.88, 0.80), step(0.72, tone));
+    glow = glow * yard + sodium * (c * 1.7 * poolOfLight + 1.6 * bulb);
+    float lamps = lampsOff() ? 0.0 : cityNightAmount() * (duskOpening() ? smoothstep(20.0, 31.0, time) : 1.0);
+    base = lerp(base, c, amount);
+    rough = lerp(rough, 0.82, amount);
+    light += glow * (lamps * amount);
 }
 
 // Sky subjects reuse the scenery's opaque slots. Override those samples in
@@ -3450,6 +3545,9 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         base *= 1.0f + 0.10f * m;
     }
 #endif
+    float3 groundLight = 0.0.xxx;
+    [branch] if (groundLifeEnabled() && act == 2u && partId == 6u && matId == 19u)
+        taipeiGround(i.world, nGeom.y, max(worldFootprint.x, worldFootprint.z), base, ormSample.y, groundLight);
     bool furnitureGlows = streetFurniture(partId, matId, i.localY, i.seed, base, ormSample);
     // A reflecting pool is deep, dark-bottomed water: at dusk its body would otherwise be lit by the low sun
     // and the warm sky and swamp the few per cent the surface reflects, which is all a pool can reflect
@@ -4370,6 +4468,7 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         emissiveTerm = ((partId & 1u) == 0u ? float3(2.4, 0.08, 0.025) : float3(0.045, 1.9, 0.72))
                      * (lampsOff() ? 0.0 : lerp(1.0, 0.28, daylight));
     }
+    emissiveTerm += groundLight;
     float3 nonIndirectColor = directSunOnly + emissiveTerm + (matId == 20u ? stageTrim * sheenIrradiance : 0.0f.xxx);
     if (partId == 191u) {
         // Thin silk lets the low sun through: lit from behind, the banner glows.

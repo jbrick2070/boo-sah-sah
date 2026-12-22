@@ -3966,6 +3966,9 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     if (f.qualityPreset != QualityPresetId::Lite && !orbital && curAov == 0u && s.graphicsSwitches.birdDetail && !s.context.benchmark()) {
         c.interFlags |= 1u << 7u; // birdDetailEnabled()
     }
+    if (f.qualityPreset != QualityPresetId::Lite && !orbital && curAov == 0u && s.graphicsSwitches.groundLife && !s.context.benchmark()) {
+        c.interFlags |= 1u << 11u; // groundLifeEnabled()
+    }
     if (mediaFacadesActiveThisPass) {
         c.interFlags |= 1u << 31u;
     }

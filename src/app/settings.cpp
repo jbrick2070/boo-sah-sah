@@ -629,6 +629,8 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.graphicsSwitches.poolLight = true;
         } else if (a == "--bird-detail") {
             ioSettings.graphicsSwitches.birdDetail = true;
+        } else if (a == "--ground-life") {
+            ioSettings.graphicsSwitches.groundLife = true;
         } else if (a == "--lock-quality") {
             ioSettings.lockQuality = true;
         } else if (a == "--start-seconds") {
@@ -792,6 +794,7 @@ std::string buildCliHelpText() {
         "  --motion-blur               Preview: film-camera motion blur (off with Reduced Motion)\n"
         "  --pool-light                Preview: caustics and soft edges in the sanctuary pool\n"
         "  --bird-detail               Preview: sky-lit edges and plumage on the black kites\n"
+        "  --ground-life               Preview: lanes, yards, roofs and lamps on Taipei's open ground\n"
         "  --lock-quality              Discrete GPUs only: hold chosen quality preset (keeps VRAM/TDR guards)\n"
         "  --inject-shader-fail        Force fallback to embedded precompiled safe shader\n"
         "  --inject-audio-fail         Simulate missing audio endpoint\n"
