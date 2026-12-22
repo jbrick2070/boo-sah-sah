@@ -78,7 +78,7 @@ func runFilmDenoiseGate(_ film: FilmRenderer) throws {
     }
 
     let profile = ProcessInfo.processInfo.environment["BOO_DENOISE_PROFILE"] == "1"
-    let study: [Float] = [105, 154, 197, 250, 8, 85, 95, 315]
+    let study: [Float] = [105, 154, 206, 250, 8, 85, 95, 315]
     let cues = profile ? study + [120, 218, 266, 327] : study
     for t in cues {
         ray.traceGlass = t == 154 || t == 250
