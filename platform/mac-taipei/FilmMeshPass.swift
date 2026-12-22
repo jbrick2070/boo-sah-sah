@@ -282,6 +282,7 @@ final class FilmMeshRenderer {
     /// The film camera's shutter. Reduced motion or flashing, a held picture and the Lite preset keep it sharp.
     var motionBlurEnabled = true
     private let motionBlur: Background<FilmMotionBlur>
+    private var motionBlurHasHistory = false
     let supportsMetalFXSpatial: Bool
     #if BOO_FILM_TEMPORAL
     private(set) var supportsTemporal: Bool
@@ -2754,6 +2755,7 @@ final class FilmMeshRenderer {
         if wantBlur {
             do {
                 let blur = try motionBlur.value()
+                motionBlurHasHistory = true
                 if motionVectors == nil {
                     motionVectors = try blur.drawMotion(command, view: frameView, slot: ringSlot, scene: sceneCB,
                                                         geometry: motionGeometry(), keepDepth: blurKeepsDepth)
@@ -2765,7 +2767,11 @@ final class FilmMeshRenderer {
                 motionBlurEnabled = false
                 NSLog("Motion blur unavailable: %@", String(describing: error))
             }
-        } else if canonical { try? motionBlur.value().reset() }
+        } else if canonical && motionBlurHasHistory {
+            // Only after use: value() waits for the pipelines, which a film without blur never needs.
+            try? motionBlur.value().reset()
+            motionBlurHasHistory = false
+        }
 
         // 5. Pass 2A & 2B: Six-Level Karis 13-Tap Downsample + Weighted 9-Tap Tent Additive HDR Bloom
         //    (from src/render/m1_taipei_slice.cpp:3931-3974; src/render/m1_post.hpp:9-64; assets/shaders/m1_taipei_slice.hlsl:1637-1728)

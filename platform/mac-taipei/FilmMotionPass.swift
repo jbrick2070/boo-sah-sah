@@ -94,7 +94,7 @@ final class FilmMotionPass {
                 geometry: Geometry, velocity: MTLTexture, keepDepth: Bool) throws {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = velocity
-        pass.colorAttachments[0].loadAction = .dontCare // the sky and the meshes cover every pixel
+        pass.colorAttachments[0].loadAction = .clear // to zero: a pixel nothing redraws stays sharp
         pass.colorAttachments[0].storeAction = .store
         // Frame interpolation reads the same depth later in the frame.
         pass.depthAttachment.storeAction = keepDepth ? .store : .dontCare
