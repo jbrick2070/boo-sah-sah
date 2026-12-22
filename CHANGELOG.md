@@ -9,12 +9,14 @@ All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 - **One move from the tower to the flower.** The city keeps its lights and haze until the scene really changes at 5:38.5, where it used to dim at the old 5:31 cut.
 - **The bathroom arrives in one frame.** The terrace no longer slides away while the vanity comes up. Reduced Motion gets the same clean cut and otherwise keeps its gentle cameras. Walking in Explore uses the bathroom's pace from the same moment.
 - The macOS player flies the same paths.
+
 ## Unreleased (macOS)
 
 - **The Mac film starts about three times sooner.** On an M6 Mac mini the first frame of a live launch takes about 1.0 s on the first start (3.0 s before) and 0.34 s on later starts (0.69 s before). The Metal shaders now compile side by side while the files load, each mesh is read once instead of twice, and shaders the film never draws with are left until something asks for them. Every file is still checked against its SHA-256 before it is used, and the picture is byte-identical.
 - **Memory**: the app settles 30 to 95 MB smaller.
 - **Ray tracing in the parity preview** is ready 26 s after it is first switched on, instead of 37 s.
 - `--profile`, `--profile-film` and timed runs list the start-up stages, and `--profile` also reports CPU time. `--profile-rays` measures with ray tracing.
+- **Parity preview**: held High frames and the spatial resolve work again. They had refused the shader since 2.5.0 because its reviewed version was not renewed.
 
 ## 2.5.1.0 — Fast starts again
 
