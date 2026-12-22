@@ -89,6 +89,7 @@ bool anisoMetalsEnabled() { return (interFlags & (1u << 27u)) != 0u; }
 bool msGgxEnabled() { return (interFlags & (1u << 28u)) != 0u; }
 bool localProbesEnabled() { return (interFlags & (1u << 29u)) != 0u; }
 bool surfaceReliefEnabled() { return (interFlags & (1u << 30u)) != 0u; }
+bool poolLightEnabled() { return (interFlags & (1u << 6u)) != 0u; }
 
 // Phase 1 (#2): Restrained, C1-feathered static Shenzhen skyline staging behind the eVTOL rotor arc (act == 1).
 // Preserves Spring Bamboo tapered supertall landmark (16.5, 69.0, max radius 4.53), vertiport pad (part 1),
@@ -1102,6 +1103,22 @@ uint effectsDetail() { return (interFlags >> 12u) & 3u; }
 
 // A mirrored sample domain keeps a non-periodic neural texture continuous at a tile edge.
 float2 mirrorField(float2 uv) { return 1.0 - abs(frac(uv * 0.5) * 2.0 - 1.0); }
+
+// Lamplight gathered on the pool's floor by the moving surface above it, about one on average. Every wave is
+// a weak lens; where their curvatures add up the rays cross, and a bright thread runs along the crossing.
+float poolCaustic(float2 p, float footprint) {
+    static const float3 kWaves[5] = { float3(4.9, 2.1, 0.9), float3(-2.9, 5.3, 0.8), float3(6.3, -4.1, 1.2),
+                                      float3(1.6, 7.9, 1.1), float3(-8.3, -2.4, 1.4) }; // wave vector, speed
+    float t = time * (((interFlags & (1u << 14u)) != 0u) ? 0.38f : 1.0f);
+    p += 0.30 * sin(p.yx * float2(1.3, 1.1) + t * float2(0.31, -0.23));
+    float3 bend = 0.0.xxx; // curvature along x, along z and across
+    [unroll] for (uint k = 0u; k < 5u; ++k) {
+        float2 d = normalize(kWaves[k].xy);
+        bend += 0.44 * sin(dot(kWaves[k].xy, p) + kWaves[k].z * t) * float3(d.x * d.x, d.y * d.y, d.x * d.y);
+    }
+    float spread = abs((1.0 + bend.x) * (1.0 + bend.y) - bend.z * bend.z);
+    return lerp(1.0, 0.75 / (spread + 0.16), 1.0 - smoothstep(0.10, 0.45, footprint));
+}
 
 // Fold a planar motif into progressively smaller branches. Fade a branch before it is subpixel.
 float velvetFiligree(float2 p, float footprint, float3 neuralColor) {
@@ -4329,7 +4346,21 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         }
         if ((interFlags & (1u << 19u)) != 0u && energy > 0.0f &&
             (((uint)i.pos.x | (uint)i.pos.y) & 7u) == 0u) InterlockedOr(verified[2], 2u);
-        nonIndirectColor += (caustCol * energy + neural * (caustBoost * 0.85)) * (0.25 + 0.75 * wave) * ((((showFlags >> 2u) & 7u) == 2u) ? 1.0f : 0.14f);
+        [branch] if (poolLightEnabled() && act == 2u && !duskOpening()) {
+            // Lamps under the water, seen through its ripples: the colour field runs on without a seam, light
+            // gathers in caustic threads and falls away at the coping and round the plinths, and at a low
+            // angle the surface gives way to what it reflects.
+            float2 q = groundPatternXz(i.world, partId) + n.xz * 1.6;
+            float3 field = tensorField.SampleLevel(linearClamp, mirrorField(q * 0.035), 0.0).rgb;
+            float2 toStone = min(q - float2(-5.5, 2.45), float2(5.9, 8.25) - q);
+            float shore = smoothstep(-0.1, 1.5, min(toStone.x, toStone.y));
+            float3 lit = caustCol * dot(field, float3(0.2126, 0.7152, 0.0722)) + field * (caustBoost * 0.85);
+            lit *= (0.19 + 0.50 * poolCaustic(q, footprintLen)) * (0.75 + 0.25 * wave)
+                 * (0.10 + 0.90 * shore) * lerp(0.35, 1.0, combinedAO) * (1.0 - fres);
+            nonIndirectColor += lit * ((((showFlags >> 2u) & 7u) == 2u) ? 1.0f : 0.14f);
+        } else {
+            nonIndirectColor += (caustCol * energy + neural * (caustBoost * 0.85)) * (0.25 + 0.75 * wave) * ((((showFlags >> 2u) & 7u) == 2u) ? 1.0f : 0.14f);
+        }
     }
 
     // Symbiotic bioluminescent micro-flora garden domes
