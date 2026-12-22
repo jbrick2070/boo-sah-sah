@@ -58,7 +58,8 @@ public:
     static constexpr uint32_t kCodecHeight        = 720u;
     static constexpr uint32_t kCodecTargetBitrate = 950000u; // 0.95 Mbps low-latency H.264 showcase stream
     static constexpr uint32_t kCodecInitWaitMs    = 1500u;   // Bounded exact-frame wait for hardware codec MFT init
-    static constexpr uint32_t kCodecExactFrameWaitMs = 400u; // Bounded exact-frame wait for synchronous capture
+    static constexpr uint32_t kCodecExactFrameWaitMs = 3000u; // Bounded exact-frame wait for synchronous capture, on a busy GPU too
+    static constexpr uint32_t kCodecStallMs = 400u;           // Live view: age at which the last decoded frame is dropped
 
     LiveAcceleratorOrchestra();
     ~LiveAcceleratorOrchestra();

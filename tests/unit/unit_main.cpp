@@ -2933,7 +2933,8 @@ bool testUiStringCatalogs() {
 bool testLiveCodecSeparationAndIdempotency() {
     using namespace boo;
     static_assert(LiveAcceleratorOrchestra::kCodecInitWaitMs == 1500u);
-    static_assert(LiveAcceleratorOrchestra::kCodecExactFrameWaitMs == 400u);
+    static_assert(LiveAcceleratorOrchestra::kCodecExactFrameWaitMs == 3000u);
+    static_assert(LiveAcceleratorOrchestra::kCodecStallMs == 400u);
 
     // 1. WARP adapter must never start or report hardware codec readiness.
     {

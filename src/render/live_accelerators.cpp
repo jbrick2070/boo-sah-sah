@@ -2462,7 +2462,7 @@ bool LiveAcceleratorOrchestra::processCodecRoundTrip(
 
         // Keep normal asynchronous latency, but never freeze a previous success on a stalled worker.
         const bool expired = !waitForExactFrame &&
-            std::chrono::steady_clock::now() - impl_->decodedSince > std::chrono::milliseconds(kCodecExactFrameWaitMs);
+            std::chrono::steady_clock::now() - impl_->decodedSince > std::chrono::milliseconds(kCodecStallMs);
         if (generation != impl_->codecGeneration || impl_->codecStop || impl_->latestDecodedRgba.empty() ||
             expired || (waitForExactFrame && impl_->decodedNv12Seq != submittedSeq)) {
             outTelemetry.status = BackendStatus::Faulted;
