@@ -5,11 +5,16 @@
 // camera glides through its keys instead of stopping at them. Everything is a pure function of film time,
 // so a flight is identical every run and seeks exactly.
 //
-//   One take     1:30-3:27  orbit exit, pool, ribbon, iris, courier, sanctuary, particles
+//   Witness      0:48-1:22  a night heron, seen only in a mirror; turn, and it is leaving; back out past the stelae
+//   One take     1:30-3:44  from behind a mirror into the flower, the water, the weave, the iris, the courier, the storm
 //   With kites   3:46-4:05  off the particle crown and into the flock
-//   Homecoming   4:35-4:55  in from the east against the afterglow, round to the flower, then up to the stars
-//   Crown        5:01-5:31  the turn around Taipei 101 descends from orbit, closes in, then backs away
-//   Settle       5:31-5:35.5  back over the canopy and down to the orchid
+//   Homecoming   4:35-4:55  up the dark wall and over its edge to the flower, then up to the stars
+//   Crown        5:01-5:19  round Taipei 101 and in to its lit heart
+//   Pull-back    5:19-5:38.5  one long move away from the tower, down to the orchid, in on its bloom
+//   Keepsake     5:38.5-5:43.4  back again: a flower in a bathroom vase
+//
+// Each one hides something and then shows it (docs/film_shot_list.md has the reason for every move).
+// Key times sit on the soundtrack's bars and beats, so retime them against the table in that document.
 //
 // The sanctuary changes its set at 1:40, 2:30 and 3:15. At each change the flight is close against the
 // orchid's lip, so the glass fills the frame while the scenery behind it is exchanged.
@@ -37,27 +42,49 @@ inline constexpr std::size_t kFlightMaxKeys = 40;
 inline constexpr std::array<double, 3> kGlassDoorways{100.0, 150.0, 195.0};
 inline constexpr std::array<float, 3> kGlassDoorwayFocus{0.04f, 5.74f, 5.02f};
 
-inline constexpr double kOneTakeStart = 90.0, kOneTakeEnd = 207.0;
+// At this moment the terrace becomes the bathroom and the flower a keepsake 1/26 of its size. The camera moves
+// with it, so the flower does not change on screen.
+inline constexpr double kKeepsakeDoorway = 338.5;
+
+inline constexpr double kWitnessStart = 48.0, kWitnessEnd = 82.0;
+inline constexpr double kOneTakeStart = 90.0, kOneTakeEnd = 224.4;
 inline constexpr double kKiteFlightStart = 226.0, kKiteFlightEnd = 245.0;
 inline constexpr double kHomecomingStart = 275.0, kHomecomingEnd = 295.0;
-inline constexpr double kSettleStart = 331.0, kSettleEnd = 335.5;
+inline constexpr double kCrownStart = 301.0, kPullBackStart = 318.67, kPullBackEnd = kKeepsakeDoorway;
+inline constexpr double kKeepsakeEnd = 343.4;
 
 // Interior keys. The first and last keys of the one take, the first of the kite flight and the last of the
 // settle are the film's own camera at that moment, joined at its own speed.
+inline constexpr std::array kWitnessKeys = std::to_array<FlightKey>({
+    { 51.98, { 1.25, 5.35,  3.10}, { 0.75, 5.85, 5.50}, 0.92}, // in close along the glass
+    { 55.55, { 2.35, 5.50,  4.55}, { 3.00, 6.50, 7.60}, 0.78}, // past the petal's edge, to a mirror
+    { 57.78, { 2.55, 5.95,  6.20}, { 3.86, 7.05, 7.57}, 0.62},
+    { 60.46, { 2.46, 6.35,  7.40}, { 3.84, 7.22, 7.52}, 0.36}, // the heron crosses the dark glass
+    { 62.69, { 2.32, 6.62,  7.66}, { 3.84, 7.14, 7.52}, 0.30},
+    { 65.36, { 2.15, 6.52,  7.70}, { 4.05, 7.55, 4.10}, 0.54}, // turn: it was behind us
+    { 68.04, { 1.85, 6.35,  7.70}, {-1.00, 7.78, -0.76}, 0.31}, // and it is leaving
+    { 71.60, { 0.75, 6.00,  8.35}, {-0.30, 6.30, 2.00}, 0.70},
+    { 75.18, { 0.15, 5.65,  9.90}, { 0.00, 5.80, 5.50}, 0.66}, // back out between two mirrors
+    { 78.74, { 0.95, 5.45, 11.60}, { 0.05, 5.70, 5.50}, 0.58},
+    { 82.0, { 2.95, 5.30, 12.30}, { 0.35, 5.60, 5.80}, 0.52}, // and out of sight behind one
+});
 inline constexpr std::array kOneTakeKeys = std::to_array<FlightKey>({
-    { 93.5, {-1.70, 5.35,  0.30}, { 0.00, 5.60, 5.50}, 0.92},
-    { 96.8, {-1.25, 5.45,  1.60}, { 0.00, 5.70, 5.40}, 0.74},
+    { 90.0, {-4.30, 5.00,  0.10}, {-0.30, 5.60, 5.40}, 0.70}, // from behind the edge of a mirror
+    { 93.5, {-3.20, 5.15,  0.20}, {-0.10, 5.65, 5.40}, 0.70},
+    { 96.55, {-1.45, 5.45,  1.55}, { 0.00, 5.70, 5.40}, 0.66},
     {100.0, {-0.10, 5.72,  3.95}, { 0.04, 5.76, 5.30}, 0.50}, // through the glass: mirrors to velvet
-    {103.0, { 0.75, 5.00,  2.70}, { 0.05, 5.40, 5.50}, 0.68},
-    {107.0, { 0.60, 3.55,  0.60}, { 0.00, 5.00, 5.60}, 0.86}, // down the stem to the water
-    {112.0, {-1.60, 3.20, -0.20}, { 0.10, 5.20, 5.90}, 0.92},
-    {118.0, {-3.30, 3.90, -0.40}, {-0.60, 5.90, 5.00}, 0.90},
-    {125.0, {-4.20, 5.10,  0.50}, {-2.50, 6.10, 4.20}, 0.78}, // up the woven ribbon
-    {130.0, {-3.70, 5.95,  0.90}, {-2.10, 6.35, 4.00}, 0.74},
-    {135.0, {-3.10, 6.95,  0.70}, {-1.35, 6.95, 4.00}, 0.74},
-    {139.5, {-2.00, 8.40,  0.70}, {-0.55, 7.25, 4.30}, 0.76},
-    {143.0, {-0.40, 9.60,  0.90}, { 0.00, 7.20, 5.20}, 0.80}, // over the crown of the arch
-    {146.5, { 0.55, 8.00,  1.90}, { 0.05, 6.00, 5.40}, 0.74},
+    {103.40, { 0.75, 5.00,  2.70}, { 0.05, 5.40, 5.50}, 0.68},
+    {107.23, { 1.00, 3.75,  1.75}, { 0.30, 3.35, 4.90}, 0.80}, // down the stem, and leave the flower above
+    {110.79, { 0.70, 3.14,  1.55}, { 0.10, 3.10, 5.50}, 0.72}, // along the lit water
+    {114.35, { 0.10, 3.12,  2.55}, {-0.10, 3.60, 5.60}, 0.80},
+    {117.91, {-0.95, 3.25,  3.75}, { 0.00, 5.70, 5.35}, 1.00}, // beneath it: it towers over us
+    {123.24, {-2.10, 3.75,  3.05}, {-1.20, 5.80, 4.90}, 0.92},
+    {126.79, {-2.40, 4.40,  2.30}, {-2.20, 6.20, 4.20}, 0.84}, // up under the weave
+    {130.35, {-2.35, 5.20,  2.00}, {-1.90, 6.80, 4.10}, 0.80},
+    {135.68, {-1.55, 7.20,  1.60}, {-0.80, 7.75, 4.10}, 0.74},
+    {139.24, {-0.75, 9.10,  1.10}, {-0.20, 7.80, 4.20}, 0.76},
+    {142.80, {-0.05, 9.95,  1.10}, { 0.00, 6.50, 5.30}, 0.80}, // over the crown of the arch: the flower on its lit pool
+    {146.36, { 0.55, 8.00,  1.90}, { 0.05, 6.00, 5.40}, 0.74},
     {150.0, { 0.12, 5.76,  3.95}, { 0.04, 5.76, 5.30}, 0.50}, // through the glass: velvet to Madame N
     {153.5, {-0.70, 5.60,  2.20}, { 0.00, 5.80, 5.50}, 0.70},
     {157.0, { 0.60, 5.50,  0.20}, { 0.00, 5.70, 5.60}, 0.84}, // the iris opens around the flower
@@ -73,8 +100,14 @@ inline constexpr std::array kOneTakeKeys = std::to_array<FlightKey>({
     {189.0, {-7.70, 6.30,  5.20}, { 0.00, 5.40, 5.50}, 0.78},
     {192.0, {-4.70, 6.00,  0.20}, { 0.00, 5.60, 5.40}, 0.72},
     {195.0, {-0.10, 5.74,  3.95}, { 0.04, 5.76, 5.30}, 0.50}, // through the glass: ecology to particles
-    {198.5, {-1.50, 5.85,  1.20}, { 0.00, 5.80, 5.50}, 0.82},
-    {202.5, {-1.90, 6.00, -2.20}, { 0.00, 5.90, 5.50}, 1.04},
+    {198.80, {-1.40, 5.60,  2.30}, { 0.00, 5.80, 5.50}, 0.84}, // among the strands as they close into a ring
+    {203.23, {-2.45, 5.40,  2.75}, { 0.10, 5.70, 5.50}, 0.98},
+    {206.78, {-0.80, 5.75,  1.85}, { 0.10, 5.70, 5.50}, 1.04}, // carried round with them
+    {210.33, { 1.55, 5.35,  2.15}, { 0.05, 5.80, 5.50}, 1.08},
+    {213.89, { 2.25, 4.55,  3.05}, { 0.05, 6.20, 5.50}, 1.10},
+    {216.90, { 1.95, 5.70,  3.45}, { 0.00, 6.00, 5.50}, 1.10},
+    {220.0, { 1.75, 10.60, 3.00}, { 0.00, 5.70, 5.50}, 1.12}, // and rise out through the ring they make
+    {222.4, { 2.60, 14.40, 2.10}, { 0.00, 5.60, 5.50}, 1.14},
 });
 inline constexpr std::array kKiteFlightKeys = std::to_array<FlightKey>({
     {230.0, {  8.60, 15.60, 13.50}, { 10.00, 10.50, 45.00}, 0.96},
@@ -85,27 +118,48 @@ inline constexpr std::array kKiteFlightKeys = std::to_array<FlightKey>({
     {245.0, {-11.00, 13.30, 32.70}, {-17.60, 15.10, 31.80}, 0.78},
 });
 inline constexpr std::array kHomecomingKeys = std::to_array<FlightKey>({
-    {275.0, {26.00, 8.60, -5.00}, { 0.00, 6.80, 6.00}, 0.66},
-    {279.0, {16.80, 7.20, -6.20}, { 0.00, 6.40, 5.80}, 0.72}, // the glass against the last light
-    {283.0, { 8.20, 6.10, -5.60}, { 0.00, 6.00, 5.60}, 0.78},
-    {286.0, { 2.90, 5.55, -3.00}, { 0.00, 5.85, 5.55}, 0.80},
-    {289.0, { 0.40, 5.40, -0.60}, { 0.00, 5.75, 5.60}, 0.80},
-    {291.5, { 1.00, 6.20, -1.20}, { 0.20, 7.00, 6.50}, 0.84},
-    {295.0, { 3.60, 13.50, -5.50}, { 7.00, 26.00, 10.00}, 0.90},
+    {275.0, {16.60, 1.45,  6.90}, { 7.60, 3.60, 4.70}, 0.76}, // low in the gardens, the wall against the last light
+    {278.0, {12.40, 1.65,  5.20}, { 6.00, 4.00, 4.50}, 0.80},
+    {280.66, { 9.80, 2.70,  3.40}, { 3.40, 4.90, 4.70}, 0.82},
+    {282.47, { 7.90, 4.20,  1.50}, { 0.90, 5.60, 5.20}, 0.82}, // over its edge
+    {286.09, { 3.70, 5.25, -1.80}, { 0.00, 5.80, 5.55}, 0.80},
+    {289.71, { 0.60, 5.35, -1.10}, { 0.00, 5.75, 5.60}, 0.80},
+    {291.53, { 1.10, 6.60, -1.60}, { 0.50, 7.80, 6.50}, 0.84},
+    {295.0, { 3.40, 12.60, -4.80}, { 6.80, 25.00, 10.00}, 0.90},
 });
-inline constexpr std::array kSettleKeys = std::to_array<FlightKey>({
-    {331.0, {2.60, 12.60,  4.20}, { 8.00, 15.00, 30.00}, 0.92},
-    {333.0, {1.40,  9.60, -0.60}, { 3.00,  8.50, 20.00}, 0.88},
-});
-// Taipei 101: distance from the axis, height, aim height and lens. The turn itself is in m1_scene.cpp.
-struct CrownKey { double t, radius, height, aim, fov; };
+// Taipei 101: heading round the axis (0 is the terrace side, towards +X), distance, height, aim height and lens.
+struct CrownKey { double t, heading, radius, height, aim, fov; };
 inline constexpr std::array kCrownFlightKeys = std::to_array<CrownKey>({
-    {301.0, 29.6, 43.0, 36.0, 0.84},
-    {306.0, 25.0, 38.5, 33.6, 0.80},
-    {312.5, 16.5, 34.0, 32.7, 0.66},
-    {318.5, 22.0, 40.2, 34.6, 0.88},
-    {325.0, 25.0, 37.5, 32.6, 0.94},
-    {331.0, 28.8, 29.0, 29.5, 0.94},
+    {301.0, 1.75, 29.0, 40.5, 35.0, 0.82},
+    {306.0, 2.90, 24.0, 38.0, 33.6, 0.78},
+    {311.43, 4.25, 15.0, 34.6, 32.9, 0.68},
+    {315.05, 5.45, 9.60, 33.3, 32.6, 0.58},
+    {318.67, 5.95, 9.40, 33.2, 32.6, 0.58},
+});
+inline constexpr std::array kPullBackKeys = std::to_array<FlightKey>({
+    {322.30, {14.10, 33.00, 46.50}, {18.50, 32.40, 60.00}, 0.66},
+    {325.0, {10.60, 30.40, 36.20}, {18.50, 30.00, 60.00}, 0.76},
+    {328.0, { 6.60, 24.00, 23.20}, {17.00, 25.00, 60.00}, 0.84},
+    {330.5, { 3.90, 16.80, 11.40}, {13.00, 18.00, 45.00}, 0.88},
+    {332.5, { 1.90, 10.90,  2.60}, { 7.00, 11.00, 28.00}, 0.88},
+    {334.0, { 0.70,  7.40, -0.70}, { 1.80,  7.20, 12.00}, 0.84},
+});
+// The keepsake: offsets from the flower's centre at its full size, scaled with it at the doorway.
+inline constexpr std::array<double, 3> kTerraceFlower{0.0, 5.85, 5.5}, kKeepsakeFlower{0.402, 3.737, 6.235};
+inline constexpr double kKeepsakeScale = 0.038, kKeepsakeTurn = -0.08; // of the full-size flower; radians about Y
+// 0 on the terrace, 1 in the bathroom: the set, the flower and the city all change together.
+inline constexpr float keepsakeCare(double filmTime) noexcept { return filmTime >= kKeepsakeDoorway ? 1.0f : 0.0f; }
+struct KeepsakeKey { double t; std::array<double, 3> offset; double fov; };
+inline constexpr std::array kKeepsakeKeys = std::to_array<KeepsakeKey>({
+    {335.7, {-0.10, -0.55, -6.20}, 0.71},
+    {337.22, {-0.60, -0.10, -5.65}, 0.46},
+    {338.5, {-0.90,  0.10, -5.40}, 0.30},
+    {339.7, {-1.20,  0.35, -5.50}, 0.28},
+});
+inline constexpr std::array kKeepsakeRoomKeys = std::to_array<FlightKey>({
+    {340.39, { 0.30, 3.78, 5.86}, { 0.39, 3.74, 6.23}, 0.34},
+    {341.6, { 0.07, 3.82, 5.36}, { 0.32, 3.74, 6.24}, 0.45},
+    {342.6, {-0.34, 3.86, 4.74}, { 0.08, 3.80, 6.30}, 0.55},
 });
 
 namespace film_flight_detail {
@@ -185,19 +239,18 @@ inline FlightPose fly(const FlightJoin* start, const FlightKey* keys, std::size_
 
 inline CrownKey crownFlight(double t) noexcept {
     std::array<double, kCrownFlightKeys.size()> time{};
-    std::array<std::array<double, kCrownFlightKeys.size()>, 4> channel{};
+    std::array<std::array<double, kCrownFlightKeys.size()>, 5> channel{};
     constexpr std::size_t n = kCrownFlightKeys.size();
     for (std::size_t i = 0; i < n; ++i) {
         const CrownKey& k = kCrownFlightKeys[i];
         time[i] = k.t;
-        channel[0][i] = k.radius; channel[1][i] = k.height; channel[2][i] = k.aim; channel[3][i] = k.fov;
+        channel[0][i] = k.heading; channel[1][i] = k.radius; channel[2][i] = k.height; channel[3][i] = k.aim; channel[4][i] = k.fov;
     }
-    std::array<double, 4> value{};
-    for (std::size_t c = 0; c < 4; ++c)
+    std::array<double, 5> value{};
+    for (std::size_t c = 0; c < value.size(); ++c)
         value[c] = film_flight_detail::spline(time.data(), channel[c].data(), n,
-            (channel[c][1] - channel[c][0]) / (time[1] - time[0]),
-            (channel[c][n - 1] - channel[c][n - 2]) / (time[n - 1] - time[n - 2]), t).value;
-    return {t, value[0], value[1], value[2], value[3]};
+            (channel[c][1] - channel[c][0]) / (time[1] - time[0]), 0.0, t).value; // comes to rest at the lantern
+    return {t, value[0], value[1], value[2], value[3], value[4]};
 }
 
 } // namespace boo

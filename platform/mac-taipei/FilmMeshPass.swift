@@ -752,26 +752,286 @@ final class FilmMeshRenderer {
         presPsTexUiText      = try manifest.texture("present-fragment", "gUiTextTex")
         presPsSampClamp      = try manifest.sampler("present-fragment", "gLinearClamp")
 
-        // 2. Load & SHA-256-check shared .btex textures and .bmesh meshes via AssetCatalog.
-        let catalog = try AssetCatalog(resourcesURL: resourcesURL, device: device, queue: queue)
-        let evaluator = try BakedPhysicsEvaluator(catalog: catalog)
-        try evaluator.preloadAll()
-        self.bakedEvaluator = evaluator
-
-        // Shared PBR .btex assets (see src/render/trilogy_renderer.cpp)
-        albedoAlphaTex = try catalog.loadTexture(relativePath: "assets/textures/pbr_albedo_alpha.btex").texture
-        normalTex      = try catalog.loadTexture(relativePath: "assets/textures/pbr_normal.btex").texture
-        ormtTex        = try catalog.loadTexture(relativePath: "assets/textures/pbr_ormt.btex").texture
-        envHdrTex      = try catalog.loadTexture(relativePath: "assets/textures/pbr_ibl_env.btex").texture
-        roomFacesTex   = try catalog.loadTexture(relativePath: "assets/textures/city_rooms.btex").texture
-        msGgxLutTex    = try catalog.loadTexture(relativePath: "assets/textures/ms_ggx_lut.btex").texture
-        localProbesTex = try catalog.loadTexture(relativePath: "assets/textures/local_probes.btex", asCubeArray: true).texture
-        let heightMap = try catalog.loadTexture(relativePath: "assets/textures/pbr_height.btex")
-        guard heightMap.pixelFormat == .bc4_rUnorm, heightMap.width == 256, heightMap.height == 256,
-              heightMap.arraySize == 5, heightMap.mipCount == 9 else {
-            throw PreviewError("Invalid surface relief texture layout.")
+        // 2. Load film.metallib & build explicit PSOs and DepthStencilStates (trilogy_renderer.cpp:2133-2303; m1_taipei_slice.cpp:1666-1768, 3147-3215)
+        let filmLibURL = resourcesURL.appendingPathComponent("film.metallib")
+        let filmLibrary = try StartupTrace.span("library film.metallib") { try device.makeLibrary(URL: filmLibURL) }
+        func filmFn(_ name: String) throws -> MTLFunction {
+            guard let fn = filmLibrary.makeFunction(name: name) else {
+                throw PreviewError("film.metallib is missing function '\(name)'.")
+            }
+            return fn
         }
-        heightTex = heightMap.texture
+        // On a Mac's first start Metal compiles every pipeline (0.5 s each for the three big mesh shaders; later starts
+        // read them from its cache). They do not depend on each other, so all of them compile at the same time while
+        // the assets load, and are collected at the end. Descriptors are reused between pipelines, so each compile works
+        // on its own copy.
+        func computePipeline(_ name: String) throws -> Background<MTLComputePipelineState> {
+            let function = try filmFn(name)
+            return Background {
+                try StartupTrace.span("pipeline Film \(name)") { try device.makeComputePipelineState(function: function) }
+            }
+        }
+        func renderPipeline(_ shared: MTLRenderPipelineDescriptor) -> Background<MTLRenderPipelineState> {
+            let desc = shared.copy() as! MTLRenderPipelineDescriptor
+            return Background {
+                try StartupTrace.span("pipeline \(desc.label ?? "")") { try device.makeRenderPipelineState(descriptor: desc) }
+            }
+        }
+        let sirenTensor = device.supportsFamily(.apple10) ? try? computePipeline("taipeiSirenCaustics") : nil
+        let sirenScalar = try computePipeline("taipeiSirenCausticsScalar")
+        let tensorSub = try computePipeline("CSLiveTensorSub")
+        let particlesSub = try computePipeline("CSLiveParticlesSub")
+
+        let vsParticles = try filmFn("VSLiveParticles")
+        let psParticles = try filmFn("PSLiveParticles")
+
+        let vsMain = try filmFn("VSMain")
+        let psDepthCutout = try filmFn("PSDepthCutout")
+        let psMain = try filmFn("PSMain")
+        let psMainCutout = try filmFn("PSMainCutout")
+        let psMainGlass = try filmFn("PSMainGlass")
+        let psMediaFacade = try filmFn("PSMediaFacade")
+        let vsSky = try filmFn("VSSky")
+        let psSky = try filmFn("PSSky")
+        let vsFullscreen = try filmFn("previewVertex")
+        let psBloomDown = try filmFn("PSBloomDownsample")
+        let psBloomUp = try filmFn("PSBloomUpsample")
+        let vsComposite = try filmFn("VSCompositeCanvas")
+        let psComposite = try filmFn("PSCompositeCanvas")
+        let psPresent = try filmFn("PSPresentLetterboxHud")
+
+        // Depth prepass PSOs (src/render/trilogy_renderer.cpp:2133-2170):
+        //   NumRenderTargets = 0, DSVFormat = DXGI_FORMAT_D32_FLOAT, SampleCount = 1,
+        //   InputLayout = empty (VSMain pulls 64B Vertex structs from StructuredBuffer<Vertex> t0, m2_mesh.hlsl:3015-3017)
+        let depthDesc = MTLRenderPipelineDescriptor()
+        depthDesc.label = "Film depthOpaque"
+        depthDesc.vertexFunction = vsMain
+        depthDesc.fragmentFunction = nil
+        depthDesc.vertexDescriptor = nil
+        depthDesc.rasterSampleCount = 1
+        depthDesc.isAlphaToCoverageEnabled = false
+        depthDesc.isAlphaToOneEnabled = false
+        depthDesc.isRasterizationEnabled = true
+        depthDesc.depthAttachmentPixelFormat = .depth32Float
+        depthDesc.stencilAttachmentPixelFormat = .invalid
+        let depthOpaque = renderPipeline(depthDesc)
+
+        depthDesc.label = "Film depthCutout"
+        depthDesc.fragmentFunction = psDepthCutout
+        let depthCutout = renderPipeline(depthDesc)
+
+        // Mesh opaque, cutout, and sky PSOs (src/render/trilogy_renderer.cpp:2200-2208, 2238, 2297-2302):
+        //   BlendEnable = FALSE, RenderTargetWriteMask = ALL,
+        //   RTV[0] = RGBA16F (color), RTV[1] = R32F (distance), RTV[7] = R32F (dofDistance), DSV = D32F
+        func configureColorAttachments(_ desc: MTLRenderPipelineDescriptor) {
+            for idx in 0..<8 {
+                desc.colorAttachments[idx].pixelFormat = .invalid
+                desc.colorAttachments[idx].isBlendingEnabled = false
+                desc.colorAttachments[idx].writeMask = []
+            }
+            desc.colorAttachments[0].pixelFormat = .rgba16Float
+            desc.colorAttachments[0].isBlendingEnabled = false
+            desc.colorAttachments[0].writeMask = .all
+
+            desc.colorAttachments[1].pixelFormat = .r32Float
+            desc.colorAttachments[1].isBlendingEnabled = false
+            desc.colorAttachments[1].writeMask = .all
+
+            desc.colorAttachments[7].pixelFormat = .r32Float
+            desc.colorAttachments[7].isBlendingEnabled = false
+            desc.colorAttachments[7].writeMask = .all
+        }
+
+        let meshDesc = MTLRenderPipelineDescriptor()
+        meshDesc.label = "Film rasterOpaque"
+        meshDesc.vertexFunction = vsMain
+        meshDesc.fragmentFunction = psMain
+        meshDesc.vertexDescriptor = nil
+        meshDesc.rasterSampleCount = 1
+        meshDesc.isAlphaToCoverageEnabled = false
+        meshDesc.isAlphaToOneEnabled = false
+        meshDesc.isRasterizationEnabled = true
+        configureColorAttachments(meshDesc)
+        meshDesc.depthAttachmentPixelFormat = .depth32Float
+        meshDesc.stencilAttachmentPixelFormat = .invalid
+        let meshOpaque = renderPipeline(meshDesc)
+
+        meshDesc.label = "Film rasterCutout"
+        meshDesc.fragmentFunction = psMainCutout
+        let meshCutout = renderPipeline(meshDesc)
+
+        // Media facade PSO (src/render/trilogy_renderer.cpp:2216-2222):
+        //   facadeDesc = pd; facadeDesc.PS = m2_facade_ps;
+        //   BlendEnable = FALSE, RenderTargetWriteMask = ALL, CullMode = NONE, DepthFunc = EQUAL, DepthWriteMask = ZERO
+        meshDesc.label = "Film mediaFacade"
+        meshDesc.fragmentFunction = psMediaFacade
+        let facade = renderPipeline(meshDesc)
+
+        // Refractive glass PSO (src/render/trilogy_renderer.cpp:2224-2236):
+        //   pane = pd; pane.PS = m2_mesh_glass_ps;
+        //   BlendEnable = FALSE, RenderTargetWriteMask = ALL (PSMainGlass refracts gSceneColorCopy/gSceneDepthCopy in-shader),
+        //   DepthWriteMask = ALL, DepthFunc = LESS_EQUAL; CullMode = BACK (s.rasterGlass) or NONE for twoSided (s.rasterGlassTwoSided)
+        meshDesc.label = "Film rasterGlass"
+        meshDesc.fragmentFunction = psMainGlass
+        let meshGlass = renderPipeline(meshDesc)
+
+        let skyDesc = MTLRenderPipelineDescriptor()
+        skyDesc.label = "Film sky"
+        skyDesc.vertexFunction = vsSky
+        skyDesc.fragmentFunction = psSky
+        skyDesc.vertexDescriptor = nil
+        skyDesc.rasterSampleCount = 1
+        skyDesc.isAlphaToCoverageEnabled = false
+        skyDesc.isAlphaToOneEnabled = false
+        skyDesc.isRasterizationEnabled = true
+        configureColorAttachments(skyDesc)
+        skyDesc.depthAttachmentPixelFormat = .depth32Float
+        skyDesc.stencilAttachmentPixelFormat = .invalid
+        let sky = renderPipeline(skyDesc)
+
+        // Orbital cutaway sky PSO (src/render/trilogy_renderer.cpp:2298-2302: DepthEnable = FALSE, DSVFormat = UNKNOWN)
+        skyDesc.label = "Film orbitalSky"
+        skyDesc.depthAttachmentPixelFormat = .invalid
+        let orbitalSky = renderPipeline(skyDesc)
+
+        // Depth-stencil states mirrored explicitly from src/render/trilogy_renderer.cpp:2135, 2204, 2297, 2300
+        func makeDepthState(label: String, compare: MTLCompareFunction, write: Bool) throws -> MTLDepthStencilState {
+            let dd = MTLDepthStencilDescriptor()
+            dd.label = label
+            dd.depthCompareFunction = compare
+            dd.isDepthWriteEnabled = write
+            guard let ds = device.makeDepthStencilState(descriptor: dd) else {
+                throw PreviewError("Could not create depth-stencil state \(label).")
+            }
+            return ds
+        }
+        // Depth prepass: DepthEnable=TRUE, DepthWriteMask=ALL, DepthFunc=LESS_EQUAL (:2135)
+        depthPrepassState = try makeDepthState(label: "Depth prepass LESS_EQUAL+WRITE", compare: .lessEqual, write: true)
+        // Mesh opaque, cutout & facade: DepthEnable=TRUE, DepthWriteMask=ZERO, DepthFunc=EQUAL (:2204, :2219)
+        meshEqualDepthState = try makeDepthState(label: "Mesh color EQUAL+NOWRITE", compare: .equal, write: false)
+        // Glass refraction pass: DepthEnable=TRUE, DepthWriteMask=ALL, DepthFunc=LESS_EQUAL (:2227-2228)
+        glassLessEqualWriteDepthState = try makeDepthState(label: "Glass LESS_EQUAL+WRITE", compare: .lessEqual, write: true)
+        // Sky: DepthEnable=TRUE, DepthWriteMask=ZERO, DepthFunc=LESS_EQUAL (:2297)
+        skyLessEqualDepthState = try makeDepthState(label: "Sky LESS_EQUAL+NOWRITE", compare: .lessEqual, write: false)
+        // Orbital sky & post/present passes: DepthEnable=FALSE (:2300, m1_taipei_slice.cpp:1666, 3147)
+        orbitalDepthState = try makeDepthState(label: "Orbital/Post ALWAYS+NOWRITE", compare: .always, write: false)
+
+        // Post & present PSOs mirrored explicitly from src/render/m1_taipei_slice.cpp:1666-1768, 3147-3215
+        func makePostPipeline(
+            label: String,
+            vertex: MTLFunction,
+            fragment: MTLFunction,
+            format: MTLPixelFormat,
+            additive: Bool
+        ) -> Background<MTLRenderPipelineState> {
+            let pd = MTLRenderPipelineDescriptor()
+            pd.label = label
+            pd.vertexFunction = vertex
+            pd.fragmentFunction = fragment
+            pd.vertexDescriptor = nil
+            pd.rasterSampleCount = 1
+            pd.isAlphaToCoverageEnabled = false
+            pd.isAlphaToOneEnabled = false
+            pd.isRasterizationEnabled = true
+            pd.depthAttachmentPixelFormat = .invalid
+            pd.stencilAttachmentPixelFormat = .invalid
+            for idx in 1..<8 {
+                pd.colorAttachments[idx].pixelFormat = .invalid
+                pd.colorAttachments[idx].isBlendingEnabled = false
+                pd.colorAttachments[idx].writeMask = []
+            }
+            let c0 = pd.colorAttachments[0]!
+            c0.pixelFormat = format
+            c0.writeMask = .all
+            if additive {
+                // src/render/m1_taipei_slice.cpp:3154-3160 (psoBloomUpAdditive)
+                c0.isBlendingEnabled = true
+                c0.sourceRGBBlendFactor = .one
+                c0.destinationRGBBlendFactor = .one
+                c0.rgbBlendOperation = .add
+                c0.sourceAlphaBlendFactor = .one
+                c0.destinationAlphaBlendFactor = .zero
+                c0.alphaBlendOperation = .add
+            } else {
+                c0.isBlendingEnabled = false
+            }
+            return renderPipeline(pd)
+        }
+
+        // psoParticles3D: RGBA16F SceneHDR, additive blend ONE+ONE (alpha ONE+ZERO), DepthEnable=FALSE (src/render/m1_taipei_slice.cpp:3154-3161, 3215-3217, 4470)
+        let particlesRender = makePostPipeline(
+            label: "Film PSLiveParticles",
+            vertex: vsParticles,
+            fragment: psParticles,
+            format: .rgba16Float,
+            additive: true)
+
+        // psoBloomDown: RGBA16F, BlendEnable=FALSE (src/render/m1_taipei_slice.cpp:3207-3208)
+        let bloomDown = makePostPipeline(
+            label: "Film PSBloomDownsample",
+            vertex: vsFullscreen,
+            fragment: psBloomDown,
+            format: .rgba16Float,
+            additive: false)
+
+        // psoBloomUpAdditive: RGBA16F, additive blend ONE+ONE (src/render/m1_taipei_slice.cpp:3210-3211)
+        let bloomUp = makePostPipeline(
+            label: "Film PSBloomUpsample",
+            vertex: vsFullscreen,
+            fragment: psBloomUp,
+            format: .rgba16Float,
+            additive: true)
+
+        // psoCompositeCanvas: R10G10B10A2_UNORM (.rgb10a2Unorm), BlendEnable=FALSE (src/render/m1_taipei_slice.cpp:2141-2142, 3213-3214)
+        let composite = makePostPipeline(
+            label: "Film PSCompositeCanvas",
+            vertex: vsComposite,
+            fragment: psComposite,
+            format: .rgb10a2Unorm,
+            additive: false)
+
+        // psoPresentClean / psoCaptureClean: 8-bit swapchain/capture (.bgra8Unorm), BlendEnable=FALSE (src/render/m1_taipei_slice.cpp:1749-1764)
+        let present = makePostPipeline(
+            label: "Film PSPresentLetterboxHud (clean)",
+            vertex: vsFullscreen,
+            fragment: psPresent,
+            format: .bgra8Unorm,
+            additive: false)
+
+        // 3. Load & SHA-256-check shared .btex textures and .bmesh meshes via AssetCatalog.
+        let catalog = try AssetCatalog(resourcesURL: resourcesURL, device: device, queue: queue)
+        // The files do not depend on each other, so they are read, checked and uploaded side by side.
+        func texture(_ name: String, asCubeArray: Bool = false) -> Background<LoadedTexture> {
+            Background { try catalog.loadTexture(relativePath: "assets/textures/\(name).btex", asCubeArray: asCubeArray) }
+        }
+        // Except the three 58 MB surface maps: one after the other they reuse the same buffers, and side by side they
+        // would leave the app about 200 MB larger.
+        let surfaceMaps = Background {
+            try ["pbr_albedo_alpha", "pbr_normal", "pbr_ormt"].map { name in
+                try autoreleasepool { try catalog.loadTexture(relativePath: "assets/textures/\(name).btex").texture }
+            }
+        }
+        let envHdr = texture("pbr_ibl_env")
+        let roomFaces = texture("city_rooms")
+        let msGgxLut = texture("ms_ggx_lut")
+        let localProbes = texture("local_probes", asCubeArray: true)
+        let height = texture("pbr_height")
+        let meshStems = [
+            "shanghai_trestle",
+            "shenzhen_evtol",
+            "taipei_101_hero",
+            "taipei_basin_relief",
+            "glass_orchid_hero",
+            "enamel_cathedral",
+            "microbial_sanctuary",
+            "dawn_alcove"
+        ]
+        let meshFiles = meshStems.map { stem in
+            Background { try catalog.parseMesh(relativePath: "assets/meshes/\(stem).bmesh") }
+        }
+        let evaluator = try BakedPhysicsEvaluator(catalog: catalog)
+        try StartupTrace.span("baked physics") { try evaluator.preloadAll() }
+        self.bakedEvaluator = evaluator
 
         // 320x180 RGBA16F Tensor substitute field (from src/render/m1_taipei_slice.cpp:4142-4165)
         let tensorDesc = MTLTextureDescriptor.texture2DDescriptor(
@@ -804,49 +1064,21 @@ final class FilmMeshRenderer {
         blackTexture = codecDummy
         dummyUiTextTex = uiTextDummy
 
-        // Verify all 8 committed .bmesh files through AssetCatalog (SHA-256 + 64 B vertex stride check)
+        // All 8 committed .bmesh files, checked through AssetCatalog (SHA-256 + 64 B vertex stride check)
         // matching Vertex {p@0, n@16, uv@32, tangent@48} in docs/shader-reflection/m2-mesh-vs.json and film_core.h:210-214.
-        let meshStems = [
-            "shanghai_trestle",
-            "shenzhen_evtol",
-            "taipei_101_hero",
-            "taipei_basin_relief",
-            "glass_orchid_hero",
-            "enamel_cathedral",
-            "microbial_sanctuary",
-            "dawn_alcove"
-        ]
-        var bmeshHandles: [OpaquePointer] = []
-        var bmeshViews: [BooBmeshView] = []
-        defer {
-            for h in bmeshHandles { boo_bmesh_free(h) }
+        let meshes = try meshFiles.map { try $0.value() }
+        defer { withExtendedLifetime(meshes) {} }
+        for (stem, mesh) in zip(meshStems, meshes) where mesh.view.vertex_stride != 64 {
+            throw PreviewError("Mesh \(stem) vertex stride is \(mesh.view.vertex_stride), expected 64 B.")
         }
-        for stem in meshStems {
-            let rel = "assets/meshes/\(stem).bmesh"
-            let loadedMesh = try catalog.loadMesh(relativePath: rel)
-            guard loadedMesh.vertexStride == 64 else {
-                throw PreviewError("Mesh \(rel) vertex stride is \(loadedMesh.vertexStride), expected 64 B.")
-            }
-            let fileURL = resourcesURL.appendingPathComponent(rel)
-            var view = BooBmeshView()
-            var errBuf = [CChar](repeating: 0, count: 256)
-            guard let rawHandle = boo_bmesh_load(fileURL.path, &view, &errBuf, errBuf.count) else {
-                throw PreviewError("boo_bmesh_load failed for \(rel): \(String(cString: errBuf))")
-            }
-            guard view.vertex_stride == 64 else {
-                boo_bmesh_free(rawHandle)
-                throw PreviewError("BooBmeshView stride mismatch for \(rel).")
-            }
-            bmeshHandles.append(rawHandle)
-            bmeshViews.append(view)
-        }
+        let bmeshViews = meshes.map(\.view)
 
         // Assemble unified vertex/index/meshFirstIndices/cityLights/mediaFacades buffers (trilogy_renderer.cpp:1454-1870)
         var staticBufs = BooFilmStaticBuffers()
         var sceneErr = [CChar](repeating: 0, count: 256)
-        let rawScene: OpaquePointer? = bmeshViews.withUnsafeBufferPointer { viewsPtr in
+        let rawScene: OpaquePointer? = StartupTrace.span("scene geometry assembly") { bmeshViews.withUnsafeBufferPointer { viewsPtr in
             boo_film_scene_create(viewsPtr.baseAddress, UInt32(viewsPtr.count), true, &staticBufs, &sceneErr, sceneErr.count)
-        }
+        } }
         guard let validScene = rawScene else {
             throw PreviewError("boo_film_scene_create failed: \(String(cString: sceneErr))")
         }
@@ -866,6 +1098,7 @@ final class FilmMeshRenderer {
             throw PreviewError("Invalid static buffers returned by boo_film_scene_create.")
         }
 
+        let staticStart = DispatchTime.now().uptimeNanoseconds
         let vbBytes = Int(staticBufs.vertex_count) * Int(staticBufs.vertex_stride)
         let ibBytes = Int(staticBufs.index_count) * MemoryLayout<UInt32>.stride
         let fbBytes = Int(staticBufs.first_index_count) * MemoryLayout<UInt32>.stride
@@ -942,6 +1175,7 @@ final class FilmMeshRenderer {
             boo_film_scene_destroy(validScene)
             throw PreviewError("Film static buffer upload failed: \(String(describing: uploadCmd.error))")
         }
+        StartupTrace.record("scene buffer upload", since: staticStart)
 
         self.vertexBuffer = vb
         self.indexBuffer = ib
@@ -972,7 +1206,7 @@ final class FilmMeshRenderer {
         self.deformStagingBuffers = deformRing
         self.deformStagingCapacities = Array(repeating: initialDeformBytes, count: Self.frameRingSlots)
 
-        // 3. Static samplers mirrored explicitly from src/render/trilogy_renderer.cpp:2096-2127
+        // 4. Static samplers mirrored explicitly from src/render/trilogy_renderer.cpp:2096-2127
         func makeSampler(
             label: String,
             sAddr: MTLSamplerAddressMode,
@@ -1023,241 +1257,43 @@ final class FilmMeshRenderer {
             sAddr: .repeat, tAddr: .repeat, rAddr: .repeat,
             maxAniso: 1, lodBias: 0.25)
 
-        // 4. Load film.metallib & build explicit PSOs and DepthStencilStates (trilogy_renderer.cpp:2133-2303; m1_taipei_slice.cpp:1666-1768, 3147-3215)
-        let filmLibURL = resourcesURL.appendingPathComponent("film.metallib")
-        let filmLibrary = try device.makeLibrary(URL: filmLibURL)
-        func filmFn(_ name: String) throws -> MTLFunction {
-            guard let fn = filmLibrary.makeFunction(name: name) else {
-                throw PreviewError("film.metallib is missing function '\(name)'.")
-            }
-            return fn
+        // 5. Wait for the textures and the pipelines started above.
+        // Shared PBR .btex assets (see src/render/trilogy_renderer.cpp)
+        let maps = try surfaceMaps.value()
+        albedoAlphaTex = maps[0]
+        normalTex = maps[1]
+        ormtTex = maps[2]
+        envHdrTex = try envHdr.value().texture
+        roomFacesTex = try roomFaces.value().texture
+        msGgxLutTex = try msGgxLut.value().texture
+        localProbesTex = try localProbes.value().texture
+        let heightMap = try height.value()
+        guard heightMap.pixelFormat == .bc4_rUnorm, heightMap.width == 256, heightMap.height == 256,
+              heightMap.arraySize == 5, heightMap.mipCount == 9 else {
+            throw PreviewError("Invalid surface relief texture layout.")
         }
-        if device.supportsFamily(.apple10),
-           let tensorPso = try? device.makeComputePipelineState(function: filmFn("taipeiSirenCaustics")),
-           tensorPso.threadExecutionWidth == 32 {
-            sirenTensorPipeline = tensorPso
+        heightTex = heightMap.texture
+        if let pipeline = try? sirenTensor?.value(), pipeline.threadExecutionWidth == 32 {
+            sirenTensorPipeline = pipeline
         } else {
             sirenTensorPipeline = nil
         }
-        sirenScalarPipeline = try device.makeComputePipelineState(function: try filmFn("taipeiSirenCausticsScalar"))
-        tensorSubPipeline = try device.makeComputePipelineState(function: try filmFn("CSLiveTensorSub"))
-        particlesSubPipeline = try device.makeComputePipelineState(function: try filmFn("CSLiveParticlesSub"))
-
-        let vsParticles = try filmFn("VSLiveParticles")
-        let psParticles = try filmFn("PSLiveParticles")
-
-        let vsMain = try filmFn("VSMain")
-        let psDepthCutout = try filmFn("PSDepthCutout")
-        let psMain = try filmFn("PSMain")
-        let psMainCutout = try filmFn("PSMainCutout")
-        let psMainGlass = try filmFn("PSMainGlass")
-        let psMediaFacade = try filmFn("PSMediaFacade")
-        let vsSky = try filmFn("VSSky")
-        let psSky = try filmFn("PSSky")
-        let vsFullscreen = try filmFn("previewVertex")
-        let psBloomDown = try filmFn("PSBloomDownsample")
-        let psBloomUp = try filmFn("PSBloomUpsample")
-        let vsComposite = try filmFn("VSCompositeCanvas")
-        let psComposite = try filmFn("PSCompositeCanvas")
-        let psPresent = try filmFn("PSPresentLetterboxHud")
-
-        // Depth prepass PSOs (src/render/trilogy_renderer.cpp:2133-2170):
-        //   NumRenderTargets = 0, DSVFormat = DXGI_FORMAT_D32_FLOAT, SampleCount = 1,
-        //   InputLayout = empty (VSMain pulls 64B Vertex structs from StructuredBuffer<Vertex> t0, m2_mesh.hlsl:3015-3017)
-        let depthDesc = MTLRenderPipelineDescriptor()
-        depthDesc.label = "Film depthOpaque"
-        depthDesc.vertexFunction = vsMain
-        depthDesc.fragmentFunction = nil
-        depthDesc.vertexDescriptor = nil
-        depthDesc.rasterSampleCount = 1
-        depthDesc.isAlphaToCoverageEnabled = false
-        depthDesc.isAlphaToOneEnabled = false
-        depthDesc.isRasterizationEnabled = true
-        depthDesc.depthAttachmentPixelFormat = .depth32Float
-        depthDesc.stencilAttachmentPixelFormat = .invalid
-        depthOpaquePipeline = try device.makeRenderPipelineState(descriptor: depthDesc)
-
-        depthDesc.label = "Film depthCutout"
-        depthDesc.fragmentFunction = psDepthCutout
-        depthCutoutPipeline = try device.makeRenderPipelineState(descriptor: depthDesc)
-
-        // Mesh opaque, cutout, and sky PSOs (src/render/trilogy_renderer.cpp:2200-2208, 2238, 2297-2302):
-        //   BlendEnable = FALSE, RenderTargetWriteMask = ALL,
-        //   RTV[0] = RGBA16F (color), RTV[1] = R32F (distance), RTV[7] = R32F (dofDistance), DSV = D32F
-        func configureColorAttachments(_ desc: MTLRenderPipelineDescriptor) {
-            for idx in 0..<8 {
-                desc.colorAttachments[idx].pixelFormat = .invalid
-                desc.colorAttachments[idx].isBlendingEnabled = false
-                desc.colorAttachments[idx].writeMask = []
-            }
-            desc.colorAttachments[0].pixelFormat = .rgba16Float
-            desc.colorAttachments[0].isBlendingEnabled = false
-            desc.colorAttachments[0].writeMask = .all
-
-            desc.colorAttachments[1].pixelFormat = .r32Float
-            desc.colorAttachments[1].isBlendingEnabled = false
-            desc.colorAttachments[1].writeMask = .all
-
-            desc.colorAttachments[7].pixelFormat = .r32Float
-            desc.colorAttachments[7].isBlendingEnabled = false
-            desc.colorAttachments[7].writeMask = .all
-        }
-
-        let meshDesc = MTLRenderPipelineDescriptor()
-        meshDesc.label = "Film rasterOpaque"
-        meshDesc.vertexFunction = vsMain
-        meshDesc.fragmentFunction = psMain
-        meshDesc.vertexDescriptor = nil
-        meshDesc.rasterSampleCount = 1
-        meshDesc.isAlphaToCoverageEnabled = false
-        meshDesc.isAlphaToOneEnabled = false
-        meshDesc.isRasterizationEnabled = true
-        configureColorAttachments(meshDesc)
-        meshDesc.depthAttachmentPixelFormat = .depth32Float
-        meshDesc.stencilAttachmentPixelFormat = .invalid
-        meshOpaquePipeline = try device.makeRenderPipelineState(descriptor: meshDesc)
-
-        meshDesc.label = "Film rasterCutout"
-        meshDesc.fragmentFunction = psMainCutout
-        meshCutoutPipeline = try device.makeRenderPipelineState(descriptor: meshDesc)
-
-        // Media facade PSO (src/render/trilogy_renderer.cpp:2216-2222):
-        //   facadeDesc = pd; facadeDesc.PS = m2_facade_ps;
-        //   BlendEnable = FALSE, RenderTargetWriteMask = ALL, CullMode = NONE, DepthFunc = EQUAL, DepthWriteMask = ZERO
-        meshDesc.label = "Film mediaFacade"
-        meshDesc.fragmentFunction = psMediaFacade
-        facadePipeline = try device.makeRenderPipelineState(descriptor: meshDesc)
-
-        // Refractive glass PSO (src/render/trilogy_renderer.cpp:2224-2236):
-        //   pane = pd; pane.PS = m2_mesh_glass_ps;
-        //   BlendEnable = FALSE, RenderTargetWriteMask = ALL (PSMainGlass refracts gSceneColorCopy/gSceneDepthCopy in-shader),
-        //   DepthWriteMask = ALL, DepthFunc = LESS_EQUAL; CullMode = BACK (s.rasterGlass) or NONE for twoSided (s.rasterGlassTwoSided)
-        meshDesc.label = "Film rasterGlass"
-        meshDesc.fragmentFunction = psMainGlass
-        meshGlassPipeline = try device.makeRenderPipelineState(descriptor: meshDesc)
-
-        let skyDesc = MTLRenderPipelineDescriptor()
-        skyDesc.label = "Film sky"
-        skyDesc.vertexFunction = vsSky
-        skyDesc.fragmentFunction = psSky
-        skyDesc.vertexDescriptor = nil
-        skyDesc.rasterSampleCount = 1
-        skyDesc.isAlphaToCoverageEnabled = false
-        skyDesc.isAlphaToOneEnabled = false
-        skyDesc.isRasterizationEnabled = true
-        configureColorAttachments(skyDesc)
-        skyDesc.depthAttachmentPixelFormat = .depth32Float
-        skyDesc.stencilAttachmentPixelFormat = .invalid
-        skyPipeline = try device.makeRenderPipelineState(descriptor: skyDesc)
-
-        // Orbital cutaway sky PSO (src/render/trilogy_renderer.cpp:2298-2302: DepthEnable = FALSE, DSVFormat = UNKNOWN)
-        skyDesc.label = "Film orbitalSky"
-        skyDesc.depthAttachmentPixelFormat = .invalid
-        orbitalSkyPipeline = try device.makeRenderPipelineState(descriptor: skyDesc)
-
-        // Depth-stencil states mirrored explicitly from src/render/trilogy_renderer.cpp:2135, 2204, 2297, 2300
-        func makeDepthState(label: String, compare: MTLCompareFunction, write: Bool) throws -> MTLDepthStencilState {
-            let dd = MTLDepthStencilDescriptor()
-            dd.label = label
-            dd.depthCompareFunction = compare
-            dd.isDepthWriteEnabled = write
-            guard let ds = device.makeDepthStencilState(descriptor: dd) else {
-                throw PreviewError("Could not create depth-stencil state \(label).")
-            }
-            return ds
-        }
-        // Depth prepass: DepthEnable=TRUE, DepthWriteMask=ALL, DepthFunc=LESS_EQUAL (:2135)
-        depthPrepassState = try makeDepthState(label: "Depth prepass LESS_EQUAL+WRITE", compare: .lessEqual, write: true)
-        // Mesh opaque, cutout & facade: DepthEnable=TRUE, DepthWriteMask=ZERO, DepthFunc=EQUAL (:2204, :2219)
-        meshEqualDepthState = try makeDepthState(label: "Mesh color EQUAL+NOWRITE", compare: .equal, write: false)
-        // Glass refraction pass: DepthEnable=TRUE, DepthWriteMask=ALL, DepthFunc=LESS_EQUAL (:2227-2228)
-        glassLessEqualWriteDepthState = try makeDepthState(label: "Glass LESS_EQUAL+WRITE", compare: .lessEqual, write: true)
-        // Sky: DepthEnable=TRUE, DepthWriteMask=ZERO, DepthFunc=LESS_EQUAL (:2297)
-        skyLessEqualDepthState = try makeDepthState(label: "Sky LESS_EQUAL+NOWRITE", compare: .lessEqual, write: false)
-        // Orbital sky & post/present passes: DepthEnable=FALSE (:2300, m1_taipei_slice.cpp:1666, 3147)
-        orbitalDepthState = try makeDepthState(label: "Orbital/Post ALWAYS+NOWRITE", compare: .always, write: false)
-
-        // Post & present PSOs mirrored explicitly from src/render/m1_taipei_slice.cpp:1666-1768, 3147-3215
-        func makePostPipeline(
-            label: String,
-            vertex: MTLFunction,
-            fragment: MTLFunction,
-            format: MTLPixelFormat,
-            additive: Bool
-        ) throws -> MTLRenderPipelineState {
-            let pd = MTLRenderPipelineDescriptor()
-            pd.label = label
-            pd.vertexFunction = vertex
-            pd.fragmentFunction = fragment
-            pd.vertexDescriptor = nil
-            pd.rasterSampleCount = 1
-            pd.isAlphaToCoverageEnabled = false
-            pd.isAlphaToOneEnabled = false
-            pd.isRasterizationEnabled = true
-            pd.depthAttachmentPixelFormat = .invalid
-            pd.stencilAttachmentPixelFormat = .invalid
-            for idx in 1..<8 {
-                pd.colorAttachments[idx].pixelFormat = .invalid
-                pd.colorAttachments[idx].isBlendingEnabled = false
-                pd.colorAttachments[idx].writeMask = []
-            }
-            let c0 = pd.colorAttachments[0]!
-            c0.pixelFormat = format
-            c0.writeMask = .all
-            if additive {
-                // src/render/m1_taipei_slice.cpp:3154-3160 (psoBloomUpAdditive)
-                c0.isBlendingEnabled = true
-                c0.sourceRGBBlendFactor = .one
-                c0.destinationRGBBlendFactor = .one
-                c0.rgbBlendOperation = .add
-                c0.sourceAlphaBlendFactor = .one
-                c0.destinationAlphaBlendFactor = .zero
-                c0.alphaBlendOperation = .add
-            } else {
-                c0.isBlendingEnabled = false
-            }
-            return try device.makeRenderPipelineState(descriptor: pd)
-        }
-
-        // psoParticles3D: RGBA16F SceneHDR, additive blend ONE+ONE (alpha ONE+ZERO), DepthEnable=FALSE (src/render/m1_taipei_slice.cpp:3154-3161, 3215-3217, 4470)
-        particlesRenderPipeline = try makePostPipeline(
-            label: "Film PSLiveParticles",
-            vertex: vsParticles,
-            fragment: psParticles,
-            format: .rgba16Float,
-            additive: true)
-
-        // psoBloomDown: RGBA16F, BlendEnable=FALSE (src/render/m1_taipei_slice.cpp:3207-3208)
-        bloomDownPipeline = try makePostPipeline(
-            label: "Film PSBloomDownsample",
-            vertex: vsFullscreen,
-            fragment: psBloomDown,
-            format: .rgba16Float,
-            additive: false)
-
-        // psoBloomUpAdditive: RGBA16F, additive blend ONE+ONE (src/render/m1_taipei_slice.cpp:3210-3211)
-        bloomUpPipeline = try makePostPipeline(
-            label: "Film PSBloomUpsample",
-            vertex: vsFullscreen,
-            fragment: psBloomUp,
-            format: .rgba16Float,
-            additive: true)
-
-        // psoCompositeCanvas: R10G10B10A2_UNORM (.rgb10a2Unorm), BlendEnable=FALSE (src/render/m1_taipei_slice.cpp:2141-2142, 3213-3214)
-        compositePipeline = try makePostPipeline(
-            label: "Film PSCompositeCanvas",
-            vertex: vsComposite,
-            fragment: psComposite,
-            format: .rgb10a2Unorm,
-            additive: false)
-
-        // psoPresentClean / psoCaptureClean: 8-bit swapchain/capture (.bgra8Unorm), BlendEnable=FALSE (src/render/m1_taipei_slice.cpp:1749-1764)
-        presentPipeline = try makePostPipeline(
-            label: "Film PSPresentLetterboxHud (clean)",
-            vertex: vsFullscreen,
-            fragment: psPresent,
-            format: .bgra8Unorm,
-            additive: false)
+        sirenScalarPipeline = try sirenScalar.value()
+        tensorSubPipeline = try tensorSub.value()
+        particlesSubPipeline = try particlesSub.value()
+        depthOpaquePipeline = try depthOpaque.value()
+        depthCutoutPipeline = try depthCutout.value()
+        meshOpaquePipeline = try meshOpaque.value()
+        meshCutoutPipeline = try meshCutout.value()
+        facadePipeline = try facade.value()
+        meshGlassPipeline = try meshGlass.value()
+        skyPipeline = try sky.value()
+        orbitalSkyPipeline = try orbitalSky.value()
+        particlesRenderPipeline = try particlesRender.value()
+        bloomDownPipeline = try bloomDown.value()
+        bloomUpPipeline = try bloomUp.value()
+        compositePipeline = try composite.value()
+        presentPipeline = try present.value()
     }
 
     deinit {
@@ -1448,7 +1484,7 @@ final class FilmMeshRenderer {
             guard let fn = filmLibrary.makeFunction(name: name) else { throw PreviewError("film.metallib is missing '\(name)'.") }
             vertexFunctions[name] = fn
         }
-        let atlas = try makeReceiverAtlas()
+        let atlas = try StartupTrace.span("ray atlas tables") { try makeReceiverAtlas() }
         let ray = try FilmRayLighting.make(device: device, vertexFunctions: vertexFunctions, atlas: atlas,
                                            libraryURL: libraryURL, conversionURL: conversionURL)
         atlas.startPreparation()

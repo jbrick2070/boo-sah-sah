@@ -33,7 +33,7 @@ def smootherstep01(x: float) -> float:
 
 def eval_dawn_camera_engine(t_sec: float):
     """Exact replica of evaluateShowCamera(FullFilm360s) in src/render/m1_scene.cpp for t >= 342s."""
-    s_care = smootherstep01((t_sec - 335.5) / 6.3)
+    s_care = 1.0 if t_sec >= 338.5 else 0.0  # kKeepsakeDoorway
     s_finale = smootherstep01((t_sec - 342.0) / 10.0)
     hold_drift = smootherstep01((t_sec - 352.0) / 8.0) * 0.025
 

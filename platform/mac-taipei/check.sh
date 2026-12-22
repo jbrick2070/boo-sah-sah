@@ -79,19 +79,20 @@ if prof.returncode != 0 or not med_m or not p95_m:
 else:
     rows.append(("Profile 1440p", "OK", f"median {med_m.group(1)} ms, p95 {p95_m.group(1)} ms"))
 
-# 2b. SIREN64 Metal 4 tensor vs --no-tensor scalar fallback check (neural_velvet-118)
+# 2b. SIREN64 Metal 4 tensor vs --no-tensor scalar fallback check (neural_velvet-112)
+# The camera is low over the pool at 112 s, so the caustics fill the picture.
 # The CLI probe and the full film compile separate pipelines. If the probe
 # succeeded, comparing two scalar renders would mask a broken film pipeline.
 tensor_probed = any(name == "Neural caustics" and status == "Probe only" for name, status, _ in rows)
-siren_t_png = os.path.join(tmp_dir, "siren_tensor_118.png")
-siren_s_png = os.path.join(tmp_dir, "siren_scalar_118.png")
+siren_t_png = os.path.join(tmp_dir, "siren_tensor_112.png")
+siren_s_png = os.path.join(tmp_dir, "siren_scalar_112.png")
 rt_run = subprocess.run(
-    [bin_path, "--film-raster", "--scene", "neural_velvet", "--seconds", "118", "--out", siren_t_png],
+    [bin_path, "--film-raster", "--scene", "neural_velvet", "--seconds", "112", "--out", siren_t_png],
     capture_output=True,
     text=True,
 )
 rs_run = subprocess.run(
-    [bin_path, "--no-tensor", "--film-raster", "--scene", "neural_velvet", "--seconds", "118", "--out", siren_s_png],
+    [bin_path, "--no-tensor", "--film-raster", "--scene", "neural_velvet", "--seconds", "112", "--out", siren_s_png],
     capture_output=True,
     text=True,
 )
@@ -126,9 +127,9 @@ else:
         max_abs = max(abs(a - b) for a, b in zip(raw_t.stdout, raw_s.stdout))
         mode_tag = "tensor vs scalar" if "caustics=tensor" in rt_run.stdout else "scalar vs scalar"
         if max_abs <= 10:
-            rows.append(("SIREN64 --no-tensor", "PASS", f"t=118s  {mode_tag} max_abs_diff {max_abs}/255 ({max_abs / 255.0:.4f}) <= 10/255"))
+            rows.append(("SIREN64 --no-tensor", "PASS", f"t=112s  {mode_tag} max_abs_diff {max_abs}/255 ({max_abs / 255.0:.4f}) <= 10/255"))
         else:
-            rows.append(("SIREN64 --no-tensor", "FAIL", f"t=118s  {mode_tag} max_abs_diff {max_abs}/255 > 10/255"))
+            rows.append(("SIREN64 --no-tensor", "FAIL", f"t=112s  {mode_tag} max_abs_diff {max_abs}/255 > 10/255"))
             failures += 1
 
 # 3. Reference frame checks

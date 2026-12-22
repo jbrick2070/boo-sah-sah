@@ -3,6 +3,7 @@
 #include "boo/audio.hpp"
 #include "boo/audio_reactive.hpp"
 #include "boo/canopy_cloth.hpp"
+#include "boo/film_flights.hpp"
 #include "boo/last_light.hpp"
 #include "boo/wind_banner.hpp"
 #include "boo/wind_field.hpp"
@@ -489,11 +490,11 @@ bool isPartActiveInShow(const Part& p, float time, ShowVisualMode visualMode) no
         return p.kit == 1; // Act 5 Signal Hijack over Shenzhen Bay eVTOL
     }
     if (time < 338.5f) {
-        return p.kit == 2 || p.kit == 3 || (hero && ((pt >= 200 && pt <= 207) || (pt >= 210 && pt <= 227) || (time >= 335.5f && pt >= 230 && pt <= 249)));
+        return p.kit == 2 || p.kit == 3 || (hero && ((pt >= 200 && pt <= 207) || (pt >= 210 && pt <= 227)));
     }
     // Dawn Bathroom / Alcove finale: show distant Taipei 101, Xinyi skyline & Taipei Basin ground/ridges (excluding street trees & rooftop altar)
     if (p.kit == 2) return pt == 0u || pt == 3u || pt == 4u || pt == 6u || pt == kTaipeiDamperPart;
-    return p.kit == 3 || (hero && ((pt >= 210 && pt <= 215 && time < 341.8f) || (pt >= 230 && pt <= 249)));
+    return p.kit == 3 || (hero && pt >= 230 && pt <= 249);
 }
 
 // from src/render/trilogy_renderer.cpp:2728-2737, 3003-3006
@@ -550,7 +551,7 @@ DrawConstants transform(
     if (p.kit == 2) {
         scale = .080f; x = 18.5f; z = 60.0f;
         if (visualMode == ShowVisualMode::FullFilm360s && time >= 335.5f) {
-            const float care = smoother((time - 335.5f) / 6.0f);
+            const float care = keepsakeCare(time);
             scale = .080f - .016f * care;
             x = 18.5f + 14.5f * care;
             y = -9.6f * care;
@@ -560,7 +561,7 @@ DrawConstants transform(
     if (p.kit == 3) {
         x = 0; y = 5.85f; z = 5.5f; scale = 1.05f; yaw = -.10f;
         if (visualMode == ShowVisualMode::FullFilm360s) {
-            const float care = smoother((time - 335.5f) / 6.0f);
+            const float care = keepsakeCare(time);
             scale *= 1.f - .962f * care;
             x = 0.402f * care;
             y -= 2.113f * care;
@@ -623,20 +624,12 @@ DrawConstants transform(
         const uint32_t pt = p.sub.part;
         if (pt >= 200 && pt <= 207) {
             yaw = 0.f;
-            if (visualMode == ShowVisualMode::FullFilm360s && time >= 335.5f) {
-                y = -6.2f * smoother((time - 335.5f) / 3.0f);
-            }
         } else if (pt >= 210 && pt <= 215) {
             if (visualMode == ShowVisualMode::FullFilm360s && time < 45.f) {
                 y = -4.5f * (1.f - smoother((time - 30.5f) / 7.5f));
             }
-            if (visualMode == ShowVisualMode::FullFilm360s && time >= 335.5f)
-                y = -9.f * smoother((time - 335.5f) / 6.0f);
         } else if (pt >= 216 && pt <= 219) {
             y = 0.14f * std::sin(time * 0.85f + float(pt - 216) * 1.15f);
-            if (visualMode == ShowVisualMode::FullFilm360s && time >= 335.5f) {
-                y += 5.5f * smoother((time - 335.5f) / 3.0f);
-            }
         } else if (pt >= 220 && pt <= 223) {
             const float iris = std::clamp(f.moodIrisAngle, 0.f, 1.f);
             const float dir = (pt & 1u) ? -1.f : 1.f;
@@ -649,9 +642,6 @@ DrawConstants transform(
             const float localT = (visualMode == ShowVisualMode::SoloNPU) ? std::fmod(time, 45.f) : (time - 150.f);
             const float bloom = smoother((localT - 20.f) / 6.5f);
             (void)bloom;
-        } else if (pt >= 230 && pt <= 249) {
-            const float rise = smoother((time - 335.5f) / 6.0f);
-            y = -4.8f * (1.f - rise);
         }
     }
     float lineLength = 1.f;
@@ -825,11 +815,11 @@ const std::vector<FilmPartTableEntry>& filmPartDrawTable() noexcept {
         {"taipei_basin_relief", "basin_relief",             "none",           "none",                     2u, 6u,   6u,   6u,   "[0, 82), [90, 245), [275, 295), [301, 360] s"},
         {"glass_orchid_hero",   "glass_orchid",             "none",           "none",                     3u, 0u,   16u,  10u,  "[0, 82), [90, 245), [275, 295), [301, 360] s"},
         {"enamel_cathedral",    "mirror_stelae_200_207",    "none",           "none",                     4u, 200u, 207u, 200u, "[45, 82), [90, 100), [275, 295), [301, 338.5) s"},
-        {"enamel_cathedral",    "enamel_vaults_210_215",    "none",           "none",                     4u, 210u, 215u, 210u, "[30.5, 82), [90, 245), [275, 295), [301, 341.8) s"},
+        {"enamel_cathedral",    "enamel_vaults_210_215",    "none",           "none",                     4u, 210u, 215u, 210u, "[30.5, 82), [90, 245), [275, 295), [301, 338.5) s"},
         {"enamel_cathedral",    "canopy_ribbons_216_219",   "canopy_cloth",   "canopy_velvet/sanctuary",  4u, 216u, 219u, 216u, "[100, 150), [275, 295), [301, 338.5) s"},
         {"microbial_sanctuary", "brass_iris_220_223",       "iris_mechanism", "iris_vane_0..3",           5u, 220u, 223u, 220u, "[150, 195), [275, 295), [301, 338.5) s"},
         {"microbial_sanctuary", "micro_flora_224_227",      "none",           "none",                     5u, 224u, 227u, 224u, "[150, 195), [275, 295), [301, 338.5) s"},
-        {"dawn_alcove",         "dawn_alcove_230_238",      "none",           "none",                     6u, 230u, 238u, 230u, "[335.5, 360.0] s"},
+        {"dawn_alcove",         "dawn_alcove_230_238",      "none",           "none",                     6u, 230u, 238u, 230u, "[338.5, 360.0] s"},
     };
     return kTable;
 }
@@ -1137,6 +1127,10 @@ SceneConstants buildSceneConstants(
         if (visualMode == ShowVisualMode::SoloNPU ||
             (visualMode == ShowVisualMode::FullFilm360s && filmTime >= 150.f && filmTime < 195.f))
             c.showFlags |= visualMode == ShowVisualMode::FullFilm360s && f.playbackMode == PlaybackMode::FullFilm ? 32u | 256u : 32u;
+        // The night heron is in flight: without rays, m2_mesh.hlsl draws its reflection in the mirrors.
+        if (visualMode == ShowVisualMode::FullFilm360s && act == 2 && f.motionScale >= 1.f &&
+            filmTime >= kMirrorWitnessStart && filmTime <= kMirrorWitnessEnd)
+            c.showFlags |= 512u;
         c.moodAccent = isHijack ? 0.5f : std::clamp(f.moodPaletteAccent, 0.0f, 1.0f);
         c.moodBloom = isHijack ? 0.35f : std::clamp(f.moodBloomStrength, 0.f, 1.f);
         c.moodLight = isHijack ? 0.35f : std::clamp(f.moodIntensity, 0.f, 1.f);
@@ -1306,7 +1300,7 @@ constexpr ActGradeKey kActGrades[] = {
     {275.f,&kGradeSignal}, {275.f,&kGradeTerrace},
     {295.f,&kGradeTerrace}, {295.f,&kGradeNeutral},
     {301.f,&kGradeNeutral}, {301.f,&kGradeCrown},
-    {331.f,&kGradeCrown}, {331.f,&kGradeTerrace},
+    {331.f,&kGradeCrown},
     {335.5f,&kGradeTerrace}, {341.5f,&kGradeDawn}
 };
 
@@ -1806,14 +1800,14 @@ bool boo_film_run_selftest(const char* resources_dir) {
                             hasActiveMesh(200.0f, "enamel_cathedral") &&
                             hasActiveMesh(284.0f, "enamel_cathedral") &&
                             hasActiveMesh(326.0f, "enamel_cathedral") &&
-                            hasActiveMesh(340.0f, "enamel_cathedral");
+                            hasActiveMesh(338.49f, "enamel_cathedral");
         const bool cutawayExcluded = !hasActiveMesh(86.0f, "enamel_cathedral") &&
                                      !hasActiveMesh(250.0f, "enamel_cathedral") &&
                                      !hasActiveMesh(298.0f, "enamel_cathedral") &&
-                                     !hasActiveMesh(342.0f, "enamel_cathedral");
+                                     !hasActiveMesh(338.5f, "enamel_cathedral");
         reportCase("enamel_cathedral_window",
                    beforeOk && fromOk && cutawayExcluded,
-                   "inactive <30.5s; active from 30.5s across acts (off in Shanghai/Shenzhen/orbital/post-341.8s)");
+                   "inactive <30.5s; active from 30.5s across acts (off in Shanghai/Shenzhen/orbital/from 338.5s)");
     }
 
     // 3. shanghai_trestle only 82-90 s
@@ -1859,7 +1853,7 @@ bool boo_film_run_selftest(const char* resources_dir) {
                    "active exclusively in [245.0, 275.0) s");
     }
 
-    // 5. dawn_alcove from 335.5 s
+    // 5. dawn_alcove from 338.5 s
     {
         const bool beforeOff = !hasActiveMesh(0.0f, "dawn_alcove") &&
                                !hasActiveMesh(30.5f, "dawn_alcove") &&
@@ -1867,15 +1861,14 @@ bool boo_film_run_selftest(const char* resources_dir) {
                                !hasActiveMesh(155.0f, "dawn_alcove") &&
                                !hasActiveMesh(250.0f, "dawn_alcove") &&
                                !hasActiveMesh(284.0f, "dawn_alcove") &&
-                               !hasActiveMesh(335.49f, "dawn_alcove");
-        const bool fromOn = hasActiveMesh(335.5f, "dawn_alcove") &&
-                            hasActiveMesh(338.5f, "dawn_alcove") &&
+                               !hasActiveMesh(338.49f, "dawn_alcove");
+        const bool fromOn = hasActiveMesh(338.5f, "dawn_alcove") &&
                             hasActiveMesh(342.0f, "dawn_alcove") &&
                             hasActiveMesh(347.0f, "dawn_alcove") &&
                             hasActiveMesh(360.0f, "dawn_alcove");
         reportCase("dawn_alcove_window",
                    beforeOff && fromOn,
-                   "inactive <335.5s; active [335.5, 360.0] s");
+                   "inactive <338.5s; active [338.5, 360.0] s");
     }
 
     // 6. orbital cutaway 295-301 s as in m1_scene.cpp:26-30

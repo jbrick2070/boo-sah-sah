@@ -235,6 +235,7 @@ bool testFullFilmCaptureGate() {
         const auto mode = resolveShowVisualMode(cue);
         M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, mode);
         BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+        fx.setDisableCuda(gDisableCuda);
         for (const auto edition : {Edition::Family, Edition::Midnight}) {
             if (lookPass && edition != Edition::Family) continue;
             CaptureContactSheet filmSheet;
@@ -294,14 +295,14 @@ bool testFullFilmCaptureGate() {
                 fx.setAbCompareEngine(AbCompareEngine::RT);
                 std::vector<uint8_t> presented;
                 M1TaipeiSliceEffect::SoloWipeCaptureStatus manualStatus;
-                BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(guarded, hud, 2560, 1440, presented, &error, &manualStatus));
+                BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(guarded, hud, 2560, 1440, presented, &error, &manualStatus), error);
                 BOO_CHECK(!manualStatus.engaged);
                 BOO_CHECK(fx.readLastRenderedCanvasForTest(repeat, width, height, &error, &repeated10));
                 BOO_CHECK(canonical10 == repeated10);
                 BOO_CHECK(presented != canonical);
                 if (mode == ShowVisualMode::FullFilm360s && edition == Edition::Family && seconds == 175) {
                     M1TaipeiSliceEffect::SoloWipeCaptureStatus filmStatus;
-                    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 2560, 1440, presented, &error, &filmStatus));
+                    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 2560, 1440, presented, &error, &filmStatus), error);
                     BOO_CHECK(!filmStatus.engaged);
                     SoloLoopRange range{};
                     BOO_CHECK(resolvePlaybackLoopRange(cue, PlaybackMode::SoloNPU, range));
@@ -318,7 +319,7 @@ bool testFullFilmCaptureGate() {
                     injectedHud.mood.isScriptedFallback = false;
                     injectedHud.npuCompletedInferences = 1;
                     fx.resetTo(inFilm.filmTimeSeconds);
-                    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(inFilm, injectedHud, 2560, 1440, presented, &error, &filmStatus));
+                    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(inFilm, injectedHud, 2560, 1440, presented, &error, &filmStatus), error);
                     BOO_CHECK(filmStatus.engaged == spec.allowNpu);
                     JsonValue inFilmEntry(JsonValue::Object{});
                     inFilmEntry["file"] = stem + "_in_film_npu_wipe.png";
@@ -356,7 +357,7 @@ bool testFullFilmCaptureGate() {
                         // fixture telemetry and distinct mood values to exercise the NPU wipe;
                         // this does not claim that an NPU was used by this capture.
                         fx.resetTo(ctx.filmTimeSeconds);
-                        BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(soloCtx, soloHud, 2560, 1440, soloPresented, &error, &wipeStatus));
+                        BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(soloCtx, soloHud, 2560, 1440, soloPresented, &error, &wipeStatus), error);
                         BOO_CHECK(!wipeStatus.engaged);
                         soloHud.directorBackend = DirectorHudBackend::Npu;
                         soloHud.mood.isScriptedFallback = false;
@@ -367,7 +368,7 @@ bool testFullFilmCaptureGate() {
                         soloCtx.moodCutAccent = 0.90f;
                     }
                     fx.resetTo(ctx.filmTimeSeconds);
-                    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(soloCtx, soloHud, 2560, 1440, soloPresented, &error, &wipeStatus));
+                    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(soloCtx, soloHud, 2560, 1440, soloPresented, &error, &wipeStatus), error);
                     const std::string file = stem + "_split_wipe.png";
                     BOO_CHECK(writeCapturePng(gFilmCaptureDirectory / file, soloPresented, 2560, 1440));
                     HardwareResult path;
@@ -421,14 +422,14 @@ bool testFullFilmCaptureGate() {
                 if (mode == ShowVisualMode::FullFilm360s && editionName == "family" && (seconds == 36 || seconds == 355)) {
                     auto statsContext=ctx; statsContext.showOverlay=true; statsContext.showCaptions=true; statsContext.hudMode=0;
                     auto statsHud=hud; statsHud.liveCameraActive=false; statsHud.benchHasResults=true;
-                    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(statsContext,statsHud,2560,1440,presented,&error));
+                    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(statsContext,statsHud,2560,1440,presented,&error), error);
                     BOO_CHECK(fx.readLastRenderedCanvasForTest(repeat,width,height,&error,&repeated10));
                     BOO_CHECK(canonical10 == repeated10);
                     BOO_CHECK(writeCapturePng(gFilmCaptureDirectory / (stem+"_stats_layout.png"),presented,2560,1440));
                 }
                 if (mode == ShowVisualMode::FullFilm360s && (seconds == 36 || seconds == 175 || seconds == 342 || seconds == 355)) {
                     hud.liveCameraActive = false; guarded.showOverlay = false; guarded.hudMode = 3;
-                    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(guarded, hud, 2560, 1440, presented, &error));
+                    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(guarded, hud, 2560, 1440, presented, &error), error);
                     BOO_CHECK(fx.readLastRenderedCanvasForTest(repeat, width, height, &error, &repeated10));
                     BOO_CHECK(canonical10 == repeated10);
                     const std::string file = stem + "_presentation.png";
@@ -685,7 +686,7 @@ bool testInteractiveShowcaseCaptureGate() {
         ctx.interactive.accumulate = true;
         ctx.interactive.accumFrame = 63u;
         ctx.presentationFrame = 63u;
-        BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 2560, 1440, studioPres, &error));
+        BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 2560, 1440, studioPres, &error), error);
         BOO_CHECK(writeCapturePng(outDir / "interactive_preset2_faucet_64spp_studio.png", studioPres, 2560, 1440));
         sheet.add(studioPres, 2560, 1440, "Preset [2] with Pass-4 RTX Showcase Studio Bar");
         std::cout << "Captured Preset 2 Faucet Macro (1 SPP + 64 SPP NRD + Studio Bar)\n" << std::flush;
@@ -796,7 +797,7 @@ bool testInteractiveShowcaseCaptureGate() {
         wipeCtx.interactive.accumFrame = 23u;
         wipeCtx.presentationFrame = 23u;
         fx.setAbCompareEngine(AbCompareEngine::RT);
-        BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(wipeCtx, hud, 2560, 1440, wipePres, &error));
+        BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(wipeCtx, hud, 2560, 1440, wipePres, &error), error);
         BOO_CHECK(writeCapturePng(outDir / "interactive_bathroom_rtx_split_wipe_studio.png", wipePres, 2560, 1440));
         sheet.add(wipePres, 2560, 1440, "Draggable RTX ON | Raster OFF Split Curtain (42%)");
         std::cout << "Captured Draggable RTX ON / Raster OFF Split-Screen Wipe\n" << std::flush;
@@ -882,7 +883,7 @@ bool testInteractiveShowcaseCaptureGate() {
                 } else {
                     reblurCtx.showOverlay = true;
                     reblurCtx.hudMode = 1u;
-                    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(reblurCtx, hud, 2560, 1440, marblesReblurPres, &error));
+                    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(reblurCtx, hud, 2560, 1440, marblesReblurPres, &error), error);
                 }
             }
             BOO_CHECK(writeCapturePng(outDir / "interactive_marbles_rtx_reblur_motion_studio.png", marblesReblurPres, 2560, 1440));
@@ -899,7 +900,7 @@ bool testInteractiveShowcaseCaptureGate() {
         mCtx.interactive.accumulate = true;
         mCtx.interactive.accumFrame = 63u;
         mCtx.presentationFrame = 63u;
-        BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(mCtx, hud, 2560, 1440, marblesPres, &error));
+        BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(mCtx, hud, 2560, 1440, marblesPres, &error), error);
         BOO_CHECK(writeCapturePng(outDir / "interactive_marbles_rtx_basin_64spp_studio.png", marblesPres, 2560, 1440));
         sheet.add(marblesPres, 2560, 1440, "Interactive Marbles RTX [Y/M] | 64 SPP NRD + Caustics");
         std::cout << "Captured Interactive Marbles RTX Basin & Countertop Showcase (REBLUR + 64 SPP NRD)\n" << std::flush;
@@ -914,19 +915,19 @@ bool testInteractiveShowcaseCaptureGate() {
 
         std::vector<uint8_t> aovNorm, aovGi, aovRefl, aovHeat;
         aovBase.interactive.aovMode = 2u;
-        BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(aovBase, hud, 2560, 1440, aovNorm, &error));
+        BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(aovBase, hud, 2560, 1440, aovNorm, &error), error);
         BOO_CHECK(writeCapturePng(outDir / "interactive_aov_world_normal.png", aovNorm, 2560, 1440));
 
         aovBase.interactive.aovMode = 5u;
-        BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(aovBase, hud, 2560, 1440, aovGi, &error));
+        BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(aovBase, hud, 2560, 1440, aovGi, &error), error);
         BOO_CHECK(writeCapturePng(outDir / "interactive_aov_indirect_gi.png", aovGi, 2560, 1440));
 
         aovBase.interactive.aovMode = 6u;
-        BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(aovBase, hud, 2560, 1440, aovRefl, &error));
+        BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(aovBase, hud, 2560, 1440, aovRefl, &error), error);
         BOO_CHECK(writeCapturePng(outDir / "interactive_aov_reflections_refraction.png", aovRefl, 2560, 1440));
 
         aovBase.interactive.aovMode = 7u;
-        BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(aovBase, hud, 2560, 1440, aovHeat, &error));
+        BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(aovBase, hud, 2560, 1440, aovHeat, &error), error);
         BOO_CHECK(writeCapturePng(outDir / "interactive_aov_ray_heatmap.png", aovHeat, 2560, 1440));
 
         // Compose 2x2 2560x1440 Live AOV Quad Inspection tile
@@ -1205,7 +1206,7 @@ bool testEffectsDetailCaptures() {
                 compact.showOverlay = true;
                 compact.hudMode = 1;
                 fx.resetTo(ctx.filmTimeSeconds); // start from the same history as the clean render it is compared with
-                BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(compact, hud, w, h, scratch, &error));
+                BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(compact, hud, w, h, scratch, &error), error);
                 BOO_CHECK(writeCapturePng(out / "film_260s_compact.png", scratch, w, h));
                 BOO_CHECK(fx.readLastRenderedCanvasForTest(scratch, w, h, &error, &repeated10));
                 BOO_CHECK(repeated10 == rgb10);

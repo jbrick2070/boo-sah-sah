@@ -158,7 +158,7 @@ func runDirectorGate(_ film: FilmRenderer) throws {
 
     let director = FilmDirector(url: url, seed: film.seed)
     var positive = 0
-    for t: Float in [20, 38, 75, 82, 105, 154, 175, 197, 245, 250, 274.9, 275, 295, 350] {
+    for t: Float in [20, 38, 46, 75, 82, 105, 154, 175, 197, 225, 245, 250, 274.9, 275, 295, 350] {
         try autoreleasepool {
             let expected = try render(t, nil)
             let first = try render(t, director)
@@ -171,7 +171,9 @@ func runDirectorGate(_ film: FilmRenderer) throws {
                 n + ((actual[i] != expected[i] || actual[i+1] != expected[i+1] || actual[i+2] != expected[i+2]) ? 1 : 0)
             }
             print("t=\(t) \(director.status) | changed pixels \(changed)/230400")
-            if enabled { positive += changed > 0 ? 1 : 0 }
+            // The long flights are authored to the frame: the director runs, but may not move their camera.
+            if [Float(75), 105, 197].contains(t) { try requireDirector(changed == 0, "authored flight at \(t)") }
+            else if enabled { positive += changed > 0 ? 1 : 0 }
             else { try requireDirector(changed == 0, "protected frame at \(t)") }
             if t == 154 {
                 let offline = try render(t, director, live: nil)
@@ -183,7 +185,7 @@ func runDirectorGate(_ film: FilmRenderer) throws {
             }
         }
     }
-    try requireDirector(positive == 7, "only \(positive)/7 director-responsive shots changed")
+    try requireDirector(positive == 6, "only \(positive)/6 director-responsive shots changed")
     print("PASS: live Metal graph, protected cue, exact reference and scripted fallback")
     try checkMovingDirector(film, director: director)
 }

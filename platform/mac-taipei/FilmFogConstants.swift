@@ -23,7 +23,7 @@ struct FilmFogConstants {
         // river camera was admitted rather than suppressed by an interactive view.
         if t >= 82 && t < 90 { return c.act == 0 }
         guard c.showFlags & 1 != 0 else { return false }
-        return (t >= 0 && t < 45) || (t >= 245 && t < 275) || (t >= 301 && t < 331)
+        return (t >= 0 && t < 45) || (t >= 245 && t < 275) || (t >= 301 && t < 338.5)
     }
 
     init(_ frame: BooFilmFrameView) {
@@ -63,7 +63,9 @@ struct FilmFogConstants {
             let color = mix(V(3.30, 1.70, 0.72), V(3.60, 2.45, 1.30), smooth(0.02, 0.19, sun.y))
             radiance = color * smooth(-0.03, 0.06, sun.y)
         } else {
-            sun = unit(c.act == 2 ? V(0.36, 0.52, -0.78) : V(-0.44, 0.74, -0.32))
+            // m2_mesh.hlsl sceneSunDir(): the moon climbs back on the way home from Taipei 101.
+            let terraceMoon = V(-0.44, 0.74, -0.32)
+            sun = unit(c.act == 2 ? mix(V(0.36, 0.52, -0.78), terraceMoon, smooth(319, 334, c.time)) : terraceMoon)
             let nightKey = V(0.52, 0.78, 1.08)
             radiance = dusk ? nightKey * smooth(26, 31, c.time) : mix(nightKey, dayKey, c.day)
         }

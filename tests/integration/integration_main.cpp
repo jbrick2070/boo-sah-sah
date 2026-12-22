@@ -52,6 +52,7 @@ namespace {
 int gTestsRun = 0;
 int gTestsFailed = 0;
 bool gLowPowerGpu = false;
+bool gDisableCuda = false;
 
 bool initializeTestD3D(boo::D3D12Context& d3d, HWND hwnd, uint32_t width, uint32_t height,
                        bool forceWarp, bool enableDebugLayer, std::string* error = nullptr);
@@ -101,6 +102,14 @@ std::string captureDriverVersion(const boo::D3D12Context& d3d) {
     do {                                                                                                 \
         if (!(cond)) {                                                                                   \
             std::cerr << "  [FAIL] " << __FILE__ << ":" << __LINE__ << " -> " << #cond << "\n";          \
+            return false;                                                                                \
+        }                                                                                                \
+    } while (0)
+
+#define BOO_CHECK_ERROR(cond, why)                                                                       \
+    do {                                                                                                 \
+        if (!(cond)) {                                                                                   \
+            std::cerr << "  [FAIL] " << __FILE__ << ":" << __LINE__ << " -> " << (why) << "\n";          \
             return false;                                                                                \
         }                                                                                                \
     } while (0)
@@ -1267,7 +1276,7 @@ bool testLiveFourPillarHardwareAttributionAndAbSplits() {
     std::vector<uint8_t> presHud0, presCodecHijack;
     ctx48.hudMode = 0;
     ctx48.showOverlay = true;
-    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctx48, hud, 960, 540, presHud0, &err));
+    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx48, hud, 960, 540, presHud0, &err), err);
     BOO_CHECK(presHud0.size() == 960u * 540u * 4u);
     // Standalone bench values in HUD must NEVER overwrite live pillar telemetry!
     BOO_CHECK(std::abs(fx.livePillarTelemetry(0).throughput - 999.0f) > 0.01f);
@@ -1278,9 +1287,9 @@ bool testLiveFourPillarHardwareAttributionAndAbSplits() {
     ctx48.showOverlay = false;
     std::vector<uint8_t> presCleanCinema;
     fx.setCodecSignalHijackActive(false);
-    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctx48, hud, 960, 540, presCleanCinema, &err));
+    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx48, hud, 960, 540, presCleanCinema, &err), err);
     fx.setCodecSignalHijackActive(true);
-    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctx48, hud, 960, 540, presCodecHijack, &err));
+    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx48, hud, 960, 540, presCodecHijack, &err), err);
     HardwareResult codecLive{};
     BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Codec, codecLive));
     if (!d3d.isWarp() && codecLive.status == BackendStatus::Accelerated) {
@@ -1300,7 +1309,7 @@ bool testLiveFourPillarHardwareAttributionAndAbSplits() {
     for (AbCompareEngine ab : abModes) {
         fx.setAbCompareEngine(ab);
         std::vector<uint8_t> presAb;
-        BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctx48, hud, 960, 540, presAb, &err));
+        BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx48, hud, 960, 540, presAb, &err), err);
         BOO_CHECK(presAb.size() == 960u * 540u * 4u);
     }
 
@@ -1589,10 +1598,10 @@ bool testM2CapturesAndDeterminism() {
         hud.benchHasResults=true;hud.benchPrimaryValues[index]=static_cast<float>(entry["primary_score"].asNumber());
     }
     auto ctx=makeM1TestContext(8064000,0);ctx.showOverlay=true;ctx.hudMode=0;
-    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctx,hud,2560,1440,rgba,&err));save("hud",rgba,2560,1440);
+    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx,hud,2560,1440,rgba,&err), err);save("hud",rgba,2560,1440);
     ctx.hudMode=2;
     for(auto mode:{AbCompareEngine::RT,AbCompareEngine::CUDA,AbCompareEngine::Tensor,AbCompareEngine::Codec}) {
-        fx.setAbCompareEngine(mode);BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctx,hud,2560,1440,rgba,&err));save("ab_"+std::to_string(static_cast<int>(mode)),rgba,2560,1440);
+        fx.setAbCompareEngine(mode);BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx,hud,2560,1440,rgba,&err), err);save("ab_"+std::to_string(static_cast<int>(mode)),rgba,2560,1440);
     }
     fx.shutdown();
     spec.renderWidth=640;spec.renderHeight=360;
@@ -2153,14 +2162,14 @@ bool testFullFilm360sRevealsEditionsAndM7CombinedFailover() {
         ctxNoCap.showCaptions = false;
         std::vector<uint8_t> presNoCap, cleanFromNoCap;
         std::vector<uint32_t> clean10NoCap;
-        BOO_CHECK(fxFilm.renderHeadlessPresentedFrameForTest(ctxNoCap, hud, 960, 540, presNoCap, &err));
+        BOO_CHECK_ERROR(fxFilm.renderHeadlessPresentedFrameForTest(ctxNoCap, hud, 960, 540, presNoCap, &err), err);
         BOO_CHECK(fxFilm.readLastRenderedCanvasForTest(cleanFromNoCap, w, h, &err, &clean10NoCap));
 
         auto ctxWithCap = ctxNoCap;
         ctxWithCap.showCaptions = true;
         std::vector<uint8_t> presWithCap, cleanFromWithCap;
         std::vector<uint32_t> clean10WithCap;
-        BOO_CHECK(fxFilm.renderHeadlessPresentedFrameForTest(ctxWithCap, hud, 960, 540, presWithCap, &err));
+        BOO_CHECK_ERROR(fxFilm.renderHeadlessPresentedFrameForTest(ctxWithCap, hud, 960, 540, presWithCap, &err), err);
         BOO_CHECK(fxFilm.readLastRenderedCanvasForTest(cleanFromWithCap, w, h, &err, &clean10WithCap));
 
         BOO_CHECK(presWithCap != presNoCap);
@@ -2173,7 +2182,7 @@ bool testFullFilm360sRevealsEditionsAndM7CombinedFailover() {
         ctxEnd.hudMode = 3u;
         ctxEnd.showCaptions = false;
         std::vector<uint8_t> presEnd, cleanAtEnd, directCleanEnd;
-        BOO_CHECK(fxFilm.renderHeadlessPresentedFrameForTest(ctxEnd, hud, 960, 540, presEnd, &err));
+        BOO_CHECK_ERROR(fxFilm.renderHeadlessPresentedFrameForTest(ctxEnd, hud, 960, 540, presEnd, &err), err);
         BOO_CHECK(fxFilm.readLastRenderedCanvasForTest(cleanAtEnd, w, h, &err));
         BOO_CHECK(presEnd != cleanAtEnd);
     }
@@ -2190,7 +2199,7 @@ bool testFullFilm360sRevealsEditionsAndM7CombinedFailover() {
         hud.durationSeconds = 360;
         fxFilm.setDisableCodec(true); // same deterministic shader substitute on any adapter
         std::vector<uint8_t> cinema, clean, inset, manual;
-        BOO_CHECK(fxFilm.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, cinema, &err));
+        BOO_CHECK_ERROR(fxFilm.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, cinema, &err), err);
         BOO_CHECK(fxFilm.readLastRenderedCanvasForTest(clean, w, h, &err));
         // Pass 4 applies triangular display dither at eight bits; the native image
         // can move by one output code per component (allow two for sampler precision).
@@ -2199,14 +2208,14 @@ bool testFullFilm360sRevealsEditionsAndM7CombinedFailover() {
         }
         ctx.showOverlay = true;
         ctx.hudMode = 1u;
-        BOO_CHECK(fxFilm.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, inset, &err));
+        BOO_CHECK_ERROR(fxFilm.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, inset, &err), err);
         const auto row = 70u * 960u * 4u;
         BOO_CHECK(std::equal(cinema.begin()+row+400u*4u, cinema.begin()+row+700u*4u, inset.begin()+row+400u*4u));
         BOO_CHECK(!std::equal(cinema.begin()+row+800u*4u, cinema.begin()+row+900u*4u, inset.begin()+row+800u*4u));
         ctx.showOverlay = false;
         ctx.hudMode = 3u;
         fxFilm.setCodecSignalHijackActive(true);
-        BOO_CHECK(fxFilm.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, manual, &err));
+        BOO_CHECK_ERROR(fxFilm.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, manual, &err), err);
         BOO_CHECK(computeMeanAbsDiffRgb01(cinema, manual) > 0.003);
         fxFilm.setCodecSignalHijackActive(false);
         fxFilm.setDisableCodec(false);
@@ -2333,7 +2342,7 @@ bool testSpout2CleanSenderAndLiveD3d11Receiver() {
     ctxHudOn.showCaptions = true;
 
     std::vector<uint8_t> presHudOn;
-    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctxHudOn, hud, 960, 540, presHudOn, &err));
+    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctxHudOn, hud, 960, 540, presHudOn, &err), err);
     BOO_CHECK(d3d.executeSingleCommandListAndWait([&](void* cmdRaw) {
         spout.recordCleanPublish(d3d, cmdRaw, fx.canvasCleanResourceRaw(), fx.canvasWidth(), fx.canvasHeight());
     }, &err));
@@ -2419,7 +2428,7 @@ bool testSpout2CleanSenderAndLiveD3d11Receiver() {
     ctxHudOff.hudMode = 3u;
     ctxHudOff.showCaptions = false;
     std::vector<uint8_t> presHudOff, rxFromHudOff;
-    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctxHudOff, hud, 960, 540, presHudOff, &err));
+    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctxHudOff, hud, 960, 540, presHudOff, &err), err);
     BOO_CHECK(presHudOn != presHudOff);
     BOO_CHECK(d3d.executeSingleCommandListAndWait([&](void* cmdRaw) {
         spout.recordCleanPublish(d3d, cmdRaw, fx.canvasCleanResourceRaw(), fx.canvasWidth(), fx.canvasHeight());
@@ -2763,7 +2772,7 @@ bool testSignalHijackMediaIngestCameraPrivacyAndFallback() {
     std::vector<uint8_t> cleanBefore, cleanWithMedia, presProcOnly, presExtHw, presExtSub, presCamBadge;
     uint32_t cw = 0, ch = 0;
     BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, cleanBefore, cw, ch, &err));
-    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, presProcOnly, &err));
+    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, presProcOnly, &err), err);
 
     fx.setExternalNv12Frame(decodedNv12.data(), decodedNv12.size(), frameSeq);
     BOO_CHECK(fx.hasExternalMediaFrame());
@@ -2771,7 +2780,7 @@ bool testSignalHijackMediaIngestCameraPrivacyAndFallback() {
     // Canonical Pass-3 CanvasClean (and Spout2 clean feed) must remain untouched by Signal Hijack external media!
     BOO_CHECK(cleanBefore == cleanWithMedia);
 
-    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, presExtHw, &err));
+    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, presExtHw, &err), err);
     BOO_CHECK(presExtHw != presProcOnly);
     if (!d3d.isWarp() && fx.livePillarTelemetry(3).hardwareVerified) {
         HardwareResult codecHw{};
@@ -2789,7 +2798,7 @@ bool testSignalHijackMediaIngestCameraPrivacyAndFallback() {
 
     // Disable NVENC/HW Codec -> verify external media still renders via honest SHADER SIGNAL substitute (never Accelerated!)
     fx.setDisableCodec(true);
-    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, presExtSub, &err));
+    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, presExtSub, &err), err);
     HardwareResult codecSub{};
     BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Codec, codecSub));
     BOO_CHECK(codecSub.status == BackendStatus::Substituted);
@@ -2798,7 +2807,7 @@ bool testSignalHijackMediaIngestCameraPrivacyAndFallback() {
 
     // Enable liveCameraActive -> verify crimson "LIVE CAMERA" privacy pill renders at top-center even when HUD is OFF!
     hud.liveCameraActive = true;
-    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, presCamBadge, &err));
+    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, presCamBadge, &err), err);
     BOO_CHECK(presCamBadge != presExtSub);
 
     uint32_t redPillDiffPixels = 0;
@@ -2821,9 +2830,9 @@ bool testSignalHijackMediaIngestCameraPrivacyAndFallback() {
     hud.liveCameraActive = false;
     fx.resetTo(220.0);
     std::vector<uint8_t> presSubRecovered, presSubProcBaseline;
-    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, presSubRecovered, &err));
+    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, presSubRecovered, &err), err);
     fx.resetTo(220.0);
-    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, presSubProcBaseline, &err));
+    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, presSubProcBaseline, &err), err);
     BOO_CHECK(presSubRecovered == presSubProcBaseline);
     BOO_CHECK(presSubRecovered != presExtSub);
 
@@ -2832,7 +2841,7 @@ bool testSignalHijackMediaIngestCameraPrivacyAndFallback() {
     std::vector<uint8_t> presRecovered;
     for (int settle = 0; settle < 8; ++settle) {
         fx.resetTo(220.0);
-        BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, presRecovered, &err));
+        BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx, hud, 960, 540, presRecovered, &err), err);
     }
 
     auto computeMeanAbsRgbDiff = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) -> double {
@@ -2966,12 +2975,12 @@ bool testInteractiveExploreLightingAndNrdConvergence() {
 
     std::vector<uint8_t> presWipe26, presWipe74, verifyClean;
     std::vector<uint32_t> verifyRgb10;
-    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(wipeLeft, hud, 960, 540, presWipe26, &err));
+    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(wipeLeft, hud, 960, 540, presWipe26, &err), err);
     BOO_CHECK(fx.readLastRenderedCanvasForTest(verifyClean, cw, ch, &err, &verifyRgb10));
 
     FrameContext wipeRight = wipeLeft;
     wipeRight.interactive.abSplitRatio = 0.74f;
-    BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(wipeRight, hud, 960, 540, presWipe74, &err));
+    BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(wipeRight, hud, 960, 540, presWipe74, &err), err);
     if (!d3d.isWarp()) {
         BOO_CHECK(presWipe26 != presWipe74);
     }
@@ -3101,7 +3110,7 @@ bool testInteractiveExploreLightingAndNrdConvergence() {
         aovCtx.hudMode = 1u;
         aovCtx.interactive.aovMode = 2u;
         std::vector<uint8_t> aovPres, aovCleanAfterPres;
-        BOO_CHECK(fx.renderHeadlessPresentedFrameForTest(aovCtx, hud, 960, 540, aovPres, &err));
+        BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(aovCtx, hud, 960, 540, aovPres, &err), err);
         BOO_CHECK(fx.readLastRenderedCanvasForTest(aovCleanAfterPres, cw, ch, &err));
         BOO_CHECK(aovCleanAfterPres == aovCanvases[2]);
         BOO_CHECK(aovPres != aovCleanAfterPres);
@@ -3241,7 +3250,7 @@ bool testDirectorComparisonCaptures() {
         hud.npuCompletedInferences = 1;
         hud.npuInferMs = neural.latencyMs;
         hud.mood.isScriptedFallback = false;
-        BOO_CHECK(effect.renderHeadlessPresentedFrameForTest(ctx, hud, w, h, presented, &error));
+        BOO_CHECK_ERROR(effect.renderHeadlessPresentedFrameForTest(ctx, hud, w, h, presented, &error), error);
         BOO_CHECK(writeCapturePng(path("_comparison"), presented, w, h));
         // Switching between two identical light programs must leave every 10-bit pixel intact.
         ctx.scriptedDirectorComparison = {ctx.moodBloomStrength, ctx.moodIrisAngle, ctx.moodIntensity,
@@ -3343,7 +3352,7 @@ int main(int argc, char** argv) {
                       << "  --no-ca-defocus-fix | --no-skyline-stage | --no-aniso-metals\n"
                       << "  --no-ms-ggx | --no-local-probes | --no-resolve-firefly-clamp\n"
                       << "  --no-horizon-belt | --no-media-facades | --no-river-craft | --no-far-traffic\n"
-                      << "  --no-airspace-corridors | --no-rooftop-strobes | --no-surface-relief\n";
+                      << "  --no-airspace-corridors | --no-rooftop-strobes | --no-surface-relief | --disable-cuda (film captures)\n";
             return 0;
         }
         else if (option == "--no-froxel-fog") gGraphicsSwitches.noFroxelFog = true;
@@ -3363,6 +3372,7 @@ int main(int argc, char** argv) {
         else if (option == "--no-airspace-corridors") gGraphicsSwitches.noAirspaceCorridors = true;
         else if (option == "--no-rooftop-strobes") gGraphicsSwitches.noRooftopStrobes = true;
         else if (option == "--no-surface-relief") gGraphicsSwitches.noSurfaceRelief = true;
+        else if (option == "--disable-cuda") gDisableCuda = true; // film captures: the particles every platform draws
         else if (option == "--require-debug-layer") gRequireDebugLayer = true;
         else if (option == "--trilogy-captures") trilogyCaptures = true;
         else if (option == "--city-baseline") cityBaseline = true;

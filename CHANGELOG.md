@@ -2,6 +2,24 @@
 
 All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 
+## Unreleased — Camera flights that keep a secret
+
+- **Six flights rewritten for suspense.** Each one hides something and then shows it: a night heron seen only in a mirror (0:48), the flower out of frame while the caption asks "friend or trouble?" (1:40), a ring of light that closes round you (3:27), home over a dark wall (4:35), a gold light inside Taipei 101 (5:01), and a flower that turns out to stand in a bathroom vase (5:38.5). Film length, story order and captions are unchanged.
+- **On the music.** The flights' key moments land on the bars and beats of the two songs the film plays. See `docs/film_shot_list.md`.
+- **One move from the tower to the flower.** The city keeps its lights and haze until the scene really changes at 5:38.5, where it used to dim at the old 5:31 cut.
+- **The bathroom arrives in one frame.** The terrace no longer slides away while the vanity comes up. Reduced Motion gets the same clean cut and otherwise keeps its gentle cameras. Walking in Explore uses the bathroom's pace from the same moment.
+- **The heron crosses the mirror on every graphics card.** Its reflection used to need ray tracing. Without it, on a Mac or an older card, the glass stayed empty.
+- During the first flight (0:48 to 1:22) Madame N, the stage director, no longer shifts the camera, as was already so from 1:30.
+- The macOS player flies the same paths.
+
+## Unreleased (macOS)
+
+- **The Mac film starts about three times sooner.** On an M6 Mac mini the first frame of a live launch takes about 1.0 s on the first start (3.0 s before) and 0.34 s on later starts (0.69 s before). The Metal shaders now compile side by side while the files load, each mesh is read once instead of twice, and shaders the film never draws with are left until something asks for them. Every file is still checked against its SHA-256 before it is used, and the picture is byte-identical.
+- **Memory**: the app settles 30 to 95 MB smaller.
+- **Ray tracing in the parity preview** is ready 26 s after it is first switched on, instead of 37 s.
+- `--profile`, `--profile-film` and timed runs list the start-up stages, and `--profile` also reports CPU time. `--profile-rays` measures with ray tracing.
+- **Parity preview**: held High frames and the spatial resolve work again. They had refused the shader since 2.5.0 because its reviewed version was not renewed.
+
 ## 2.5.1.0 — Fast starts again
 
 - **Every start after the first shows the film in about 6 s instead of 34** (RTX 5080 Laptop GPU). Since 2.4.2 the app created a short-lived Direct3D device before telling Direct3D which app it is, and the shader cache was then never reused: every launch compiled the two ray-traced city shaders again, about 25 s. The app now says who it is first. The first start after an app or driver update still takes about 34 s.

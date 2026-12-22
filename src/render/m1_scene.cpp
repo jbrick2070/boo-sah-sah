@@ -619,6 +619,8 @@ Bmesh buildEnamelMicrocosmKit() {
 }
 
 namespace {
+static_assert(kCrownExteriorEndSeconds == kKeepsakeDoorway);
+
 // The film's long flights at full motion (include/boo/film_flights.hpp). `film` is the film's own camera,
 // which the flights leave and rejoin at its own speed. Returns false outside them.
 template <typename FilmCamera>
@@ -642,12 +644,12 @@ bool flyFilmCamera(double t, const FilmCamera& film, bool reducedFlash, M1Camera
     };
     FlightPose pose{};
     double bank = 0.0;
-    if (t >= kOneTakeStart && t < kOneTakeEnd) {
-        // Come back from Shanghai already pulling away from the flower.
-        FlightJoin start{keyAt(kOneTakeStart)};
-        start.eyeSpeed = {-0.30, -0.08, -0.80};
+    if (t >= kWitnessStart && t < kWitnessEnd) {
+        const FlightJoin start = joinAt(kWitnessStart, -1.0);
+        pose = fly(&start, kWitnessKeys.data(), kWitnessKeys.size(), nullptr, t);
+    } else if (t >= kOneTakeStart && t < kOneTakeEnd) {
         const FlightJoin end = joinAt(kOneTakeEnd, 1.0);
-        pose = fly(&start, kOneTakeKeys.data(), kOneTakeKeys.size(), &end, t);
+        pose = fly(nullptr, kOneTakeKeys.data(), kOneTakeKeys.size(), &end, t);
     } else if (t >= kKiteFlightStart && t < kKiteFlightEnd && !reducedFlash) {
         // Reduced Flash slows the birds, which puts them elsewhere on their route: it keeps the film's own insert.
         const FlightJoin start = joinAt(kKiteFlightStart, -1.0);
@@ -663,9 +665,31 @@ bool flyFilmCamera(double t, const FilmCamera& film, bool reducedFlash, M1Camera
     } else if (t >= kHomecomingStart && t < kHomecomingEnd) {
         pose = fly(nullptr, kHomecomingKeys.data(), kHomecomingKeys.size(), nullptr, t);
         bank = pose.bank;
-    } else if (t >= kSettleStart && t < kSettleEnd) {
-        const FlightJoin end{keyAt(kSettleEnd)};
-        pose = fly(nullptr, kSettleKeys.data(), kSettleKeys.size(), &end, t);
+    } else if (t >= kPullBackStart && t < kKeepsakeEnd) {
+        // The same framing of the same flower on both sides of the doorway, at 1 and at 1/26 of the size.
+        const bool room = keepsakeCare(t) > 0.0f;
+        const auto keyOf = [room](const KeepsakeKey& k) {
+            const auto& flower = room ? kKeepsakeFlower : kTerraceFlower;
+            const double scale = room ? kKeepsakeScale : 1.0, turn = room ? kKeepsakeTurn : 0.0;
+            const double cs = std::cos(turn), sn = std::sin(turn);
+            FlightKey key{k.t, {}, flower, k.fov};
+            key.eye = {flower[0] + scale * (k.offset[0] * cs + k.offset[2] * sn), flower[1] + scale * k.offset[1],
+                       flower[2] + scale * (k.offset[2] * cs - k.offset[0] * sn)};
+            return key;
+        };
+        if (!room) {
+            std::array<FlightKey, kPullBackKeys.size() + 3> keys{};
+            std::copy(kPullBackKeys.begin(), kPullBackKeys.end(), keys.begin());
+            std::transform(kKeepsakeKeys.begin(), kKeepsakeKeys.begin() + 3, keys.end() - 3, keyOf);
+            const FlightJoin start = joinAt(kPullBackStart, -1.0);
+            pose = fly(&start, keys.data(), keys.size(), nullptr, t);
+        } else {
+            std::array<FlightKey, kKeepsakeRoomKeys.size() + 2> keys{};
+            std::transform(kKeepsakeKeys.begin() + 2, kKeepsakeKeys.end(), keys.begin(), keyOf);
+            std::copy(kKeepsakeRoomKeys.begin(), kKeepsakeRoomKeys.end(), keys.begin() + 2);
+            const FlightJoin end = joinAt(kKeepsakeEnd, 1.0);
+            pose = fly(nullptr, keys.data(), keys.size(), &end, t);
+        }
     } else {
         return false;
     }
@@ -965,7 +989,7 @@ M1CameraState evaluateShowCamera(
         } else {
             // Act 6 [275..360s): Silicon Rebellion 4-pillar synthesis -> final_everyday_care_reveal @ 342.000s -> 10s architectural move -> Dawn end card
             const double u = t - 275.0;
-            const double sCare = smootherstep01((t - 335.5) / 6.3);
+            const double sCare = keepsakeCare(t);
             const double sFinale = smootherstep01((t - 342.0) / 10.0);
             const double holdDrift = smootherstep01((t - 352.0) / 8.0) * 0.025;
             const double orbit = (std::min(u, 60.5) / 60.5) * 2.0 * kPi;
@@ -1018,11 +1042,12 @@ M1CameraState evaluateShowCamera(
                 c.target[2] = 60.0f;
                 c.fovYRadians = static_cast<float>(0.98 - 0.48 * lantern);
                 if (mScale >= 1.0) {
-                    // Come down from orbit, close in on the lantern, then back away towards the terrace.
+                    // Come round to the terrace side as the lantern grows, then hold on its suspended weight.
                     const CrownKey flight = crownFlight(t);
-                    c.eye[0] = static_cast<float>(18.5 + flight.radius * std::sin(heading));
+                    const double bearing = flight.heading - 0.328;
+                    c.eye[0] = static_cast<float>(18.5 + flight.radius * std::sin(bearing));
                     c.eye[1] = static_cast<float>(flight.height);
-                    c.eye[2] = static_cast<float>(60.0 - flight.radius * std::cos(heading));
+                    c.eye[2] = static_cast<float>(60.0 - flight.radius * std::cos(bearing));
                     c.target[1] = static_cast<float>(flight.aim);
                     c.fovYRadians = static_cast<float>(flight.fov);
                 }
@@ -1046,7 +1071,8 @@ M1CameraState evaluateShowCamera(
             return static_cast<float>(smootherstep01((time - in) / (full - in)) *
                 (1.0 - smootherstep01((time - out) / (end - out))));
         };
-        if (t >= 57.5 && t < 63.5) {
+        constexpr double crossing = kMirrorWitnessCrossing;
+        if (t >= crossing - 2.0 && t < crossing + 4.0) {
             // The witness exists only at full motion. Reflect its actual flight
             // position in stela 205's plane to locate the virtual image.
             constexpr float angle = 1.08f, radius = 4.43f;
@@ -1056,9 +1082,9 @@ M1CameraState evaluateShowCamera(
             const float plane = (bird[0] - sx) * nx + (bird[2] - sz) * nz;
             const float frame = distanceTo(sx, 7.20f, sz);
             const float witness = distanceTo(bird[0] - 2.0f * plane * nx, bird[1], bird[2] - 2.0f * plane * nz);
-            c.focusDistance = rack(frame, witness, (t - 58.5) / 1.0);
+            c.focusDistance = rack(frame, witness, t - (crossing - 1.0));
             c.rasterFocusDistance = frame;
-            c.focusWeight = motionScale >= 1.0f ? envelope(t, 57.5, 58.5, 61.5, 63.5) : 0.0f;
+            c.focusWeight = motionScale >= 1.0f ? envelope(t, crossing - 2.0, crossing - 1.0, crossing + 2.0, crossing + 4.0) : 0.0f;
         } else if (t >= 130.5 && t < 139.5) {
             // Parts 216 and 219 are the front and rear woven lamellae.
             const float u = std::clamp(c.target[0] / 9.2f + 0.5f, 0.0f, 1.0f);
@@ -1077,7 +1103,7 @@ M1CameraState evaluateShowCamera(
             c.focusWeight = envelope(t, 167.5, 169.0, 176.5, 178.5);
         } else if (t >= 334.5 && t < 346.5) {
             // The large terrace flower becomes the small flower in the vase.
-            const float care = static_cast<float>(smootherstep01((t - 335.5) / 6.0));
+            const float care = keepsakeCare(t);
             const float flower = distanceTo(0.402f * care, 5.85f - 2.113f * care, 5.50f + 0.735f * care);
             // Taipei 101 damper centre, transformed by the dawn city scale.
             const float tower = distanceTo(18.5f + 14.5f * care,
@@ -1087,7 +1113,7 @@ M1CameraState evaluateShowCamera(
         }
         if ((t >= 130.5 && t < 139.5) || (t >= 167.5 && t < 178.5) || (t >= 334.5 && t < 346.5))
             c.focusWeight *= static_cast<float>(mScale);
-        if ((t >= 57.5 && t < 63.5) || (t >= 130.5 && t < 139.5) ||
+        if ((t >= crossing - 2.0 && t < crossing + 4.0) || (t >= 130.5 && t < 139.5) ||
             (t >= 167.5 && t < 178.5) || (t >= 334.5 && t < 346.5))
             c.anamorphicWeight = c.focusWeight;
     };
