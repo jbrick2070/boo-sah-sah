@@ -2600,6 +2600,26 @@ bool testMirrorWitnessMatchesItsReflection() {
     return true;
 }
 
+// The scene's pixel shaders write UAVs, so the GPU shades hidden surfaces too unless [earlydepthstencil] stands
+// directly on the entry point. On any other function the attribute is ignored without a warning.
+bool testSceneShadersTestDepthFirst() {
+    constexpr std::string_view attribute = "[earlydepthstencil]";
+    size_t entries = 0;
+    for (const char* name : {"assets/shaders/m2_mesh.hlsl", "assets/shaders/m2_facade_ps.hlsl"}) {
+        std::ifstream file(boo::resolveResourcePath(name), std::ios::binary);
+        std::string source((std::istreambuf_iterator<char>(file)), {});
+        std::erase(source, '\r');
+        for (const char* entry : {"\nTargets PSMain(", "\nTargets PSMediaFacade("}) {
+            const size_t at = source.find(entry);
+            if (at == std::string::npos) continue;
+            BOO_CHECK(at >= attribute.size() && source.compare(at - attribute.size(), attribute.size(), attribute) == 0);
+            ++entries;
+        }
+    }
+    BOO_CHECK(entries == 2);
+    return true;
+}
+
 // Every shipped shader must run on every Direct3D 12 GPU the app supports. Intel Iris Xe graphics has no
 // double-precision or 64-bit integer math: a shader that asks for either cannot be built there, and the app
 // falls back to its test picture (Store versions 1.0.0 to 1.1.12 did). DXC types a choice between two plain
@@ -4309,6 +4329,7 @@ int main() {
     runTest("BenchmarkMomentsKeepTheirCamera", testBenchmarkMomentsKeepTheirCamera);
     runTest("FilmFlightsAreSmooth", testFilmFlightsAreSmooth);
     runTest("MirrorWitnessMatchesItsReflection", testMirrorWitnessMatchesItsReflection);
+    runTest("SceneShadersTestDepthFirst", testSceneShadersTestDepthFirst);
     runTest("FilmFlightsClearTheSet", testFilmFlightsClearTheSet);
     runTest("CityBitangentsKeepRoomsUpright", testCityBitangentsKeepRoomsUpright);
     runTest("DawnFocusSightline",testDawnFocusSightline);

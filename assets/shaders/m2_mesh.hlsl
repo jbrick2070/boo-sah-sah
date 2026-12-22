@@ -3408,7 +3408,6 @@ float groundMacro(float2 xz) {
 }
 #endif
 
-[earlydepthstencil]
 #if !defined(M2_RT)
 // Distance from a ray to a segment; `along` is how far along the ray.
 float raySegmentDistance(float3 origin, float3 ray, float3 a, float3 b, out float along) {
@@ -3443,6 +3442,8 @@ float mirrorWitnessCover(float3 origin, float3 ray) {
 }
 #endif
 
+// Must stay directly on PSMain: it writes UAVs, so without this hidden surfaces are shaded too.
+[earlydepthstencil]
 Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     uint matId = min(i.mat, 41u);
     uint partId = i.flags & 0xffffu;

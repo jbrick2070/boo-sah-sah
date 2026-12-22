@@ -16,7 +16,7 @@ import Metal
 ///   spatial pass  : source 16-tap resolve ADDED to the private base only (never to fully lit HDR).
 ///   copy pass     : private base copied to the graph HDR by its own alpha, so uncovered pixels keep the graph's raster.
 final class FilmRaySplitResolve {
-    static let pinnedMeshHash = "86531ffacd844aa840167431aba0d36147f3d252c8cd37064c2dd8d99a4b30a1"
+    static let pinnedMeshHash = "06dc7484c62e5fe48682537f20d0732c7822c923fcde1a820b2cc97d4670a581"
     /// `asuint(600000.0)`: the source far sentinel in the packed view-depth channel.
     static let farViewDepthBits: UInt32 = Float(600000).bitPattern
 
