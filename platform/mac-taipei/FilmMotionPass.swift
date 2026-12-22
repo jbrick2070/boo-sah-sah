@@ -1,8 +1,8 @@
 import Metal
 
-/// The clean temporal upscaler and the HDR ray denoiser share the exact
-/// same geometry, current-to-previous motion and visibility test. Only the
-/// latter needs a material classification attachment.
+/// The clean temporal upscaler, the HDR ray denoiser and motion blur share the
+/// exact same geometry and current-to-previous motion. The first two add a
+/// visibility test, and the denoiser a material classification attachment.
 final class FilmMotionPass {
     private let sky, opaque, cutout, glass: MTLRenderPipelineState
 
@@ -42,18 +42,25 @@ final class FilmMotionPass {
         }
     }
 
-    init(device: MTLDevice, resources: URL, material: Bool) throws {
+    enum Outputs { case velocity, history, historyAndMaterial }
+
+    init(device: MTLDevice, resources: URL, outputs: Outputs) throws {
+        let material = outputs == .historyAndMaterial
         let library = try device.makeLibrary(URL: resources.appendingPathComponent(material ? "denoise-motion.metallib" : "motion.metallib"))
         func pipeline(_ name: String) throws -> MTLRenderPipelineState {
             let d = MTLRenderPipelineDescriptor()
             d.label = "Film motion · \(name)"
             d.vertexFunction = library.makeFunction(name: name == "Sky" ? "motionSkyVS" : "motionSceneVS")
-            d.fragmentFunction = library.makeFunction(name: "motion\(name)PS")
+            // Opaque meshes and panes differ only in the history test.
+            let moving = name == "Opaque" || name == "Glass" ? "Mesh" : name
+            d.fragmentFunction = library.makeFunction(name: outputs == .velocity ? "velocity\(moving)PS" : "motion\(name)PS")
             guard d.vertexFunction != nil && d.fragmentFunction != nil else { throw PreviewError("Motion shaders unavailable") }
             d.depthAttachmentPixelFormat = .depth32Float
             d.colorAttachments[0].pixelFormat = .rg16Float
-            d.colorAttachments[1].pixelFormat = .r32Float
-            d.colorAttachments[2].pixelFormat = .r8Unorm
+            if outputs != .velocity {
+                d.colorAttachments[1].pixelFormat = .r32Float
+                d.colorAttachments[2].pixelFormat = .r8Unorm
+            }
             if material { d.colorAttachments[3].pixelFormat = .r8Uint }
             return try device.makeRenderPipelineState(descriptor: d)
         }
@@ -66,8 +73,6 @@ final class FilmMotionPass {
     func encode(_ cmd: MTLCommandBuffer, state: FilmMotionState.Frame, scene: BooFilmSceneConstants,
                 geometry: Geometry, targets s: Targets) throws {
         let pass = MTLRenderPassDescriptor()
-        pass.depthAttachment.texture = geometry.depth
-        pass.depthAttachment.loadAction = .load
         pass.depthAttachment.storeAction = .dontCare
         s.index ^= 1
         for (i, texture) in [s.velocity, s.depth[s.index], s.mask].enumerated() {
@@ -82,6 +87,24 @@ final class FilmMotionPass {
             pass.colorAttachments[3].clearColor = MTLClearColor(red: 127, green: 0, blue: 0, alpha: 0)
             pass.colorAttachments[3].storeAction = .store
         }
+        try draw(cmd, pass, state: state, scene: scene, geometry: geometry, priorDepth: s.depth[s.index ^ 1])
+    }
+
+    func encode(_ cmd: MTLCommandBuffer, state: FilmMotionState.Frame, scene: BooFilmSceneConstants,
+                geometry: Geometry, velocity: MTLTexture, keepDepth: Bool) throws {
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = velocity
+        pass.colorAttachments[0].loadAction = .clear // to zero: a pixel nothing redraws stays sharp
+        pass.colorAttachments[0].storeAction = .store
+        // Frame interpolation reads the same depth later in the frame.
+        pass.depthAttachment.storeAction = keepDepth ? .store : .dontCare
+        try draw(cmd, pass, state: state, scene: scene, geometry: geometry, priorDepth: nil)
+    }
+
+    private func draw(_ cmd: MTLCommandBuffer, _ pass: MTLRenderPassDescriptor, state: FilmMotionState.Frame,
+                      scene: BooFilmSceneConstants, geometry: Geometry, priorDepth: MTLTexture?) throws {
+        pass.depthAttachment.texture = geometry.depth
+        pass.depthAttachment.loadAction = .load
         guard let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else {
             throw PreviewError("Could not render temporal motion")
         }
@@ -92,7 +115,7 @@ final class FilmMotionPass {
         let bytes = MemoryLayout<BooFilmSceneConstants>.stride
         enc.setFragmentBytes(&current, length: bytes, index: 0)
         enc.setFragmentBytes(&previous, length: bytes, index: 2)
-        enc.setFragmentTexture(s.depth[s.index ^ 1], index: 1)
+        if let priorDepth { enc.setFragmentTexture(priorDepth, index: 1) }
         enc.setDepthStencilState(geometry.lessEqual)
         enc.setRenderPipelineState(sky)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
@@ -128,6 +151,7 @@ final class FilmMotionPass {
     }
 }
 
+#if BOO_FILM_TEMPORAL
 extension FilmMotionPass.Targets {
     /// Blocking readback for the two offscreen motion checks only.
     func verify(_ capture: FilmMeshRenderer.GateCapture, current: BooFilmSceneConstants, previous: BooFilmSceneConstants,
@@ -164,3 +188,4 @@ extension FilmMotionPass.Targets {
                                     mask: read(mask, UInt8.self), previousDepth: prior.map { read($0, Float.self) })
     }
 }
+#endif

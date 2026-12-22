@@ -48,6 +48,17 @@
       "sha256": "c8ba94e4b7dfad05c9de79f157d7e395e25f78c222340cc5c54776e5a3ec7e59"
     },
     {
+      "id": "shader_motion_blur",
+      "path": "assets/shaders/motion_blur.hlsl",
+      "kind": "shader",
+      "provenance": "Original D3D12 compute shader for the film camera's motion blur",
+      "source_url": "https://github.com/jbrick2070/boo-sah-sah/blob/main/assets/shaders/motion_blur.hlsl",
+      "author": "Jeffrey A Brick",
+      "license": "MIT",
+      "attribution_required": true,
+      "sha256": "434eb72755d0792f2e7eee7d045de252f621538d57a0852c615ad3a615f2f4cb"
+    },
+    {
       "id": "shader_dlss_depth_resolve",
       "path": "assets/shaders/dlss_resolve.hlsl",
       "kind": "shader",
@@ -213,7 +224,7 @@
       "upstream_sources": [
         "https://github.com/NVIDIA-RTX/RTXDI"
       ],
-      "sha256": "e3a103c4ca074a2b31e36874fdac9a3c0f9a58f8fd3fd53561818dbaf104eb1e"
+      "sha256": "86531ffacd844aa840167431aba0d36147f3d252c8cd37064c2dd8d99a4b30a1"
     },
     {
       "id": "model_madame_n_director_xml",
@@ -372,7 +383,7 @@
       "author": "Jeffrey A Brick",
       "license": "CC0-1.0",
       "attribution_required": false,
-      "sha256": "4269b834e07ccd80a138f0f2d0346b800e117306ecd6407ce42a350e69520e92"
+      "sha256": "a0b2f0e0f7730126a63f9f89e5d5f0bb1fe0ea326d58f00fe51af44d15f0bb3d"
     },
     {
       "id": "mesh_shenzhen_evtol",
@@ -792,7 +803,7 @@
       "author": "Jeffrey A Brick",
       "license": "MIT",
       "attribution_required": true,
-      "sha256": "4a9b319c3d7fc09ec0d2eb34b37cf557b8e7c75a8e6a63635339ac4c75494c47"
+      "sha256": "c289c09be2fdc53d7e4e2e4ea4bd6ad85707699665c755a49bc4321475db7027"
     },
     {
       "id": "tool_installer_setup_main",

@@ -82,6 +82,10 @@ struct GraphicsFeatureSwitches {
     bool noAirspaceCorridors = false;
     bool noRooftopStrobes = false;
     bool noSurfaceRelief = false;
+    // Never drawn in a benchmark, so scores stay comparable.
+    bool noMotionBlur = false;
+    bool noPoolLight = false;
+    bool noGroundLife = false;
 };
 
 // Neural rendering suite (include/boo/neural_rendering.hpp). Solo shows one feature on its own.

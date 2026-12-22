@@ -2,6 +2,15 @@
 
 All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 
+## Unreleased — Motion, water and a living city floor
+
+- **Motion blur.** Fast camera moves and wings streak like film, with a 1/60 s shutter at any frame rate. What the camera follows stays sharp, and so do text, captions, cuts and paused pictures. Reduced Motion and Reduced Flash turn it off.
+- **Light in the sanctuary pool.** Caustic threads move with the ripples, the light fades towards the stone, and the hard seam across the water is gone.
+- **Taipei's open ground** is a low city of lanes, gardens, car parks, tin roofs and lamps instead of one dark plane.
+- `--no-motion-blur`, `--no-pool-light` and `--no-ground-life` turn each off on Windows. The Lite preset and every benchmark run without them, so scores stay comparable.
+- **The lit fronts of the Pudong pavilions no longer flicker.** They lay exactly in the wall behind them.
+- The macOS player has all three. At 1440p on an M6 Mac mini they add 0.7 to 1.8 ms a frame.
+
 ## Unreleased — Camera flights that keep a secret
 
 - **Six flights rewritten for suspense.** Each one hides something and then shows it: a night heron seen only in a mirror (0:48), the flower out of frame while the caption asks "friend or trouble?" (1:40), a ring of light that closes round you (3:27), home over a dark wall (4:35), a gold light inside Taipei 101 (5:01), and a flower that turns out to stand in a bathroom vase (5:38.5). Film length, story order and captions are unchanged.

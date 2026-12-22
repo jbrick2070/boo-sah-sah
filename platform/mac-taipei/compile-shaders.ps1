@@ -76,6 +76,7 @@ Compile-Stage 'particles-compute' 'cs_6_0' 'CSLiveParticlesSub' $original 'BOO_M
 Compile-Stage 'particles-vertex' 'vs_6_0' 'VSLiveParticles' $original 'BOO_M1_PARTICLES_VS'
 Compile-Stage 'particles-fragment' 'ps_6_0' 'PSLiveParticles' $original 'BOO_M1_PARTICLES_PS'
 Compile-Stage 'present-fragment' 'ps_6_0' 'PSPresentLetterboxHud' $original @('BOO_M1_PRESENT_PS', 'BOO_PRESENT_CLEAN')
+Compile-Stage 'motion-blur' 'cs_6_0' 'CSMotionBlur' (Join-Path $include 'motion_blur.hlsl') 'BOO_BLUR_TO_NEW_TEXTURE'
 
 if ($script:Failures -gt 0) {
     exit 1

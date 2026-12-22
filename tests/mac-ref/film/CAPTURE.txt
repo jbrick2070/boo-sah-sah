@@ -56,3 +56,8 @@ RECAPTURED 2026-12-22 (new camera flights)
 All 28 frames were captured again with the same command plus --no-surface-relief --disable-cuda. The camera changed at 51-143, 200, 213, 284, 305 and 326 s.
 --disable-cuda makes Windows draw the 8,192 particles that every platform shares. Earlier references had the 65,536 particles that only NVIDIA cards draw, so particle scenes matched the Mac poorly (25.7 dB at 200 s) and their limits were loose. Now every frame matches at 44 to 55 dB.
 Every limit is the Mac result minus 1 dB PSNR and 0.02 SSIM, or the earlier limit where that was higher.
+
+RECAPTURED 2026-12-22 (motion blur, pool light, ground life)
+All 28 frames were captured again with the same command. A single frame has no motion, so these stay sharp.
+Moving frames are in tests/mac-ref/motion: 86, 236 and 306 s, with --film-capture-lead 4 added, which draws the four 60 fps frames before each one. check.sh asks the Mac player for the same with --lead 4.
+Every limit is the Mac result minus 1 dB PSNR and 0.02 SSIM, or the earlier limit where that was higher and still met. Four small-picture SSIM limits (177, 78, 238 and 305 s) are up to 0.06 lower than before. Their full-size pictures match at 51 to 53 dB.

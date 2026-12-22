@@ -17,7 +17,7 @@ func runFilmTemporalGate(_ film: FilmRenderer) throws {
     func frame(_ t: Float, height: Int = 540, secondary: Bool = false) throws -> Frame {
         try autoreleasepool {
             try mesh.gateCapture(width: height * 16 / 9, height: height, filmSeconds: t, sceneID: film.sceneState(at: t).id,
-                                 edition: film.edition, captureScaledClean: true, canonical: !secondary)
+                                 edition: film.edition, captureScaledClean: true, canonical: !secondary, motionBlur: true)
         }
     }
     func equal(_ a: Frame, _ b: Frame) -> Bool {

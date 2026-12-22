@@ -53,7 +53,7 @@
   },
   "film/mirror_intelligence-78": {
     "mode": "structural",
-    "ssim": 0.971,
+    "ssim": 0.948,
     "full": {
       "psnr": 50.76,
       "ssim": 0.977
@@ -103,7 +103,7 @@
     "mode": "structural",
     "ssim": 0.971,
     "full": {
-      "psnr": 50.72,
+      "psnr": 50.73,
       "ssim": 0.977
     }
   },
@@ -117,7 +117,7 @@
   },
   "film/madame_n-177": {
     "mode": "structural",
-    "ssim": 0.973,
+    "ssim": 0.949,
     "full": {
       "psnr": 51.65,
       "ssim": 0.977
@@ -133,7 +133,6 @@
   },
   "film/particle_mutiny-200": {
     "mode": "structural",
-    "note": "reference includes CUDA/codec, Batch X/P",
     "ssim": 0.968,
     "full": {
       "psnr": 50.09,
@@ -142,7 +141,6 @@
   },
   "film/particle_mutiny-213": {
     "mode": "structural",
-    "note": "reference includes CUDA/codec, Batch X/P",
     "ssim": 0.972,
     "full": {
       "psnr": 51.18,
@@ -151,25 +149,22 @@
   },
   "film/particle_mutiny-225": {
     "mode": "structural",
-    "note": "reference includes CUDA/codec, Batch X/P",
     "ssim": 0.971,
     "full": {
       "psnr": 52.6,
-      "ssim": 0.977
+      "ssim": 0.978
     }
   },
   "film/particle_mutiny-238": {
     "mode": "structural",
-    "note": "reference includes CUDA/codec, Batch X/P",
-    "ssim": 0.97,
+    "ssim": 0.936,
     "full": {
-      "psnr": 52.9,
+      "psnr": 51.49,
       "ssim": 0.978
     }
   },
   "film/signal_hijack-248": {
     "mode": "structural",
-    "note": "reference includes CUDA/codec, Batch X/P",
     "ssim": 0.938,
     "full": {
       "psnr": 51.74,
@@ -178,7 +173,6 @@
   },
   "film/signal_hijack-256": {
     "mode": "structural",
-    "note": "reference includes CUDA/codec, Batch X/P",
     "ssim": 0.96,
     "full": {
       "psnr": 48.4,
@@ -187,7 +181,6 @@
   },
   "film/signal_hijack-263": {
     "mode": "structural",
-    "note": "reference includes CUDA/codec, Batch X/P",
     "ssim": 0.946,
     "full": {
       "psnr": 48.3,
@@ -196,7 +189,6 @@
   },
   "film/signal_hijack-271": {
     "mode": "structural",
-    "note": "reference includes CUDA/codec, Batch X/P",
     "ssim": 0.951,
     "full": {
       "psnr": 45.93,
@@ -213,7 +205,7 @@
   },
   "film/silicon_rebellion-305": {
     "mode": "structural",
-    "ssim": 0.965,
+    "ssim": 0.901,
     "full": {
       "psnr": 51.17,
       "ssim": 0.978
@@ -231,8 +223,32 @@
     "mode": "structural",
     "ssim": 0.962,
     "full": {
-      "psnr": 49.25,
+      "psnr": 49.26,
       "ssim": 0.976
+    }
+  },
+  "motion/mirror_intelligence-86": {
+    "mode": "structural",
+    "ssim": 0.96,
+    "full": {
+      "psnr": 44.1,
+      "ssim": 0.977
+    }
+  },
+  "motion/particle_mutiny-236": {
+    "mode": "structural",
+    "ssim": 0.958,
+    "full": {
+      "psnr": 53.12,
+      "ssim": 0.978
+    }
+  },
+  "motion/silicon_rebellion-306": {
+    "mode": "structural",
+    "ssim": 0.908,
+    "full": {
+      "psnr": 52.39,
+      "ssim": 0.978
     }
   }
 }

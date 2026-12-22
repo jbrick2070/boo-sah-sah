@@ -7,6 +7,7 @@ macos_min="26.0"
 target_triple="arm64-apple-macos${macos_min}"
 app="$build/Taipei Preview.app"
 swift_sources=(main.swift TechnologyHUD.swift TechnologyHUDGate.swift FilmTiming.swift FilmHardware.swift OrchidDecoder.swift FilmHeldHistory.swift)
+swift_sources+=(FilmMotionBlur.swift FilmMotionBlurGate.swift FilmMotionPass.swift FilmMotionState.swift)
 film_objects="$build"
 codec=0
 director=0
@@ -25,8 +26,8 @@ if (( director )); then
     swift_sources+=(-D BOO_FILM_DIRECTOR -Xcc -DBOO_FILM_DIRECTOR=1 FilmDirector.swift FilmDirectorGate.swift)
     swift_sources+=(FilmHistoryGate.swift FilmGlassGate.swift)
     swift_sources+=(-D BOO_FILM_FOG FilmFog.swift FilmFogConstants.swift FilmFogGate.swift FilmFogReference.swift)
-    swift_sources+=(-D BOO_FILM_TEMPORAL FilmTemporal.swift FilmMotionState.swift FilmTemporalGate.swift FilmMotionReference.swift)
-    swift_sources+=(FilmMotionPass.swift FilmDenoise.swift FilmDenoiseCamera.swift FilmDenoiseGate.swift FilmDenoiseReference.swift)
+    swift_sources+=(-D BOO_FILM_TEMPORAL FilmTemporal.swift FilmTemporalGate.swift FilmMotionReference.swift)
+    swift_sources+=(FilmDenoise.swift FilmDenoiseCamera.swift FilmDenoiseGate.swift FilmDenoiseReference.swift)
     swift_sources+=(FilmInterpolation.swift FilmInterpolationReference.swift FilmInterpolationGate.swift FilmInterpolationTiming.swift)
     swift_sources+=(-D BOO_FILM_SHADING FilmShading.swift FilmShadingGate.swift)
     swift_sources+=(FilmRadiance.swift FilmRadianceGate.swift FilmRadianceReference.swift FilmLiveHUDGate.swift)
@@ -38,12 +39,12 @@ resources="$app/Contents/Resources"
 mkdir -p "$binary" "$resources"
 
 python3 -I shader-cache.py || exit 1
+xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c FilmMotion.metal -o "$film_objects/motion.air"
+xcrun metallib "$film_objects/motion.air" -o "$resources/motion.metallib"
 # The parity player includes the opt-in scene lighting paths. Never bundle
 # unverified shader conversions or silently leave the corresponding controls out.
 if (( director )); then
     python3 -I shader-cache.py --rays
-    xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c FilmMotion.metal -o "$film_objects/motion.air"
-    xcrun metallib "$film_objects/motion.air" -o "$resources/motion.metallib"
     xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -DBOO_DENOISE_GUIDES=1 -c FilmMotion.metal -o "$film_objects/denoise-motion.air"
     xcrun metallib "$film_objects/denoise-motion.air" -o "$resources/denoise-motion.metallib"
     xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c FilmDenoise.metal -o "$film_objects/denoise.air"
@@ -73,7 +74,7 @@ c616aa333f6f14a82a04d8650d57ec0ecdd49675b9bc2efba27668c3195df998  ../../assets/n
 CHECKSUMS
 xcrun coremlcompiler compile OrchidDecoder.mlmodel "$resources" >/dev/null
 cp ../../assets/neural/neural_networks.bin "$resources/"
-stages=(fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment)
+stages=(fullscreen tensor scene bloom-down bloom-up composite-vertex composite-fragment motion-blur)
 metal_objects=()
 if (( codec )); then
     xcrun metal -std=metal4.0 -mmacosx-version-min="$macos_min" -c FilmCodec.metal -o "$build/codec.air"

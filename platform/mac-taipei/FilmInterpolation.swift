@@ -71,7 +71,7 @@ final class FilmInterpolation {
     var forceFallback = false
 
     init(device: MTLDevice, path: URL) throws {
-        motionPass = try FilmMotionPass(device: device, resources: path, material: false)
+        motionPass = try FilmMotionPass(device: device, resources: path, outputs: .history)
     }
 
     func reset() {

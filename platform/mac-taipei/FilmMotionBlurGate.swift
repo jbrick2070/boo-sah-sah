@@ -1,0 +1,89 @@
+import Foundation
+import Metal
+
+/// `--selftest-motion-blur`: when the film blurs, when it must stay sharp, and that the same frames always give
+/// the same picture. tests/mac-ref/motion compares the blur itself with the Windows player.
+func runFilmMotionBlurGate(_ film: FilmRenderer) throws {
+    typealias Frame = FilmMeshRenderer.GateCapture
+    let mesh = try film.receiverCheckRenderer()
+    let old = (mesh.useMetalFX, mesh.renderHeightLimit)
+    defer { (mesh.useMetalFX, mesh.renderHeightLimit) = old }
+    func check(_ ok: Bool, _ why: String) throws {
+        if !ok { throw PreviewError("Motion blur gate failed: \(why)") }
+    }
+    func frame(_ t: Float, blur: Bool = true, width: Int = 960, held: Bool = false, canonical: Bool = true,
+               live: FilmLiveControls? = nil) throws -> Frame {
+        try autoreleasepool {
+            try mesh.gateCapture(width: width, height: width * 9 / 16, filmSeconds: t, sceneID: film.sceneState(at: t).id,
+                                 edition: film.edition, held: held, canonical: canonical, motionBlur: blur, live: live)
+        }
+    }
+    func same(_ a: Frame, _ b: Frame) -> Bool {
+        a.output == b.output && a.canvasClean == b.canvasClean && a.hdr == b.hdr && a.distance == b.distance
+    }
+    /// Mean difference of the presented picture, in 8-bit steps.
+    func difference(_ a: Frame, _ b: Frame) -> Double {
+        Double(zip(a.output, b.output).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(max(1, a.output.count))
+    }
+    let step: Float = 1 / 60
+    try check(mesh.motionBlurEnabled, "default")
+    for t: Float in [86, 236, 306] {
+        let sharp = try frame(t, blur: false)
+        try check(same(try frame(t), sharp), "a seek to \(t) s must be sharp")
+        _ = try frame(t - step)
+        let moving = try frame(t)
+        let amount = difference(moving, sharp)
+        try check(amount > 0.05 && moving.distance == sharp.distance, "no blur at \(t) s")
+        try check(same(try frame(t), sharp), "a frame drawn again at \(t) s must be sharp")
+        _ = try frame(t - step)
+        try check(same(try frame(t), moving), "replay at \(t) s")
+        // The shutter is open for 1/60 s of film whatever the frame rate.
+        for other: Float in [1 / 30, 1 / 120] {
+            _ = try frame(t - other)
+            let change = difference(try frame(t), moving)
+            try check(change < amount * 0.35, "shutter at \(1 / other) fps, \(t) s: \(change) of \(amount)")
+        }
+        _ = try frame(t - step)
+        try check(same(try frame(t, held: true), sharp), "a held picture at \(t) s must be sharp")
+        _ = try frame(t - step)
+        _ = try frame(t - 100, canonical: false)
+        try check(same(try frame(t), moving), "a second view changed the motion at \(t) s")
+        for (name, live) in [("motion", FilmLiveControls(reducedMotion: true)), ("flashing", FilmLiveControls(reducedFlash: true))] {
+            _ = try frame(t - step, live: live)
+            let reduced = try frame(t, live: live)
+            try check(same(reduced, try frame(t, blur: false, live: live)), "reduced \(name) must be sharp at \(t) s")
+        }
+        print(String(format: "%.0f s | mean change %.2f/255 | seek, replay, repeat, 30 and 120 fps, held, second view, reduced settings", t, amount))
+    }
+    for cut: Float in [82, 90, 150, 195, 245, 338.5] {
+        _ = try frame(cut - step)
+        try check(same(try frame(cut), try frame(cut, blur: false)), "the cut at \(cut) s must be sharp")
+    }
+    _ = try frame(298 - step)
+    try check(same(try frame(298), try frame(298, blur: false)), "the orbital insert must be sharp")
+    _ = try frame(236 - step)
+    try check(same(try frame(236, width: 640), try frame(236, blur: false, width: 640)), "a new size must start sharp")
+    #if BOO_FILM_TEMPORAL
+    // The upscaler lends its vectors, and interpolation draws its own from the same depth.
+    mesh.useMetalFX = true
+    mesh.renderHeightLimit = 360
+    for (name, on, off) in [("temporal upscaling", { mesh.temporalEnabled = true }, { mesh.temporalEnabled = false }),
+                            ("interpolation", { mesh.interpolate = true }, { mesh.interpolate = false })] {
+        let available = name == "interpolation" ? mesh.supportsInterpolation : mesh.supportsTemporal
+        guard available else { print("\(name) unavailable here"); continue }
+        func pair(blur: Bool) throws -> Frame { _ = try frame(236 - step, blur: blur); return try frame(236, blur: blur) }
+        let control = try pair(blur: true)
+        on()
+        defer { off() }
+        mesh.resetTemporal()
+        let sharp = try pair(blur: false)
+        mesh.resetTemporal()
+        let blurred = try pair(blur: true)
+        try check(difference(blurred, sharp) > 0.05, "no blur with \(name)")
+        if name == "interpolation" { try check(blurred.canvasClean == control.canvasClean, "interpolation changed the blur") }
+    }
+    print("PASS: with temporal upscaling and frame interpolation")
+    #endif
+    try check(mesh.motionBlurEnabled, "the blur switched itself off")
+    print("Motion blur passed | \(film.edition)")
+}

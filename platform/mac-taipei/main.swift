@@ -900,7 +900,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         }
     }
 
-    func capture(seconds: Float, height: Int, to url: URL) throws {
+    /// `lead` draws that many 60 fps frames first, so motion blur has motion to use.
+    func capture(seconds: Float, height: Int, lead: Int = 0, to url: URL) throws {
         let width = height * 16 / 9
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
@@ -914,6 +915,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         var hdrNonFinite = 0
         let useRaster = !useM1Slice
         if useRaster {
+            for frame in stride(from: lead, to: 0, by: -1) {
+                _ = try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: seconds - Float(frame) / 60)
+            }
             let res = try filmRenderer.renderFilmRasterCaptureAndWait(
                 to: output, filmSeconds: seconds, flipVertical: flipFilmRaster, showOverlay: showOverlay)
             gpuMilliseconds = res.gpuMilliseconds
@@ -1522,6 +1526,7 @@ func printHelp() {
       --seconds <t>                Film time (0 to <360 for launch, 0 to 360 for capture)
       --out <path.png>             Render a single PNG frame and exit
       --export-clean               Write packed RGB10A2 to --out before presentation and exit
+      --lead <n>                   Draw n frames (1-60) before --out, so motion blur shows
       --height <h>                 PNG height (180-2160) or timed output (180-1440), multiple of 9
 
     Diagnostics & self-tests:
@@ -1535,6 +1540,7 @@ func printHelp() {
       --selftest-film-core         Run film core layout and part-window self-tests
       --selftest-transport         Run audio-clock transport self-tests
       --selftest-soundtrack        Run silent checks of the bundled songs
+      --selftest-motion-blur       Check when the film blurs and when it stays sharp
       --selftest-captions          Run checks of caption timing and translations
       --selftest-sandbox           Verify assets, languages, Metal/MetalFX, 3 frames, 2s audio
       --selftest-live-input        With --duration, dispatch scene jump (4) and +5s scrub keys
@@ -1863,6 +1869,10 @@ func printHelp() {
     }
     var coreMLDirector = false
     #endif
+    if arguments == ["--selftest-motion-blur"] {
+        try runFilmMotionBlurGate(renderer.filmRenderer)
+        return
+    }
     if arguments == ["--technologies"] {
         var snapshot = TechnologySnapshot()
         snapshot.metalFXEnabled = useMetalFX
@@ -1893,6 +1903,7 @@ func printHelp() {
     var explicitOutPath: String?
     var exportClean = false
     var explicitHeight: Int?
+    var captureLead = 0
     var liveDurationSeconds: Double?
     var profileHeights: [Int]?
     var runProfileFilm = false
@@ -2035,6 +2046,12 @@ func printHelp() {
         case "--export-clean":
             exportClean = true
             index += 1
+        case "--lead":
+            guard index + 1 < arguments.count, let n = Int(arguments[index + 1]), (1...60).contains(n) else {
+                throw PreviewError("--lead takes 1 to 60 frames.")
+            }
+            captureLead = n
+            index += 2
         case "--height":
             guard index + 1 < arguments.count else {
                 throw PreviewError("Missing height value after --height.")
@@ -2173,6 +2190,9 @@ func printHelp() {
 
     let usage = "Usage: TaipeiPreview [--help] [--credits] [--no-tensor|--scalar] [--no-metalfx] [--edition family|midnight] [--overlay] [--m1-slice] [--film-raster] [--film-raster-flip] [--enable-signal-hijack] [[--muted] [--duration s] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --birds-dump <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile-film | --profile heights... | seconds output.png [height]]"
     let filmDuration = Float(renderer.filmRenderer.durationSeconds)
+    if captureLead > 0, explicitOutPath == nil || exportClean || useM1Slice {
+        throw PreviewError("--lead goes with a film capture (--out).")
+    }
     if let outPath = explicitOutPath {
         guard positional.isEmpty, !muted, !showTechnologies else {
             throw PreviewError(usage)
@@ -2185,6 +2205,7 @@ func printHelp() {
             guard (0...filmDuration).contains(explicitSeconds) else {
                 throw PreviewError("Film seconds \(explicitSeconds) out of range 0...\(filmDuration).")
             }
+            guard explicitSeconds * 60 >= Float(captureLead) else { throw PreviewError("--lead starts before the film.") }
             captureSeconds = explicitSeconds
         } else if let startSceneID {
             captureSeconds = Float(try sceneStartSeconds(for: startSceneID))
@@ -2196,7 +2217,7 @@ func printHelp() {
         if exportClean {
             try renderer.filmRenderer.exportCleanFrame(seconds: captureSeconds, height: height, to: destination)
         } else {
-            try renderer.capture(seconds: captureSeconds, height: height, to: destination)
+            try renderer.capture(seconds: captureSeconds, height: height, lead: captureLead, to: destination)
         }
     } else if !positional.isEmpty {
         guard explicitSeconds == nil, explicitHeight == nil else {

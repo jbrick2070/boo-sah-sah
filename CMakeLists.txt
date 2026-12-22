@@ -390,6 +390,9 @@ boo_variant_shader(froxel_fog_filter_cs froxel_fog cs_6_0 CSFilter -DBOO_FOG_FIL
 boo_variant_shader(froxel_fog_integrate_cs froxel_fog cs_6_0 CSIntegrate -DBOO_FOG_INTEGRATE=1)
 boo_variant_shader(froxel_fog_composite_cs froxel_fog cs_6_0 CSComposite -DBOO_FOG_COMPOSITE=1)
 
+# Film-camera motion blur (src/render/motion_blur.cpp)
+boo_variant_shader(motion_blur_cs motion_blur cs_6_0 CSMotionBlur)
+
 # Retail redistributable DirectX 12 Agility SDK (1.621.0) for Advanced Shader Delivery
 # (device-wide default explicit PSDBs via ID3D12Device16/ID3D12Device17, no d3dconfig required).
 # tools/fetch_agility_sdk.py downloads and hash-verifies Microsoft.Direct3D.D3D12 1.621.0.
@@ -573,6 +576,7 @@ add_library(boo_core STATIC
     src/render/neural_rendering.cpp
     src/render/flow_smoke.cpp
     src/render/froxel_fog.cpp
+    src/render/motion_blur.cpp
     src/physics/physx_suite.cpp
     src/physics/physx_rigid.cpp
     src/physics/physx_marbles.cpp

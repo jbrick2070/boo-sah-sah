@@ -134,6 +134,12 @@ static float2 currentNdc(constant MotionScene &scene, float2 position) {
     return position / size * float2(2.f, -2.f) + float2(-1.f, 1.f) - scene.jitterNdc;
 }
 
+static half2 velocity(constant MotionScene &scene, constant MotionScene &previous, float4 position, float3 clip, bool valid) {
+    if (!valid || previous.width != scene.width || previous.height != scene.height || clip.z <= .001f) return half2(0.h);
+    float2 delta = (clip.xy / clip.z - currentNdc(scene, position.xy)) * float2(scene.width, scene.height) * float2(.5f, -.5f);
+    return half2(clamp(delta, -32768.f, 32768.f));
+}
+
 static MotionTargets reproject(constant MotionScene &scene, constant MotionScene &previous,
                                texture2d<float, access::read> previousDepth,
                                float4 position, float3 clip, bool valid, bool transparent, bool sky) {
@@ -143,8 +149,7 @@ static MotionTargets reproject(constant MotionScene &scene, constant MotionScene
     }
     float2 ndc = clip.xy / clip.z;
     float2 size(scene.width, scene.height);
-    float2 delta = (ndc - currentNdc(scene, position.xy)) * size * float2(.5f, -.5f);
-    out.motion = half2(clamp(delta, -32768.f, 32768.f));
+    out.motion = velocity(scene, previous, position, clip, valid);
     if (transparent || (!sky && (clip.z < .1f || clip.z > 3200.f))) return out;
 
     // Unlike the velocity, last frame's visibility lookup must include its
@@ -185,21 +190,26 @@ fragment MotionTargets motionOpaquePS(MotionVaryings in [[stage_in]],
     return out;
 }
 
+// Reproduce PSDepthCutout's Lite and normal sampler selection.
+static float cutoutAlpha(constant MotionScene &scene, MotionVaryings in, texture2d_array<float> albedo,
+                         sampler anisoWrap, sampler linearWrap) {
+    uint layer = min(in.material, 41u);
+    return (scene.interFlags & (1u << 20)) ? albedo.sample(linearWrap, in.uv, layer).a
+                                           : albedo.sample(anisoWrap, in.uv, layer).a;
+}
+
 fragment MotionTargets motionCutoutPS(MotionVaryings in [[stage_in]],
                                        constant MotionScene &scene [[buffer(0)]],
                                        constant MotionScene &previous [[buffer(2)]],
                                        texture2d_array<float> albedo [[texture(0)]],
                                        texture2d<float, access::read> previousDepth [[texture(1)]],
                                        sampler anisoWrap [[sampler(0)]], sampler linearWrap [[sampler(1)]]) {
-    // Reproduce PSDepthCutout's Lite and normal sampler selection and threshold.
-    uint layer = min(in.material, 41u);
-    float alpha = (scene.interFlags & (1u << 20)) ? albedo.sample(linearWrap, in.uv, layer).a
-                                                 : albedo.sample(anisoWrap, in.uv, layer).a;
+    float alpha = cutoutAlpha(scene, in, albedo, anisoWrap, linearWrap);
     if (alpha < .44f) discard_fragment();
     MotionTargets out = reproject(scene, previous, previousDepth, in.position, in.previousXYW,
                                   in.valid > .999f, alpha < .99f, false);
 #ifdef BOO_DENOISE_GUIDES
-    out.material = layer;
+    out.material = min(in.material, 41u);
 #endif
     return out;
 }
@@ -217,6 +227,13 @@ fragment MotionTargets motionGlassPS(MotionVaryings in [[stage_in]],
     return out;
 }
 
+// Directions have homogeneous W = 0 so translation cannot move the sky.
+static float3 skyDirection(constant MotionScene &scene, float2 position) {
+    float2 p = currentNdc(scene, position);
+    return float3(scene.forward) + (float3(scene.right) * p.x * scene.aspect +
+                                    float3(scene.up) * p.y) * tan(scene.fov * .5f);
+}
+
 vertex float4 motionSkyVS(uint id [[vertex_id]]) {
     float2 uv((id << 1u) & 2u, id & 2u);
     return float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 1.f, 1.f);
@@ -230,9 +247,26 @@ fragment MotionTargets motionSkyPS(float4 position [[position]],
         // The orbital insert is authored entirely in screen space.
         return {half2(0.h), 1.f, 1.h};
     }
-    // Directions have homogeneous W = 0 so translation cannot move the sky.
-    float2 p = currentNdc(scene, position.xy);
-    float3 dir = float3(scene.forward) + (float3(scene.right) * p.x * scene.aspect +
-                                         float3(scene.up) * p.y) * tan(scene.fov * .5f);
-    return reproject(scene, previous, previousDepth, position, clipXYW(previous, dir), true, false, true);
+    return reproject(scene, previous, previousDepth, position, clipXYW(previous, skyDirection(scene, position.xy)),
+                     true, false, true);
+}
+
+// Motion blur (FilmMotionBlur.swift) reads the vectors alone: no depth pair and no history test. It never
+// draws the orbital insert, and glass moves with its own pane as above.
+fragment half2 velocityMeshPS(MotionVaryings in [[stage_in]], constant MotionScene &scene [[buffer(0)]],
+                              constant MotionScene &previous [[buffer(2)]]) {
+    return velocity(scene, previous, in.position, in.previousXYW, in.valid > .999f);
+}
+
+fragment half2 velocityCutoutPS(MotionVaryings in [[stage_in]], constant MotionScene &scene [[buffer(0)]],
+                                constant MotionScene &previous [[buffer(2)]],
+                                texture2d_array<float> albedo [[texture(0)]],
+                                sampler anisoWrap [[sampler(0)]], sampler linearWrap [[sampler(1)]]) {
+    if (cutoutAlpha(scene, in, albedo, anisoWrap, linearWrap) < .44f) discard_fragment();
+    return velocity(scene, previous, in.position, in.previousXYW, in.valid > .999f);
+}
+
+fragment half2 velocitySkyPS(float4 position [[position]], constant MotionScene &scene [[buffer(0)]],
+                             constant MotionScene &previous [[buffer(2)]]) {
+    return velocity(scene, previous, position, clipXYW(previous, skyDirection(scene, position.xy)), true);
 }

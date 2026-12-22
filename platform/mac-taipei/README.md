@@ -35,6 +35,8 @@ Print the technology report, profile the 21-sample 1440p budget, and run the aut
 bash check.sh
 ```
 
+`--lead <n>` with `--out` draws n 60 fps frames first, so the picture shows motion blur. `--selftest-motion-blur` checks when the film blurs.
+
 `--profile <heights> --seconds <t>` plays 120 frames from one film time and prints GPU and CPU times. The profile modes and
 timed runs (`--duration`) also list the start-up stages. A first start compiles the Metal shaders and later starts reuse
 them from `$(getconf DARWIN_USER_CACHE_DIR)<bundle id>/com.apple.metal`; to measure a first start, give a copy of the

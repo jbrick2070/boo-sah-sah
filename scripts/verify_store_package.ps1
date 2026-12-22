@@ -144,7 +144,8 @@ $RequiredBaseShaders = @(
     'assets/shaders/froxel_fog_inject_cs.cso',
     'assets/shaders/froxel_fog_filter_cs.cso',
     'assets/shaders/froxel_fog_integrate_cs.cso',
-    'assets/shaders/froxel_fog_composite_cs.cso'
+    'assets/shaders/froxel_fog_composite_cs.cso',
+    'assets/shaders/motion_blur_cs.cso'
 )
 $RequiredTcShaders = @(
     'assets/shaders/neural_ntc_decode_tc_cs.cso',

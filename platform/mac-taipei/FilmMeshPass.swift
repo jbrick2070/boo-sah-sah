@@ -279,6 +279,10 @@ final class FilmMeshRenderer {
     }
     #endif
     var depthOfFieldEnabled = true
+    /// The film camera's shutter. Reduced motion or flashing, a held picture and the Lite preset keep it sharp.
+    var motionBlurEnabled = true
+    private let motionBlur: Background<FilmMotionBlur>
+    private var motionBlurHasHistory = false
     let supportsMetalFXSpatial: Bool
     #if BOO_FILM_TEMPORAL
     private(set) var supportsTemporal: Bool
@@ -609,6 +613,7 @@ final class FilmMeshRenderer {
         self.useTensorCaustics = useTensorCaustics
         self.useMetalFX = useMetalFX
         self.supportsMetalFXSpatial = MTLFXSpatialScalerDescriptor.supportsDevice(device)
+        motionBlur = Background { try StartupTrace.span("pipeline Film motion blur") { try FilmMotionBlur(device: device, resources: resourcesURL) } }
         #if BOO_FILM_TEMPORAL
         self.supportsTemporal = MTLFXTemporalScalerDescriptor.supportsDevice(device) &&
             FileManager.default.fileExists(atPath: resourcesURL.appendingPathComponent("motion.metallib").path)
@@ -1715,8 +1720,14 @@ final class FilmMeshRenderer {
                 NSLog("Frame interpolation unavailable: %@", String(describing: error))
             }
         }
-        boo_film_scene_set_motion(sceneHandle, wantDenoise || wantInterpolation || (wantTemporal && temporal != nil))
+        let otherMotion = wantDenoise || wantInterpolation || (wantTemporal && temporal != nil)
+        #else
+        let otherMotion = false
         #endif
+        // As on Windows: the film camera only, never a comparison view, a held picture or reduced motion.
+        var wantBlur = motionBlurEnabled && canonical && !wantsHistory && live?.held != true &&
+            live?.reducedFlash != true && (live?.motionScale ?? 1) > 0.99
+        boo_film_scene_set_motion(sceneHandle, wantBlur || otherMotion)
         let frameCatalogue = rayLighting?.atlas.acquire()
         let expandOffscreen = frameCatalogue != nil && rayLighting?.offscreenCityRows == true
         var frameView = try prepareFrameView(filmSeconds: filmSeconds, width: width, height: height, edition: edition,
@@ -2008,15 +2019,17 @@ final class FilmMeshRenderer {
             else { temporal?.reset() }
         }
         let scaleTemporally = temporalDraw != nil
+        #else
+        let scaleTemporally = false
+        #endif
         func motionGeometry() -> FilmMotionPass.Geometry {
             .init(root: frameView.draw_constants, depth: targets.depth, vertices: vertexBuffer, indices: indexBuffer,
                   instances: activeInstanceBuffer, first: firstIndicesBuffer, albedo: albedoAlphaTex,
                   aniso: anisoWrapSampler, linear: linearWrapSampler, equal: meshEqualDepthState,
                   lessEqual: skyLessEqualDepthState, batches: batches, panes: glassBatches)
         }
-        #else
-        let scaleTemporally = false
-        #endif
+        // The orbital insert is drawn in screen space. Bits 8-10 are the debug view, bit 20 the Lite preset.
+        wantBlur = wantBlur && !frameView.is_orbital && sceneCB.interFlags & (7 << 8 | 1 << 20) == 0
         // Ray-only Scene constants for the authored opaque ray fragment. The raster, depth, cutout, sky and glass stages keep
         // `sceneCB` untouched. High diffuse (source level 3 in interFlags bits 15-16) needs the same exact frame/TLAS readiness
         // as every other ray batch, a non-orbital beauty frame, and a non-Lite quality preset. Temporal uses bit 17.
@@ -2030,7 +2043,7 @@ final class FilmMeshRenderer {
             }
             if ray.highDiffusePath {
                 if frameView.is_orbital { rayReport.highPathSkipped = "orbital" }
-                else if (flags >> 8) & 0xF != 0 { rayReport.highPathSkipped = "non-beauty AOV" }
+                else if (flags >> 8) & 7 != 0 { rayReport.highPathSkipped = "non-beauty AOV" }
                 else if flags & (1 << 20) != 0 { rayReport.highPathSkipped = "Lite quality" }
                 // Reject pre-existing overrides, not the film's own MetalFX jitter.
                 else if flags & (3 << 15) != 0 || frameView.scene_constants.interFlags & (1 << 17) != 0 {
@@ -2123,9 +2136,11 @@ final class FilmMeshRenderer {
         } else if canonical { denoiser?.reset() }
         #endif
         #if BOO_FILM_TEMPORAL
-        let keepMotionDepth = scaleTemporally || rayReport.denoiseApplied || wantInterpolation
+        let blurKeepsDepth = wantInterpolation
+        let keepMotionDepth = scaleTemporally || rayReport.denoiseApplied || wantInterpolation || wantBlur
         #else
-        let keepMotionDepth = false
+        let blurKeepsDepth = false
+        let keepMotionDepth = wantBlur
         #endif
         // The depth, raster companion, ray and glass stages must agree on
         // the projection. No jitter at all on a rejected publication.
@@ -2559,11 +2574,7 @@ final class FilmMeshRenderer {
 
                 glassPass.depthAttachment.texture = targets.depth
                 glassPass.depthAttachment.loadAction = .load
-                #if BOO_FILM_TEMPORAL
                 glassPass.depthAttachment.storeAction = keepMotionDepth ? .store : .dontCare
-                #else
-                glassPass.depthAttachment.storeAction = .dontCare
-                #endif
 
                 guard let glassEnc = command.makeRenderCommandEncoder(descriptor: glassPass) else {
                     throw PreviewError("Could not start film refractive glass pass.")
@@ -2625,13 +2636,18 @@ final class FilmMeshRenderer {
             history.record(heldKey, prior: heldPrior, command: command)
         }
 
+        var motionVectors: FilmMotionBlur.Motion?
         #if BOO_FILM_TEMPORAL
         let litHDR: MTLTexture
         if let denoiseDraw, let denoiser, let split = splitTargets {
             litHDR = try denoiser.encode(command, draw: denoiseDraw, scene: sceneCB, geometry: motionGeometry(),
                                          hdr: targets.hdr, split: split)
             lastDenoise = denoiseDraw.sample
+            motionVectors = denoiser.motion(of: denoiseDraw)
         } else { litHDR = targets.hdr }
+        if let temporalDraw, let temporal {
+            motionVectors = try temporal.drawMotion(command, draw: temporalDraw, scene: sceneCB, geometry: motionGeometry())
+        }
         #else
         let litHDR = targets.hdr
         #endif
@@ -2703,13 +2719,13 @@ final class FilmMeshRenderer {
 
         // Windows CSNeuralComposite consumes the HDR scene after particles.
         // History, glass snapshots and linear depth are never re-graded in place.
-        #if BOO_FILM_SHADING
         var postHDR = sceneHDR
+        #if BOO_FILM_SHADING
         lastShading = nil
         lastCache = nil
         shadingFailed = shadingRequest.requested && shadingPass == nil
         cacheFailed = cacheRequest.requested && radiance == nil
-        let beauty = !frameView.is_orbital && (sceneCB.interFlags >> 8) & 0xF == 0
+        let beauty = !frameView.is_orbital && (sceneCB.interFlags >> 8) & 7 == 0
         // The learned model sees the original scene, before either comparison.
         // A second view of the same frame must never train it twice.
         var cacheImage: MTLTexture?
@@ -2732,9 +2748,30 @@ final class FilmMeshRenderer {
             }
         }
         if canonical { presentationFrame &+= 1 }
-        #else
-        let postHDR = sceneHDR
         #endif
+
+        // Before bloom, focus and grading, so highlights streak like light on film. HUD, captions and text are
+        // drawn later. A cut or seek has no usable motion, and keeps the sharp picture.
+        if wantBlur {
+            do {
+                let blur = try motionBlur.value()
+                motionBlurHasHistory = true
+                if motionVectors == nil {
+                    motionVectors = try blur.drawMotion(command, view: frameView, slot: ringSlot, scene: sceneCB,
+                                                        geometry: motionGeometry(), keepDepth: blurKeepsDepth)
+                } else { blur.reset() }
+                if let motionVectors {
+                    postHDR = try blur.encode(command, source: postHDR, distance: targets.distance, motion: motionVectors)
+                }
+            } catch {
+                motionBlurEnabled = false
+                NSLog("Motion blur unavailable: %@", String(describing: error))
+            }
+        } else if canonical && motionBlurHasHistory {
+            // Only after use: value() waits for the pipelines, which a film without blur never needs.
+            try? motionBlur.value().reset()
+            motionBlurHasHistory = false
+        }
 
         // 5. Pass 2A & 2B: Six-Level Karis 13-Tap Downsample + Weighted 9-Tap Tent Additive HDR Bloom
         //    (from src/render/m1_taipei_slice.cpp:3931-3974; src/render/m1_post.hpp:9-64; assets/shaders/m1_taipei_slice.hlsl:1637-1728)
@@ -2849,7 +2886,7 @@ final class FilmMeshRenderer {
             #if BOO_FILM_TEMPORAL
             if let temporalDraw, let temporal {
                 lastTemporal = try temporal.encode(command, draw: temporalDraw, scene: sceneCB,
-                                                   geometry: motionGeometry(), input: targets.canvasClean, output: fx.outputTexture)
+                                                   input: targets.canvasClean, output: fx.outputTexture)
             }
             #endif
             if !scaleTemporally {
@@ -3047,13 +3084,20 @@ final class FilmMeshRenderer {
         var preGlassHDR: [UInt16] = []
     }
 
+    /// `motionBlur` is off by default: most gates compare exact pictures of one moment, however they reached it.
     func gateCapture(width outW: Int, height outH: Int, filmSeconds: Float, sceneID: String, edition: FilmEdition,
                      capturePreGlass: Bool = false, showPresentOverlay: Bool = false,
                      codecHijackActive: Bool = false, captureScaledClean: Bool = false, held: Bool = false,
-                     canonical: Bool = true) throws -> GateCapture {
+                     canonical: Bool = true, motionBlur: Bool = false,
+                     live: FilmLiveControls? = nil) throws -> GateCapture {
         gatePreGlassRequested = capturePreGlass
         gatePreGlassRecorded = false
-        defer { gatePreGlassRequested = false; gatePreGlassRecorded = false }
+        let blurWasOn = motionBlurEnabled
+        if !motionBlur { motionBlurEnabled = false }
+        defer {
+            gatePreGlassRequested = false; gatePreGlassRecorded = false
+            if !motionBlur { motionBlurEnabled = blurWasOn }
+        }
         let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: outW, height: outH, mipmapped: false)
         desc.storageMode = .shared
         desc.usage = .renderTarget
@@ -3066,7 +3110,7 @@ final class FilmMeshRenderer {
         pass.colorAttachments[0].storeAction = .store
         let hdr = try encode(command, to: pass, filmSeconds: filmSeconds, sceneID: sceneID, edition: edition,
                              showPresentOverlay: showPresentOverlay, codecHijackActive: codecHijackActive,
-                             live: held ? FilmLiveControls(held: true) : nil, canonical: canonical)
+                             live: held ? FilmLiveControls(held: true) : live, canonical: canonical)
         if capturePreGlass && !gatePreGlassRecorded {
             throw PreviewError("Gate pre-glass capture requested but this frame recorded no pre-glass snapshot (orbital or non-graph path).")
         }

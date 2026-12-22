@@ -623,6 +623,12 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.graphicsSwitches.noRooftopStrobes = true;
         } else if (a == "--no-surface-relief") {
             ioSettings.graphicsSwitches.noSurfaceRelief = true;
+        } else if (a == "--no-motion-blur") {
+            ioSettings.graphicsSwitches.noMotionBlur = true;
+        } else if (a == "--no-pool-light") {
+            ioSettings.graphicsSwitches.noPoolLight = true;
+        } else if (a == "--no-ground-life") {
+            ioSettings.graphicsSwitches.noGroundLife = true;
         } else if (a == "--lock-quality") {
             ioSettings.lockQuality = true;
         } else if (a == "--start-seconds") {
@@ -783,6 +789,9 @@ std::string buildCliHelpText() {
         "  --no-airspace-corridors     Disable distant Shanghai/Taipei jets and Shenzhen commuter pods\n"
         "  --no-rooftop-strobes        Disable synchronized rooftop aviation warning beacons\n"
         "  --no-surface-relief         Disable parallax relief and ground anti-tiling (Showcase and up)\n"
+        "  --no-motion-blur            Disable film-camera motion blur (Reduced Motion also turns it off)\n"
+        "  --no-pool-light             Disable caustics and soft edges in the sanctuary pool\n"
+        "  --no-ground-life            Disable lanes, yards, roofs and lamps on Taipei's open ground\n"
         "  --lock-quality              Discrete GPUs only: hold chosen quality preset (keeps VRAM/TDR guards)\n"
         "  --inject-shader-fail        Force fallback to embedded precompiled safe shader\n"
         "  --inject-audio-fail         Simulate missing audio endpoint\n"

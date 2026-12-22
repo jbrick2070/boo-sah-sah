@@ -2526,7 +2526,7 @@ std::vector<MediaFacadeMount> buildCityMediaFacades(uint32_t kit, const Bmesh& a
     if (authored.proceduralFallback || authored.vertices.empty() || authored.submeshes.empty()) return out;
 
     // Exact per-city asset CRC gates (rejects legacy kits, fallbacks, or swapped meshes).
-    constexpr uint32_t kShanghaiCrc = 0xdf19b672u;
+    constexpr uint32_t kShanghaiCrc = 0xfe02db70u;
     constexpr uint32_t kShenzhenCrc = 0x300082cdu;
     constexpr uint32_t kTaipeiCrc   = 0x252bd557u;
     const uint32_t expectedCrc = (kit == 0u) ? kShanghaiCrc : (kit == 1u ? kShenzhenCrc : (kit == 2u ? kTaipeiCrc : 0u));

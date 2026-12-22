@@ -17,7 +17,7 @@ struct FilmFogConstants {
         let c = frame.scene_constants
         let t = frame.film_time
         // Accumulation, diagnostic AOV, Lite and tiled capture bypass volume fog.
-        let excluded: UInt32 = (1 << 1) | (15 << 8) | (1 << 20) | (1 << 22)
+        let excluded: UInt32 = (1 << 1) | (7 << 8) | (1 << 20) | (1 << 22)
         guard !frame.is_orbital, c.width > 0, c.height > 0, c.interFlags & excluded == 0 else { return false }
         // In Shanghai c.time is retimed to 46–54 s. Act zero also tests that the
         // river camera was admitted rather than suppressed by an interactive view.

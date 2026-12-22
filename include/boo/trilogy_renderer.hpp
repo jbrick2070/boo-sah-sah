@@ -35,6 +35,7 @@ public:
     void* dlssMotionResource() const noexcept;
     void* dlssDepthResource() const noexcept;
     bool dlssHistoryReset() const noexcept;
+    float motionFrameSeconds() const noexcept; // film time the current motion vectors span
     bool hardwareVerified() const;
     bool highPathExecuted() const noexcept;
     bool neuralMaterialDrawn() const noexcept;

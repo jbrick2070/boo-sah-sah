@@ -1177,6 +1177,10 @@ SceneConstants buildSceneConstants(
         !iv.lampsOff && curAov == 0u && !options.graphicsSwitches.noLocalProbes && !options.isBenchmark) {
         c.interFlags |= 1u << 29u;
     }
+    if (f.qualityPreset != QualityPresetId::Lite && !orbital && curAov == 0u && !options.isBenchmark) {
+        if (!options.graphicsSwitches.noPoolLight) c.interFlags |= 1u << 6u;
+        if (!options.graphicsSwitches.noGroundLife) c.interFlags |= 1u << 11u;
+    }
     if (mediaFacadesActiveThisPass) {
         c.interFlags |= 1u << 31u;
     }

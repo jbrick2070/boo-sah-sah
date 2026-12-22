@@ -610,6 +610,7 @@ struct TrilogyMeshRenderer::Impl {
     M1CameraState lastDlssCamera{};
     uint64_t dlssFrame=0;
     int64_t lastDlssSample=0;
+    float motionSeconds=0.f;
     uint32_t previousCanonicalShot=UINT32_MAX;
     bool dlssDepthReadable=false,dlssHistoryValid=false,dlssReset=true;
     ComPtr<ID3D12PipelineState> denoiseResolve,nrdPackCs,nrdUnpackPs;
@@ -2822,6 +2823,7 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         s.dlssReset=!s.dlssHistoryValid || deltaTime<0. || deltaTime>0.5 ||
             move2>36.f || alignment<0.75f*std::sqrt(oldLength2*newLength2) || std::abs(camera.fovYRadians-prev.fovYRadians)>0.22f;
         s.lastDlssCamera=camera;s.lastDlssSample=f.samplePosition;
+        s.motionSeconds=static_cast<float>(deltaTime);
         ++s.dlssFrame;s.previousRows.clear();
     } else if (canonical) {
         s.dlssHistoryValid=false;s.dlssReset=true;
@@ -3953,6 +3955,10 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         !orbital && curAov == 0u && !s.graphicsSwitches.noSurfaceRelief && !s.context.benchmark()) {
         c.interFlags |= 1u << 30u;
     }
+    if (f.qualityPreset != QualityPresetId::Lite && !orbital && curAov == 0u && !s.context.benchmark()) {
+        if (!s.graphicsSwitches.noPoolLight) c.interFlags |= 1u << 6u;   // poolLightEnabled()
+        if (!s.graphicsSwitches.noGroundLife) c.interFlags |= 1u << 11u; // groundLifeEnabled()
+    }
     if (mediaFacadesActiveThisPass) {
         c.interFlags |= 1u << 31u;
     }
@@ -4560,6 +4566,7 @@ void TrilogyMeshRenderer::rrViewMatrices(float worldToView[16], float viewToClip
     std::copy_n(impl_->rrViewToClip,16,viewToClip);
 }
 bool TrilogyMeshRenderer::dlssHistoryReset() const noexcept {return impl_->dlssReset;}
+float TrilogyMeshRenderer::motionFrameSeconds() const noexcept {return impl_->motionSeconds;}
 bool TrilogyMeshRenderer::hardwareVerified() const {return impl_->verified;}
 bool TrilogyMeshRenderer::nrdActive() const {return impl_&&impl_->nrdTargetsReady;}
 uint32_t TrilogyMeshRenderer::activeDenoiseMode() const noexcept {return impl_?impl_->denoiseMode:0u;}
