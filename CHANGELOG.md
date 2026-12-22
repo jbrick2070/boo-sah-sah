@@ -2,7 +2,7 @@
 
 All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 
-## Unreleased — Fast starts again
+## 2.5.1.0 — Fast starts again
 
 - **Every start after the first shows the film in about 6 s instead of 34** (RTX 5080 Laptop GPU). Since 2.4.2 the app created a short-lived Direct3D device before telling Direct3D which app it is, and the shader cache was then never reused: every launch compiled the two ray-traced city shaders again, about 25 s. The app now says who it is first. The first start after an app or driver update still takes about 34 s.
 - A unit test (`AppIdentityPrecedesEveryDevice`) keeps that order, and the results dialog test waits for its Save buttons instead of checking them in the instant they change.
