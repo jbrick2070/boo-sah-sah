@@ -1044,10 +1044,10 @@ M1CameraState evaluateShowCamera(
                 if (mScale >= 1.0) {
                     // Come round to the terrace side as the lantern grows, then hold on its suspended weight.
                     const CrownKey flight = crownFlight(t);
-                    const double heading = flight.heading - 0.328;
-                    c.eye[0] = static_cast<float>(18.5 + flight.radius * std::sin(heading));
+                    const double bearing = flight.heading - 0.328;
+                    c.eye[0] = static_cast<float>(18.5 + flight.radius * std::sin(bearing));
                     c.eye[1] = static_cast<float>(flight.height);
-                    c.eye[2] = static_cast<float>(60.0 - flight.radius * std::cos(heading));
+                    c.eye[2] = static_cast<float>(60.0 - flight.radius * std::cos(bearing));
                     c.target[1] = static_cast<float>(flight.aim);
                     c.fovYRadians = static_cast<float>(flight.fov);
                 }
