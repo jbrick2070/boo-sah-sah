@@ -18,13 +18,34 @@ final class FilmMotionState {
         static let missing = World(x: .zero, y: .zero, z: .zero)
     }
 
+    /// Follows a frame's command without keeping it alive: a frame that is recorded and then dropped must give
+    /// back what it reserved, such as a codec surface.
+    private final class Submission {
+        let queue: MTLCommandQueue
+        private weak var command: MTLCommandBuffer?
+        private let lock = NSLock()
+        private var finished: MTLCommandBufferStatus?
+
+        init(_ command: MTLCommandBuffer) {
+            queue = command.commandQueue
+            self.command = command
+            command.addCompletedHandler { [self] done in lock.withLock { finished = done.status } }
+        }
+
+        /// `.notEnqueued` for a frame that was dropped.
+        var status: MTLCommandBufferStatus {
+            let live = command // read first: Metal keeps a committed command until its handlers have run
+            return lock.withLock { finished } ?? live?.status ?? .notEnqueued
+        }
+    }
+
     private struct Slot {
-        let command: MTLCommandBuffer
+        let submission: Submission
         let transforms, deforms: MTLBuffer
     }
 
     private var slots: [Int: Slot] = [:]
-    private var lastCommand: MTLCommandBuffer?
+    private var last: Submission?
     private var scene = BooFilmSceneConstants()
     private var shot: UInt32 = 0
     private var time: Float = 0
@@ -33,7 +54,7 @@ final class FilmMotionState {
     private var positions: [UInt32: [SIMD4<UInt32>]] = [:]
 
     func reset() {
-        lastCommand = nil
+        last = nil
         slots.removeAll()
         indices.removeAll()
         incoming.removeAll()
@@ -43,8 +64,9 @@ final class FilmMotionState {
 
     private func continuous(_ view: BooFilmFrameView, command: MTLCommandBuffer) -> Bool {
         let now = view.scene_constants
-        guard let lastCommand, lastCommand.commandQueue === command.commandQueue,
-              lastCommand.status != .notEnqueued, lastCommand.status != .error,
+        guard let last, last.queue === command.commandQueue else { return false }
+        let status = last.status
+        guard status != .notEnqueued, status != .error,
               !view.is_orbital, shot == view.motion_shot,
               scene.width == now.width, scene.height == now.height else { return false }
         // Windows trilogy_renderer.cpp uses film sample time, even during the
@@ -105,8 +127,10 @@ final class FilmMotionState {
 
         let packet = try deformPacket(view, reuse: reuse)
         var slot = slots[ringSlot]
-        if let old = slot, old.command.device !== command.device ||
-            (old.command.status != .completed && old.command.status != .error) { slot = nil }
+        if let old = slot {
+            let status = old.submission.status
+            if old.submission.queue.device !== command.device || (status != .completed && status != .error) { slot = nil }
+        }
         func upload(_ old: MTLBuffer?, _ bytes: Int, _ label: String) throws -> MTLBuffer {
             if let old, old.length >= bytes { return old }
             guard let buffer = command.device.makeBuffer(length: bytes, options: .storageModeShared)
@@ -143,11 +167,12 @@ final class FilmMotionState {
             for i in 0..<count { worlds.append(instances.loadUnaligned(fromByteOffset: i * 112, as: World.self)) }
         }
         swap(&indices, &incoming)
-        slots[ringSlot] = Slot(command: command, transforms: transforms, deforms: deforms)
+        let submission = Submission(command)
+        slots[ringSlot] = Slot(submission: submission, transforms: transforms, deforms: deforms)
         scene = view.scene_constants
         time = view.film_time
         shot = view.motion_shot
-        lastCommand = command
+        last = submission
         saved = true
         return Frame(previous: previous, previousTransforms: transforms, previousDeforms: deforms,
                      reset: !reuse, seconds: seconds, matched: matched, deformed: packet.count - Int(view.deform_patch_count) - 1)
