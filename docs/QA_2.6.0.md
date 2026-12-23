@@ -12,7 +12,7 @@ Windows 2.6.0.0 follows Microsoft Store submission 18 (2.5.1.0). macOS 2.6.0 bui
 | Shader databases | 40 of 40 built and audited against the packaged shaders: 78 pipelines each, 70 for NVIDIA |
 | Package | `BooSahSah_2.6.0.0_x64.msix`, 509,470,439 of 511,000,000 bytes, strict verification passed. Same files as 2.5.1 plus `motion_blur.hlsl` and `motion_blur_cs.cso`. The limit was raised from 508,000,000 with the owner's approval (`e1275da`) |
 | Player from the unpacked MSIX | 6 hidden runs exited cleanly without warnings, 70 of 79 shaders from the database, package files unchanged. Lite takes 1.12 ms at 1:28, as in 2.5.1 |
-| Microsoft Store | Submission 19 sent 22 December 2026, in certification. It publishes as soon as it passes |
+| Microsoft Store | Submission 19, sent and live on 22 December 2026 |
 
 SHA-256 of the package: `a28917084d2b68f05c2a70198cdbfe324c124164f10dc40c926ede328b4f91b3`
 
