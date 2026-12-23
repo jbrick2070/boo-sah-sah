@@ -70,7 +70,33 @@ GPU median and 95th percentile on an Apple M6 Mac mini, in ms, drawn off screen 
 
 A frame has 16.67 ms at 60 fps. Auto quality starts upscaling when the 95th percentile passes 14 ms.
 
+## After submission: the Mac on its screen
+
+Build 10, muted, on an unlocked 60 Hz display. `--selftest-live-hud` passed 12 of 12 checks in English and in right-to-left Arabic. `--selftest-live-input` and `--selftest-live-interpolation` passed. The interpolation test can only confirm here that a 60 Hz display bypasses it.
+
+Playback at 88, 150, 234 and 284 s, 10 seconds each, presented 59.8 to 59.9 frames per second at 1920×1080. The longest gap between frames was 33 to 50 ms. GPU medians were 13.9 to 14.3 ms.
+
+## After submission: RTX 4060 Laptop
+
+The Store files, hidden and muted, with the laptop on its lock screen. Every run exited 0 and loaded 64 of 71 shaders from the database. The first start took 49.1 s and later ones about 10 s. For 2.5.1 these were 45.3 s and about 10 s. The GPU ran at up to 1,455 MHz in every run. Medians of GPU time in ms, one run each:
+
+| Preset | Film time | 2.5.1 | 2.6.0 |
+| --- | --- | --- | --- |
+| Lite | 10 s | 2.31 | 2.33 |
+| Lite | 100 s | 3.09 | 3.15 |
+| Lite | 160 s | 3.13 | 3.32 |
+| Lite | 205 s | 2.53 | 2.75 |
+| Lite | 234 s | 2.02 | 2.30 |
+| Lite | 300 s | 2.64 | 2.76 |
+| Showcase | 88 s | 28.53 | 29.52 |
+| Showcase | 150 s | 65.48 | 66.44 |
+| Showcase | 234 s | 37.39 | 38.54 |
+| Showcase | 300 s | 5.03 | 5.01 |
+
+Ten of the early runs had one frame of about 500 ms, 1 to 3 s after the film started: six with 2.6.0 and four with 2.5.1. The player has no 500 ms wait of its own. The last one came about 15 minutes after the first 2.6.0 start on this laptop. None of the 20 runs after it had one, ten with each version, eight of them in mixed order. The likely cause is the driver settling its shader work after new files arrive, which was not proven.
+
+After some runs the hidden process stayed for up to 90 s after closing, in both versions. NVIDIA's driver finishes its own shader work while the device is released. The window and sound are already gone by then.
+
 ## Not covered
 
-- The Mac on a real screen. It was locked, so `--selftest-live-hud` could not present a frame (build 8 fails the same way there), and `--selftest-live-input` was not completed.
-- The RTX 4060 and Iris Xe laptops.
+- The Iris Xe laptop, and a visible window on the RTX 4060.
