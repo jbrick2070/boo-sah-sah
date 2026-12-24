@@ -35,17 +35,6 @@ std::wstring utf8ToWide(const std::string& utf8) {
     return out;
 }
 
-class WindowModalLoop {
-public:
-    explicit WindowModalLoop(AppWindow& window) noexcept : window_(window) {
-        window_.notifyModalLoopFromWndProc(true);
-    }
-    ~WindowModalLoop() { window_.notifyModalLoopFromWndProc(false); }
-
-private:
-    AppWindow& window_;
-};
-
 LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_NCCREATE) {
         const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lParam);
@@ -63,12 +52,12 @@ LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE) != 0) return MA_NOACTIVATE;
             break;
         case WM_ENTERSIZEMOVE:
-        case WM_ENTERMENULOOP:
-            self->notifyModalLoopFromWndProc(true);
-            break;
         case WM_EXITSIZEMOVE:
+            self->notifyModalLoopFromWndProc(msg == WM_ENTERSIZEMOVE, AppWindow::ModalLoop::MoveOrSize);
+            break;
+        case WM_ENTERMENULOOP:
         case WM_EXITMENULOOP:
-            self->notifyModalLoopFromWndProc(false);
+            self->notifyModalLoopFromWndProc(msg == WM_ENTERMENULOOP, AppWindow::ModalLoop::MenuOrDialog);
             break;
         case WM_SIZE: {
             const UINT w = LOWORD(lParam);
@@ -98,22 +87,14 @@ LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 self->pushCommandFromWndProc(TransportCommand::RunFilmBenchmark);
                 return 0;
             }
+            // Dialogs open from the main loop, which can first take the camera off the screen. A dialog opened
+            // here could also start in the middle of a frame.
             if ((wParam & 0xFFF0u) == kWorldPortalCommand && worldPortalDialogAvailable()) {
-                WindowModalLoop modal(*self);
-                openWorldPortalDialog(hwnd);
+                self->pushCommandFromWndProc(TransportCommand::OpenWorldPortal);
                 return 0;
             }
             if ((wParam & 0xFFF0u) == kMapAttributionCommand) {
-                std::wstring credit =
-                    L"Taipei · 臺北\n\n© OpenStreetMap contributors\n"
-                    L"https://www.openstreetmap.org/copyright\nOpen Data Commons ODbL 1.0\n\n"
-                    L"SRTM · NASA / NGA / USGS · Mapzen Terrain Tiles\n"
-                    L"https://registry.opendata.aws/terrain-tiles/\n\n"
-                    L"map-data/TAIPEI-MAP-NOTICE.txt\n\n"
-                    L"Taipei 101 · 台北 101\nC.Y. Lee & Partners · 李祖原聯合建築師事務所\nhttps://www.cylee.com/project/Taipei-101\n\n";
-                credit += uiText(UiText::IndependentProduction);
-                WindowModalLoop modal(*self);
-                MessageBoxW(hwnd, credit.c_str(), L"BOO SAH SAH · Taipei", MB_OK | MB_ICONINFORMATION);
+                self->pushCommandFromWndProc(TransportCommand::ShowMapAttribution);
                 return 0;
             }
             break;
@@ -247,8 +228,7 @@ LRESULT CALLBACK mainWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         return 0;
                     case 'L':
                         if ((GetKeyState(VK_CONTROL) & 0x8000) && worldPortalDialogAvailable()) {
-                            WindowModalLoop modal(*self);
-                            openWorldPortalDialog(hwnd);
+                            self->pushCommandFromWndProc(TransportCommand::OpenWorldPortal);
                         } else {
                             self->pushCommandFromWndProc(TransportCommand::ToggleLoop);
                         }
@@ -478,12 +458,24 @@ void AppWindow::setModalLoopCallback(ModalLoopCallback callback, void* context) 
     modalLoopContext_ = context;
 }
 
-void AppWindow::notifyModalLoopFromWndProc(bool entering) noexcept {
+void AppWindow::notifyModalLoopFromWndProc(bool entering, ModalLoop kind) noexcept {
     if (entering) ++modalLoopDepth_;
     else if (modalLoopDepth_ > 0) --modalLoopDepth_;
     ++inputGeneration_;
     std::erase(commandQueue_, TransportCommand::ToggleCameraRuntime);
-    if (modalLoopCallback_) modalLoopCallback_(modalLoopContext_, entering);
+    if (modalLoopCallback_) modalLoopCallback_(modalLoopContext_, entering, kind);
+}
+
+void AppWindow::showMapAttribution() {
+    std::wstring credit =
+        L"Taipei · 臺北\n\n© OpenStreetMap contributors\n"
+        L"https://www.openstreetmap.org/copyright\nOpen Data Commons ODbL 1.0\n\n"
+        L"SRTM · NASA / NGA / USGS · Mapzen Terrain Tiles\n"
+        L"https://registry.opendata.aws/terrain-tiles/\n\n"
+        L"map-data/TAIPEI-MAP-NOTICE.txt\n\n"
+        L"Taipei 101 · 台北 101\nC.Y. Lee & Partners · 李祖原聯合建築師事務所\nhttps://www.cylee.com/project/Taipei-101\n\n";
+    credit += uiText(UiText::IndependentProduction);
+    MessageBoxW(hwnd_, credit.c_str(), L"BOO SAH SAH · Taipei", MB_OK | MB_ICONINFORMATION);
 }
 
 bool AppWindow::popCommand(TransportCommand& outCmd) {

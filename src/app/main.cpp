@@ -4,6 +4,7 @@
 #include "boo/audio_reactive.hpp"
 #include "boo/benchmark.hpp"
 #include "boo/capabilities.hpp"
+#include "boo/camera_session.hpp"
 #include "boo/clock.hpp"
 #include "boo/cues.hpp"
 #include "boo/diagnostics.hpp"
@@ -35,6 +36,7 @@
 #include "boo/ui_text.hpp"
 #include "boo/window.hpp"
 #include "boo/workout_governor.hpp"
+#include "world_portal.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -63,6 +65,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // Section 3.3: Export high-performance discrete GPU hints on hybrid laptops
@@ -2429,29 +2432,21 @@ int main(int argc, char** argv) {
     MediaIngestSource mediaIngest;
     std::vector<uint8_t> latestMediaNv12;
     uint64_t lastMediaFrameSeq = 0;
-    bool mediaOpening = false;
-    bool cameraStartRequested = false;
-    bool suppressCameraStart = false;
-    const auto beginMedia = [&](bool camera, const std::filesystem::path& path, bool injectFailure) {
+    CameraSession camera(mediaIngest);
+    const auto beginMedia = [&](bool openCamera, const std::filesystem::path& path, bool injectFailure) {
         // Sequence numbers restart at 1 on each source, including camera/file switches.
-        if (!camera && (settings.enableCameraInput || cameraStartRequested)) suppressCameraStart = true;
-        cameraStartRequested = false;
         if (liveM1Ptr) liveM1Ptr->clearExternalNv12Frame();
         lastMediaFrameSeq = 0;
-        mediaOpening = camera ? mediaIngest.beginOpenLiveCamera(injectFailure)
-                              : mediaIngest.beginOpenLocalFile(path, injectFailure);
-        settings.enableCameraInput = camera && mediaOpening;
-        if (!mediaOpening) BOO_LOG_WARN("Media", mediaIngest.statusReason());
+        const bool opening = openCamera ? camera.openCamera(injectFailure) : camera.openFile(path, injectFailure);
+        if (!opening) BOO_LOG_WARN("Media", mediaIngest.statusReason());
     };
     if (window.closeRequested()) {
         // Closed while loading: open no camera or file for a film nobody will see.
     } else if (settings.enableCameraInput && (!liveM1Ptr || orchestrator.isUsingFallbackEffect() || settings.physxRouteTest)) {
-        settings.enableCameraInput = false;
         BOO_LOG_WARN("Media", "Camera left off: its LIVE CAMERA label cannot be shown here.");
     } else if (settings.enableCameraInput) {
         // Defer --camera-input until the first visible film frame has replaced the loading screen.
-        cameraStartRequested = true;
-        settings.enableCameraInput = false;
+        camera.request();
     } else if (!settings.mediaInputPath.empty() || settings.injectMediaFail) {
         beginMedia(false, settings.mediaInputPath, settings.injectMediaFail);
     }
@@ -2765,6 +2760,18 @@ int main(int argc, char** argv) {
         interactiveCtrl.hasPrevState = false;
         orchestrator.resetTo(clock.currentSeconds());
     };
+    const auto enterFullFilm = [&] {
+        settings.playbackMode = PlaybackMode::FullFilm;
+        clock.clearLoopRange();
+        clock.setLoopEnabled(settings.loop);
+    };
+    const auto settleAfterSeek = [&] {
+        if (audioClockReady) {
+            audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
+            audio.setPaused(!isTransportActivelyPlaying(clock.state()));
+        }
+        orchestrator.resetTo(clock.currentSeconds());
+    };
     auto openComparison = [&](AbCompareEngine engine) {
         if (npuViewReturn && engine != AbCompareEngine::NPU) leaveNpuView();
         if (hudMode != 2u) hudBeforeComparison = hudMode;
@@ -2821,23 +2828,25 @@ int main(int argc, char** argv) {
                window.clientWidth() >= 320u && window.clientHeight() >= 200u && !settings.physxRouteTest;
     };
     const auto stopCamera = [&](const char* why) {
-        if (!settings.enableCameraInput && !cameraStartRequested && !mediaIngest.isLiveCameraActive()) return;
-        suppressCameraStart = true; // A queued W meant "stop" must never reopen the camera.
-        cameraStartRequested = false;
-        if (settings.enableCameraInput || mediaIngest.isLiveCameraActive()) {
-            mediaIngest.cancelSource();
-            mediaOpening = false;
-            if (liveM1Ptr) liveM1Ptr->clearExternalNv12Frame();
-        }
-        settings.enableCameraInput = false;
+        const bool pictureShown = camera.enabled() || mediaIngest.isLiveCameraActive();
+        if (!camera.stop()) return false;
+        if (pictureShown && liveM1Ptr) liveM1Ptr->clearExternalNv12Frame();
         BOO_LOG_INFO("Media", std::string("LIVE CAMERA STOPPED: ") + why);
+        return true;
     };
     const auto checkCameraStream = [&] {
         if (!cameraLabelAvailable()) stopCamera("its label can no longer be shown.");
-        else if (settings.enableCameraInput && !mediaOpening &&
-                 (mediaIngest.expireStalledCamera() || !mediaIngest.isLiveCameraActive())) {
-            stopCamera("the capture stream ended or stalled.");
-        }
+        else if (camera.lostStream()) stopCamera("the capture stream ended or stalled.");
+    };
+    // A dialog blocks this loop, and with it the stop key and the stall check, and it can cover the label. So the
+    // camera stops first. The dialog then waits for one frame without the camera's picture, which would otherwise
+    // stay on screen behind it.
+    std::optional<TransportCommand> dialogAfterFrame;
+    bool exitConfirmAfterFrame = false, exitConfirmDue = false;
+    const auto holdDialogForCamera = [&](TransportCommand dialog) {
+        if (!stopCamera("a dialog is opening.")) return false;
+        dialogAfterFrame = dialog;
+        return true;
     };
 
     // One recovery policy covers loss during resize, fence waits, resource sync,
@@ -3038,14 +3047,16 @@ int main(int argc, char** argv) {
         AppWindow& window;
         MainLoopWatchdog* watchdog;
         std::optional<std::chrono::steady_clock::time_point>& previousFrameStart;
+        std::function<void()> stopCameraForDialog;
         std::optional<std::chrono::steady_clock::time_point> lastModalEnd;
         ~ModalWatchdogHook() {
             window.setModalLoopCallback(nullptr);
             if (watchdog) watchdog->stop();
         }
-    } modalHook{window, watchdog, previousFrameStart};
-    window.setModalLoopCallback([](void* context, bool entering) noexcept {
+    } modalHook{window, watchdog, previousFrameStart, [&] { stopCamera("a menu or dialog is open."); }};
+    window.setModalLoopCallback([](void* context, bool entering, AppWindow::ModalLoop kind) noexcept {
         auto& hook = *static_cast<ModalWatchdogHook*>(context);
+        if (entering && kind == AppWindow::ModalLoop::MenuOrDialog) hook.stopCameraForDialog();
         if (hook.watchdog) hook.watchdog->setPaused(entering);
         if (!entering) {
             hook.previousFrameStart.reset();
@@ -3061,6 +3072,16 @@ int main(int argc, char** argv) {
                               std::to_string(settings.autoExitSeconds) + " s); exiting cleanly.");
         running = false;
         return true;
+    };
+    // Around every dialog the player opens. Drops a waiting W and makes input sampled before the dialog stale.
+    struct DialogScope {
+        AppWindow& window;
+        explicit DialogScope(AppWindow& target) noexcept : window(target) {
+            window.notifyModalLoopFromWndProc(true, AppWindow::ModalLoop::MenuOrDialog);
+        }
+        ~DialogScope() { window.notifyModalLoopFromWndProc(false, AppWindow::ModalLoop::MenuOrDialog); }
+        DialogScope(const DialogScope&) = delete;
+        DialogScope& operator=(const DialogScope&) = delete;
     };
     const std::function<bool()> keepWaitingForFrame = [&] {
         if (checkTimedExit()) return false;
@@ -3081,18 +3102,18 @@ int main(int argc, char** argv) {
         d3d.beginSimulation(settings.frameGeneration, settings.reflex);
         const auto presentation = d3d.frameGenerationStats();
         checkCameraStream();
-        if (mediaOpening) {
-            const auto result = mediaIngest.pollOpen();
-            mediaOpening = result == MediaIngestSource::OpenResult::Pending;
-            if (result == MediaIngestSource::OpenResult::Active) {
+        switch (camera.pollOpen()) {
+            case MediaIngestSource::OpenResult::Active:
                 settings.enableSignalHijack = true;
                 orchestrator.setCodecSignalHijackActive(true);
                 BOO_LOG_INFO("Media", mediaIngest.statusReason());
-            } else if (!mediaOpening) {
-                if (settings.enableCameraInput) suppressCameraStart = true;
-                settings.enableCameraInput = false;
+                break;
+            case MediaIngestSource::OpenResult::Failed:
                 BOO_LOG_WARN("Media", mediaIngest.statusReason());
-            }
+                break;
+            case MediaIngestSource::OpenResult::Idle:
+            case MediaIngestSource::OpenResult::Pending:
+                break;
         }
         maxFramesPresentedPerRender = std::max(maxFramesPresentedPerRender, presentation.framesActuallyPresented);
         window.setLatencyPingMessage(presentation.pclMessage);
@@ -3100,7 +3121,7 @@ int main(int argc, char** argv) {
         WindowInputSnapshot winInput = window.consumeInputSnapshot();
         d3d.recordInputMarkers(window.consumeLatencyPing(), winInput.lmbJustPressed);
         const auto canStartCamera = [&] {
-            return !suppressCameraStart && cameraLabelAvailable() && !interactiveCtrl.exploreActive &&
+            return camera.startAllowed() && cameraLabelAvailable() && !interactiveCtrl.exploreActive &&
                    !interactiveCtrl.wantsMouseExplore(winInput) && !winInput.rmbDown &&
                    winInput.hasFocus && window.isForegroundNow() && !window.isInModalLoop() &&
                    window.currentInputGeneration() == winInput.inputGeneration;
@@ -3141,20 +3162,12 @@ int main(int argc, char** argv) {
                 interactiveCtrl.hasPrevState = false;
                 window.setExploreKeyCapture(false);
             }
-            if (settings.playbackMode != PlaybackMode::FullFilm) {
-                settings.playbackMode = PlaybackMode::FullFilm;
-            }
-            clock.clearLoopRange();
-            clock.setLoopEnabled(settings.loop);
+            enterFullFilm();
             const int64_t targetSample = std::clamp<int64_t>(
                 static_cast<int64_t>(static_cast<double>(interactiveCtrl.pendingScrubRatio) * static_cast<double>(cueSheet.durationSamples)),
                 0, std::max<int64_t>(0, cueSheet.durationSamples - 1));
             clock.seekToSample(targetSample);
-            if (audioClockReady) {
-                audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
-                audio.setPaused(clock.state() == TransportState::Paused || clock.state() == TransportState::Ended);
-            }
-            orchestrator.resetTo(clock.currentSeconds());
+            settleAfterSeek();
             interactiveCtrl.pendingScrubRatio = -1.0f;
         }
 
@@ -3227,15 +3240,20 @@ int main(int argc, char** argv) {
                     leaveNpuView();
                     interactiveCtrl.exitExplorePreservingPlayback(clock, audio, audioClockReady, window);
                 }
+                if (std::exchange(exitConfirmDue, false)) padOut.requestExitConfirm = true;
                 if (padOut.requestExitConfirm && window.isForegroundNow() && !window.isMinimized() &&
                     !window.isInModalLoop() && window.currentInputGeneration() == liveInputGen) {
+                    if (stopCamera("a dialog is opening.")) {
+                        exitConfirmAfterFrame = true; // See holdDialogForCamera.
+                        break;
+                    }
                     hadModalThisFrame = true;
                     const uint64_t suspendBeforeModal = window.suspendSerial();
                     const bool wasPlaying = pauseTransportForModalOrSuspend(clock);
                     if (audioClockReady) audio.setPaused(true);
                     bool confirmQuit = false;
                     {
-                        MainWatchdogPauseScope pauseWatchdog(watchdog);
+                        DialogScope dialog(window);
                         confirmQuit = openControllerConfirmDialog(
                             window.hwnd(),
                             L"BOO SAH SAH",
@@ -3319,14 +3337,13 @@ int main(int argc, char** argv) {
                             (cueSheet.durationSamples >= 17280000) ? 338.0 :
                             (cueSheet.durationSamples == 8640000)  ? 163.0 :
                             (cueSheet.durationSamples == 2160000)  ? 21.0  : 43.0;
+                        // The reveal is a place in the film, not in a solo.
+                        leaveNpuView();
+                        enterFullFilm();
                         clock.seekToSeconds(prerollSec);
                     }
                     else clock.seekRelativeSeconds(cmd == TransportCommand::SeekBack ? -2 : cmd == TransportCommand::SeekForward ? 2 : cmd == TransportCommand::SeekBackLong ? -10 : 10);
-                    if (audioClockReady) {
-                        audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
-                        audio.setPaused(clock.state() == TransportState::Paused || clock.state() == TransportState::Ended);
-                    }
-                    orchestrator.resetTo(clock.currentSeconds());
+                    settleAfterSeek();
                     break;
                 }
                 case TransportCommand::VolumeDown:
@@ -3342,10 +3359,20 @@ int main(int argc, char** argv) {
                 case TransportCommand::Quit:
                     running = false;
                     break;
-                case TransportCommand::TogglePlayPause:
+                case TransportCommand::TogglePlayPause: {
+                    const bool startsOver = clock.state() == TransportState::Ended;
                     clock.togglePause();
-                    audio.setPaused(clock.state() == TransportState::Paused || clock.state() == TransportState::Ended);
+                    if (startsOver) {
+                        // The same clean start as a loop: a viewer's own track plays on through a solo.
+                        orchestrator.resetTo(clock.currentSeconds());
+                        if (audioClockReady &&
+                            (!audio.hasExternalAudioFile() || settings.playbackMode == PlaybackMode::FullFilm)) {
+                            audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
+                        }
+                    }
+                    audio.setPaused(!isTransportActivelyPlaying(clock.state()));
                     break;
+                }
                 case TransportCommand::Restart: {
                     leaveNpuView();
                     if (interactiveCtrl.exploreActive) {
@@ -3355,13 +3382,9 @@ int main(int argc, char** argv) {
                         interactiveCtrl.hasPrevState = false;
                         window.setExploreKeyCapture(false);
                     }
-                    const int64_t rstSample = (settings.playbackMode != PlaybackMode::FullFilm) ? modeRange.startSample : 0;
-                    clock.seekToSample(rstSample);
-                    if (audioClockReady) {
-                        audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
-                        audio.setPaused(clock.state() == TransportState::Paused || clock.state() == TransportState::Ended);
-                    }
-                    orchestrator.resetTo(clock.currentSeconds());
+                    // The codec solo has a range without a playback mode of its own, so ask the clock.
+                    clock.seekToSample(clock.activeStartSample());
+                    settleAfterSeek();
                     break;
                 }
                 case TransportCommand::NextAct: {
@@ -3373,19 +3396,11 @@ int main(int argc, char** argv) {
                         break;
                     }
                     if (!cueSheet.scenes.empty()) {
-                        if (settings.playbackMode != PlaybackMode::FullFilm) {
-                            settings.playbackMode = PlaybackMode::FullFilm;
-                        }
-                        clock.clearLoopRange();
-                        clock.setLoopEnabled(settings.loop);
+                        enterFullFilm();
                         const size_t cur = findSceneIndexAtSample(cueSheet, clock.currentSample());
                         const size_t nxt = (cur + 1) % cueSheet.scenes.size();
                         clock.seekToSample(cueSheet.scenes[nxt].startSample);
-                        if (audioClockReady) {
-                            audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
-                            audio.setPaused(clock.state() == TransportState::Paused || clock.state() == TransportState::Ended);
-                        }
-                        orchestrator.resetTo(clock.currentSeconds());
+                        settleAfterSeek();
                     }
                     break;
                 }
@@ -3398,26 +3413,21 @@ int main(int argc, char** argv) {
                         break;
                     }
                     if (!cueSheet.scenes.empty()) {
-                        if (settings.playbackMode != PlaybackMode::FullFilm) {
-                            settings.playbackMode = PlaybackMode::FullFilm;
-                        }
-                        clock.clearLoopRange();
-                        clock.setLoopEnabled(settings.loop);
+                        enterFullFilm();
                         const size_t cur = findSceneIndexAtSample(cueSheet, clock.currentSample());
                         const size_t prv = (cur > 0) ? (cur - 1) : (cueSheet.scenes.size() - 1);
                         clock.seekToSample(cueSheet.scenes[prv].startSample);
-                        if (audioClockReady) {
-                            audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
-                            audio.setPaused(clock.state() == TransportState::Paused || clock.state() == TransportState::Ended);
-                        }
-                        orchestrator.resetTo(clock.currentSeconds());
+                        settleAfterSeek();
                     }
                     break;
                 }
-                case TransportCommand::ToggleLoop:
-                    settings.loop = !clock.loopEnabled();
-                    clock.setLoopEnabled(settings.loop);
+                case TransportCommand::ToggleLoop: {
+                    clock.setLoopEnabled(!clock.loopEnabled());
+                    // Inside a solo this is about the solo. The film keeps the viewer's own choice.
+                    int64_t rangeStart = 0, rangeEnd = 0;
+                    if (!clock.getLoopRange(rangeStart, rangeEnd)) settings.loop = clock.loopEnabled();
                     break;
+                }
                 case TransportCommand::ToggleMute:
                     settings.mute = !audio.isMuted();
                     audio.setMuted(settings.mute);
@@ -3544,6 +3554,8 @@ int main(int argc, char** argv) {
                 case TransportCommand::RunFilmBenchmark:
                 case TransportCommand::RunFilmBenchmarkFromController: {
                     const bool fromController = (cmd == TransportCommand::RunFilmBenchmarkFromController);
+                    // A controller's request is only good for this frame, so it does not wait for another one.
+                    if (!fromController && holdDialogForCamera(cmd)) break;
                     auto controllerBenchmarkStillValid = [&]() -> bool {
                         if (!fromController) return true;
                         return window.isForegroundNow() &&
@@ -3597,7 +3609,6 @@ int main(int argc, char** argv) {
                     const bool resume = pauseTransportForModalOrSuspend(clock);
                     audio.setExploreAmbient(false);
                     audio.setPaused(true);
-                    // A paused film cannot display the live camera indicator.
                     stopCamera("the film is paused for a graphics benchmark.");
                     // Recheck foreground and input generation before opening the benchmark modal.
                     if (!controllerBenchmarkStillValid()) {
@@ -3749,11 +3760,7 @@ int main(int argc, char** argv) {
                     }
                     break;
                 case TransportCommand::ToggleCameraRuntime:
-                    if (cameraStartRequested || settings.enableCameraInput || mediaIngest.isLiveCameraActive()) {
-                        stopCamera("runtime privacy switch [W].");
-                    } else if (canStartCamera()) {
-                        cameraStartRequested = true;
-                    }
+                    if (!stopCamera("runtime privacy switch [W].") && canStartCamera()) camera.request();
                     break;
                 case TransportCommand::SoloEngineNPU:
                 case TransportCommand::SelectModeNPU: {
@@ -4066,15 +4073,20 @@ int main(int argc, char** argv) {
                         (slot == 5u ? std::string("Custom soundtrack") : audio.activeSoundtrackTitle()));
                     break;
                 }
+                case TransportCommand::OpenWorldPortal:
+                case TransportCommand::ShowMapAttribution:
                 case TransportCommand::OpenAudioFileDialog: {
+                    if (holdDialogForCamera(cmd)) break;
                     std::filesystem::path pickedPath;
                     bool picked = false;
                     hadModalThisFrame = true;
                     gamepadSession.invalidateContext();
                     viewerGamepad.resetForContextChange();
                     {
-                        MainWatchdogPauseScope pauseWatchdog(watchdog);
-                        picked = openNativeAudioFilePicker(window.hwnd(), pickedPath);
+                        DialogScope dialog(window);
+                        if (cmd == TransportCommand::OpenWorldPortal) openWorldPortalDialog(window.hwnd());
+                        else if (cmd == TransportCommand::ShowMapAttribution) window.showMapAttribution();
+                        else picked = openNativeAudioFilePicker(window.hwnd(), pickedPath);
                     }
                     gamepadSession.invalidateContext();
                     viewerGamepad.resetForContextChange();
@@ -4147,7 +4159,7 @@ int main(int argc, char** argv) {
         }
         if (!running) break;
 
-        suppressCameraStart = false;
+        camera.endFrame();
         if (!appliedBenchBadges && benchCompleted.load(std::memory_order_acquire) && !benchRunning.load(std::memory_order_acquire)) {
             std::lock_guard<std::mutex> lk(benchMutex);
             // applyBenchmarkResultsToOrchestrator respects activeEffectOwnsEngineStatus(kind), so M1's live RT/CUDA/Tensor/Codec
@@ -4540,7 +4552,7 @@ int main(int argc, char** argv) {
             }
         }
         checkCameraStream();
-        if (cameraStartRequested && !canStartCamera()) stopCamera("the input context changed.");
+        if (camera.requested() && !canStartCamera()) stopCamera("the input context changed.");
         if (!window.isMinimized() && !graphicsUnavailable) {
             HudTelemetrySnapshot hud{};
             hud.filmTimeSeconds = tick.filmTimeSeconds;
@@ -4606,8 +4618,8 @@ int main(int argc, char** argv) {
                 : (workoutGovernor.releasing() || workoutGovernor.released() < workoutBirdCount(fctx.gpuWorkout)) ? 1u : 0u;
             // Keep the indicator paired with the submitted camera image, even if the
             // capture worker exits between the copy and the draw.
-            hud.liveCameraActive = settings.enableCameraInput || cameraStartRequested;
-            if (liveM1Ptr && !mediaOpening && mediaIngest.isActive()) {
+            hud.liveCameraActive = camera.enabled() || camera.requested();
+            if (liveM1Ptr && !camera.opening() && mediaIngest.isActive()) {
                 if ((!liveM1Ptr->hasExternalMediaFrame() || mediaIngest.decodedFrameCount() != lastMediaFrameSeq) &&
                     mediaIngest.copyLatestNv12Frame(latestMediaNv12, lastMediaFrameSeq)) {
                     liveM1Ptr->setExternalNv12Frame(latestMediaNv12.data(), latestMediaNv12.size(), lastMediaFrameSeq);
@@ -4746,7 +4758,10 @@ int main(int argc, char** argv) {
                 if (presented) {
                     window.hideLoading();
                     StartupProgress::instance().finish(); // does nothing after the first frame
-                    if (cameraStartRequested) {
+                    // The frame just shown has no camera picture in it: open what was waiting for that.
+                    if (dialogAfterFrame) window.pushCommandFromWndProc(*std::exchange(dialogAfterFrame, std::nullopt));
+                    if (std::exchange(exitConfirmAfterFrame, false)) exitConfirmDue = true;
+                    if (camera.requested()) {
                         // Recheck after any input, modal, resize or focus change during the frame.
                         if (frameVisible && canStartCamera()) beginMedia(true, {}, settings.injectMediaFail);
                         else stopCamera("the indicator could not be presented in the active window.");

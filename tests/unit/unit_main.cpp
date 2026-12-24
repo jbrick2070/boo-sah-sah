@@ -5,7 +5,9 @@
 #include "boo/btex.hpp"
 #include "boo/canopy_cloth.hpp"
 #include "boo/city_modules.hpp"
+#include <cstdio>
 #include <fstream>
+#include "boo/camera_session.hpp"
 #include "boo/clock.hpp"
 #include "boo/crc32.hpp"
 #include "boo/cues.hpp"
@@ -40,6 +42,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -56,7 +59,13 @@ int gTestsFailed = 0;
         }                                                                                                \
     } while (0)
 
+// "--part 2/4" runs every fourth test, starting with the second, so four processes can share the suite.
+int gPart = 1;
+int gParts = 1;
+int gTestIndex = 0;
+
 void runTest(const char* name, bool (*fn)()) {
+    if (gTestIndex++ % gParts != gPart - 1) return;
     ++gTestsRun;
     if (fn()) {
         std::cout << "[PASS] " << name << "\n";
@@ -362,6 +371,86 @@ bool testPrecisionTransport() {
     ticks += 48000;
     BOO_CHECK(clock.tickFrame().samplePosition == 2880000);
     BOO_CHECK(clock.state() == TransportState::Paused);
+    return true;
+}
+
+// A Solo plays one act in a loop. Nothing the viewer does inside it may show another act.
+bool testSoloTransportStaysInItsRange() {
+    using namespace boo;
+    constexpr int64_t kFrame = 800;
+    // RT, Tensor, CUDA, Finale and Codec ranges, and one that ends with the film.
+    const std::pair<int64_t, int64_t> ranges[] = {
+        {2160000, 4800000}, {4800000, 7200000}, {9600000, 11760000}, {11760000, 13200000}, {15840000, 17280000}};
+    for (const auto& [start, end] : ranges) {
+        for (const bool paused : {true, false}) {
+            int64_t ticks = 0;
+            TimelineClock clock;
+            clock.configure(48000, TimelineClock::kFullFilmSamples);
+            clock.setCustomMonotonicSource([&] { return ticks; }, 48000);
+            clock.start(false, false);
+            if (paused) clock.pause();
+            clock.setLoopRange(start, end);
+            clock.setLoopEnabled(true);
+            const auto inside = [&] { return clock.currentSample() >= start && clock.currentSample() < end; };
+
+            for (const int seconds : {-2, -10}) {
+                clock.seekToSample(start);
+                clock.seekRelativeSeconds(seconds);
+                BOO_CHECK(clock.currentSample() == start);
+                ticks += kFrame;
+                BOO_CHECK(clock.tickFrame().samplePosition == (paused ? start : start + kFrame));
+            }
+            for (const int seconds : {2, 10}) {
+                clock.seekToSample(end - kFrame);
+                clock.seekRelativeSeconds(seconds);
+                BOO_CHECK(clock.currentSample() == end - kFrame);
+            }
+            clock.seekToSample(start + 48000);
+            clock.seekRelativeSeconds(2);
+            BOO_CHECK(clock.currentSample() == start + 3 * 48000); // Ordinary jogs are untouched.
+
+            clock.pause();
+            clock.seekToSample(start);
+            clock.stepFrame(-1);
+            BOO_CHECK(clock.currentSample() == start);
+            clock.stepFrame(1);
+            BOO_CHECK(clock.currentSample() == start + kFrame);
+            clock.seekToSample(end - kFrame);
+            clock.stepFrame(1);
+            BOO_CHECK(clock.currentSample() == end - kFrame);
+            clock.resume();
+            ticks += kFrame;
+            const auto wrapped = clock.tickFrame();
+            BOO_CHECK(wrapped.loopedThisTick && wrapped.samplePosition == start);
+
+            // With looping switched off the solo stops on its own last frame, never on the next act's first.
+            clock.setLoopEnabled(false);
+            ticks += end - start + 48000;
+            BOO_CHECK(clock.tickFrame().endedThisTick);
+            BOO_CHECK(clock.state() == TransportState::Ended && inside());
+            BOO_CHECK(clock.currentSample() == end - kFrame);
+            // Playing on starts over, and says so: the picture's history belongs to the end of the act.
+            clock.resume();
+            const auto again = clock.tickFrame();
+            BOO_CHECK(again.samplePosition == start && again.state == TransportState::Seeking);
+            BOO_CHECK(clock.tickFrame().state == TransportState::Playing);
+
+            // A jump that names a film time leaves the solo first, and then lands where it says.
+            clock.clearLoopRange();
+            clock.seekToSeconds(338.0);
+            BOO_CHECK(clock.currentSample() == 16224000);
+        }
+    }
+    // The whole film still ends on its closing sample.
+    int64_t ticks = 0;
+    TimelineClock film;
+    film.configure(48000, TimelineClock::kFullFilmSamples);
+    film.setCustomMonotonicSource([&] { return ticks; }, 48000);
+    film.start(false, false);
+    film.seekToSample(TimelineClock::kFullFilmSamples - kFrame);
+    ticks += 2 * kFrame;
+    BOO_CHECK(film.tickFrame().endedThisTick);
+    BOO_CHECK(film.currentSample() == TimelineClock::kFullFilmSamples && film.activeStartSample() == 0);
     return true;
 }
 
@@ -3237,6 +3326,112 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
     return true;
 }
 
+// A dialog blocks the player's loop, and with it the camera's stop key and stall check. The player stops the
+// session before it opens one; from then on nothing but a new request may bring the camera back.
+bool testCameraSessionStopsForDialogs() {
+    using namespace boo;
+    using OpenResult = MediaIngestSource::OpenResult;
+    const auto until = [](const auto& done) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!done()) {
+            if (std::chrono::steady_clock::now() > deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return true;
+    };
+    enum class Phase { Requested, Opening, Live };
+    for (const Phase phase : {Phase::Requested, Phase::Opening, Phase::Live}) {
+        FakeMediaConfig cfg{};
+        cfg.uiThreadId = std::this_thread::get_id();
+        cfg.blockActivation = phase == Phase::Opening;
+        cfg.blockSteadyRead = true;
+        cfg.ignoreCancel = true;           // A driver that answers only after the dialog has opened.
+        cfg.latePublishAfterCancel = true; // And then delivers its picture anyway.
+        gFakeMediaCfg = &cfg;
+        {
+            MediaIngestSource source;
+            source.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
+            source.setTimeoutsForTest(10000u, 60u);
+            CameraSession camera(source);
+            std::vector<uint8_t> picture;
+            uint64_t sequence = 0;
+            BOO_CHECK(!camera.stop() && camera.startAllowed()); // Nothing to stop: a later W still works.
+
+            camera.request();
+            BOO_CHECK(camera.requested() && camera.engaged() && source.liveSessionCountForTest() == 0u);
+            if (phase != Phase::Requested) {
+                BOO_CHECK(camera.openCamera(false));
+                BOO_CHECK(!camera.requested() && camera.enabled() && camera.opening());
+            }
+            if (phase == Phase::Live) {
+                BOO_CHECK(until([&] { return camera.pollOpen() == OpenResult::Active; }));
+                BOO_CHECK(source.isLiveCameraActive() && source.copyLatestNv12Frame(picture, sequence));
+                BOO_CHECK(!camera.lostStream());
+            }
+
+            // The dialog opens, and a second one from inside it.
+            const auto t0 = std::chrono::steady_clock::now();
+            BOO_CHECK(camera.stop());
+            BOO_CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2)); // Never waits for the driver.
+            BOO_CHECK(!camera.stop());
+            const auto off = [&] {
+                return !camera.engaged() && !camera.enabled() && !camera.opening() && !source.isActive() &&
+                       !source.copyLatestNv12Frame(picture, sequence);
+            };
+            BOO_CHECK(off());
+
+            // The device answers late, while the dialog is still open and after it has closed.
+            {
+                std::lock_guard<std::mutex> lk(cfg.mtx);
+                cfg.releaseAll = true;
+            }
+            cfg.cv.notify_all();
+            BOO_CHECK(until([&] { return source.liveSessionCountForTest() == 0u; }));
+            BOO_CHECK(camera.pollOpen() == OpenResult::Idle && off());
+
+            // A W that was already waiting meant "stop".
+            camera.request();
+            BOO_CHECK(!camera.requested() && !camera.startAllowed());
+            BOO_CHECK(!camera.openCamera(false) && off() && source.liveSessionCountForTest() == 0u);
+            // One pressed after the return starts it again.
+            camera.endFrame();
+            camera.request();
+            BOO_CHECK(camera.requested());
+            BOO_CHECK(camera.openCamera(false));
+            BOO_CHECK(until([&] { return camera.pollOpen() == OpenResult::Active; }));
+            BOO_CHECK(source.isLiveCameraActive());
+            BOO_CHECK(camera.stop() && off());
+            BOO_CHECK(until([&] { return source.liveSessionCountForTest() == 0u; }));
+            BOO_CHECK(cfg.cancelOnUiThread.load() == 0u);
+        }
+        gFakeMediaCfg = nullptr;
+    }
+
+    // A video file is not a camera: a dialog leaves it playing, and it replaces a camera that was asked for.
+    FakeMediaConfig cfg{};
+    cfg.uiThreadId = std::this_thread::get_id();
+    cfg.blockSteadyRead = true;
+    gFakeMediaCfg = &cfg;
+    {
+        MediaIngestSource source;
+        source.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
+        source.setTimeoutsForTest(10000u, 200u);
+        CameraSession camera(source);
+        camera.request();
+        BOO_CHECK(camera.openFile("clip.mp4", false));
+        BOO_CHECK(!camera.engaged() && !camera.startAllowed());
+        BOO_CHECK(!camera.stop() && camera.opening());
+        BOO_CHECK(until([&] { return camera.pollOpen() == OpenResult::Active; }));
+        BOO_CHECK(!camera.stop() && source.isActive() && !source.isLiveCameraActive());
+        camera.endFrame();
+        camera.request(); // Only asked for: the file plays on until the camera opens.
+        BOO_CHECK(camera.stop() && source.isActive());
+        source.shutdown();
+    }
+    gFakeMediaCfg = nullptr;
+    return true;
+}
+
 struct FakeAudioDecodeCtrl {
     std::mutex mtx;
     std::condition_variable cv;
@@ -4284,8 +4479,13 @@ bool testPhase4AirspaceAndRooftopStrobes() {
     return true;
 }
 
-int main() {
+int main(int argc, char** argv) {
     boo::Logger::instance().setConsoleEnabled(false);
+    if (argc > 1 && (argc != 3 || std::string_view(argv[1]) != "--part" ||
+                     std::sscanf(argv[2], "%d/%d", &gPart, &gParts) != 2 || gPart < 1 || gPart > gParts)) {
+        std::cerr << "Usage: boo_unit_tests [--part N/COUNT]\n";
+        return 2;
+    }
 
     runTest("CityPracticalLightTable", testCityPracticalLightTable);
     runTest("TaipeiHorizonBeltAndPartRegistry", testTaipeiHorizonBeltAndPartRegistry);
@@ -4305,6 +4505,7 @@ int main() {
     runTest("SynthGoldenPcmHash", testSynthGoldenPcmHash);
     runTest("AudioAsyncDecodeAndBoundedReclamation", testAudioAsyncDecodeAndBoundedReclamation);
     runTest("MediaFoundationBlockingReaperAndCapacity", testMediaFoundationBlockingReaperAndCapacity);
+    runTest("CameraSessionStopsForDialogs", testCameraSessionStopsForDialogs);
     runTest("LiveCodecSeparationAndIdempotency", testLiveCodecSeparationAndIdempotency);
     runTest("PsdbForcedStreamRejectionLegacyFallback", testPsdbForcedStreamRejectionLegacyFallback);
     runTest("PresetBannerTimer", testPresetBannerTimer);
@@ -4348,6 +4549,7 @@ int main() {
     runTest("InvalidCueFixturesRejected", testInvalidCueFixturesRejected);
     runTest("TimelineClockArithmeticAndFailover", testTimelineClockArithmeticAndFailover);
     runTest("PrecisionTransport", testPrecisionTransport);
+    runTest("SoloTransportStaysInItsRange", testSoloTransportStaysInItsRange);
     runTest("QualityLadderHysteresisAndVramPressure", testQualityLadderHysteresisAndVramPressure);
     runTest("LiteStartupAndLadder", testLiteStartupAndLadder);
     runTest("FallbackOrchestratorFaultIsolation", testFallbackOrchestratorFaultIsolation);

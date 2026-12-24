@@ -99,7 +99,7 @@ void TimelineClock::rebaseAnchors(int64_t timelineSample) {
 void TimelineClock::start(bool preferAudioClock, bool loopEnabled) {
     loopEnabled_ = loopEnabled;
     loopCount_ = 0;
-    int64_t initialSample = hasCustomLoopRange_ ? loopStartSample_ : 0;
+    const int64_t initialSample = activeStartSample();
 
     int64_t audioPlayed = 0;
     if (preferAudioClock && audioReader_ && audioReader_(audioPlayed)) {
@@ -125,7 +125,8 @@ void TimelineClock::pause() {
 void TimelineClock::resume() {
     if (state_ == TransportState::Paused || state_ == TransportState::Ended) {
         if (state_ == TransportState::Ended) {
-            currentSample_ = hasCustomLoopRange_ ? loopStartSample_ : 0;
+            currentSample_ = activeStartSample();
+            seekFlagPending_ = true;
         }
         rebaseAnchors(currentSample_);
         lastWallMonotonicSamples_ = readMonotonicSamples();
@@ -156,11 +157,21 @@ void TimelineClock::stepFrame(int direction) {
         state_ = TransportState::Paused;
     }
     if (state_ != TransportState::Paused) return;
-    seekToSample(currentSample_ + (direction < 0 ? -1 : 1) * (sampleRate_ / 60));
+    seekWithinRange(currentSample_ + (direction < 0 ? -1 : 1) * frameSamples());
 }
 
 void TimelineClock::seekRelativeSeconds(int seconds) {
-    seekToSample(currentSample_ + static_cast<int64_t>(seconds) * sampleRate_);
+    seekWithinRange(currentSample_ + static_cast<int64_t>(seconds) * sampleRate_);
+}
+
+// A step or a jog stays in the act a Solo is showing. Its end belongs to the next act, so the last stop is one
+// frame earlier. The whole film has no next act and keeps its closing sample.
+void TimelineClock::seekWithinRange(int64_t targetSample) {
+    seekToSample(std::clamp(targetSample, activeStartSample(), lastRestingSample()));
+}
+
+int64_t TimelineClock::lastRestingSample() const noexcept {
+    return hasCustomLoopRange_ ? std::max(loopStartSample_, loopEndSample_ - frameSamples()) : durationSamples_;
 }
 
 void TimelineClock::seekToSeconds(double seconds) {
@@ -245,7 +256,7 @@ ClockSnapshot TimelineClock::tickFrame() {
         int64_t rawPos = anchorTimelineSample_ + elapsedSamples;
 
         const int64_t activeEnd   = hasCustomLoopRange_ ? loopEndSample_ : durationSamples_;
-        const int64_t activeStart = hasCustomLoopRange_ ? loopStartSample_ : 0;
+        const int64_t activeStart = activeStartSample();
         const int64_t span        = std::max<int64_t>(1, activeEnd - activeStart);
 
         if (rawPos >= activeEnd) {
@@ -258,7 +269,7 @@ ClockSnapshot TimelineClock::tickFrame() {
                 anchorDriverSample_ = driverNow;
                 snap.loopedThisTick = true;
             } else {
-                rawPos = activeEnd;
+                rawPos = lastRestingSample();
                 state_ = TransportState::Ended;
                 snap.endedThisTick = true;
                 snap.dtSeconds = 0.0;
