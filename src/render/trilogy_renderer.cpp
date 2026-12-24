@@ -2754,7 +2754,7 @@ void TrilogyMeshRenderer::retire(uint32_t slot) {
         s.readbacks[slot]->Unmap(0, &written);
     }
 }
-bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraState& camera,void* hdrRaw,void* distRaw,void* dofRaw,uint64_t tensor,uint32_t width,uint32_t height,uint32_t slot,bool raytracing,bool canonical,bool compareDirectorLighting,const float* dlssJitterPixels,bool rayReconstruction,bool temporalSuperResolution,bool integratedTensorSubstitute,bool allowFroxelFog,bool* outFroxelFogActive,FroxelFogFrameParams* outFogParams) {
+bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraState& camera,void* hdrRaw,void* distRaw,void* dofRaw,uint64_t tensor,uint32_t width,uint32_t height,uint32_t slot,bool raytracing,bool canonical,bool matchedResolve,const float* dlssJitterPixels,bool rayReconstruction,bool temporalSuperResolution,bool integratedTensorSubstitute,bool allowFroxelFog,bool* outFroxelFogActive,FroxelFogFrameParams* outFogParams) {
     if (outFroxelFogActive) *outFroxelFogActive = false;
     auto& s=*impl_;auto* cmd=static_cast<ID3D12GraphicsCommandList*>(raw);auto* hdr=static_cast<ID3D12Resource*>(hdrRaw);auto* dist=static_cast<ID3D12Resource*>(distRaw);auto* dof=static_cast<ID3D12Resource*>(dofRaw);auto* d=static_cast<ID3D12Device*>(s.context.deviceRaw());
     if(canonical)retire(slot);
@@ -3962,8 +3962,8 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     if (mediaFacadesActiveThisPass) {
         c.interFlags |= 1u << 31u;
     }
-    // A synchronized lighting comparison must use the same spatial resolve on both sides.
-    const bool temporalAllowed = canonical && !compareDirectorLighting && !rr;
+    // Two pictures shown side by side must use the same stateless resolve, whatever else differs between them.
+    const bool temporalAllowed = canonical && !matchedResolve && !rr;
     if (temporalAllowed && curAov == 0u && iv.accumulate && !s.accum && s.accumBlend && s.w == width && s.h == height) {
         D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC rd{}; rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -4091,7 +4091,7 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     const bool interactiveMotion = temporalAllowed && useRt && (curAov == 0u) && !accumulate &&
                                    (iv.exploreActive || iv.sunOverride || iv.lampsOff || dynMarbles > 0u) &&
                                    s.nrdTargetsReady;
-    const bool splitDenoise = (canonical || compareDirectorLighting) && useRt && (curAov == 0u) && !rr && !iv.renderTileEnabled;
+    const bool splitDenoise = (canonical || matchedResolve) && useRt && (curAov == 0u) && !rr && !iv.renderTileEnabled;
     if (rr) {
         c.interFlags |= 1u << 18u;
         buildColumnMajorCameraMatrices(c.eye,c.right,c.up,c.forward,c.fov,c.aspect,s.rrWorldToView,s.rrViewToClip);
@@ -4123,7 +4123,7 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
     // A solo comparison resolves both views at the same SR input size. Its
     // non-canonical pass needs the same projection and sampling phase even
     // though only the canonical pass writes motion and advances history.
-    if (dlssJitterPixels && (writeMotion || (temporalSuperResolution && compareDirectorLighting))) {
+    if (dlssJitterPixels && (writeMotion || (temporalSuperResolution && matchedResolve))) {
         // D3D screen Y points down, while the mesh projection's clip Y points up.
         c.jitter[0]=2.f*dlssJitterPixels[0]/width;c.jitter[1]=-2.f*dlssJitterPixels[1]/height;
         reblurJitterPx[0]=dlssJitterPixels[0];reblurJitterPx[1]=-dlssJitterPixels[1];
@@ -4521,6 +4521,10 @@ void TrilogyMeshRenderer::recordOrbital(void* commandList, const FrameContext& f
         s.lastStats = {};
         s.hits = s.queries = s.denoiseMode = 0;
         s.verified = false;
+        // No birds fly here. Left over from the last city frame, they would let the workout governor read this
+        // very cheap shot as room for more.
+        s.lastBirdCount = 0;
+        s.flockFocus.valid = false;
     }
     const UINT stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     auto colorView = s.rtv->GetCPUDescriptorHandleForHeapStart();

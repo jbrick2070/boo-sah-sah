@@ -507,6 +507,8 @@ public:
         std::string* outError = nullptr,
         SoloWipeCaptureStatus* wipeStatus = nullptr);
     bool hasCleanCapturePipelineForTest() const noexcept;
+    // Control for the CUDA and Tensor comparisons: both sides keep the live producer, so they must match exactly.
+    void setSameProducersInComparisonForTest(bool enabled) noexcept { sameProducersInComparisonForTest_ = enabled; }
     uint32_t canvasBloomCountForTest() const noexcept;
     uint64_t canvasBundleBytesForTest() const noexcept;
     bool froxelFogPipelinesReadyForTest() const noexcept;
@@ -526,6 +528,7 @@ private:
     AbCompareEngine abCompareEngine_ = AbCompareEngine::RT;
     GraphicsFeatureSwitches graphicsSwitches_{};
     bool lastRenderHadSecondPass_ = false;
+    bool sameProducersInComparisonForTest_ = false;
     bool simulateInitFailure_ = false;
     HudTelemetrySnapshot hud_{};
     std::unique_ptr<Impl> impl_;

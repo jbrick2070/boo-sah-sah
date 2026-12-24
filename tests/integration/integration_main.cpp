@@ -114,7 +114,10 @@ std::string captureDriverVersion(const boo::D3D12Context& d3d) {
         }                                                                                                \
     } while (0)
 
+std::string gOnlyTest; // --only NAME
+
 void runTest(const char* name, bool (*fn)()) {
+    if (!gOnlyTest.empty() && gOnlyTest != name) return;
     ++gTestsRun;
     if (fn()) {
         std::cout << "[PASS] " << name << "\n";
@@ -3253,6 +3256,103 @@ bool testFilmMotionBlur() {
     d3d.shutdown();
     return true;
 }
+
+// Between 295 s and 301 s the film draws only the Earth from orbit. Nothing there samples the caustic field, and no
+// birds fly, so neither may be reported as working or fed to the workout governor.
+bool testOrbitalShotLeavesCityWorkIdle() {
+    using namespace boo;
+    D3D12Context d3d; std::string error;
+    BOO_CHECK(initializeTestD3D(d3d, nullptr, 640, 360, false, true, &error));
+    const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
+    auto spec = findQualityPresetSpec(presets, QualityPresetId::Showcase);
+    spec.renderWidth = 640; spec.renderHeight = 360;
+    CueSheet cue; ValidationReport validation;
+    BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
+    M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, ShowVisualMode::FullFilm360s);
+    BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+
+    std::vector<uint8_t> rgba;
+    const auto draw = [&](int64_t sample, std::vector<uint32_t>& out) {
+        auto ctx = makeFilmGateContext(cue, sample, Edition::Family);
+        ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
+        ctx.gpuWorkout = 2u;
+        uint32_t w = 0, h = 0;
+        BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error, &out) && w == 640 && h == 360);
+        return true;
+    };
+    constexpr int64_t kFrame = 800; // 1/60 s
+    const int64_t start = 295LL * cue.sampleRate, end = 301LL * cue.sampleRate;
+    std::vector<uint32_t> picture, afterOrbit, direct;
+    HardwareResult city{}, tensor{};
+    fx.resetTo(double(start - kFrame) / cue.sampleRate);
+    BOO_CHECK(draw(start - kFrame, picture));
+    BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, city) && city.diagnosticCode != "TENSOR_FIELD_NOT_SAMPLED");
+    BOO_CHECK(fx.livePillarTelemetry(2).activeInScene);
+    BOO_CHECK(fx.birdCount() > 0u && fx.flockFocus().valid);
+    for (const int64_t sample : {start, start + 3 * cue.sampleRate, end - kFrame}) {
+        BOO_CHECK(draw(sample, picture));
+        BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, tensor));
+        BOO_CHECK(tensor.diagnosticCode == "TENSOR_FIELD_NOT_SAMPLED" && !tensor.successfullyExecutedTestWork);
+        BOO_CHECK(!fx.livePillarTelemetry(2).activeInScene && !fx.livePillarTelemetry(2).hardwareVerified);
+        BOO_CHECK(fx.birdCount() == 0u && !fx.flockFocus().valid);
+    }
+    // The first city frame after the shot must not show the caustic field from before it.
+    BOO_CHECK(draw(end, afterOrbit));
+    BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, tensor) && tensor.diagnosticCode == city.diagnosticCode);
+    BOO_CHECK(fx.birdCount() > 0u);
+    fx.resetTo(double(end) / cue.sampleRate);
+    BOO_CHECK(draw(end, direct) && direct == afterOrbit);
+    d3d.waitForGpu();
+    fx.shutdown();
+    BOO_CHECK(d3d.debugErrorCount() == 0);
+    d3d.shutdown();
+    return true;
+}
+
+// The CUDA and Tensor comparisons each swap one producer. With the same producer on both sides nothing may be left
+// to see, or the split would credit the hardware with a difference in lighting.
+bool testComparisonsChangeOneThing() {
+    using namespace boo;
+    D3D12Context d3d; std::string error;
+    BOO_CHECK(initializeTestD3D(d3d, nullptr, 640, 360, false, true, &error));
+    const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
+    auto spec = findQualityPresetSpec(presets, QualityPresetId::Showcase);
+    spec.renderWidth = 640; spec.renderHeight = 360;
+    CueSheet cue; ValidationReport validation;
+    BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
+    M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, ShowVisualMode::FullFilm360s);
+    BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+    for (const int64_t second : {30, 103, 168, 318, 352}) {
+        for (const auto engine : {AbCompareEngine::CUDA, AbCompareEngine::Tensor}) {
+            fx.setAbCompareEngine(engine);
+            const char* name = engine == AbCompareEngine::CUDA ? "CUDA" : "Tensor";
+            for (const bool control : {true, false}) {
+                auto ctx = makeFilmGateContext(cue, second * cue.sampleRate, Edition::Family);
+                ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
+                ctx.hudMode = 2u; ctx.showOverlay = true;
+                fx.setSameProducersInComparisonForTest(control);
+                fx.resetTo(double(second));
+                std::vector<uint8_t> presented, left8, right8;
+                std::vector<uint32_t> left, right;
+                uint32_t w = 0, h = 0;
+                BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx, HudTelemetrySnapshot{}, 640, 360, presented, &error), error);
+                BOO_CHECK(fx.readLastRenderedCanvasForTest(left8, w, h, &error, &left));
+                BOO_CHECK(fx.readLastRenderedCanvasForTest(right8, w, h, &error, &right, true));
+                size_t changed = 0;
+                for (size_t i = 0; i < left.size(); ++i) changed += left[i] != right[i];
+                std::cout << "  Comparison " << name << ' ' << second << "s " << (control ? "control" : "live") << ": "
+                          << 100.0 * double(changed) / double(std::max<size_t>(1, left.size())) << "% of pixels differ\n";
+                if (control) BOO_CHECK(changed == 0);
+            }
+        }
+    }
+    fx.setSameProducersInComparisonForTest(false);
+    d3d.waitForGpu();
+    fx.shutdown();
+    BOO_CHECK(d3d.debugErrorCount() == 0);
+    d3d.shutdown();
+    return true;
+}
 #include "city_baseline.hpp"
 #include "film_stress_gate.hpp"
 
@@ -3404,6 +3504,7 @@ int main(int argc, char** argv) {
         const std::string option = argv[arg];
         if (option == "--no-activate") noActivate = true;
         else if (option == "--low-power-gpu") gLowPowerGpu = true;
+        else if (option == "--only" && arg + 1 < argc) gOnlyTest = argv[++arg];
         else if (option == "--help") {
             std::cout << "Usage: boo_integration_tests.exe [options]\n"
                       << "  --low-power-gpu              Prefer the low-power adapter\n"
@@ -3556,6 +3657,8 @@ int main(int argc, char** argv) {
     runTest("StageLightsFollowPlaybackMode", testStageLightsFollowPlaybackMode);
     runTest("FullFilm360sRevealsEditionsAndM7CombinedFailover", testFullFilm360sRevealsEditionsAndM7CombinedFailover);
     runTest("FilmMotionBlur", testFilmMotionBlur);
+    runTest("OrbitalShotLeavesCityWorkIdle", testOrbitalShotLeavesCityWorkIdle);
+    runTest("ComparisonsChangeOneThing", testComparisonsChangeOneThing);
     runTest("AudioReactiveDriveReachesCanvasDeterministically", testAudioReactiveDriveReachesCanvasDeterministically);
     runTest("Spout2CleanSenderAndLiveD3d11Receiver", testSpout2CleanSenderAndLiveD3d11Receiver);
     runTest("SignalHijackMediaIngestCameraPrivacyAndFallback", testSignalHijackMediaIngestCameraPrivacyAndFallback);
@@ -3569,6 +3672,7 @@ int main(int argc, char** argv) {
         runTest("M2LiveNoActivateSwapchainDeterminism", testM2LiveNoActivateSwapchainDeterminism);
     }
 
+    if (gTestsRun == 0) { std::cerr << "No test is named " << gOnlyTest << ".\n"; return 2; }
     std::cout << "\nIntegration Test Summary: " << (gTestsRun - gTestsFailed) << "/" << gTestsRun << " passed.\n";
     return gTestsFailed == 0 ? 0 : 1;
 }
