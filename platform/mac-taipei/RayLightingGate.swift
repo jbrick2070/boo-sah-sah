@@ -15,7 +15,7 @@ import Metal
 /// This proves the wiring of the ray fragments in the real pass at the sampled cue(s). It does not prove scene-wide
 /// lighting parity, timing, or default playback.
 func runRayLightingGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL: URL, conversionURL: URL,
-                        seconds: Float, outDirectory: URL, extraCues: [Float] = [100, 16, 20]) throws {
+                        seconds: Double, outDirectory: URL, extraCues: [Double] = [100, 16, 20]) throws {
     let film = try renderer.filmRenderer.receiverCheckRenderer()
     guard film.rayLighting == nil else { throw PreviewError("Ray lighting must start disabled.") }
     try FileManager.default.createDirectory(at: outDirectory, withIntermediateDirectories: true)
@@ -47,9 +47,9 @@ func runRayLightingGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryU
         guard let png = image.representation(using: .png, properties: [:]) else { throw PreviewError("Could not encode \(name).") }
         try png.write(to: outDirectory.appendingPathComponent(name))
     }
-    func capture(_ t: Float) throws -> FilmMeshRenderer.GateCapture {
+    func capture(_ t: Double) throws -> FilmMeshRenderer.GateCapture {
         let state = renderer.filmRenderer.sceneState(at: t)
-        return try film.gateCapture(width: width, height: height, filmSeconds: Float(state.filmSeconds), sceneID: state.id, edition: edition)
+        return try film.gateCapture(width: width, height: height, filmSeconds: state.filmSeconds, sceneID: state.id, edition: edition)
     }
     func counters(_ c: FilmMeshRenderer.GateCapture, _ v: FilmRayLighting.Variant) -> (pixels: UInt32, queries: UInt32, flags: UInt32) {
         let w = c.counters[v] ?? [0, 0, 0]
@@ -92,10 +92,10 @@ func runRayLightingGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryU
     receipt["catalogue"] = ["blas": catalogue.builtCount, "eligibleGeometries": ray.atlas.eligibleCount,
                             "geometries": ray.atlas.geometryCount, "workerSeconds": catalogue.buildSeconds]
 
-    struct CueResult { var cue: Float; var sky: Int; var skyQueries: UInt32; var cutout: UInt32; var opaque: UInt32 }
+    struct CueResult { var cue: Double; var sky: Int; var skyQueries: UInt32; var cutout: UInt32; var opaque: UInt32 }
     var cueResults: [CueResult] = []
 
-    func evaluate(cue: Float, baseline: FilmMeshRenderer.GateCapture, label: String) throws -> CueResult {
+    func evaluate(cue: Double, baseline: FilmMeshRenderer.GateCapture, label: String) throws -> CueResult {
         let y = try capture(cue)
         let rep = y.report ?? FilmRayLighting.FrameReport()
         check(rep.usedRay, "\(label): ray frame fell back: \(rep.fallbackReason ?? "no reason")")
@@ -198,7 +198,7 @@ func runRayLightingGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryU
         check(base.report?.usedRay == false && queriesTotal(base) == 0, "t=\(cue): fallback baseline ran ray queries")
         cueResults.append(try evaluate(cue: cue, baseline: base, label: "t=\(cue)"))
     }
-    var observedAt: [String: Float] = [:]
+    var observedAt: [String: Double] = [:]
     for r in cueResults {
         if r.opaque > 0 && observedAt["PSRay"] == nil { observedAt["PSRay"] = r.cue }
         if r.cutout > 0 && observedAt["PSRayCutout"] == nil { observedAt["PSRayCutout"] = r.cue }
@@ -237,7 +237,7 @@ func runRayLightingGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryU
 /// Run with Metal API validation (`MTL_DEBUG_LAYER=1`); the gate refuses to run without it. It proves the integrator wiring at
 /// this cue only: not denoising, split guides, timing, or any default.
 func runRayHighPathGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL: URL, conversionURL: URL,
-                        seconds: Float, outDirectory: URL) throws {
+                        seconds: Double, outDirectory: URL) throws {
     guard ProcessInfo.processInfo.environment["MTL_DEBUG_LAYER"] == "1" else {
         throw PreviewError("The High path gate must run with Metal API validation (MTL_DEBUG_LAYER=1).")
     }
@@ -261,7 +261,7 @@ func runRayHighPathGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryU
     }
     func capture() throws -> FilmMeshRenderer.GateCapture {
         let state = renderer.filmRenderer.sceneState(at: seconds)
-        return try film.gateCapture(width: width, height: height, filmSeconds: Float(state.filmSeconds), sceneID: state.id, edition: edition)
+        return try film.gateCapture(width: width, height: height, filmSeconds: state.filmSeconds, sceneID: state.id, edition: edition)
     }
     func opaque(_ c: FilmMeshRenderer.GateCapture) -> (pixels: UInt32, queries: UInt32, flags: UInt32) {
         let w = c.counters[.opaque] ?? [0, 0, 0]
@@ -358,7 +358,7 @@ func runRayHighPathGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryU
 /// loose threshold. Scale 1 must change eligible pixels, reach the graded output, and leave distance, focus and every uncovered or
 /// ineligible pixel exactly as U.
 func runRaySplitGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL: URL, conversionURL: URL, historyDirectory: URL,
-                     cues: [Float], outDirectory: URL) throws {
+                     cues: [Double], outDirectory: URL) throws {
     guard !cues.isEmpty else { throw PreviewError("The split gate needs at least one cue.") }
     var seconds = cues[0]
     guard ProcessInfo.processInfo.environment["MTL_DEBUG_LAYER"] == "1" else {
@@ -386,7 +386,7 @@ func runRaySplitGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL:
     func key(_ bits: UInt16) -> Int { bits & 0x8000 != 0 ? 0x8000 - Int(bits & 0x7FFF) : 0x8000 + Int(bits) }
     func capture() throws -> FilmMeshRenderer.GateCapture {
         let state = renderer.filmRenderer.sceneState(at: seconds)
-        return try film.gateCapture(width: width, height: height, filmSeconds: Float(state.filmSeconds), sceneID: state.id, edition: edition,
+        return try film.gateCapture(width: width, height: height, filmSeconds: state.filmSeconds, sceneID: state.id, edition: edition,
                                     capturePreGlass: true)
     }
     func opaque(_ c: FilmMeshRenderer.GateCapture) -> (pixels: UInt32, queries: UInt32, flags: UInt32) {
@@ -398,7 +398,7 @@ func runRaySplitGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL:
     }
 
     // Raster baselines for every cue are taken before ray lighting is ever enabled.
-    var rasters: [Float: FilmMeshRenderer.GateCapture] = [:]
+    var rasters: [Double: FilmMeshRenderer.GateCapture] = [:]
     for cue in cues {
         seconds = cue
         let r = try capture()

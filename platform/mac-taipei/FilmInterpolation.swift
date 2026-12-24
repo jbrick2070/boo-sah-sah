@@ -7,7 +7,7 @@ import MetalFX
 final class FilmInterpolation {
     struct Pair {
         let source, midpoint: MTLTexture
-        let seconds, middleSeconds: Float
+        let seconds, middleSeconds: Double
     }
 
     private final class Resources {
@@ -59,7 +59,7 @@ final class FilmInterpolation {
     private var resources: Resources?
     private var lastScene: String?
     private var lastEdition: FilmEdition?
-    private var lastSeconds: Float?
+    private var lastSeconds: Double?
     private var lastCommand: MTLCommandBuffer?
     private var rejected: SIMD4<Int>?
     private let motion = FilmMotionState()
@@ -107,9 +107,9 @@ final class FilmInterpolation {
                   guides.currentDepth.usage.contains(r.fx.depthTextureUsage) else {
                 throw PreviewError("Interpolation guide mismatch")
             }
-            let now = view.film_time
+            let now = view.exactSeconds
             let dt = now - (lastSeconds ?? now)
-            let adjacent = dt >= 1 / Float(90) && dt <= 1 / Float(40)
+            let adjacent = dt >= 1.0 / 90 && dt <= 1.0 / 40
             if !adjacent || lastScene != sceneID || lastEdition != edition ||
                 lastCommand?.commandQueue !== cmd.commandQueue || lastCommand?.status == .error ||
                 lastCommand?.status == .notEnqueued { reset() }
@@ -135,7 +135,7 @@ final class FilmInterpolation {
             fx.farPlane = 3200
             fx.aspectRatio = scene.aspect
             fx.fieldOfView = scene.fov * 180 / .pi
-            fx.deltaTime = first ? 1.0 / 60 : dt
+            fx.deltaTime = first ? 1.0 / 60 : Float(dt)
             fx.motionVectorScaleX = Float(clean.width) / Float(size.x)
             fx.motionVectorScaleY = Float(clean.height) / Float(size.y)
             fx.jitterOffsetX = temporal?.jitter.x ?? 0

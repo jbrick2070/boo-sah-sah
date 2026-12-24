@@ -125,7 +125,7 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     controls.audioHigh = 0.8
     controls.audioBeat = 0.85
     controls.audioLevel = 0.95
-    func frame(_ seconds: Float, progress: Bool = false) throws -> [UInt8] {
+    func frame(_ seconds: Double, progress: Bool = false) throws -> [UInt8] {
         try autoreleasepool {
             guard let cmd = renderer.pipeline.queue.makeCommandBuffer() else { throw PreviewError("HUD command") }
             let pass = MTLRenderPassDescriptor()
@@ -512,7 +512,7 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     for effect in [DemoEffect.bloom, .grade, .focus, .particles, .reactive, .hijack] {
         let before = effect != .hijack
         var changed = false
-        for t: Float in [105, 154, 213, 250, 16] {
+        for t: Double in [105, 154, 213, 250, 16] {
             let baseline = t == 105 ? reference : try frame(t)
             hud.set(effect, !before)
             let other = try frame(t)
@@ -784,7 +784,7 @@ private func measureDemoRoute(_ film: FilmRenderer, name: String, held: Bool = f
     let mode = try film.filmResolutionModeTag(outputWidth: 2560, outputHeight: 1440, sceneID: film.sceneState(at: 105).id)
     for i in -3..<21 {
         let time = try autoreleasepool {
-            try film.renderFilmRasterAndWait(to: target, filmSeconds: held ? 105 : 105 + Float(i) / 60,
+            try film.renderFilmRasterAndWait(to: target, filmSeconds: held ? 105 : 105 + Double(i) / 60,
                                              live: held ? FilmLiveControls(held: true) : nil).gpuMilliseconds
         }
         guard let mesh = film.demoMesh else { throw PreviewError("Missing mesh") }

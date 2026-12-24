@@ -31,10 +31,10 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
     typealias Capture = FilmMeshRenderer.GateCapture
     let mesh = try film.receiverCheckRenderer()
     let feed = FilmCleanFeed(verify: true)
-    let cue: Float = 250
+    let cue: Double = 250
     defer { mesh.cleanFeed = nil; film.disableHardwareCodec() }
 
-    func capture(_ seconds: Float, width: Int = 1280, monitor: Bool = false, full: Bool = false) throws -> Capture {
+    func capture(_ seconds: Double, width: Int = 1280, monitor: Bool = false, full: Bool = false) throws -> Capture {
         try autoreleasepool {
             try mesh.gateCapture(width: width, height: width * 9 / 16, filmSeconds: seconds,
                                  sceneID: film.sceneState(at: seconds).id, edition: film.edition,
@@ -45,7 +45,7 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
         let words = frame.scaledClean.isEmpty ? frame.canvasClean : frame.scaledClean
         return words.withUnsafeBytes { Data(SHA256.hash(data: $0)) }
     }
-    func compare(_ frame: Capture, _ seconds: Float, previous: UInt64 = 0) throws {
+    func compare(_ frame: Capture, _ seconds: Double, previous: UInt64 = 0) throws {
         let peer = try readyPeer(feed)
         let status = feed.status
         let words = frame.scaledClean.isEmpty ? frame.canvasClean : frame.scaledClean
@@ -96,7 +96,7 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
     print("PASS: cache training is invisible, comparison reaches receiver, exact off restore")
     #endif
     let target = try cleanTarget(mesh, 1280)
-    func encode(_ seconds: Float, hud: Bool = false) throws -> MTLCommandBuffer {
+    func encode(_ seconds: Double, hud: Bool = false) throws -> MTLCommandBuffer {
         guard let cmd = mesh.queue.makeCommandBuffer() else { throw PreviewError("No clean command") }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
@@ -128,7 +128,7 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
     try checkClean(peer.generation > prior, "edition did not reset")
     film.edition = original
 
-    for seconds: Float in [16, 82, 105, 197, 250, 298, 350] {
+    for seconds: Double in [16, 82, 105, 197, 250, 298, 350] {
         try compare(capture(seconds), seconds)
     }
     let monitor = try capture(cue, monitor: true)
@@ -189,7 +189,7 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
             let reset = try capture(cue, width: width)
             try compare(reset, cue)
             try checkClean(mesh.lastTemporal?.reset == true && digest(reset) != digest(sample), "temporal receiver reset")
-            let t = cue + 1 / Float(60)
+            let t = cue + 1 / 60.0
             let live = try capture(t, width: width, monitor: true)
             try compare(live, t)
             try checkClean(mesh.lastTemporal?.reset == false && digest(live) != digest(reset), "temporal receiver motion")
@@ -205,7 +205,7 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
                 mesh.interpolate = true
                 mesh.showInterpolatedFrame = true
                 for i in 0...3 {
-                    let when = cue - Float(3 - i) / 60
+                    let when = cue - Double(3 - i) / 60
                     let anchor = try capture(when, width: width)
                     try compare(anchor, when)
                     if i == 3 {
@@ -238,7 +238,7 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
             if mesh.supportsTemporal {
                 mesh.temporalEnabled = true
                 try compare(capture(cue, width: width), cue)
-                let moving = cue + 1 / Float(60)
+                let moving = cue + 1 / 60.0
                 let combined = try capture(moving, width: width)
                 try compare(combined, moving)
                 try checkClean(mesh.lastTemporal?.reset == false && (combined.report?.glassRayBatches ?? 0) > 0 &&
@@ -288,7 +288,7 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
     film.renderHeightLimit = nil
     // An incompatible input cannot stay in Ready and trigger a draw loop.
     guard let bad = mesh.queue.makeCommandBuffer() else { throw PreviewError("No negative test command") }
-    feed.record(bad, clean: target, seconds: cue, scene: film.sceneState(at: cue).id,
+    feed.record(bad, clean: target, sample: Int64(cue * 48_000), scene: film.sceneState(at: cue).id,
                 edition: film.edition, scaled: false, live: nil)
     try checkClean(feed.status.failure != nil && !feed.needsHeldFrame, "invalid format did not retire")
     let failed = try capture(cue)
@@ -320,7 +320,7 @@ private func movingCleanGate(_ film: FilmRenderer, _ mesh: FilmMeshRenderer) thr
     for index in 0..<60 {
         try autoreleasepool {
             let start = ProcessInfo.processInfo.systemUptime
-            let result = try film.renderFilmRasterAndWait(to: target, filmSeconds: 250 + Float(index) / 60)
+            let result = try film.renderFilmRasterAndWait(to: target, filmSeconds: 250 + Double(index) / 60)
             timings.append(result.gpuMilliseconds)
             try checkClean(mesh.lastFrameScaled && peer.connected, peer.failureReason ?? "moving output stalled")
             let remaining = start + 1.0 / 60 - ProcessInfo.processInfo.systemUptime

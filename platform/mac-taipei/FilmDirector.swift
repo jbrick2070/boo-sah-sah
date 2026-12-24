@@ -53,7 +53,7 @@ final class FilmDirector {
 
     enum Status { case scripted, active, unavailable }
     private struct Sample {
-        let seconds: Float
+        let seconds: Double
         let submitted: TimeInterval
         let output: [Float]
     }
@@ -63,10 +63,10 @@ final class FilmDirector {
     private let worker: DispatchQueue
     private var model: MadameN? // worker only
     private let baseline = boo_director_create()
-    private var previousTime: Float?
+    private var previousTime: Double?
     private var previousEdition: FilmEdition?
     private var lastRequest = -Double.infinity
-    private var lastCategoryChange: Float = 0
+    private var lastCategoryChange = 0.0
     private var smoothed: Mood?
 
     private let lock = NSLock()
@@ -103,7 +103,7 @@ final class FilmDirector {
         }
     }
 
-    private func schedule(_ features: [Float], seconds: Float, now: TimeInterval) {
+    private func schedule(_ features: [Float], seconds: Double, now: TimeInterval) {
         guard now - lastRequest >= 0.2 else { return }
         let generation: UInt64? = lock.withLock {
             guard !pending, failure == nil else { return nil }
@@ -138,7 +138,7 @@ final class FilmDirector {
 
     // Use only an earlier, completed prediction. A late worker never blocks
     // the draw thread, even across seeks, and cannot refill a retired epoch.
-    func evaluate(seconds: Float, edition: FilmEdition, envelope: Float?, playing: Bool,
+    func evaluate(seconds: Double, edition: FilmEdition, envelope: Float?, playing: Bool,
                   now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Mood? {
         let step = seconds - (previousTime ?? seconds)
         if previousEdition != edition || step < 0 || step > 0.25 { reset() }
@@ -149,7 +149,7 @@ final class FilmDirector {
         }
         guard playing else { return smoothed }
         let initial = previousTime == nil
-        let dt = initial || step <= 0 ? 1.0 / 60 : min(Double(step), 0.1)
+        let dt = initial || step <= 0 ? 1.0 / 60 : min(step, 0.1)
         var features = [Float](repeating: 0, count: 16)
         var category: UInt32 = 0
         guard boo_director_input(baseline, seconds, edition == .midnight ? 1 : 0, seed, initial,

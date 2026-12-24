@@ -81,7 +81,7 @@ func runFilmRadianceGate(_ film: FilmRenderer) throws {
         mesh.radiance?.reset()
         mesh.configureShading(.init())
     }
-    func capture(_ t: Float = 105, _ w: Int = 171, _ h: Int = 96, canonical: Bool = true) throws -> CacheFrame {
+    func capture(_ t: Double = 105, _ w: Int = 171, _ h: Int = 96, canonical: Bool = true) throws -> CacheFrame {
         try autoreleasepool {
             try mesh.gateCapture(width: w, height: h, filmSeconds: t, sceneID: film.sceneState(at: t).id,
                                  edition: film.edition, canonical: canonical)
@@ -179,7 +179,7 @@ private func profileCache(_ film: FilmRenderer, _ mesh: FilmMeshRenderer) throws
     let saved = (mesh.useMetalFX, mesh.renderHeightLimit)
     defer { mesh.useMetalFX = saved.0; mesh.renderHeightLimit = saved.1 }
     mesh.useMetalFX = true
-    for t: Float in [105, 250] {
+    for t: Double in [105, 250] {
         for (split, tensor, height) in [(false, true, 1440), (true, true, 1440), (true, true, 1080), (true, false, 1440)] {
             mesh.renderHeightLimit = height
             mesh.configureCache(.init(enabled: true, split: split), allowTensor: tensor && film.pipeline.usesNeuralCaustics)
@@ -187,7 +187,7 @@ private func profileCache(_ film: FilmRenderer, _ mesh: FilmMeshRenderer) throws
             var ms = [Double](), scores = [Double]()
             for i in -5..<60 {
                 let time = try autoreleasepool {
-                    try film.renderFilmRasterAndWait(to: target, filmSeconds: t + Float(i) / 60).gpuMilliseconds
+                    try film.renderFilmRasterAndWait(to: target, filmSeconds: t + Double(i) / 60).gpuMilliseconds
                 }
                 guard let result = mesh.lastCache?.afterCompletion(), result.step == UInt32(i+6), result.split == split,
                       mesh.lastFrameResolution?.height == height, time > 0 else { throw PreviewError("Cache profile route") }

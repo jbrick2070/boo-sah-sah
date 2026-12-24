@@ -105,7 +105,7 @@ func runFilmHistoryGate(_ film: FilmRenderer) throws {
         mesh.heldEnabled = previous.1
         mesh.particlesEnabled = previous.2
     }
-    func capture(_ t: Float, _ expected: Int, held: Bool = true, width: Int = 640,
+    func capture(_ t: Double, _ expected: Int, held: Bool = true, width: Int = 640,
                  edition: FilmEdition? = nil) throws -> Frame {
         let frame = try autoreleasepool {
             try mesh.gateCapture(width: width, height: width * 9 / 16, filmSeconds: t,
@@ -150,7 +150,7 @@ func runFilmHistoryGate(_ film: FilmRenderer) throws {
     mesh.particlesEnabled = previous.2
     mesh.resetHistory()
 
-    func sequence(_ t: Float) throws -> Frame {
+    func sequence(_ t: Double) throws -> Frame {
         var reference = HistoryReference()
         let first = try capture(t, 1)
         if t == 250 { try checkHistory((first.report?.splitRasterBatches ?? 0) > 0, "mixed coverage") }
@@ -208,7 +208,7 @@ func runFilmHistoryGate(_ film: FilmRenderer) throws {
     try restart("split restored")
     try same(capture(298, 0), orbit, "orbital cut")
     try restart("orbital return")
-    for seconds: Float in [16, 82, 154, 197, 250, 350] {
+    for seconds: Double in [16, 82, 154, 197, 250, 350] {
         let a = try capture(seconds, 1)
         let b = try capture(seconds, 2)
         try checkHistory(b.canvasClean != a.canvasClean && b.hdr.allSatisfy { Float16(bitPattern: $0).isFinite },

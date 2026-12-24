@@ -359,7 +359,9 @@ final class AudioBandAnalyzer {
         let channels = Int(format.channelCount)
         guard rate > 8000, channels > 0,
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16384) else { return nil }
-        let hop = max(1, Int((rate / AudioBandTrack.blocksPerSecond).rounded()))
+        // Each block ends on its own time in the file. A fixed length drifts wherever 1/60 s is no whole number of
+        // samples: by 360 s a 22,050 Hz song was read 490 ms late.
+        func blockEnd(_ block: Int) -> Int64 { Int64((Double(block + 1) * rate / AudioBandTrack.blocksPerSecond).rounded()) }
         var lowpassLow = Biquad(highpass: false, cutoff: 200, rate: rate)
         var highpassMid = Biquad(highpass: true, cutoff: 200, rate: rate)
         var lowpassMid = Biquad(highpass: false, cutoff: 4000, rate: rate)
@@ -369,10 +371,12 @@ final class AudioBandAnalyzer {
         if let maxSeconds, maxSeconds.isFinite, maxSeconds > 0 {
             frameLimit = min(frameLimit, AVAudioFramePosition((maxSeconds * rate).rounded(.up)))
         }
-        let blocks = Int(Double(frameLimit) / Double(hop)) + 1
+        let blocks = Int(Double(frameLimit) / rate * AudioBandTrack.blocksPerSecond) + 1
         low.reserveCapacity(blocks); mid.reserveCapacity(blocks); high.reserveCapacity(blocks); level.reserveCapacity(blocks)
         var sums = (low: 0.0, mid: 0.0, high: 0.0, all: 0.0)
         var count = 0
+        var position: Int64 = 0
+        var end = blockEnd(0)
         func flush() {
             let n = Double(max(1, count))
             low.append(Float((sums.low / n).squareRoot()))
@@ -398,7 +402,8 @@ final class AudioBandAnalyzer {
                 let h = highpassHigh.process(x)
                 sums.low += l * l; sums.mid += m * m; sums.high += h * h; sums.all += x * x
                 count += 1
-                if count == hop { flush() }
+                position += 1
+                if position == end { flush(); end = blockEnd(level.count) }
             }
         }
         if count > 0 { flush() }
@@ -699,6 +704,29 @@ func runSoundtrackSelfTest(resourcesURL: URL) throws {
                String(format: "0.5s low %.2f high %.2f | 1.5s low %.2f high %.2f", a.low, a.high, c.low, c.high))
     } else {
         record("bands measure the file", false, "analysis failed")
+    }
+    // The measured bands must still be in time after a minute, whatever the file's sample rate.
+    for rate in [22_050.0, 32_000, 44_100, 48_000] {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("boo-drift-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+        let frames = AVAudioFrameCount(rate * 61)
+        let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+        pcm.frameLength = frames
+        let out = pcm.floatChannelData![0]
+        for i in 0..<Int(frames) {
+            let t = Double(i) / rate
+            out[i] = Float(0.5 * sin(2 * Double.pi * (t < 60 ? 100 : 8000) * t))
+        }
+        try autoreleasepool {
+            let file = try AVAudioFile(forWriting: url, settings: format.settings)
+            try file.write(from: pcm)
+        }
+        let track = AudioBandAnalyzer.analyze(url)
+        let before = track?.sample(at: 60 - 0.025), after = track?.sample(at: 60 + 0.025)
+        let ok = before.map { $0.low > 4 * $0.high } == true && after.map { $0.high > 4 * $0.low } == true
+        record("bands stay in time at \(Int(rate)) Hz", ok && abs((track?.duration ?? 0) - 61) < 0.02,
+               String(format: "duration %.3f s", track?.duration ?? 0))
     }
     var follower = AudioReactiveFollower()
     var loudest: Float = 0

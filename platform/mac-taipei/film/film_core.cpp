@@ -858,7 +858,7 @@ SceneCue makeFilmSceneCue(uint32_t actIndex, uint64_t baseSeed, int32_t sampleRa
 
 // from tests/integration/film_capture_gate.hpp:130-147
 FrameContext makeFilmFrameContext(
-    float filmSeconds,
+    double filmSeconds,
     const FilmRasterOptions& options,
     ScriptedDirector* persistentDirector) {
     const int32_t sr = std::max<int32_t>(1, options.sampleRate);
@@ -1236,7 +1236,7 @@ SceneConstants buildSceneConstants(
 }
 
 SceneConstants evaluateFilmSceneConstantsAt(
-    float filmSeconds,
+    double filmSeconds,
     const FilmRasterOptions& options,
     M1CameraState* outCamera,
     FrameContext* outContext) noexcept {
@@ -1249,7 +1249,7 @@ SceneConstants evaluateFilmSceneConstantsAt(
 }
 
 std::vector<FilmPartTableEntry> evaluateActivePartsAt(
-    float filmSeconds,
+    double filmSeconds,
     const FilmRasterOptions& options) {
     const FrameContext ctx = makeFilmFrameContext(filmSeconds, options);
     std::vector<FilmPartTableEntry> active;
@@ -1638,7 +1638,7 @@ BooFilmLetterboxViewport boo_film_letterbox_16x9(
 }
 
 void boo_film_build_present_constants(
-    float film_seconds,
+    double film_seconds,
     uint32_t target_width,
     uint32_t target_height,
     uint32_t canvas_width,
@@ -1663,7 +1663,7 @@ void boo_film_build_present_constants(
 }
 
 void boo_film_evaluate_scene_constants(
-    float film_seconds,
+    double film_seconds,
     uint32_t width,
     uint32_t height,
     uint32_t edition,
@@ -1686,7 +1686,7 @@ void boo_film_evaluate_scene_constants(
 }
 
 bool boo_film_dump_constants(
-    float film_seconds,
+    double film_seconds,
     uint32_t edition,
     const char* /*resources_dir*/) {
     if (!std::isfinite(film_seconds)) {
@@ -1789,6 +1789,25 @@ bool boo_film_run_selftest(const char* resources_dir) {
         reportCase("cbuffer_layouts",
                    layoutOk,
                    "SceneConstants=160B (40 dwords), Draw=20B, InstanceData=112B, Vertex=64B, CityPracticalLight=48B, LightCells=3084x4B");
+    }
+
+    // 1b. A film time names one 48 kHz sample, and gets it back exactly: every frame, every cut to the sample, the end.
+    {
+        const auto resolves = [&](int64_t sample) {
+            return makeFilmFrameContext(double(sample) / kDefaultSampleRate, opts).samplePosition == sample;
+        };
+        int64_t wrong = 0;
+        for (int64_t sample = 0; sample <= opts.durationSamples; sample += 800) wrong += !resolves(sample);
+        for (const auto& act : film360Acts()) {
+            for (const int64_t offset : {-1, 0, 1}) wrong += act.startSample + offset >= 0 && !resolves(act.startSample + offset);
+        }
+        const bool typed = makeFilmFrameContext(1.3, opts).samplePosition == 62400 &&
+                           makeFilmFrameContext(256.05, opts).samplePosition == 12290400 &&
+                           makeFilmFrameContext(400.0, opts).samplePosition == opts.durationSamples;
+        char detail[96]{};
+        std::snprintf(detail, sizeof(detail), "%lld wrong of 21,601 frames and %zu cuts", static_cast<long long>(wrong),
+                      film360Acts().size());
+        reportCase("exact_film_samples", wrong == 0 && typed, detail);
     }
 
     // 2. enamel_cathedral active from 30.5 s
@@ -1971,7 +1990,7 @@ bool boo_film_run_selftest(const char* resources_dir) {
 }
 
 bool boo_film_evaluate_birds(
-    float film_seconds,
+    double film_seconds,
     uint32_t edition,
     uint64_t seed,
     BooFilmBirdPose* out_birds,

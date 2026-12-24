@@ -127,6 +127,8 @@ typedef struct BooFilmFrameView {
     // including ray-only rows. Borrowed until the next frame evaluation.
     uint32_t motion_shot;
     const uint64_t* motion_keys;
+    // The exact 48 kHz sample this frame shows. film_time is a float, too coarse to tell two samples apart after 256 s.
+    int64_t film_sample;
 } BooFilmFrameView;
 
 // Expected mesh order (8 committed .bmesh assets verified by AssetCatalog in Assets.swift):
@@ -156,10 +158,10 @@ typedef struct BooFilmLiveControls {
 #ifdef BOO_FILM_DIRECTOR
 typedef struct BooDirector BooDirector;
 BooDirector* boo_director_create(void);
-bool boo_director_eligible(float seconds);
+bool boo_director_eligible(double seconds);
 void boo_director_destroy(BooDirector* handle);
 // Uses the same feature builder and persistent baseline as Windows.
-bool boo_director_input(BooDirector* handle, float seconds, uint32_t edition, uint64_t seed,
+bool boo_director_input(BooDirector* handle, double seconds, uint32_t edition, uint64_t seed,
                         bool reset, double dt, float envelope, float features[16], uint32_t* category);
 #endif
 
@@ -181,13 +183,13 @@ void boo_film_scene_destroy(BooFilmSceneHandle* handle);
 void boo_film_scene_set_motion(BooFilmSceneHandle* handle, bool enabled);
 
 float boo_film_evaluate_mood_iris(
-    float film_seconds,
+    double film_seconds,
     uint32_t edition,
     uint64_t seed);
 
 bool boo_film_scene_prepare_frame(
     BooFilmSceneHandle* handle,
-    float film_seconds,
+    double film_seconds,
     uint32_t width,
     uint32_t height,
     uint32_t edition,
@@ -201,7 +203,7 @@ bool boo_film_scene_prepare_frame(
 // but outside it are written as table rows with no draw batch (ray scene only).
 bool boo_film_scene_prepare_frame_rays(
     BooFilmSceneHandle* handle,
-    float film_seconds,
+    double film_seconds,
     uint32_t width,
     uint32_t height,
     uint32_t edition,
@@ -215,7 +217,7 @@ bool boo_film_scene_prepare_frame_rays(
 // Same as boo_film_scene_prepare_frame_rays with live controls (nullptr = reference defaults).
 bool boo_film_scene_prepare_frame_live(
     BooFilmSceneHandle* handle,
-    float film_seconds,
+    double film_seconds,
     uint32_t width,
     uint32_t height,
     uint32_t edition,
@@ -229,7 +231,7 @@ bool boo_film_scene_prepare_frame_live(
     BooFilmFrameView* out_frame);
 
 float boo_film_evaluate_mood_iris_live(
-    float film_seconds,
+    double film_seconds,
     uint32_t edition,
     uint64_t seed,
     const BooFilmLiveControls* live);

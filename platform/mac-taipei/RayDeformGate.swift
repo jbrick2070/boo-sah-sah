@@ -55,9 +55,9 @@ func runRayDeformGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL
     func sameAll(_ a: FilmMeshRenderer.GateCapture, _ b: FilmMeshRenderer.GateCapture) -> Bool {
         a.output == b.output && a.canvasClean == b.canvasClean && a.hdr == b.hdr && a.distance == b.distance && a.dofDistance == b.dofDistance
     }
-    func capture(_ t: Float) throws -> FilmMeshRenderer.GateCapture {
+    func capture(_ t: Double) throws -> FilmMeshRenderer.GateCapture {
         let state = renderer.filmRenderer.sceneState(at: t)
-        return try film.gateCapture(width: width, height: height, filmSeconds: Float(state.filmSeconds), sceneID: state.id, edition: edition)
+        return try film.gateCapture(width: width, height: height, filmSeconds: state.filmSeconds, sceneID: state.id, edition: edition)
     }
     func rayQueries(_ c: FilmMeshRenderer.GateCapture) -> UInt64 {
         FilmRayLighting.Variant.allCases.reduce(0) { $0 + UInt64(c.counters[$1]?[1] ?? 0) + UInt64(c.counters[$1]?[0] ?? 0) }
@@ -93,7 +93,7 @@ func runRayDeformGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL
     }
 
     // 1. Raster baselines through the default path (ray never enabled), one per cue.
-    let cues: [(name: String, t0: Float, t1: Float)] = [("banner", 8.0, 8.5), ("canopy", 105.0, 105.5)]
+    let cues: [(name: String, t0: Double, t1: Double)] = [("banner", 8.0, 8.5), ("canopy", 105.0, 105.5)]
     var rasterBase: [String: FilmMeshRenderer.GateCapture] = [:]
     for cue in cues {
         let a = try capture(cue.t0), b = try capture(cue.t0)

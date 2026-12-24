@@ -14,7 +14,7 @@ func runFilmTemporalGate(_ film: FilmRenderer) throws {
         mesh.renderHeightLimit = old.1
         film.edition = old.2
     }
-    func frame(_ t: Float, height: Int = 540, secondary: Bool = false) throws -> Frame {
+    func frame(_ t: Double, height: Int = 540, secondary: Bool = false) throws -> Frame {
         try autoreleasepool {
             try mesh.gateCapture(width: height * 16 / 9, height: height, filmSeconds: t, sceneID: film.sceneState(at: t).id,
                                  edition: film.edition, captureScaledClean: true, canonical: !secondary, motionBlur: true)
@@ -30,8 +30,8 @@ func runFilmTemporalGate(_ film: FilmRenderer) throws {
     try check(mesh.lastFrameScaled && !baseline.scaledClean.isEmpty && mesh.lastTemporal == nil, "spatial control")
     mesh.temporalEnabled = true
     var moving = 0, independent = 0, offscreen = 0, occluded = 0, cloth = 0
-    let step: Float = 1/60
-    let cues: [Float] = [8, 38, 85, 105, 154, 206, 250, 315]
+    let step = 1.0 / 60
+    let cues: [Double] = [8, 38, 85, 105, 154, 206, 250, 315]
     for t in cues {
         let first = try frame(t)
         guard let report = mesh.lastTemporal, let route = mesh.temporal else {
@@ -56,7 +56,7 @@ func runFilmTemporalGate(_ film: FilmRenderer) throws {
     }
     print("Motion evidence | moving \(moving) | independent \(independent) | offscreen \(offscreen) | disocclusions \(occluded) | deform \(cloth)")
     try check(moving > 0 && independent > 0 && offscreen > 0 && occluded > 0 && cloth > 0, "missing motion class")
-    for cut: Float in [82, 90, 150, 195, 245, 338.5] {
+    for cut: Double in [82, 90, 150, 195, 245, 338.5] {
         _ = try frame(cut - step)
         _ = try frame(cut)
         try check(mesh.lastTemporal?.reset == true, "cut at \(cut)")
@@ -106,7 +106,7 @@ func runFilmTemporalGate(_ film: FilmRenderer) throws {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].storeAction = .store
-        _ = try mesh.encode(cmd, to: pass, filmSeconds: 250 + Float(i)*step, sceneID: film.sceneState(at: 250).id,
+        _ = try mesh.encode(cmd, to: pass, filmSeconds: 250 + Double(i)*step, sceneID: film.sceneState(at: 250).id,
                             edition: film.edition)
         try check(mesh.lastTemporal?.reset == (i == 0), "ring reset \(i)")
         cmd.commit()
@@ -118,7 +118,7 @@ func runFilmTemporalGate(_ film: FilmRenderer) throws {
     for (i, pair) in draws.enumerated() {
         var bytes = [UInt8](repeating: 0, count: 960*540*4)
         pair.1.getBytes(&bytes, bytesPerRow: 960*4, from: MTLRegionMake2D(0, 0, 960, 540), mipmapLevel: 0)
-        try check(try frame(250 + Float(i)*step).output == bytes, "in-flight mismatch \(i)")
+        try check(try frame(250 + Double(i)*step).output == bytes, "in-flight mismatch \(i)")
     }
     print("PASS: three submitted frames matched the serialized replay")
     mesh.temporalEnabled = false
@@ -151,7 +151,7 @@ private func temporalQuality(_ film: FilmRenderer, _ mesh: FilmMeshRenderer, pro
             var older = [UInt8](), last = [UInt8]()
             let half = profile ? (t == 250 ? 30 : 10) : 5
             for delta in (-half-3)...half {
-                let seconds = Float(t*60 + delta) / 60
+                let seconds = Double(t*60 + delta) / 60
                 let gpu = try autoreleasepool {
                     try film.renderFilmRasterAndWait(to: out, filmSeconds: seconds).gpuMilliseconds
                 }

@@ -16,7 +16,7 @@ func runFilmGlassGate(_ film: FilmRenderer) throws {
     func check(_ test: Bool, _ label: String) throws {
         if !test { throw PreviewError("Ray glass failed: \(label)") }
     }
-    func frame(_ t: Float, held: Bool = false, snapshot: Bool = false) throws -> Frame {
+    func frame(_ t: Double, held: Bool = false, snapshot: Bool = false) throws -> Frame {
         try autoreleasepool {
             try mesh.gateCapture(width: 640, height: 360, filmSeconds: t, sceneID: film.sceneState(at: t).id,
                                  edition: film.edition, capturePreGlass: snapshot, held: held)
@@ -44,7 +44,7 @@ func runFilmGlassGate(_ film: FilmRenderer) throws {
     _ = try ray.atlas.diagnosticWait(timeout: 60)
     mesh.installDemoRays(ray)
     try check(!ray.traceGlass, "glass should start off")
-    let cues: [Float] = [8, 95, 105, Float(8999) / 60, 150, 154, Float(11699) / 60, 195, 197, 250, 336]
+    let cues: [Double] = [8, 95, 105, Double(8999) / 60, 150, 154, Double(11699) / 60, 195, 197, 250, 336]
     for t in cues {
         ray.traceGlass = false
         let hybrid = try frame(t)
@@ -88,7 +88,7 @@ func runFilmGlassGate(_ film: FilmRenderer) throws {
     ray.traceGlass = true
     try check(identical(try frame(105), full) && queries() > 0, "pane recovery")
     print("PASS: one missing pane retained High spatial lighting with exact snapshot refraction")
-    for t: Float in [105, 250] {
+    for t: Double in [105, 250] {
         ray.splitGuides = false
         let high = try frame(t, snapshot: true), q = queries()
         ray.splitGuides = true
