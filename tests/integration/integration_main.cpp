@@ -1036,6 +1036,17 @@ bool testPhase1BloomAndToneMapGate() {
     return true;
 }
 
+// A no-activate window may not come to the front. The user, who may be working on this PC, may switch windows.
+bool neverTookForeground(HWND before) {
+    const HWND now = GetForegroundWindow();
+    if (now == before) return true;
+    DWORD owner = 0;
+    GetWindowThreadProcessId(now, &owner);
+    std::cout << "  The foreground window changed during the test. It belongs to process " << owner
+              << (owner == GetCurrentProcessId() ? ", this test.\n" : ", another program.\n");
+    return owner != GetCurrentProcessId();
+}
+
 bool testNoActivateWindowTransitions() {
     using namespace boo;
     const HWND foreground = GetForegroundWindow();
@@ -1118,7 +1129,7 @@ bool testNoActivateWindowTransitions() {
     BOO_CHECK(!window.isMinimized());
     window.toggleBorderlessFullscreen();
     window.toggleBorderlessFullscreen();
-    BOO_CHECK(GetForegroundWindow() == foreground);
+    BOO_CHECK(neverTookForeground(foreground));
     d3d.waitForGpu();
     fx.shutdown();
     BOO_CHECK(d3d.debugErrorCount() == 0);
@@ -1434,7 +1445,7 @@ bool testLiveNoActivateSwapchainDeterminism() {
     BOO_CHECK(fx.readLastRenderedCanvasForTest(rgbaScratch, w, h, &err, &rgb10Path5));
     BOO_CHECK(rgb10Path5 == rgb10Path1);
 
-    BOO_CHECK(GetForegroundWindow() == foreground);
+    BOO_CHECK(neverTookForeground(foreground));
     d3d.waitForGpu();
     fx.shutdown();
     BOO_CHECK(d3d.debugErrorCount() == 0);
@@ -1565,7 +1576,7 @@ bool testM2LiveNoActivateSwapchainDeterminism() {
     BOO_CHECK(rgb10Path5 == rgb10Path1);
 
     }
-    BOO_CHECK(GetForegroundWindow() == foreground);
+    BOO_CHECK(neverTookForeground(foreground));
     d3d.waitForGpu();
     fx.shutdown();
     BOO_CHECK(d3d.debugErrorCount() == 0);

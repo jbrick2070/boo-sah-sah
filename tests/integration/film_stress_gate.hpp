@@ -241,7 +241,13 @@ bool testFilmStressGate() {
     BOO_CHECK(fx->renderHeadlessCanvasForTest(lastContext, rgba, width, height, &error));
     BOO_CHECK(computeRgba8LumaMetrics(rgba).meanLuma > 0.005);
     const double recoverySeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - recoveryStart).count();
-    BOO_CHECK(recoverySeconds < 30.0 && d3d.checkDeviceHealthy());
+    const bool recoveredHealthy = d3d.checkDeviceHealthy();
+    // Written down before it is judged, so a failure names its cause.
+    report["simulated_device_loss_recovery_seconds"] = recoverySeconds; report["recovered_device_healthy"] = recoveredHealthy;
+    BOO_CHECK(writeFilmGateJson(reportPath, report));
+    std::cout << "Film stress recovery: " << recoverySeconds << " s | device healthy " << recoveredHealthy << '\n' << std::flush;
+    BOO_CHECK(recoveredHealthy);
+    BOO_CHECK(recoverySeconds < 30.0);
     BOO_CHECK(d3d.debugErrorCount() == 0 && d3d.debugWarningCount() == 0);
     fx->shutdown(); fx.reset(); BOO_CHECK(d3d.waitForGpu()); d3d.shutdown(); window.destroy();
     MSG message{}; while (PeekMessageW(&message, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE)) {}
@@ -253,7 +259,6 @@ bool testFilmStressGate() {
     report["private_growth_limit_bytes"] = privateGrowthLimit; report["handle_growth_limit"] = int(handleGrowthLimit);
     report["media_start_stop_cycles"] = int(mediaStarts); report["spout_start_stop_cycles"] = int(spoutStarts);
     report["spout_frames"] = spoutFrames; report["swapchain_resizes"] = int(resizeCount);
-    report["simulated_device_loss_recovery_seconds"] = recoverySeconds;
     report["recovered_sample"] = lastContext.samplePosition;
     report["debug_errors"] = debugActive ? JsonValue(0) : JsonValue(nullptr);
     report["debug_warnings"] = debugActive ? JsonValue(0) : JsonValue(nullptr);

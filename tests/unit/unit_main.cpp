@@ -3112,6 +3112,7 @@ struct FakeMediaConfig {
     bool ignoreCancel = false;
     bool releaseAll = false;
     bool latePublishAfterCancel = false;
+    std::atomic<uint32_t> blockedCalls{0}; // Times a worker had to wait, not counting sessions already stopped.
     std::atomic<uint32_t> cancelCalls{0};
     std::atomic<uint32_t> cancelOnUiThread{0};
     std::thread::id uiThreadId{};
@@ -3125,31 +3126,21 @@ public:
 
     bool activate(boo::MediaSourceMode, const std::filesystem::path&, const std::atomic<bool>& stopRequested) override {
         if (!cfg_) return false;
-        if (cfg_->blockActivation) {
-            std::unique_lock<std::mutex> lk(cfg_->mtx);
-            cfg_->cv.wait(lk, [&]() {
-                return cfg_->releaseAll || (!cfg_->ignoreCancel && (cancelled_.load() || stopRequested.load()));
-            });
-            if (!cfg_->latePublishAfterCancel && (cancelled_.load() || stopRequested.load())) return false;
-        }
-        return true;
+        return !cfg_->blockActivation || block(stopRequested);
     }
 
     bool readFrame(uint32_t frameIndex, std::vector<uint8_t>& outNv12, const std::atomic<bool>& stopRequested) override {
         if (!cfg_) return false;
         const bool shouldBlock = (frameIndex == 0u && cfg_->blockFirstRead) || (frameIndex > 0u && cfg_->blockSteadyRead);
-        if (shouldBlock) {
-            std::unique_lock<std::mutex> lk(cfg_->mtx);
-            cfg_->cv.wait(lk, [&]() {
-                return cfg_->releaseAll || (!cfg_->ignoreCancel && (cancelled_.load() || stopRequested.load()));
-            });
-            if (!cfg_->latePublishAfterCancel && (cancelled_.load() || stopRequested.load())) return false;
-        }
+        if (shouldBlock && !block(stopRequested)) return false;
         outNv12.assign(boo::MediaIngestSource::kNv12ByteSize, static_cast<uint8_t>(64u + (frameIndex & 0x3Fu)));
         return true;
     }
 
     void cancel() noexcept override {
+        // Under the lock: between a worker's check and its wait, the wake-up would be lost and the worker stuck.
+        std::unique_lock<std::mutex> lk;
+        if (cfg_) lk = std::unique_lock<std::mutex>(cfg_->mtx);
         cancelled_.store(true, std::memory_order_release);
         if (cfg_) {
             cfg_->cancelCalls.fetch_add(1u, std::memory_order_relaxed);
@@ -3161,6 +3152,16 @@ public:
     }
 
 private:
+    // False once the session was stopped, unless this fake is told to deliver late.
+    bool block(const std::atomic<bool>& stopRequested) {
+        const auto stopped = [&] { return cancelled_.load() || stopRequested.load(); };
+        const auto released = [&] { return cfg_->releaseAll || (!cfg_->ignoreCancel && stopped()); };
+        std::unique_lock<std::mutex> lk(cfg_->mtx);
+        if (!released()) cfg_->blockedCalls.fetch_add(1u);
+        cfg_->cv.wait(lk, released);
+        return cfg_->latePublishAfterCancel || !stopped();
+    }
+
     FakeMediaConfig* cfg_ = nullptr;
     std::atomic<bool> cancelled_{false};
 };
@@ -3180,6 +3181,17 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
         return src.liveSessionCountForTest() == 0u;
     };
 
+    // On a busy PC the worker thread may not have started within a short open timeout, and the timeout would then
+    // prove nothing. Wait longer until the worker really was blocked when the time ran out.
+    const auto timesOutWhileBlocked = [](MediaIngestSource& src, FakeMediaConfig& cfg, const auto& open) {
+        for (const uint32_t openMs : {60u, 600u, 6000u}) {
+            src.setTimeoutsForTest(openMs, 200u);
+            if (open()) return false;
+            if (cfg.blockedCalls.load() > 0u) return true;
+        }
+        return false;
+    };
+
     // 1. Blocked activation: open times out, cancels off UI thread, and reaps cleanly once unblocked.
     {
         FakeMediaConfig cfg{};
@@ -3189,8 +3201,7 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
 
         MediaIngestSource src;
         src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
-        src.setTimeoutsForTest(60u, 200u);
-        BOO_CHECK(!src.openLiveCamera(false));
+        BOO_CHECK(timesOutWhileBlocked(src, cfg, [&] { return src.openLiveCamera(false); }));
         BOO_CHECK(src.diagnosticCode() == "MEDIA_OPEN_TIMEOUT");
         BOO_CHECK(!src.isActive() && !src.isLiveCameraActive());
         BOO_CHECK(waitZeroLive(src));
@@ -3208,8 +3219,7 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
 
         MediaIngestSource src;
         src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
-        src.setTimeoutsForTest(60u, 200u);
-        BOO_CHECK(!src.openLocalFile("fake_first_read.mp4", false));
+        BOO_CHECK(timesOutWhileBlocked(src, cfg, [&] { return src.openLocalFile("fake_first_read.mp4", false); }));
         BOO_CHECK(src.diagnosticCode() == "MEDIA_OPEN_TIMEOUT");
         BOO_CHECK(!src.isActive());
         BOO_CHECK(waitZeroLive(src));
@@ -3229,7 +3239,7 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
         {
             MediaIngestSource src;
             src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
-            src.setTimeoutsForTest(200u, 60u);
+            src.setTimeoutsForTest(10000u, 60u); // The open must succeed; only the later read is meant to block.
             BOO_CHECK(src.openLiveCamera(false));
             BOO_CHECK(src.isActive() && src.isLiveCameraActive());
 
@@ -3514,7 +3524,7 @@ bool testAudioAsyncDecodeAndBoundedReclamation() {
         const uint64_t r1 = audio.loadExternalAudioFileAsync("stale_first.mp3");
         {
             std::unique_lock<std::mutex> lk(ctrl.mtx);
-            ctrl.cv.wait_for(lk, std::chrono::milliseconds(500), [&]() { return ctrl.firstEntered.load(std::memory_order_acquire); });
+            ctrl.cv.wait_for(lk, std::chrono::seconds(10), [&]() { return ctrl.firstEntered.load(std::memory_order_acquire); });
         }
         BOO_CHECK(ctrl.firstEntered.load(std::memory_order_acquire));
 
