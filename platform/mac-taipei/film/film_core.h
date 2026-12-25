@@ -31,20 +31,20 @@ inline constexpr int32_t  kDefaultSampleRate     = 48000;
 inline constexpr int64_t  kDefaultDurationSamples = 17280000LL;
 inline constexpr uint64_t kDefaultFilmSeed       = 266203ULL;
 
-// from src/render/trilogy_renderer.cpp:70
+// from src/render/trilogy_renderer.cpp
 struct DrawConstants {
     float rows[12]{};
     uint32_t first = 0, mat = 0, part = 0, pad = 0;
 };
 static_assert(sizeof(DrawConstants) == 64, "CPU DrawConstants intermediate struct is 64 bytes");
 
-// from src/render/trilogy_renderer.cpp:2086,3041,4100,4114 (cbuffer Draw : register(b1) in m2_mesh.hlsl:27-30)
+// from src/render/trilogy_renderer.cpp (cbuffer Draw : register(b1) in m2_mesh.hlsl)
 struct DrawRootConstants {
     float taipeiKit[4]{};
     uint32_t instanceBase = 0;
 };
 
-// from src/render/trilogy_renderer.cpp:73-78
+// from src/render/trilogy_renderer.cpp
 struct alignas(16) InstanceData {
     float world[12];
     float worldToObject[12];
@@ -52,7 +52,7 @@ struct alignas(16) InstanceData {
 };
 static_assert(sizeof(InstanceData) == 112 && offsetof(InstanceData, meshId) == 96);
 
-// from src/render/trilogy_renderer.cpp:274
+// from src/render/trilogy_renderer.cpp
 struct SceneConstants {
     float eye[3];
     float fov;
@@ -74,15 +74,15 @@ struct SceneConstants {
     std::array<float, 4> courierLamp;
 };
 
-// from src/render/trilogy_renderer.cpp:275
+// from src/render/trilogy_renderer.cpp
 using MotionRows = std::array<float, 12>;
 
-// from src/render/trilogy_renderer.cpp:288-289
+// from src/render/trilogy_renderer.cpp
 constexpr uint32_t kSceneDwords = sizeof(SceneConstants) / sizeof(uint32_t);
 static_assert(kSceneDwords == 40, "Must match m2_mesh.hlsl cbuffer Scene");
 
-// Per-set 16-byte header inside StructuredBuffer<uint> gCityLightCells (assets/shaders/city_lights.hlsli:21,45-50;
-// include/boo/city_modules.hpp:42-48; uploaded in src/render/trilogy_renderer.cpp:1870,2029).
+// Per-set 16-byte header inside StructuredBuffer<uint> gCityLightCells (assets/shaders/city_lights.hlsli;
+// include/boo/city_modules.hpp; uploaded in src/render/trilogy_renderer.cpp).
 struct CityLightSetHeader {
     uint32_t firstAndCount = 0; // first | (count << 16)
     float originX = 0.0f;
@@ -90,7 +90,7 @@ struct CityLightSetHeader {
     float invPitch = 0.0f;
 };
 
-// from src/render/m1_taipei_slice.cpp:112-131 (type.M1SceneCB in docs/shader-reflection/particles-*.json)
+// from src/render/m1_taipei_slice.cpp (type.M1SceneCB in docs/shader-reflection/particles-*.json)
 struct alignas(16) GpuM1SceneConstants {
     float camEye[3]{};
     float fovY = 0.92f;
@@ -111,7 +111,7 @@ struct alignas(16) GpuM1SceneConstants {
     uint32_t meshBaseIndices[4]{0, 0, 0, 0};
 };
 
-// from src/render/m1_taipei_slice.cpp:133-137 (type.RotorWashCB in docs/shader-reflection/particles-vertex.json)
+// from src/render/m1_taipei_slice.cpp (type.RotorWashCB in docs/shader-reflection/particles-vertex.json)
 struct GpuRotorWashConstants {
     float hubs[6][4]{};
     float axisAndMotion[4]{};
@@ -123,7 +123,7 @@ struct GpuLiveParticle {
     float velAndKind[4]{};
 };
 
-// from src/render/m1_taipei_slice.cpp:280-286 (type.M1TensorSubCB in tensor.spv)
+// from src/render/m1_taipei_slice.cpp (type.M1TensorSubCB in tensor.spv)
 struct alignas(16) GpuM1TensorSubConstants {
     float filmTime = 0.0f;
     float revealOpen01 = 0.0f;
@@ -131,7 +131,7 @@ struct alignas(16) GpuM1TensorSubConstants {
     uint32_t seed = 0;
 };
 
-// from src/render/m1_taipei_slice.cpp:288-334 (type.M1PresentCB in docs/shader-reflection/present-fragment.json)
+// from src/render/m1_taipei_slice.cpp (type.M1PresentCB in docs/shader-reflection/present-fragment.json)
 struct alignas(16) GpuM1PresentConstants {
     float swapchainAndCanvas[4]{};
     float letterboxRect[4]{};
@@ -330,7 +330,7 @@ static_assert(offsetof(GpuM1PresentConstants, physx) == 496);
 // Scene / Part / Transform / Constants Builders (verbatim from trilogy_renderer.cpp)
 // ============================================================================
 
-// from src/render/trilogy_renderer.cpp:480-490 (D3D12 BLAS fields dropped for Mac raster)
+// from src/render/trilogy_renderer.cpp (D3D12 BLAS fields dropped for Mac raster)
 struct Part {
     BmeshSubmesh sub{};
     uint32_t kit = 0;
@@ -341,7 +341,7 @@ struct Part {
     bool rasterOnly = false;
 };
 
-// from src/render/trilogy_renderer.cpp:537
+// from src/render/trilogy_renderer.cpp
 struct DrawBatch {
     uint32_t first = 0, count = 0, indexCount = 0, meshId = 0;
     bool cutout = false;
@@ -350,7 +350,7 @@ struct DrawBatch {
 };
 
 // Logical part/draw table entry across all 7 acts of assets/cues/film_360s.json
-// (from src/render/trilogy_renderer.cpp:1059-1106, 1319-1417, 1466-1605)
+// (from src/render/trilogy_renderer.cpp)
 struct FilmPartTableEntry {
     const char* meshId;      // Committed .bmesh stem (e.g. "taipei_101_hero", "enamel_cathedral")
     const char* groupLabel;  // Sub-part group label (e.g. "vaults_210_215", "taipei_damper")
@@ -417,10 +417,10 @@ struct FilmRasterOptions {
     GraphicsFeatureSwitches graphicsSwitches{};
 };
 
-// from src/render/trilogy_renderer.cpp:80-88
+// from src/render/trilogy_renderer.cpp
 void composeAffine(const float* outer, const float* inner, float* result) noexcept;
 
-// from src/render/trilogy_renderer.cpp:90-107
+// from src/render/trilogy_renderer.cpp
 using BirdTransforms = std::array<std::array<float, 12>, 5>;
 BirdTransforms articulateCityBird(const boo::BirdFlightPose& pose) noexcept;
 
@@ -467,34 +467,34 @@ EvaluatedBirdFrame evaluateFilmBirdsFrame(
     bool hasEgretTemplates = true,
     bool hasHeronTemplates = true);
 
-// from src/render/trilogy_renderer.cpp:115-117
+// from src/render/trilogy_renderer.cpp
 float cityFlightMotion(const FrameContext& f) noexcept;
 
-// from src/render/trilogy_renderer.cpp:119-152
+// from src/render/trilogy_renderer.cpp
 void poseOrchid(DrawConstants& draw, uint32_t part, float reveal, float time,
                 float movement, float phase, float rotorWash = 0.0f) noexcept;
 
-// from src/render/trilogy_renderer.cpp:154-175
+// from src/render/trilogy_renderer.cpp
 DrawConstants driftingPetal(uint32_t index, float time, float movement, float visibility) noexcept;
 
-// from src/render/trilogy_renderer.cpp:178-205
+// from src/render/trilogy_renderer.cpp
 bool fillInstanceData(const DrawConstants& dc, uint32_t meshId, uint32_t seed, InstanceData& out) noexcept;
 InstanceData makeInstanceData(const DrawConstants& dc, uint32_t meshId, uint32_t seed);
 
-// from src/render/trilogy_renderer.cpp:223-268
+// from src/render/trilogy_renderer.cpp
 uint32_t splitTaipeiDamper(Bmesh& mesh);
 
-// from src/render/trilogy_renderer.cpp:276-287
+// from src/render/trilogy_renderer.cpp
 MotionRows cameraClipRows(const SceneConstants& c) noexcept;
 
-// from src/render/trilogy_renderer.cpp:290-295
+// from src/render/trilogy_renderer.cpp
 float halton(uint32_t i, uint32_t b) noexcept;
 void normalize(float v[3]) noexcept;
 void cross(const float a[3], const float b[3], float r[3]) noexcept;
 bool isCutoutMaterial(uint32_t m) noexcept;
 bool isGlassMaterial(uint32_t m) noexcept;
 
-// from src/render/trilogy_renderer.cpp:296-353
+// from src/render/trilogy_renderer.cpp
 uint16_t floatToHalfBits(float val) noexcept;
 void packDrawMotionVectors(DrawConstants& dc, float mvX, float mvY, float mvZ) noexcept;
 void buildColumnMajorCameraMatrices(
@@ -507,14 +507,14 @@ void buildColumnMajorCameraMatrices(
     float outWorldToView[16],
     float outViewToClip[16]) noexcept;
 
-// from src/render/trilogy_renderer.cpp:1059-1106
+// from src/render/trilogy_renderer.cpp
 bool isPartActiveInShow(const Part& p, float time, ShowVisualMode visualMode = ShowVisualMode::FullFilm360s) noexcept;
 
-// from src/render/trilogy_renderer.cpp:2728-2737, 3003-3006
+// from src/render/trilogy_renderer.cpp
 // Full per-frame part predicate combining isOrbitalCutaway, shanghaiRiverSample (82..90 s), and isPartActiveInShow.
 bool isPartActiveAtFrame(const Part& p, const FrameContext& f, ShowVisualMode visualMode = ShowVisualMode::FullFilm360s) noexcept;
 
-// from src/render/trilogy_renderer.cpp:1147-1443
+// from src/render/trilogy_renderer.cpp
 DrawConstants transform(
     const Part& p,
     const FrameContext& f,
@@ -523,7 +523,7 @@ DrawConstants transform(
     ShowVisualMode visualMode = ShowVisualMode::FullFilm360s,
     const BakedPhysics* baked = nullptr);
 
-// Reveal & camera timing helpers (from src/render/m1_taipei_slice.cpp:139-278, 3829-3917 and tests/integration/film_capture_gate.hpp:130-147)
+// Reveal & camera timing helpers (from src/render/m1_taipei_slice.cpp and tests/integration/film_capture_gate.hpp)
 const std::array<FilmActEntry, 7>& film360Acts() noexcept;
 const std::vector<FilmPartTableEntry>& filmPartDrawTable() noexcept;
 uint32_t findFilmActIndexAtSample(int64_t samplePosition) noexcept;
@@ -537,13 +537,13 @@ M1CameraState evaluateFilmCamera(
     const FrameContext& ctx) noexcept;
 GpuRotorWashConstants rotorWashConstants(ShowVisualMode mode, const FrameContext& ctx, float seconds) noexcept;
 
-// from src/render/trilogy_renderer.cpp:4454-4461
+// from src/render/trilogy_renderer.cpp
 SceneConstants buildOrbitalSceneConstants(
     const FrameContext& frame,
     uint32_t width,
     uint32_t height) noexcept;
 
-// from src/render/trilogy_renderer.cpp:2728-2738, 3009-3010, 3270-3298, 3838-4081
+// from src/render/trilogy_renderer.cpp
 SceneConstants buildSceneConstants(
     const FrameContext& f,
     const M1CameraState& camera,
@@ -561,7 +561,7 @@ std::vector<FilmPartTableEntry> evaluateActivePartsAt(
     double filmSeconds,
     const FilmRasterOptions& options = {});
 
-// Returns districtKit[4] for cbuffer Draw : register(b1) (from src/render/trilogy_renderer.cpp:3038-3041).
+// Returns districtKit[4] for cbuffer Draw : register(b1) (from src/render/trilogy_renderer.cpp).
 std::array<float, 4> evaluateTaipeiDistrictKit(
     const FrameContext& f,
     ShowVisualMode visualMode = ShowVisualMode::FullFilm360s) noexcept;
@@ -570,14 +570,14 @@ std::array<float, 4> evaluateTaipeiDistrictKit(
 // Post & Present Chain Builders (from src/render/m1_taipei_slice.cpp & m1_post.hpp)
 // ============================================================================
 
-// from src/render/m1_taipei_slice.cpp:54-63
+// from src/render/m1_taipei_slice.cpp
 uint32_t bloomLevelsFor(QualityPresetId preset) noexcept;
 
-// from src/render/m1_taipei_slice.cpp:170-209, 254-278
+// from src/render/m1_taipei_slice.cpp
 ActGrade evalActGrade(float time) noexcept;
 ActGrade evalFrameGrade(ShowVisualMode visualMode, const FrameContext& ctx) noexcept;
 
-// from src/render/m1_taipei_slice.cpp:1300-1303
+// from src/render/m1_taipei_slice.cpp
 bool isCueSignalHijackAt(ShowVisualMode visualMode, double filmTimeSeconds) noexcept;
 
 struct FilmPostChainConstants {
@@ -591,7 +591,7 @@ struct FilmPostChainConstants {
     GpuM1PostConstants composite{};
 };
 
-// from src/render/m1_taipei_slice.cpp:2131-2139, 2276-2277, 3919-4020, 4553-4564
+// from src/render/m1_taipei_slice.cpp
 FilmPostChainConstants buildFilmPostChainConstants(
     const FrameContext& ctx,
     const M1CameraState& cam,
@@ -599,8 +599,8 @@ FilmPostChainConstants buildFilmPostChainConstants(
     uint32_t canvasH,
     const FilmRasterOptions& options = {}) noexcept;
 
-// from src/render/m1_taipei_slice.cpp:393-404, 3886-3917, 4401-4403, 4461-4480
-// and src/render/live_accelerators.cpp:2301-2308
+// from src/render/m1_taipei_slice.cpp
+// and src/render/live_accelerators.cpp
 struct FilmLiveParticlesFrame {
     GpuM1SceneConstants scene{};
     GpuRotorWashConstants rotorWash{};
@@ -617,7 +617,7 @@ FilmLiveParticlesFrame buildFilmLiveParticlesFrame(
     uint32_t canvasH,
     const FilmRasterOptions& options = {}) noexcept;
 
-// from src/render/m1_taipei_slice.cpp:4732-4816, 4925-4932
+// from src/render/m1_taipei_slice.cpp
 GpuM1PresentConstants buildFilmPresentConstants(
     const FrameContext& ctx,
     uint32_t targetWidth,
@@ -680,7 +680,7 @@ typedef struct BooFilmActivePart {
     uint32_t part_last;
 } BooFilmActivePart;
 
-// Plain-C mirror of boo::GpuM1PostConstants (src/render/m1_post.hpp:28-43, 112 B = 28 dwords)
+// Plain-C mirror of boo::GpuM1PostConstants (src/render/m1_post.hpp, 112 B = 28 dwords)
 typedef struct BooFilmPostConstants {
     float inv_size[2];
     float bloom_threshold;
@@ -698,7 +698,7 @@ typedef struct BooFilmPostConstants {
 
 _Static_assert(sizeof(BooFilmPostConstants) == 112, "BooFilmPostConstants must be 112 bytes (28 dwords)");
 
-// Plain-C mirror of boo::film::GpuM1SceneConstants (src/render/m1_taipei_slice.cpp:112-131, 112 B = 28 dwords)
+// Plain-C mirror of boo::film::GpuM1SceneConstants (src/render/m1_taipei_slice.cpp, 112 B = 28 dwords)
 typedef struct BooFilmM1SceneConstants {
     float cam_eye[3];
     float fov_y;
@@ -721,7 +721,7 @@ typedef struct BooFilmM1SceneConstants {
 
 _Static_assert(sizeof(BooFilmM1SceneConstants) == 112, "BooFilmM1SceneConstants must be 112 bytes (28 dwords)");
 
-// Plain-C mirror of boo::film::GpuRotorWashConstants (src/render/m1_taipei_slice.cpp:133-137, 112 B = 28 dwords)
+// Plain-C mirror of boo::film::GpuRotorWashConstants (src/render/m1_taipei_slice.cpp, 112 B = 28 dwords)
 typedef struct BooFilmRotorWashConstants {
     float hubs[6][4];
     float axis_and_motion[4];
@@ -729,7 +729,7 @@ typedef struct BooFilmRotorWashConstants {
 
 _Static_assert(sizeof(BooFilmRotorWashConstants) == 112, "BooFilmRotorWashConstants must be 112 bytes (28 dwords)");
 
-// Plain-C mirror of boo::film::GpuM1PresentConstants (src/render/m1_taipei_slice.cpp:288-334, 512 B = 128 dwords)
+// Plain-C mirror of boo::film::GpuM1PresentConstants (src/render/m1_taipei_slice.cpp, 512 B = 128 dwords)
 typedef struct BooFilmPresentConstants {
     float swapchain_and_canvas[4];
     float letterbox_rect[4];

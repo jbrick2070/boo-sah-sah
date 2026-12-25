@@ -212,7 +212,7 @@ func runRayLightingGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryU
     receipt["skyDrawExecuted"] = skyDraw
     receipt["skyRayQueries"] = skyQueries
     receipt["skyRayPathExercised"] = skyQueries > 0
-    receipt["skyRayPathNote"] = "PSRaySky traces only when froxel fog is off AND rtLightShafts takes its marched branch (m2_mesh.hlsl:2954-2995); the sanctuary/tutti and harbor branches add analytic haze with no rays, which also explains sky pixels that differ with zero queries."
+    receipt["skyRayPathNote"] = "PSRaySky traces only when froxel fog is off AND rtLightShafts takes its marched branch (m2_mesh.hlsl); the sanctuary/tutti and harbor branches add analytic haze with no rays, which also explains sky pixels that differ with zero queries."
     receipt["cutoutExercised"] = cutoutExercised
     receipt["failures"] = failures
     receipt["scope"] = "Wiring of PSRay/PSRayCutout/PSRaySky in the production color pass at the sampled cue(s) only; not scene-wide lighting, timing or default playback."

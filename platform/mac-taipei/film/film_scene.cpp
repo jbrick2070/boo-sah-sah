@@ -30,7 +30,7 @@ namespace {
 using namespace boo;
 using namespace boo::film;
 
-// from src/render/trilogy_renderer.cpp:111-113, 214-216, 355
+// from src/render/trilogy_renderer.cpp
 constexpr float kOrchidRoot[3]{0.03f, -2.68f, 0.34f};
 constexpr uint32_t kPlanterOrchids = 2u;
 constexpr uint32_t kMaxDriftingPetals = 18u;
@@ -72,7 +72,7 @@ Bmesh bmeshFromView(const BooBmeshView& view, const char* label) {
     return m;
 }
 
-// from src/render/trilogy_renderer.cpp:357-415
+// from src/render/trilogy_renderer.cpp
 BmeshSubmesh appendSmoothSphereTemplate(
     std::vector<BmeshVertex>& vertices,
     std::vector<uint32_t>& indices,
@@ -138,7 +138,7 @@ BmeshSubmesh appendSmoothSphereTemplate(
 struct BooFilmSceneHandle {
     ShowVisualMode visualMode = ShowVisualMode::FullFilm360s;
 
-    // from src/render/trilogy_renderer.cpp:491-536
+    // from src/render/trilogy_renderer.cpp
     struct HorizonSectorParts {
         std::vector<Part> parts;
         std::array<float, 3> center{};
@@ -170,7 +170,7 @@ struct BooFilmSceneHandle {
         std::vector<SelectedPlacement> rayOnly;
     };
 
-    // from src/render/trilogy_renderer.cpp:638-677
+    // from src/render/trilogy_renderer.cpp
     struct DeformingSurface {
         const char* name = "";
         uint32_t kit = 0, firstPart = 0, ribbons = 0, material = 0;
@@ -235,7 +235,7 @@ struct BooFilmSceneHandle {
     std::vector<uint32_t> rayOnlyPlacements;
     struct CitySelectionStats { uint32_t placements = 0, visible = 0, rayOnly = 0; } citySelection;
 
-    // from src/render/trilogy_renderer.cpp:682-698
+    // from src/render/trilogy_renderer.cpp
     void configureDeformingSurfaces() {
         canopy = DeformingSurface{};
         canopy.name = "canopy ribbons";
@@ -258,7 +258,7 @@ struct BooFilmSceneHandle {
         banner.restPoint = [](int, float u, float v) { return bannerRestPoint(u, v); };
     }
 
-    // from src/render/trilogy_renderer.cpp:819-844
+    // from src/render/trilogy_renderer.cpp
     static void gridNormals(const DeformingSurface& c, const std::vector<float>& nodes, std::vector<float>& normals) {
         const int perRibbon = c.gridNodes();
         for (int r = 0; r < int(c.ribbons); ++r) {
@@ -296,7 +296,7 @@ struct BooFilmSceneHandle {
         for (int axis = 0; axis < 3; ++axis) v[axis] += vc[axis] + k * cvc[axis];
     }
 
-    // from src/render/trilogy_renderer.cpp:720-818
+    // from src/render/trilogy_renderer.cpp
     void prepareDeforming(DeformingSurface& c) {
         const DeformingSurface config = c;
         auto off = [&]() { c = config; };
@@ -393,7 +393,7 @@ struct BooFilmSceneHandle {
         c.ready = true;
     }
 
-    // from src/render/trilogy_renderer.cpp:847-895 (consuming BakedPhysics.swift's evaluated grid nodes)
+    // from src/render/trilogy_renderer.cpp (consuming BakedPhysics.swift's evaluated grid nodes)
     void applyDeformingFromBakedGrid(
         DeformingSurface& c,
         const float* bakedGridXyz,
@@ -476,7 +476,7 @@ struct BooFilmSceneHandle {
         }
     }
 
-    // from src/render/trilogy_renderer.cpp:980-1003
+    // from src/render/trilogy_renderer.cpp
     void buildChunks() {
         std::map<std::tuple<uint32_t, int32_t, int32_t>, std::vector<uint32_t>> cells;
         for (uint32_t i = 0; i < city.placements.size(); ++i) {
@@ -502,7 +502,7 @@ struct BooFilmSceneHandle {
         }
     }
 
-    // from src/render/trilogy_renderer.cpp:1004-1058
+    // from src/render/trilogy_renderer.cpp
     // `trace` is the explicit opt-in ray path only. It adds the Windows 256-unit expansion for chunks and placements that
     // fail the ordinary frustum; those go to `rayOnly`. The ordinary frustum still decides `visible` exactly as before.
     void selectCity(const M1CameraState& camera, float aspect, uint32_t activeKit, const DrawConstants& kit, bool trace) {
@@ -591,7 +591,7 @@ BooFilmSceneHandle* boo_film_scene_create(
         s.vertices.reserve(fileVertices + fileVertices / 4u);
         s.indices.reserve(fileIndices + fileIndices / 4u);
 
-        // from src/render/trilogy_renderer.cpp:1455-1464
+        // from src/render/trilogy_renderer.cpp
         auto appendMesh = [&](const Bmesh& source, uint32_t kit, std::vector<Part>& destination) {
             const auto baseVertex = static_cast<uint32_t>(s.vertices.size());
             for (auto sub : source.submeshes) {
@@ -614,7 +614,7 @@ BooFilmSceneHandle* boo_film_scene_create(
         std::vector<HorizonSector> pendingHorizonSectors;
         std::array<bool, 3> authoredKitLoaded{true, true, true};
 
-        // from src/render/trilogy_renderer.cpp:1478-1553
+        // from src/render/trilogy_renderer.cpp
         for (uint32_t k = 0; k < 4u; ++k) {
             Bmesh mesh = bmeshFromView(meshes[kKitViewIdx[k]], kKitNames[k]);
             if (k == 1u || k == 2u) {
@@ -659,7 +659,7 @@ BooFilmSceneHandle* boo_film_scene_create(
             }
         }
 
-        // from src/render/trilogy_renderer.cpp:1554-1589
+        // from src/render/trilogy_renderer.cpp
         s.cityLights = buildCityPracticalLights(
             s.city, &lightSourceMeshes[0], &lightSourceMeshes[1], &lightSourceMeshes[2]);
         std::vector<MediaFacadeMount> pendingMediaFacades;
@@ -677,7 +677,7 @@ BooFilmSceneHandle* boo_film_scene_create(
         }
         lightSourceMeshes = {};
 
-        // from src/render/trilogy_renderer.cpp:1590-1615
+        // from src/render/trilogy_renderer.cpp
         static constexpr const char* kHeroNames[3] = {"enamel_cathedral", "microbial_sanctuary", "dawn_alcove"};
         for (uint32_t k = 0; k < 3u; ++k) {
             Bmesh micro = bmeshFromView(meshes[5u + k], kHeroNames[k]);
@@ -728,7 +728,7 @@ BooFilmSceneHandle* boo_film_scene_create(
         }
         s.city.modules.clear();
 
-        // from src/render/trilogy_renderer.cpp:1661-1863
+        // from src/render/trilogy_renderer.cpp
         {
             Bmesh vessel = buildHuangpuVessel();
             s.shanghaiVesselLocalBounds = vessel.bounds;
@@ -780,7 +780,7 @@ BooFilmSceneHandle* boo_film_scene_create(
             s.geometryInfo.push_back(g);
         };
 
-        // from src/render/trilogy_renderer.cpp:1771-1786
+        // from src/render/trilogy_renderer.cpp
         for (size_t g = 0; g < geometriesById.size(); ++g) {
             Part* part = geometriesById[g];
             allocateMeshId(*part, geometryLabels[g]);
@@ -1068,7 +1068,7 @@ bool boo_film_scene_prepare_frame_live(
         ? static_cast<uint32_t>(std::clamp<int64_t>(f.samplePosition / 2880000, 0, 2))
         : ((opts.visualMode == ShowVisualMode::FullFilm360s && filmTime >= 245.f && filmTime < 275.f) ? 1u : 2u);
 
-    // 1. Deforming cloth surfaces (from src/render/trilogy_renderer.cpp:2795-2804)
+    // 1. Deforming cloth surfaces (from src/render/trilogy_renderer.cpp)
     bool deformedAssigned = false;
     auto checkSurface = [&](BooFilmSceneHandle::DeformingSurface& surf, bool isBanner) {
         const bool wantActive = surf.ready && !deformedAssigned && !isM2 && riverSample < 0 && !orbital &&
@@ -1089,7 +1089,7 @@ bool boo_film_scene_prepare_frame_live(
     checkSurface(s.banner, true);
     checkSurface(s.canopy, false);
 
-    // 2. Assemble frame instances and draw batches (from src/render/trilogy_renderer.cpp:2806-3678)
+    // 2. Assemble frame instances and draw batches (from src/render/trilogy_renderer.cpp)
     s.frameInstances.clear();
     s.motionKeys.clear();
     s.batches.clear();
@@ -1099,7 +1099,7 @@ bool boo_film_scene_prepare_frame_live(
     s.rayOnlyPlacements.clear();
     s.citySelection = {};
 
-    // Glass frustum culling helper (from src/render/trilogy_renderer.cpp:2816-2818, 2870-2890)
+    // Glass frustum culling helper (from src/render/trilogy_renderer.cpp)
     float glassForward[3]{}, glassRight[3]{}, glassUp[3]{};
     for (int axis = 0; axis < 3; ++axis) glassForward[axis] = camera.target[axis] - camera.eye[axis];
     boo::film::normalize(glassForward);
@@ -1148,7 +1148,7 @@ bool boo_film_scene_prepare_frame_live(
         s.frameInstances.push_back(inst);
         if (s.motionEnabled) s.motionKeys.push_back((uint64_t(part.meshId) << 32u) | actor);
         if (!visible) return;
-        // from src/render/trilogy_renderer.cpp:2956-2971
+        // from src/render/trilogy_renderer.cpp
         if (isGlassMaterial(draw.mat)) {
             if (!include_glass) {
                 return;
@@ -1376,7 +1376,7 @@ bool boo_film_scene_prepare_frame_live(
     }
 
     // Horizon sectors, river craft, traffic capsules, airspace corridors & rooftop strobes
-    // (from src/render/trilogy_renderer.cpp:3233-3529)
+    // (from src/render/trilogy_renderer.cpp)
     if (!s.horizonSectors.empty() &&
         isHorizonBeltActive(opts.visualMode, act, filmTime, orbital, opts.isBenchmark, opts.graphicsSwitches)) {
         float hFwd[3], hRight[3], hUp[3];
@@ -1415,7 +1415,7 @@ bool boo_film_scene_prepare_frame_live(
         }
     }
 
-    // Story-synced media facade bands (from src/render/trilogy_renderer.cpp:3268-3298)
+    // Story-synced media facade bands (from src/render/trilogy_renderer.cpp)
     if (include_facade && !s.mediaFacades.empty()) {
         const uint32_t mfAov = std::min<uint32_t>(f.interactive.aovMode, 7u);
         const bool filmCameraLive = !f.interactive.exploreActive && f.interactive.blendWeight == 0.0f;
@@ -1659,7 +1659,7 @@ bool boo_film_scene_prepare_frame_live(
         }
     }
 
-    // Kettle / workout flock appended after base instances (from src/render/trilogy_renderer.cpp:3564-3678)
+    // Kettle / workout flock appended after base instances (from src/render/trilogy_renderer.cpp)
     if (!kettleBirds.empty()) {
         const auto& flockTemplates = s.birdTemplates[birdFrame.flockSpecies == 0u ? 0 : 1];
         const uint32_t flockParts = static_cast<uint32_t>(flockTemplates.size());
@@ -1749,7 +1749,7 @@ bool boo_film_scene_prepare_frame_live(
     out_frame->city_visible_placement_count = s.citySelection.visible;
     out_frame->city_ray_only_placement_count = s.citySelection.rayOnly;
 
-    // Populate bloom downsample/upsample & composite constants (src/render/m1_taipei_slice.cpp:3919-4020, 4553-4564)
+    // Populate bloom downsample/upsample & composite constants (src/render/m1_taipei_slice.cpp)
     const FilmPostChainConstants post = buildFilmPostChainConstants(f, camera, opts.width, opts.height, opts);
     out_frame->bloom_count = post.bloomCount;
     for (size_t m = 0; m < kNumBloomMips; ++m) {
@@ -1762,7 +1762,7 @@ bool boo_film_scene_prepare_frame_live(
     out_frame->halo_b_mip = post.haloBMip;
     std::memcpy(&out_frame->composite_constants, &post.composite, sizeof(BooFilmPostConstants));
 
-    // Populate SIREN64 tensor inputs & live particle simulation/draw constants (live_accelerators.cpp:2301-2308; m1_taipei_slice.cpp:3829-3917, 4388-4489)
+    // Populate SIREN64 tensor inputs & live particle simulation/draw constants (live_accelerators.cpp; m1_taipei_slice.cpp)
     const FilmLiveParticlesFrame liveParticles = buildFilmLiveParticlesFrame(f, camera, opts.width, opts.height, opts);
     std::copy_n(liveParticles.sirenParams.data(), 4, out_frame->siren_params);
     std::memcpy(&out_frame->particle_scene_constants, &liveParticles.scene, sizeof(BooFilmM1SceneConstants));

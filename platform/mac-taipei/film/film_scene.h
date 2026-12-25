@@ -93,7 +93,7 @@ typedef struct BooFilmFrameView {
     uint32_t glass_batch_count;
     BooFilmDeformPatch deform_patches[8];
     uint32_t deform_patch_count;
-    // Post chain constants (from src/render/m1_taipei_slice.cpp:3919-4020, 4553-4564 & src/render/m1_post.hpp:9-79)
+    // Post chain constants (from src/render/m1_taipei_slice.cpp & src/render/m1_post.hpp)
     uint32_t bloom_count;
     uint32_t bloom_widths[6];
     uint32_t bloom_heights[6];
@@ -102,7 +102,7 @@ typedef struct BooFilmFrameView {
     BooFilmPostConstants bloom_down_constants[6];
     BooFilmPostConstants bloom_up_constants[6];
     BooFilmPostConstants composite_constants;
-    // SIREN64 tensor caustics & HLSL live particles constants (from live_accelerators.cpp:2301-2308; m1_taipei_slice.cpp:3829-3917, 4388-4489)
+    // SIREN64 tensor caustics & HLSL live particles constants (from live_accelerators.cpp; m1_taipei_slice.cpp)
     float siren_params[4];
     BooFilmM1SceneConstants particle_scene_constants;
     BooFilmRotorWashConstants rotor_wash_constants;

@@ -55,18 +55,18 @@ private struct FilmTensorSubUniforms {
 }
 
 private struct FilmRasterTargets {
-    static let maxBloomMips = 6 // kNumBloomMips (from src/render/m1_post.hpp:9)
+    static let maxBloomMips = 6 // kNumBloomMips (from src/render/m1_post.hpp)
 
-    let width: Int                // 16:9 internal canvas width (from src/render/m1_taipei_slice.cpp:2114, 4732)
+    let width: Int                // 16:9 internal canvas width (from src/render/m1_taipei_slice.cpp)
     let height: Int               // 16:9 internal canvas height
-    let hdr: MTLTexture           // .rgba16Float  (SV_Target0, trilogy_renderer.cpp:2205; m1_taipei_slice.cpp:2123-2125)
-    let distance: MTLTexture      // .r32Float     (SV_Target1, trilogy_renderer.cpp:2205; m1_taipei_slice.cpp:2126-2128)
-    let dofDistance: MTLTexture   // .r32Float     (SV_Target7, trilogy_renderer.cpp:2207; m1_taipei_slice.cpp:2130, 2260)
-    let depth: MTLTexture         // .depth32Float (DSVFormat, trilogy_renderer.cpp:2136, 2207)
-    let glassColor: MTLTexture    // .rgba16Float  (gSceneColorCopy t13, trilogy_renderer.cpp:2902-2910)
-    let glassDistance: MTLTexture // .r32Float     (gSceneDepthCopy t14, trilogy_renderer.cpp:2904-2911)
-    let bloom: [MTLTexture]       // 6x .rgba16Float mip chain (m1_taipei_slice.cpp:2131-2139)
-    let canvasClean: MTLTexture   // .rgb10a2Unorm (DXGI_FORMAT_R10G10B10A2_UNORM, m1_taipei_slice.cpp:2141-2142)
+    let hdr: MTLTexture           // .rgba16Float  (SV_Target0, trilogy_renderer.cpp; m1_taipei_slice.cpp)
+    let distance: MTLTexture      // .r32Float     (SV_Target1, trilogy_renderer.cpp; m1_taipei_slice.cpp)
+    let dofDistance: MTLTexture   // .r32Float     (SV_Target7, trilogy_renderer.cpp; m1_taipei_slice.cpp)
+    let depth: MTLTexture         // .depth32Float (DSVFormat, trilogy_renderer.cpp)
+    let glassColor: MTLTexture    // .rgba16Float  (gSceneColorCopy t13, trilogy_renderer.cpp)
+    let glassDistance: MTLTexture // .r32Float     (gSceneDepthCopy t14, trilogy_renderer.cpp)
+    let bloom: [MTLTexture]       // 6x .rgba16Float mip chain (m1_taipei_slice.cpp)
+    let canvasClean: MTLTexture   // .rgb10a2Unorm (DXGI_FORMAT_R10G10B10A2_UNORM, m1_taipei_slice.cpp)
 
     init(device: MTLDevice, width: Int, height: Int, extraCanvasCleanUsage: MTLTextureUsage = []) throws {
         self.width = width
@@ -594,14 +594,14 @@ final class FilmMeshRenderer {
     private let blackTexture: MTLTexture
     private let dummyUiTextTex: MTLTexture
 
-    // 4 static samplers mirrored explicitly from src/render/trilogy_renderer.cpp:2096-2127
+    // 4 static samplers mirrored explicitly from src/render/trilogy_renderer.cpp
     private let linearClampSampler: MTLSamplerState
     private let anisoWrapSampler: MTLSamplerState
     private let equirectSampler: MTLSamplerState
     private let linearWrapSampler: MTLSamplerState
 
-    // Pipelines & depth-stencil states mirrored explicitly from src/render/trilogy_renderer.cpp:2133-2303
-    // and src/render/m1_taipei_slice.cpp:1666-1768, 3147-3215
+    // Pipelines & depth-stencil states mirrored explicitly from src/render/trilogy_renderer.cpp
+    // and src/render/m1_taipei_slice.cpp
     private let sirenTensorPipeline: MTLComputePipelineState?
     private let sirenScalarPipeline: MTLComputePipelineState
     private let tensorSubPipeline: MTLComputePipelineState
@@ -742,7 +742,7 @@ final class FilmMeshRenderer {
         cutoutPsBufScene    = try manifest.buffer("m2-mesh-cutout-ps", "Scene")
         cutoutPsBufDraw     = try manifest.buffer("m2-mesh-cutout-ps", "Draw")
 
-        // m2_facade_ps.hlsl:7, 149 is a zero-texture procedural LED louver shader reading cbuffer Scene (b0);
+        // m2_facade_ps.hlsl is a zero-texture procedural LED louver shader reading cbuffer Scene (b0);
         // shared PBR .btex textures loaded via Assets.swift remain bound on the color pass encoder.
         facadePsBufScene    = try manifest.buffer("m2-facade-ps", "Scene")
 
@@ -819,7 +819,7 @@ final class FilmMeshRenderer {
         presPsTexUiText      = try manifest.texture("present-fragment", "gUiTextTex")
         presPsSampClamp      = try manifest.sampler("present-fragment", "gLinearClamp")
 
-        // 2. Load film.metallib & build explicit PSOs and DepthStencilStates (trilogy_renderer.cpp:2133-2303; m1_taipei_slice.cpp:1666-1768, 3147-3215)
+        // 2. Load film.metallib & build explicit PSOs and DepthStencilStates (trilogy_renderer.cpp; m1_taipei_slice.cpp)
         let filmLibURL = resourcesURL.appendingPathComponent("film.metallib")
         let filmLibrary = try StartupTrace.span("library film.metallib") { try device.makeLibrary(URL: filmLibURL) }
         func filmFn(_ name: String) throws -> MTLFunction {
@@ -867,9 +867,9 @@ final class FilmMeshRenderer {
         let psComposite = try filmFn("PSCompositeCanvas")
         let psPresent = try filmFn("PSPresentLetterboxHud")
 
-        // Depth prepass PSOs (src/render/trilogy_renderer.cpp:2133-2170):
+        // Depth prepass PSOs (src/render/trilogy_renderer.cpp):
         //   NumRenderTargets = 0, DSVFormat = DXGI_FORMAT_D32_FLOAT, SampleCount = 1,
-        //   InputLayout = empty (VSMain pulls 64B Vertex structs from StructuredBuffer<Vertex> t0, m2_mesh.hlsl:3015-3017)
+        //   InputLayout = empty (VSMain pulls 64B Vertex structs from StructuredBuffer<Vertex> t0, m2_mesh.hlsl)
         let depthDesc = MTLRenderPipelineDescriptor()
         depthDesc.label = "Film depthOpaque"
         depthDesc.vertexFunction = vsMain
@@ -887,7 +887,7 @@ final class FilmMeshRenderer {
         depthDesc.fragmentFunction = psDepthCutout
         let depthCutout = renderPipeline(depthDesc)
 
-        // Mesh opaque, cutout, and sky PSOs (src/render/trilogy_renderer.cpp:2200-2208, 2238, 2297-2302):
+        // Mesh opaque, cutout, and sky PSOs (src/render/trilogy_renderer.cpp):
         //   BlendEnable = FALSE, RenderTargetWriteMask = ALL,
         //   RTV[0] = RGBA16F (color), RTV[1] = R32F (distance), RTV[7] = R32F (dofDistance), DSV = D32F
         func configureColorAttachments(_ desc: MTLRenderPipelineDescriptor) {
@@ -927,14 +927,14 @@ final class FilmMeshRenderer {
         meshDesc.fragmentFunction = psMainCutout
         let meshCutout = renderPipeline(meshDesc)
 
-        // Media facade PSO (src/render/trilogy_renderer.cpp:2216-2222):
+        // Media facade PSO (src/render/trilogy_renderer.cpp):
         //   facadeDesc = pd; facadeDesc.PS = m2_facade_ps;
         //   BlendEnable = FALSE, RenderTargetWriteMask = ALL, CullMode = NONE, DepthFunc = EQUAL, DepthWriteMask = ZERO
         meshDesc.label = "Film mediaFacade"
         meshDesc.fragmentFunction = psMediaFacade
         let facade = renderPipeline(meshDesc)
 
-        // Refractive glass PSO (src/render/trilogy_renderer.cpp:2224-2236):
+        // Refractive glass PSO (src/render/trilogy_renderer.cpp):
         //   pane = pd; pane.PS = m2_mesh_glass_ps;
         //   BlendEnable = FALSE, RenderTargetWriteMask = ALL (PSMainGlass refracts gSceneColorCopy/gSceneDepthCopy in-shader),
         //   DepthWriteMask = ALL, DepthFunc = LESS_EQUAL; CullMode = BACK (s.rasterGlass) or NONE for twoSided (s.rasterGlassTwoSided)
@@ -956,12 +956,12 @@ final class FilmMeshRenderer {
         skyDesc.stencilAttachmentPixelFormat = .invalid
         let sky = renderPipeline(skyDesc)
 
-        // Orbital cutaway sky PSO (src/render/trilogy_renderer.cpp:2298-2302: DepthEnable = FALSE, DSVFormat = UNKNOWN)
+        // Orbital cutaway sky PSO (src/render/trilogy_renderer.cpp: DepthEnable = FALSE, DSVFormat = UNKNOWN)
         skyDesc.label = "Film orbitalSky"
         skyDesc.depthAttachmentPixelFormat = .invalid
         let orbitalSky = renderPipeline(skyDesc)
 
-        // Depth-stencil states mirrored explicitly from src/render/trilogy_renderer.cpp:2135, 2204, 2297, 2300
+        // Depth-stencil states mirrored explicitly from src/render/trilogy_renderer.cpp
         func makeDepthState(label: String, compare: MTLCompareFunction, write: Bool) throws -> MTLDepthStencilState {
             let dd = MTLDepthStencilDescriptor()
             dd.label = label
@@ -980,10 +980,10 @@ final class FilmMeshRenderer {
         glassLessEqualWriteDepthState = try makeDepthState(label: "Glass LESS_EQUAL+WRITE", compare: .lessEqual, write: true)
         // Sky: DepthEnable=TRUE, DepthWriteMask=ZERO, DepthFunc=LESS_EQUAL (:2297)
         skyLessEqualDepthState = try makeDepthState(label: "Sky LESS_EQUAL+NOWRITE", compare: .lessEqual, write: false)
-        // Orbital sky & post/present passes: DepthEnable=FALSE (:2300, m1_taipei_slice.cpp:1666, 3147)
+        // Orbital sky & post/present passes: DepthEnable=FALSE (trilogy_renderer.cpp, m1_taipei_slice.cpp)
         orbitalDepthState = try makeDepthState(label: "Orbital/Post ALWAYS+NOWRITE", compare: .always, write: false)
 
-        // Post & present PSOs mirrored explicitly from src/render/m1_taipei_slice.cpp:1666-1768, 3147-3215
+        // Post & present PSOs mirrored explicitly from src/render/m1_taipei_slice.cpp
         func makePostPipeline(
             label: String,
             vertex: MTLFunction,
@@ -1011,7 +1011,7 @@ final class FilmMeshRenderer {
             c0.pixelFormat = format
             c0.writeMask = .all
             if additive {
-                // src/render/m1_taipei_slice.cpp:3154-3160 (psoBloomUpAdditive)
+                // src/render/m1_taipei_slice.cpp (psoBloomUpAdditive)
                 c0.isBlendingEnabled = true
                 c0.sourceRGBBlendFactor = .one
                 c0.destinationRGBBlendFactor = .one
@@ -1025,7 +1025,7 @@ final class FilmMeshRenderer {
             return renderPipeline(pd)
         }
 
-        // psoParticles3D: RGBA16F SceneHDR, additive blend ONE+ONE (alpha ONE+ZERO), DepthEnable=FALSE (src/render/m1_taipei_slice.cpp:3154-3161, 3215-3217, 4470)
+        // psoParticles3D: RGBA16F SceneHDR, additive blend ONE+ONE (alpha ONE+ZERO), DepthEnable=FALSE (src/render/m1_taipei_slice.cpp)
         let particlesRender = makePostPipeline(
             label: "Film PSLiveParticles",
             vertex: vsParticles,
@@ -1033,7 +1033,7 @@ final class FilmMeshRenderer {
             format: .rgba16Float,
             additive: true)
 
-        // psoBloomDown: RGBA16F, BlendEnable=FALSE (src/render/m1_taipei_slice.cpp:3207-3208)
+        // psoBloomDown: RGBA16F, BlendEnable=FALSE (src/render/m1_taipei_slice.cpp)
         let bloomDown = makePostPipeline(
             label: "Film PSBloomDownsample",
             vertex: vsFullscreen,
@@ -1041,7 +1041,7 @@ final class FilmMeshRenderer {
             format: .rgba16Float,
             additive: false)
 
-        // psoBloomUpAdditive: RGBA16F, additive blend ONE+ONE (src/render/m1_taipei_slice.cpp:3210-3211)
+        // psoBloomUpAdditive: RGBA16F, additive blend ONE+ONE (src/render/m1_taipei_slice.cpp)
         let bloomUp = makePostPipeline(
             label: "Film PSBloomUpsample",
             vertex: vsFullscreen,
@@ -1049,7 +1049,7 @@ final class FilmMeshRenderer {
             format: .rgba16Float,
             additive: true)
 
-        // psoCompositeCanvas: R10G10B10A2_UNORM (.rgb10a2Unorm), BlendEnable=FALSE (src/render/m1_taipei_slice.cpp:2141-2142, 3213-3214)
+        // psoCompositeCanvas: R10G10B10A2_UNORM (.rgb10a2Unorm), BlendEnable=FALSE (src/render/m1_taipei_slice.cpp)
         let composite = makePostPipeline(
             label: "Film PSCompositeCanvas",
             vertex: vsComposite,
@@ -1057,7 +1057,7 @@ final class FilmMeshRenderer {
             format: .rgb10a2Unorm,
             additive: false)
 
-        // psoPresentClean / psoCaptureClean: 8-bit swapchain/capture (.bgra8Unorm), BlendEnable=FALSE (src/render/m1_taipei_slice.cpp:1749-1764)
+        // psoPresentClean / psoCaptureClean: 8-bit swapchain/capture (.bgra8Unorm), BlendEnable=FALSE (src/render/m1_taipei_slice.cpp)
         let present = makePostPipeline(
             label: "Film PSPresentLetterboxHud (clean)",
             vertex: vsFullscreen,
@@ -1100,7 +1100,7 @@ final class FilmMeshRenderer {
         try StartupTrace.span("baked physics") { try evaluator.preloadAll() }
         self.bakedEvaluator = evaluator
 
-        // 320x180 RGBA16F Tensor substitute field (from src/render/m1_taipei_slice.cpp:4142-4165)
+        // 320x180 RGBA16F Tensor substitute field (from src/render/m1_taipei_slice.cpp)
         let tensorDesc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .rgba16Float, width: 320, height: 180, mipmapped: false)
         tensorDesc.storageMode = .private
@@ -1111,7 +1111,7 @@ final class FilmMeshRenderer {
         tensorTex.label = "Film tensorField"
         tensorFieldTex = tensorTex
 
-        // Placeholder textures for PSPresentLetterboxHud unbound slots (src/render/m1_taipei_slice.cpp:1947-1951, 3285-3295):
+        // Placeholder textures for PSPresentLetterboxHud unbound slots (src/render/m1_taipei_slice.cpp):
         //   t2 gCodecDecodedTex (RGBA8_UNORM; unused when codecHwTexValid==0 -> sampleShaderCodecSubstitute)
         //   t3 gUiTextTex (R8_UNORM null SRV in English / clean mode when gHudFlags bits 16..17 are 0)
         let codecDummyDesc = MTLTextureDescriptor.texture2DDescriptor(
@@ -1132,7 +1132,7 @@ final class FilmMeshRenderer {
         dummyUiTextTex = uiTextDummy
 
         // All 8 committed .bmesh files, checked through AssetCatalog (SHA-256 + 64 B vertex stride check)
-        // matching Vertex {p@0, n@16, uv@32, tangent@48} in docs/shader-reflection/m2-mesh-vs.json and film_core.h:210-214.
+        // matching Vertex {p@0, n@16, uv@32, tangent@48} in docs/shader-reflection/m2-mesh-vs.json and film_core.h.
         let meshes = try meshFiles.map { try $0.value() }
         defer { withExtendedLifetime(meshes) {} }
         for (stem, mesh) in zip(meshStems, meshes) where mesh.view.vertex_stride != 64 {
@@ -1140,7 +1140,7 @@ final class FilmMeshRenderer {
         }
         let bmeshViews = meshes.map(\.view)
 
-        // Assemble unified vertex/index/meshFirstIndices/cityLights/mediaFacades buffers (trilogy_renderer.cpp:1454-1870)
+        // Assemble unified vertex/index/meshFirstIndices/cityLights/mediaFacades buffers (trilogy_renderer.cpp)
         var staticBufs = BooFilmStaticBuffers()
         var sceneErr = [CChar](repeating: 0, count: 256)
         let rawScene: OpaquePointer? = StartupTrace.span("scene geometry assembly") { bmeshViews.withUnsafeBufferPointer { viewsPtr in
@@ -1175,7 +1175,7 @@ final class FilmMeshRenderer {
         let particleBufBytes = Self.maxSubParticles * 32 // GpuLiveParticle = 32 B
 
         // All static buffers live in .storageModePrivate; per-frame deforming cloth patches (wind_banner /
-        // canopy_cloth, trilogy_renderer.cpp:889-917) stage into a 3-slot ring buffer and copy via GPU blit.
+        // canopy_cloth, trilogy_renderer.cpp) stage into a 3-slot ring buffer and copy via GPU blit.
         guard let vbStage = device.makeBuffer(bytes: vPtr, length: vbBytes, options: .storageModeShared),
               let ibStage = device.makeBuffer(bytes: iPtr, length: ibBytes, options: .storageModeShared),
               let fbStage = device.makeBuffer(bytes: fPtr, length: fbBytes, options: .storageModeShared),
@@ -1267,7 +1267,7 @@ final class FilmMeshRenderer {
         self.deformStagingBuffers = deformRing
         self.deformStagingCapacities = Array(repeating: initialDeformBytes, count: Self.frameRingSlots)
 
-        // 4. Static samplers mirrored explicitly from src/render/trilogy_renderer.cpp:2096-2127
+        // 4. Static samplers mirrored explicitly from src/render/trilogy_renderer.cpp
         func makeSampler(
             label: String,
             sAddr: MTLSamplerAddressMode,
@@ -1297,22 +1297,22 @@ final class FilmMeshRenderer {
             return st
         }
 
-        // s0: linearClamp (src/render/trilogy_renderer.cpp:2097-2101)
+        // s0: linearClamp (src/render/trilogy_renderer.cpp)
         linearClampSampler = try makeSampler(
             label: "s0 linearClamp",
             sAddr: .clampToEdge, tAddr: .clampToEdge, rAddr: .clampToEdge,
             maxAniso: 1, lodBias: 0.0)
-        // s1: anisoWrap (src/render/trilogy_renderer.cpp:2103-2109: ANISOTROPIC, WRAP, MipLODBias=-0.25, MaxAnisotropy=16)
+        // s1: anisoWrap (src/render/trilogy_renderer.cpp: ANISOTROPIC, WRAP, MipLODBias=-0.25, MaxAnisotropy=16)
         anisoWrapSampler = try makeSampler(
             label: "s1 anisoWrap",
             sAddr: .repeat, tAddr: .repeat, rAddr: .repeat,
             maxAniso: 16, lodBias: -0.25)
-        // s2: equirectSampler (src/render/trilogy_renderer.cpp:2111-2117: LINEAR, U=WRAP, V=CLAMP, W=CLAMP)
+        // s2: equirectSampler (src/render/trilogy_renderer.cpp: LINEAR, U=WRAP, V=CLAMP, W=CLAMP)
         equirectSampler = try makeSampler(
             label: "s2 equirectSampler",
             sAddr: .repeat, tAddr: .clampToEdge, rAddr: .clampToEdge,
             maxAniso: 1, lodBias: 0.0)
-        // s3: linearWrap (src/render/trilogy_renderer.cpp:2121-2126: LINEAR, WRAP, MipLODBias=+0.25)
+        // s3: linearWrap (src/render/trilogy_renderer.cpp: LINEAR, WRAP, MipLODBias=+0.25)
         linearWrapSampler = try makeSampler(
             label: "s3 linearWrap",
             sAddr: .repeat, tAddr: .repeat, rAddr: .repeat,
@@ -1774,7 +1774,7 @@ final class FilmMeshRenderer {
         }
         let destWidth = destination.width
         let destHeight = destination.height
-        // 16:9 letterbox rectangle inside destination target (src/render/m1_scene.cpp:359-387; m1_taipei_slice.cpp:4732)
+        // 16:9 letterbox rectangle inside destination target (src/render/m1_scene.cpp; m1_taipei_slice.cpp)
         let lb = boo_film_letterbox_16x9(UInt32(destWidth), UInt32(destHeight))
         let outputCanvasWidth = max(1, Int(lb.width.rounded()))
         let outputCanvasHeight = max(1, Int(lb.height.rounded()))
@@ -1880,8 +1880,8 @@ final class FilmMeshRenderer {
             memcpy(activeInstanceBuffer.contents(), instSrc, instCount * 112)
         }
 
-        // Apply any deforming cloth vertex patches (wind_banner / canopy_cloth, src/render/trilogy_renderer.cpp:913-917)
-        // and zero the verified counter buffer via GPU blit (src/render/trilogy_renderer.cpp:3797).
+        // Apply any deforming cloth vertex patches (wind_banner / canopy_cloth, src/render/trilogy_renderer.cpp)
+        // and zero the verified counter buffer via GPU blit (src/render/trilogy_renderer.cpp).
         // `appliedPatches` lists only patches actually copied below; the ray scene may trust nothing else.
         var appliedPatches: [FilmRayReceiverAtlas.AppliedPatch] = []
         var appliedPatchData: [GatePatchData] = []
@@ -2028,7 +2028,7 @@ final class FilmMeshRenderer {
 
         // 1. Update 320x180 RGBA16F tensorField via 64-layer SIREN network:
         //    Metal 4 cooperative tensors on Apple GPU family 10+, scalar SIREN64 fallback below or with --no-tensor
-        //    (from src/render/m1_taipei_slice.cpp:4098-4141 & src/render/live_accelerators.cpp:2301-2308)
+        //    (from src/render/m1_taipei_slice.cpp & src/render/live_accelerators.cpp)
         //    Only the city's surfaces, glass and sky sample it, and the view from orbit draws none of them.
         if canonical { lastFrameSampledCaustics = !frameView.is_orbital }
         if !frameView.is_orbital {
@@ -2062,7 +2062,7 @@ final class FilmMeshRenderer {
             compute.endEncoding()
         }
 
-        // Helper configuring explicit rasterizer state on every render encoder (src/render/trilogy_renderer.cpp:2134, 2203, 3827)
+        // Helper configuring explicit rasterizer state on every render encoder (src/render/trilogy_renderer.cpp)
         func configureRasterizer(_ encoder: MTLRenderCommandEncoder, targetWidth: Int = width, targetHeight: Int = height) {
             // D3D12 FrontCounterClockwise = FALSE (clockwise is front); clip-space +Y is up and viewport (0,0) is top-left
             // identically in D3D12 and Metal (no -fvk-invert-y), so .clockwise preserves SV_IsFrontFace / [[front_facing]].
@@ -2295,9 +2295,9 @@ final class FilmMeshRenderer {
         var drawCB = FilmMetalDrawUniforms(frameView.draw_constants)
 
         if frameView.is_orbital {
-            // Orbital cutaway path at 295-301 s (src/render/m1_taipei_slice.cpp:4204-4206, 4373-4379; trilogy_renderer.cpp:2298-2302, 4426-4477)
-            // PSSky writes o.distance = kSceneFar and o.dofDistance = kSceneFar (assets/shaders/m2_mesh.hlsl:4821-4822),
-            // matching D3D12's post-orbital CopyResource(sceneDofDepth, sceneDepth) at m1_taipei_slice.cpp:4373-4379.
+            // Orbital cutaway path at 295-301 s (src/render/m1_taipei_slice.cpp; trilogy_renderer.cpp)
+            // PSSky writes o.distance = kSceneFar and o.dofDistance = kSceneFar (assets/shaders/m2_mesh.hlsl),
+            // matching D3D12's post-orbital CopyResource(sceneDofDepth, sceneDepth) at m1_taipei_slice.cpp.
             let orbPass = MTLRenderPassDescriptor()
             orbPass.colorAttachments[0].texture = targets.hdr
             orbPass.colorAttachments[0].loadAction = .dontCare
@@ -2324,7 +2324,7 @@ final class FilmMeshRenderer {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             enc.endEncoding()
         } else {
-            // 2. Depth prepass: clear D32F to 1.0, draw opaque (FacadeFilter::All) then cutout (src/render/trilogy_renderer.cpp:3826, 4131-4134)
+            // 2. Depth prepass: clear D32F to 1.0, draw opaque (FacadeFilter::All) then cutout (src/render/trilogy_renderer.cpp)
             let depthPass = MTLRenderPassDescriptor()
             depthPass.depthAttachment.texture = targets.depth
             depthPass.depthAttachment.loadAction = .clear
@@ -2349,7 +2349,7 @@ final class FilmMeshRenderer {
             depthEnc.setFragmentSamplerState(anisoWrapSampler, index: depthCutPsSampAnisoWrap)
             depthEnc.setFragmentSamplerState(linearWrapSampler, index: depthCutPsSampLinearWrap)
 
-            // 2a. Depth opaque batches (FacadeFilter::All — includes mediaFacade bands so DepthFunc=EQUAL passes in color pass, trilogy_renderer.cpp:4132)
+            // 2a. Depth opaque batches (FacadeFilter::All — includes mediaFacade bands so DepthFunc=EQUAL passes in color pass, trilogy_renderer.cpp)
             depthEnc.setRenderPipelineState(depthOpaquePipeline)
             for batch in batches where !batch.cutout {
                 drawCB.instanceBase = batch.first
@@ -2361,7 +2361,7 @@ final class FilmMeshRenderer {
                     instanceCount: Int(batch.count))
             }
 
-            // 2b. Depth cutout batches (FacadeFilter::All, trilogy_renderer.cpp:4133)
+            // 2b. Depth cutout batches (FacadeFilter::All, trilogy_renderer.cpp)
             depthEnc.setRenderPipelineState(depthCutoutPipeline)
             for batch in batches where batch.cutout {
                 drawCB.instanceBase = batch.first
@@ -2375,7 +2375,7 @@ final class FilmMeshRenderer {
             depthEnc.endEncoding()
 
             // 3. Color pass: opaque NonFacade (DEPTH EQUAL), cutout All (DEPTH EQUAL), facade FacadeOnly (DEPTH EQUAL),
-            //    sky last at z=1.0 (DEPTH LESS_EQUAL) (src/render/trilogy_renderer.cpp:4135-4148)
+            //    sky last at z=1.0 (DEPTH LESS_EQUAL) (src/render/trilogy_renderer.cpp)
             let needGlassPass = !glassBatches.isEmpty
             let colorPass = MTLRenderPassDescriptor()
             colorPass.colorAttachments[0].texture = targets.hdr
@@ -2391,7 +2391,7 @@ final class FilmMeshRenderer {
             colorPass.colorAttachments[7].texture = targets.dofDistance
             colorPass.colorAttachments[7].loadAction = .clear
             colorPass.colorAttachments[7].clearColor = MTLClearColor(red: 3200.0, green: 0, blue: 0, alpha: 0)
-            // Always .store optical DoF distance so PSCompositeCanvas (gDofDistTex, t3) can read it (m1_taipei_slice.cpp:2260, 4027).
+            // Always .store optical DoF distance so PSCompositeCanvas (gDofDistTex, t3) can read it (m1_taipei_slice.cpp).
             colorPass.colorAttachments[7].storeAction = .store
 
             colorPass.depthAttachment.texture = targets.depth
@@ -2508,7 +2508,7 @@ final class FilmMeshRenderer {
                 bound = next
             }
 
-            // 3a. Opaque non-facade mesh pass (FacadeFilter::NonFacade, DepthFunc = EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp:4137)
+            // 3a. Opaque non-facade mesh pass (FacadeFilter::NonFacade, DepthFunc = EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp)
             // (The split encoder's attachments differ from the mesh pipeline's, so it never binds that pipeline.)
             if splitTargets == nil { colorEnc.setRenderPipelineState(meshOpaquePipeline) }
             colorEnc.setDepthStencilState(meshEqualDepthState)
@@ -2610,7 +2610,7 @@ final class FilmMeshRenderer {
                 colorEnc.setDepthStencilState(meshEqualDepthState)
             }
 
-            // 3b. Alpha cutout mesh pass (FacadeFilter::All, DepthFunc = EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp:4138)
+            // 3b. Alpha cutout mesh pass (FacadeFilter::All, DepthFunc = EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp)
             colorEnc.setRenderPipelineState(meshCutoutPipeline)
             if bound != .raster { bindRasterFragment(); bound = .raster }
             colorEnc.setFragmentBytes(&sceneCB, length: MemoryLayout<BooFilmSceneConstants>.size, index: cutoutPsBufScene)
@@ -2638,7 +2638,7 @@ final class FilmMeshRenderer {
                     instanceCount: Int(batch.count))
             }
 
-            // 3c. Media facade pass (FacadeFilter::FacadeOnly, DepthFunc = EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp:4139-4145)
+            // 3c. Media facade pass (FacadeFilter::FacadeOnly, DepthFunc = EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp)
             if hasFacadeBatches {
                 if bound != .raster { bindRasterFragment(); bound = .raster }
                 colorEnc.setRenderPipelineState(facadePipeline)
@@ -2654,7 +2654,7 @@ final class FilmMeshRenderer {
                 }
             }
 
-            // 3d. Sky pass last at z = 1.0 (DepthFunc = LESS_EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp:4148)
+            // 3d. Sky pass last at z = 1.0 (DepthFunc = LESS_EQUAL, DepthWriteMask = ZERO, trilogy_renderer.cpp)
             colorEnc.setDepthStencilState(skyLessEqualDepthState)
             if let snap = raySnapshot, let ray = rayLighting {
                 try bindRay(.sky, snap, ray)
@@ -2670,7 +2670,7 @@ final class FilmMeshRenderer {
             colorEnc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
             colorEnc.endEncoding()
 
-            // 4. Refractive glass snapshot & glass pass (src/render/trilogy_renderer.cpp:2224-2236, 4151-4191)
+            // 4. Refractive glass snapshot & glass pass (src/render/trilogy_renderer.cpp)
             // The snapshot blit also runs for a gate's explicit pre-glass diagnostic request, even with no glass draws.
             if needGlassPass || gatePreGlassRequested {
                 guard let snapBlit = command.makeBlitCommandEncoder() else {
@@ -2743,8 +2743,8 @@ final class FilmMeshRenderer {
 
                 for batch in glassBatches {
                     rayReport.glassRasterBatches += 1
-                    // batch.two_sided -> s.rasterGlassTwoSided (CullMode = NONE, trilogy_renderer.cpp:2230, 4188);
-                    // otherwise -> s.rasterGlass (CullMode = BACK, trilogy_renderer.cpp:2226, 4188)
+                    // batch.two_sided -> s.rasterGlassTwoSided (CullMode = NONE, trilogy_renderer.cpp);
+                    // otherwise -> s.rasterGlass (CullMode = BACK, trilogy_renderer.cpp)
                     glassEnc.setCullMode(batch.two_sided ? .none : .back)
                     drawCB.instanceBase = batch.first
                     glassEnc.setVertexBytes(&drawCB, length: MemoryLayout<FilmMetalDrawUniforms>.size, index: vsBufDraw)
@@ -2793,7 +2793,7 @@ final class FilmMeshRenderer {
 
         // 4.5. Pass 1.5: Live 3D Particle Simulation (CSLiveParticlesSub, 8192 GpuLiveParticle x 32 B)
         //      + Instanced Soft-Depth Additive HDR Shading (VSLiveParticles + PSLiveParticles)
-        //      (from src/render/m1_taipei_slice.cpp:4388-4489; assets/shaders/m1_taipei_slice.hlsl:5318-5770)
+        //      (from src/render/m1_taipei_slice.cpp; assets/shaders/m1_taipei_slice.hlsl)
         // Also publish the orbital fallback. A cut must not retain the previous shot's ray badges.
         rayLighting?.lastReport = rayReport
         lastFrameDrewParticles = particlesEnabled && frameView.particle_draw_active && frameView.particle_draw_instances > 0
@@ -2900,7 +2900,7 @@ final class FilmMeshRenderer {
         } else if canonical { resetMotionBlur() }
 
         // 5. Pass 2A & 2B: Six-Level Karis 13-Tap Downsample + Weighted 9-Tap Tent Additive HDR Bloom
-        //    (from src/render/m1_taipei_slice.cpp:3931-3974; src/render/m1_post.hpp:9-64; assets/shaders/m1_taipei_slice.hlsl:1637-1728)
+        //    (from src/render/m1_taipei_slice.cpp; src/render/m1_post.hpp; assets/shaders/m1_taipei_slice.hlsl)
         let bloomCount = bloomEnabled ? max(1, min(FilmRasterTargets.maxBloomMips, Int(frameView.bloom_count))) : 0
         try withUnsafePointer(to: &frameView.bloom_down_constants) { tuplePtr in
             let downCBs = UnsafeRawPointer(tuplePtr).assumingMemoryBound(to: BooFilmPostConstants.self)
@@ -2937,7 +2937,7 @@ final class FilmMeshRenderer {
                     let dstTex = targets.bloom[dstIdx]
                     let pass = MTLRenderPassDescriptor()
                     pass.colorAttachments[0].texture = dstTex
-                    pass.colorAttachments[0].loadAction = .load // additive blend onto dstTex (m1_taipei_slice.cpp:3955, 3966)
+                    pass.colorAttachments[0].loadAction = .load // additive blend onto dstTex (m1_taipei_slice.cpp)
                     pass.colorAttachments[0].storeAction = .store
                     guard let enc = command.makeRenderCommandEncoder(descriptor: pass) else {
                         throw PreviewError("Could not start film bloom upsample pass \(srcIdx)->\(dstIdx).")
@@ -2959,7 +2959,7 @@ final class FilmMeshRenderer {
         // 6. Pass 3: Clean 16:9 Canvas Composite into R10G10B10A2_UNORM (.rgb10a2Unorm) CanvasClean
         //    Bokeh DoF, lateral CA, anamorphic streaks, lens ghosts/halo, halation, CDL+OkLab act print grade,
         //    sample-deterministic film grain & 10-bit IGN dither
-        //    (from src/render/m1_taipei_slice.cpp:3980-4031; assets/shaders/m1_taipei_slice.hlsl:1818-2070)
+        //    (from src/render/m1_taipei_slice.cpp; assets/shaders/m1_taipei_slice.hlsl)
         do {
             let compPass = MTLRenderPassDescriptor()
             compPass.colorAttachments[0].texture = targets.canvasClean
@@ -3050,7 +3050,7 @@ final class FilmMeshRenderer {
         try captureClean?(presentSrcTex)
 
         // 7. Pass 4: Swapchain / Capture 16:9 Letterbox Catmull-Rom Blit + Codec Substitute + 8-bit IGN Dither
-        //    (from src/render/m1_taipei_slice.cpp:4712-5021, 5346-5353; assets/shaders/m1_taipei_slice.hlsl:2224-2254, 3080-3180, 5238-5275)
+        //    (from src/render/m1_taipei_slice.cpp; assets/shaders/m1_taipei_slice.hlsl)
         let presentPassDesc: MTLRenderPassDescriptor
         var scratchForFlip: MTLTexture?
         if flipVertical {

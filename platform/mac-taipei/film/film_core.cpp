@@ -31,21 +31,21 @@ namespace boo::film {
 
 namespace {
 
-// from src/render/trilogy_renderer.cpp:111-113
+// from src/render/trilogy_renderer.cpp
 constexpr float kOrchidRoot[3]{0.03f, -2.68f, 0.34f};
 
-// from src/render/trilogy_renderer.cpp:220-221
+// from src/render/trilogy_renderer.cpp
 constexpr float kDamperCentre[3] = {0.f, 409.5f, 0.f};
 constexpr float kDamperPivotY = 426.8f;
 
-// from src/audio/audio_reactive.cpp:9,78-81
+// from src/audio/audio_reactive.cpp
 uint32_t packAudioReactive(const AudioReactiveState& s) noexcept {
     auto clamp01 = [](float v) noexcept { return std::min(1.0f, std::max(0.0f, v)); };
     auto q = [&](float v) noexcept { return static_cast<uint32_t>(clamp01(v) * 255.0f + 0.5f); };
     return q(s.low) | (q(s.mid) << 8u) | (q(s.high) << 16u) | (q(s.beat) << 24u);
 }
 
-// from src/render/m1_taipei_slice.cpp:352-371
+// from src/render/m1_taipei_slice.cpp
 void normalize3(float v[3]) noexcept {
     const float len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
     if (len > 1e-6f) {
@@ -63,7 +63,7 @@ void cross3(const float a[3], const float b[3], float out[3]) noexcept {
 
 } // namespace
 
-// from src/render/trilogy_renderer.cpp:80-88
+// from src/render/trilogy_renderer.cpp
 void composeAffine(const float* outer, const float* inner, float* result) noexcept {
     for (int row = 0; row < 3; ++row) {
         const float* a = outer + 4 * row;
@@ -74,7 +74,7 @@ void composeAffine(const float* outer, const float* inner, float* result) noexce
     }
 }
 
-// from src/render/trilogy_renderer.cpp:92-107
+// from src/render/trilogy_renderer.cpp
 BirdTransforms articulateCityBird(const boo::BirdFlightPose& pose) noexcept {
     BirdTransforms transforms{};
     writeModelTransform(transforms[0].data(), pose.center.data(), pose.yaw, pose.pitch, pose.roll, pose.scale);
@@ -92,12 +92,12 @@ BirdTransforms articulateCityBird(const boo::BirdFlightPose& pose) noexcept {
     return transforms;
 }
 
-// from src/render/trilogy_renderer.cpp:115-117
+// from src/render/trilogy_renderer.cpp
 float cityFlightMotion(const FrameContext& f) noexcept {
     return boo::cityFlightMotion(f.reducedFlash, f.motionScale);
 }
 
-// from src/render/trilogy_renderer.cpp:2728-2737, 3084-3185, 3564-3678
+// from src/render/trilogy_renderer.cpp
 EvaluatedBirdFrame evaluateFilmBirdsFrame(
     const FrameContext& f,
     ShowVisualMode visualMode,
@@ -209,7 +209,7 @@ EvaluatedBirdFrame evaluateFilmBirdsFrame(
     return out;
 }
 
-// from src/render/trilogy_renderer.cpp:119-152
+// from src/render/trilogy_renderer.cpp
 void poseOrchid(DrawConstants& draw, uint32_t part, float reveal, float time,
                 float movement, float phase, float rotorWash) noexcept {
     const float wind = terraceBreeze(time, phase); // the shared wind field (boo/wind_field.hpp)
@@ -245,7 +245,7 @@ void poseOrchid(DrawConstants& draw, uint32_t part, float reveal, float time,
     composeAffine(rooted, blade, draw.rows);
 }
 
-// from src/render/trilogy_renderer.cpp:154-175
+// from src/render/trilogy_renderer.cpp
 DrawConstants driftingPetal(uint32_t index, float time, float movement, float visibility) noexcept {
     // Stagger launch, fall and tumble. Shrink at both ends so the reset is invisible.
     const float seed = float(index);
@@ -269,7 +269,7 @@ DrawConstants driftingPetal(uint32_t index, float time, float movement, float vi
     return draw;
 }
 
-// from src/render/trilogy_renderer.cpp:178-205
+// from src/render/trilogy_renderer.cpp
 bool fillInstanceData(const DrawConstants& dc, uint32_t meshId, uint32_t seed, InstanceData& out) noexcept {
     out = InstanceData{};
     std::copy_n(dc.rows, 12, out.world);
@@ -299,7 +299,7 @@ InstanceData makeInstanceData(const DrawConstants& dc, uint32_t meshId, uint32_t
     return out;
 }
 
-// from src/render/trilogy_renderer.cpp:223-268
+// from src/render/trilogy_renderer.cpp
 uint32_t splitTaipeiDamper(Bmesh& mesh) {
     const size_t subCount = mesh.submeshes.size();
     uint32_t moved = 0;
@@ -343,7 +343,7 @@ uint32_t splitTaipeiDamper(Bmesh& mesh) {
     return moved;
 }
 
-// from src/render/trilogy_renderer.cpp:276-287
+// from src/render/trilogy_renderer.cpp
 MotionRows cameraClipRows(const SceneConstants& c) noexcept {
     MotionRows rows{};
     const float fy = 1.f / std::tan(c.fov * 0.5f);
@@ -357,7 +357,7 @@ MotionRows cameraClipRows(const SceneConstants& c) noexcept {
     return rows;
 }
 
-// from src/render/trilogy_renderer.cpp:290-295
+// from src/render/trilogy_renderer.cpp
 float halton(uint32_t i, uint32_t b) noexcept {
     float f = 1, r = 0;
     while (i) { f /= float(b); r += f * float(i % b); i /= b; }
@@ -387,7 +387,7 @@ void cross(const float a[3], const float b[3], float r[3]) noexcept {
 bool isCutoutMaterial(uint32_t m) noexcept { return m == 29u || m == 36u; }
 bool isGlassMaterial(uint32_t m) noexcept { return m == 3u || m == 4u || m == 18u || m == 35u || m == 40u; }
 
-// from src/render/trilogy_renderer.cpp:296-353
+// from src/render/trilogy_renderer.cpp
 uint16_t floatToHalfBits(float val) noexcept {
     if (!std::isfinite(val)) return 0u;
     val = std::clamp(val, -65504.0f, 65504.0f);
@@ -445,7 +445,7 @@ void buildColumnMajorCameraMatrices(
     outViewToClip[14] = -zNear * zFar / (zFar - zNear);
 }
 
-// from src/render/trilogy_renderer.cpp:1059-1106
+// from src/render/trilogy_renderer.cpp
 bool isPartActiveInShow(const Part& p, float time, ShowVisualMode visualMode) noexcept {
     const uint32_t pt = p.sub.part;
     const bool hero = p.kit >= 4;
@@ -495,7 +495,7 @@ bool isPartActiveInShow(const Part& p, float time, ShowVisualMode visualMode) no
     return p.kit == 3 || (hero && pt >= 230 && pt <= 249);
 }
 
-// from src/render/trilogy_renderer.cpp:2728-2737, 3003-3006
+// from src/render/trilogy_renderer.cpp
 bool isPartActiveAtFrame(const Part& p, const FrameContext& f, ShowVisualMode visualMode) noexcept {
     if (isOrbitalCutaway(visualMode, f)) return false;
     const bool isM2 = (visualMode == ShowVisualMode::M2Trilogy180s);
@@ -509,7 +509,7 @@ bool isPartActiveAtFrame(const Part& p, const FrameContext& f, ShowVisualMode vi
         : isPartActiveInShow(p, filmTime, visualMode);
 }
 
-// from src/render/trilogy_renderer.cpp:1147-1443
+// from src/render/trilogy_renderer.cpp
 DrawConstants transform(
     const Part& p,
     const FrameContext& f,
@@ -798,7 +798,7 @@ const std::array<FilmActEntry, 7>& film360Acts() noexcept {
 }
 
 // Part/draw table mapping every .bmesh asset, sub-part group, .bphys track, and time window across all 7 acts
-// (from src/render/trilogy_renderer.cpp:1059-1106, 1319-1417, 1466-1605 and docs/FILM_RENDERER_MAP.md:16-23)
+// (from src/render/trilogy_renderer.cpp and docs/FILM_RENDERER_MAP.md)
 const std::vector<FilmPartTableEntry>& filmPartDrawTable() noexcept {
     static const std::vector<FilmPartTableEntry> kTable{
         {"shanghai_trestle",    "river_trestle_and_patrol", "none",           "none",                     0u, 0u,   186u, 0u,   "[82.0, 90.0) s"},
@@ -833,7 +833,7 @@ uint32_t findFilmActIndexAtSample(int64_t samplePosition) noexcept {
     return acts.back().actIndex;
 }
 
-// from src/core/cues.cpp:104-120
+// from src/core/cues.cpp
 SceneCue makeFilmSceneCue(uint32_t actIndex, uint64_t baseSeed, int32_t sampleRate) {
     const auto& acts = film360Acts();
     const auto& entry = acts[std::min<size_t>(actIndex, acts.size() - 1u)];
@@ -854,7 +854,7 @@ SceneCue makeFilmSceneCue(uint32_t actIndex, uint64_t baseSeed, int32_t sampleRa
     return cue;
 }
 
-// from tests/integration/film_capture_gate.hpp:130-147
+// from tests/integration/film_capture_gate.hpp
 FrameContext makeFilmFrameContext(
     double filmSeconds,
     const FilmRasterOptions& options,
@@ -919,7 +919,7 @@ FrameContext makeFilmFrameContext(
     return ctx;
 }
 
-// from src/render/m1_taipei_slice.cpp:3832-3885
+// from src/render/m1_taipei_slice.cpp
 M1CameraState evaluateFilmCamera(ShowVisualMode visualMode, const FrameContext& ctx) noexcept {
     const int64_t riverSample = shanghaiRiverSample(visualMode, ctx);
     M1CameraState outCam = riverSample >= 0
@@ -978,7 +978,7 @@ M1CameraState evaluateFilmCamera(ShowVisualMode visualMode, const FrameContext& 
     return outCam;
 }
 
-// from src/render/m1_taipei_slice.cpp:139-164
+// from src/render/m1_taipei_slice.cpp
 GpuRotorWashConstants rotorWashConstants(ShowVisualMode mode, const FrameContext& ctx, float seconds) noexcept {
     GpuRotorWashConstants wash{};
     const bool inShenzhen = (mode == ShowVisualMode::M2Trilogy180s && seconds >= 60.0f && seconds < 120.0f) ||
@@ -1005,7 +1005,7 @@ GpuRotorWashConstants rotorWashConstants(ShowVisualMode mode, const FrameContext
     return wash;
 }
 
-// from src/render/trilogy_renderer.cpp:3038-3041
+// from src/render/trilogy_renderer.cpp
 std::array<float, 4> evaluateTaipeiDistrictKit(const FrameContext& f, ShowVisualMode visualMode) noexcept {
     const int32_t sr = std::max<int32_t>(1, f.sampleRate);
     const float filmTime = float(double(f.samplePosition) / sr);
@@ -1017,7 +1017,7 @@ std::array<float, 4> evaluateTaipeiDistrictKit(const FrameContext& f, ShowVisual
     return {taipei.rows[3], taipei.rows[7], taipei.rows[11], .08f / taipei.rows[0]};
 }
 
-// from src/render/trilogy_renderer.cpp:4454-4461
+// from src/render/trilogy_renderer.cpp
 SceneConstants buildOrbitalSceneConstants(
     const FrameContext& frame,
     uint32_t width,
@@ -1034,7 +1034,7 @@ SceneConstants buildOrbitalSceneConstants(
     return scene;
 }
 
-// from src/render/trilogy_renderer.cpp:2728-2738, 3009-3010, 3270-3298, 3838-4081
+// from src/render/trilogy_renderer.cpp
 SceneConstants buildSceneConstants(
     const FrameContext& f,
     const M1CameraState& camera,
@@ -1045,7 +1045,7 @@ SceneConstants buildSceneConstants(
     const InteractiveView& iv = f.interactive;
     const bool orbital = isOrbitalCutaway(visualMode, f);
 
-    // Matches src/render/m1_taipei_slice.cpp:4204-4206 -> trilogyMesh->recordOrbital(...)
+    // Matches src/render/m1_taipei_slice.cpp -> trilogyMesh->recordOrbital(...)
     if (orbital && iv.aovMode == 0u && !iv.accumulate) {
         return buildOrbitalSceneConstants(f, width, height);
     }
@@ -1062,7 +1062,7 @@ SceneConstants buildSceneConstants(
         : ((visualMode == ShowVisualMode::FullFilm360s && filmTime >= 245.f && filmTime < 275.f) ? 1u : 2u);
     const bool traceIndirect = useRt && !orbital && iv.aovMode == 0u && f.pathTracing != PathTracingLevel::Off;
 
-    // Courier underside lamp (from src/render/trilogy_renderer.cpp:2984, 3003-3011)
+    // Courier underside lamp (from src/render/trilogy_renderer.cpp)
     std::array<float, 4> courierLamp{};
     if (!orbital) {
         Part dronePart{};
@@ -1078,7 +1078,7 @@ SceneConstants buildSceneConstants(
         }
     }
 
-    // Media facade active predicate (from src/render/trilogy_renderer.cpp:3270-3298)
+    // Media facade active predicate (from src/render/trilogy_renderer.cpp)
     const uint32_t mfAov = std::min<uint32_t>(iv.aovMode, 7u);
     const bool filmCameraLive = !iv.exploreActive && iv.blendWeight == 0.0f;
     const MediaFacadeState mfState = evaluateMediaFacadeState(
@@ -1088,7 +1088,7 @@ SceneConstants buildSceneConstants(
     const bool mediaFacadesActiveThisPass =
         mfState.active && act < 3u && options.cityHasMediaFacades[act];
 
-    // Core SceneConstants fill (from src/render/trilogy_renderer.cpp:3838-3936, 4033-4081)
+    // Core SceneConstants fill (from src/render/trilogy_renderer.cpp)
     SceneConstants c{};
     std::copy_n(camera.eye, 3, c.eye);
     c.fov = camera.fovYRadians;
@@ -1270,7 +1270,7 @@ std::vector<FilmPartTableEntry> evaluateActivePartsAt(
     return active;
 }
 
-// from src/render/m1_taipei_slice.cpp:54-63
+// from src/render/m1_taipei_slice.cpp
 uint32_t bloomLevelsFor(QualityPresetId preset) noexcept {
     switch (preset) {
         case QualityPresetId::Lite:           return 1u;
@@ -1282,7 +1282,7 @@ uint32_t bloomLevelsFor(QualityPresetId preset) noexcept {
     return 4u;
 }
 
-// from src/render/m1_taipei_slice.cpp:170-197
+// from src/render/m1_taipei_slice.cpp
 namespace {
 
 constexpr ActGrade kGradeNeutral{1.f,1.f,1.f,1.f, 0.f,0.f,0.f,1.f, 1.f,1.f,1.f,1.f, 1.f,1.f,1.f,1.f};
@@ -1317,7 +1317,7 @@ ActGrade blendActGrades(const ActGrade& a, const ActGrade& b, float w) noexcept 
 
 } // namespace
 
-// from src/render/m1_taipei_slice.cpp:199-209
+// from src/render/m1_taipei_slice.cpp
 ActGrade evalActGrade(float time) noexcept {
     // Duplicate-time keys implement cuts: the last key at the cut is selected.
     size_t i = 0;
@@ -1330,7 +1330,7 @@ ActGrade evalActGrade(float time) noexcept {
     return blendActGrades(*a.grade, *b.grade, w);
 }
 
-// from src/render/m1_taipei_slice.cpp:254-278
+// from src/render/m1_taipei_slice.cpp
 ActGrade evalFrameGrade(ShowVisualMode visualMode, const FrameContext& ctx) noexcept {
     const float exactTimeSec = static_cast<float>(
         static_cast<double>(ctx.samplePosition) / static_cast<double>(std::max<int32_t>(1, ctx.sampleRate)));
@@ -1355,13 +1355,13 @@ ActGrade evalFrameGrade(ShowVisualMode visualMode, const FrameContext& ctx) noex
     return grade;
 }
 
-// from src/render/m1_taipei_slice.cpp:1300-1303
+// from src/render/m1_taipei_slice.cpp
 bool isCueSignalHijackAt(ShowVisualMode visualMode, double filmTimeSeconds) noexcept {
     return visualMode == ShowVisualMode::FullFilm360s &&
            filmTimeSeconds >= 245.0 && filmTimeSeconds < 275.0;
 }
 
-// from src/render/m1_taipei_slice.cpp:2131-2139, 2276-2277, 3919-4020, 4553-4564
+// from src/render/m1_taipei_slice.cpp
 FilmPostChainConstants buildFilmPostChainConstants(
     const FrameContext& ctx,
     const M1CameraState& cam,
@@ -1372,7 +1372,7 @@ FilmPostChainConstants buildFilmPostChainConstants(
     canvasW = std::max(1u, canvasW);
     canvasH = std::max(1u, canvasH);
 
-    // from src/render/m1_taipei_slice.cpp:4174, 4553-4564
+    // from src/render/m1_taipei_slice.cpp
     const bool orbital = isOrbitalCutaway(options.visualMode, ctx);
     M1CameraState compositeCam = cam;
     if (!options.useRt && compositeCam.rasterFocusDistance > 0.0f) {
@@ -1387,7 +1387,7 @@ FilmPostChainConstants buildFilmPostChainConstants(
     const bool allowCaDefocusFade = exteriorAct0Or1 && !options.isBenchmark &&
         !options.graphicsSwitches.noCaDefocusFix;
 
-    // from src/render/m1_taipei_slice.cpp:2131-2139, 2276-2277
+    // from src/render/m1_taipei_slice.cpp
     const uint32_t bloomCount = std::clamp(bloomLevelsFor(ctx.qualityPreset), 1u, kNumBloomMips);
     out.bloomCount = bloomCount;
     for (uint32_t m = 0; m < kNumBloomMips; ++m) {
@@ -1397,7 +1397,7 @@ FilmPostChainConstants buildFilmPostChainConstants(
     out.haloAMip = std::min<uint32_t>(2u, bloomCount - 1u);
     out.haloBMip = std::min<uint32_t>(3u, bloomCount - 1u);
 
-    // from src/render/m1_taipei_slice.cpp:3933-3974
+    // from src/render/m1_taipei_slice.cpp
     const float prefilterGain = bloomPrefilterGainM(bloomCount);
     for (uint32_t m = 0; m < bloomCount; ++m) {
         const uint32_t srcW = (m == 0u) ? canvasW : out.bloomWidths[m - 1u];
@@ -1409,7 +1409,7 @@ FilmPostChainConstants buildFilmPostChainConstants(
         out.bloomUp[srcIdx] = makeM1BloomUpConstants(out.bloomWidths[srcIdx], out.bloomHeights[srcIdx], srcIdx);
     }
 
-    // from src/render/m1_taipei_slice.cpp:3990-4020, 5396
+    // from src/render/m1_taipei_slice.cpp
     const ActGrade grade = evalFrameGrade(options.visualMode, ctx);
     const uint64_t sampleBucket = static_cast<uint64_t>(std::max<int64_t>(0, ctx.samplePosition) / 800LL);
     const uint32_t curAov = std::min<uint32_t>(ctx.interactive.aovMode, 7u);
@@ -1441,15 +1441,15 @@ FilmPostChainConstants buildFilmPostChainConstants(
     const bool allowAudioDrive = (curAov == 0u) && !ctx.interactive.accumulate;
     const float audioKick = (allowAudioDrive && !ctx.reducedFlash)
         ? std::clamp(ctx.audioReactive.beat, 0.0f, 1.0f) : 0.0f;
-    pc.bloomThreshold = audioKick; // Composite reads this slot as gAudioKick (m1_taipei_slice.cpp:4018)
+    pc.bloomThreshold = audioKick; // Composite reads this slot as gAudioKick (m1_taipei_slice.cpp)
     pc.bloomIntensity *= 1.0f + 0.12f * audioKick +
         0.06f * (allowAudioDrive ? std::clamp(ctx.audioReactive.low, 0.0f, 1.0f) : 0.0f);
     out.composite = pc;
     return out;
 }
 
-// from src/render/m1_taipei_slice.cpp:393-404, 3886-3917, 4401-4403, 4461-4480
-// and src/render/live_accelerators.cpp:2301-2308
+// from src/render/m1_taipei_slice.cpp
+// and src/render/live_accelerators.cpp
 FilmLiveParticlesFrame buildFilmLiveParticlesFrame(
     const FrameContext& ctx,
     const M1CameraState& cam,
@@ -1472,7 +1472,7 @@ FilmLiveParticlesFrame buildFilmLiveParticlesFrame(
         flags |= 32u;
     }
 
-    // Left-handed camera basis matching m1_taipei_slice.cpp:393-404 (buildCameraBasis)
+    // Left-handed camera basis matching m1_taipei_slice.cpp (buildCameraBasis)
     auto norm3 = [](float v[3]) noexcept {
         const float len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
         if (len > 1e-6f) {
@@ -1503,14 +1503,14 @@ FilmLiveParticlesFrame buildFilmLiveParticlesFrame(
     out.scene.revealOpen01 = cam.revealOpen01;
     out.scene.canvasWidth = canvasW;
     out.scene.canvasHeight = canvasH;
-    // Bit 10 (1024u) marks particleBufferIsSubstitute (m1_taipei_slice.cpp:4443, 4461)
+    // Bit 10 (1024u) marks particleBufferIsSubstitute (m1_taipei_slice.cpp)
     out.scene.sceneFlags = flags | (effectiveEffectsDetail(ctx) << 8u) | 1024u;
     out.scene.emissivePulse = cam.emissivePulse;
     out.scene.moodIntensity = ctx.moodIntensity;
     out.scene.shotIndex = (cam.shotIndex & 0xFFu);
     out.scene.deterministicSeed = static_cast<uint32_t>(ctx.randomSeed & 0xFFFFFFFFULL);
 
-    // Substitute particle count (m1_taipei_slice.cpp:4401-4402; kSubParticleCount = 8192u)
+    // Substitute particle count (m1_taipei_slice.cpp; kSubParticleCount = 8192u)
     const uint32_t subParticleCount = (ctx.qualityPreset == QualityPresetId::Lite) ? 2048u : 8192u;
     out.dispatchCount = subParticleCount;
     out.rotorWash = rotorWashConstants(visualMode, ctx, out.scene.filmTime);
@@ -1530,7 +1530,7 @@ FilmLiveParticlesFrame buildFilmLiveParticlesFrame(
     // will read the particle buffer.
     if (!out.drawActive) out.dispatchCount = 0u;
 
-    // Exact SIREN64 caustic inputs from src/render/live_accelerators.cpp:2301-2308
+    // Exact SIREN64 caustic inputs from src/render/live_accelerators.cpp
     const float exactSirenTime = static_cast<float>(
         std::fmod(std::max(0.0, static_cast<double>(ctx.samplePosition) / sr), 360.0));
     const float revealArg = std::clamp(cam.revealOpen01, 0.0f, 1.0f);
@@ -1540,7 +1540,7 @@ FilmLiveParticlesFrame buildFilmLiveParticlesFrame(
     return out;
 }
 
-// from src/render/m1_taipei_slice.cpp:4732-4816, 4925-4932
+// from src/render/m1_taipei_slice.cpp
 GpuM1PresentConstants buildFilmPresentConstants(
     const FrameContext& ctx,
     uint32_t targetWidth,
@@ -1575,14 +1575,14 @@ GpuM1PresentConstants buildFilmPresentConstants(
     pc.duration = static_cast<float>(std::max(1.0, durationSec));
     pc.actProgress = ctx.actProgress;
 
-    // from src/render/m1_taipei_slice.cpp:4770-4795
+    // from src/render/m1_taipei_slice.cpp
     uint32_t flags = 0u;
     if (showOverlay)                      flags |= (1u << 0u);
     if (ctx.edition == Edition::Midnight) flags |= (1u << 5u);
     flags |= ((effHudMode & 3u) << 8u);
-    // bit 12: explicit full-screen codec view -> sampleCodecView -> sampleShaderCodecSubstitute (m1_taipei_slice.hlsl:2224, 3080, 3152)
+    // bit 12: explicit full-screen codec view -> sampleCodecView -> sampleShaderCodecSubstitute (m1_taipei_slice.hlsl)
     if (codecHijackActive)                flags |= (1u << 12u);
-    // bit 18: cue codec broadcast monitor inset during Act 6 [245, 275) s when overlay is shown (m1_taipei_slice.cpp:4787-4788, m1_taipei_slice.hlsl:3162-3175, 3237-3256)
+    // bit 18: cue codec broadcast monitor inset during Act 6 [245, 275) s when overlay is shown (m1_taipei_slice.cpp, m1_taipei_slice.hlsl)
     if (cueCodec && !codecHijackActive && showOverlay && effHudMode < 2u) {
         flags |= (1u << 18u);
     }
@@ -1590,7 +1590,7 @@ GpuM1PresentConstants buildFilmPresentConstants(
     pc.hudFlags = flags;
     pc.swapchainBits = (targetBits >= 10u) ? 10u : 8u;
 
-    // from src/render/m1_taipei_slice.cpp:4925-4932
+    // from src/render/m1_taipei_slice.cpp
     pc.interactiveState[0] = std::clamp(ctx.interactive.abSplitRatio, 0.05f, 0.95f);
     pc.interactiveState[1] = std::clamp(ctx.interactive.sunElevation01, 0.0f, 1.0f);
     pc.interactiveState[2] = std::clamp(ctx.interactive.sunAzimuth01, 0.0f, 1.0f);
@@ -1895,7 +1895,7 @@ bool boo_film_run_selftest(const char* resources_dir) {
                    "inactive <338.5s; active [338.5, 360.0] s");
     }
 
-    // 6. orbital cutaway 295-301 s as in m1_scene.cpp:26-30
+    // 6. orbital cutaway 295-301 s as in m1_scene.cpp
     {
         auto checkOrbital = [&](float t) {
             const FrameContext ctx = makeFilmFrameContext(t, opts);

@@ -106,7 +106,7 @@ final class FilmRayReceiverAtlas {
         }
     }
 
-    /// Mirrors the Windows ray routing (src/render/trilogy_renderer.cpp:2944-2950): the DRAW material of the instance
+    /// Mirrors the Windows ray routing (src/render/trilogy_renderer.cpp): the DRAW material of the instance
     /// selects mask 2 for glass-like materials, mask 1 otherwise; InstanceID is the table index; triangle culling off;
     /// raster-only parts are not in the TLAS.
     static func rayMask(material: UInt32) -> UInt32 {
