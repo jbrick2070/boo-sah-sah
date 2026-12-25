@@ -515,9 +515,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         showCaptions.toggle()
     }
 
-    private func updateCaption(in view: MTKView) {
-        guard let view = view as? TaipeiView, let captionStrings, let transportClock else { return }
-        let caption = FilmCaptions.evaluate(seconds: transportClock.currentSeconds,
+    private func updateCaption(in view: MTKView, seconds: Double) {
+        guard let view = view as? TaipeiView, let captionStrings else { return }
+        let caption = FilmCaptions.evaluate(seconds: seconds,
                                             midnight: edition == .midnight, enabled: showCaptions)
         view.captionView.raised = showProgress
         // The volume level briefly takes the caption's place, except over the closing card.
@@ -728,13 +728,13 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     }
 
     func draw(in view: MTKView) {
-        updateCaption(in: view)
         guard let clock = transportClock else { return }
-        // Keep the held picture and its clean output intact under the comparison.
-        if comparingTextures && demoRayMode == .held { return }
         // One sample for the picture, its text, the clean output and the frame key.
         let sample = clock.currentSample
         let seconds = Double(sample) / Double(clock.sampleRate)
+        updateCaption(in: view, seconds: seconds)
+        // Keep the held picture and its clean output intact under the comparison.
+        if comparingTextures && demoRayMode == .held { return }
         let live = liveControls(clock: clock, seconds: seconds)
         #if BOO_FILM_CODEC
         if let codec = filmRenderer.codec, codec.playing != clock.isPlaying {

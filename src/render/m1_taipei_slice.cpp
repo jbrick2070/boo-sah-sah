@@ -3315,7 +3315,7 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
         std::error_code noSize;
         const auto blurBytes = std::filesystem::file_size(resolveResourcePath("assets/shaders/motion_blur_cs.cso"), noSize);
         presentCompiler.start("motion_blur_cs.cso", noSize ? 0u : static_cast<uint64_t>(blurBytes),
-                              [blur = impl_->motionBlur.get()] { blur->prepare(); return true; });
+                              [blur = impl_->motionBlur.get()] { try { blur->prepare(); } catch (...) {} return true; });
     }
     startupStep(prewarmFroxelFog
         ? "M1 graphics and compute pipelines (7; present and 4 froxel fog pipelines carry on compiling)"

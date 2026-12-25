@@ -2828,15 +2828,19 @@ int main(int argc, char** argv) {
                window.clientWidth() >= 320u && window.clientHeight() >= 200u && !settings.physxRouteTest;
     };
     const auto stopCamera = [&](const char* why) {
-        const bool pictureShown = camera.enabled() || mediaIngest.isLiveCameraActive();
+        // The frame loop takes the picture off the renderer. This may run from a menu while a worker rebuilds that.
         if (!camera.stop()) return false;
-        if (pictureShown && liveM1Ptr) liveM1Ptr->clearExternalNv12Frame();
         BOO_LOG_INFO("Media", std::string("LIVE CAMERA STOPPED: ") + why);
         return true;
     };
     const auto checkCameraStream = [&] {
         if (!cameraLabelAvailable()) stopCamera("its label can no longer be shown.");
         else if (camera.lostStream()) stopCamera("the capture stream ended or stalled.");
+    };
+    // The codec solo keeps the full film's playback mode, so only the clock knows that a solo is running.
+    const auto inSoloRange = [&] {
+        int64_t start = 0, end = 0;
+        return clock.getLoopRange(start, end);
     };
     // A dialog blocks this loop, and with it the stop key and the stall check, and it can cover the label. So the
     // camera stops first. The dialog then waits for one frame without the camera's picture, which would otherwise
@@ -3366,7 +3370,7 @@ int main(int argc, char** argv) {
                         // The same clean start as a loop: a viewer's own track plays on through a solo.
                         orchestrator.resetTo(clock.currentSeconds());
                         if (audioClockReady &&
-                            (!audio.hasExternalAudioFile() || settings.playbackMode == PlaybackMode::FullFilm)) {
+                            (!audio.hasExternalAudioFile() || !inSoloRange())) {
                             audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
                         }
                     }
@@ -3424,8 +3428,7 @@ int main(int argc, char** argv) {
                 case TransportCommand::ToggleLoop: {
                     clock.setLoopEnabled(!clock.loopEnabled());
                     // Inside a solo this is about the solo. The film keeps the viewer's own choice.
-                    int64_t rangeStart = 0, rangeEnd = 0;
-                    if (!clock.getLoopRange(rangeStart, rangeEnd)) settings.loop = clock.loopEnabled();
+                    if (!inSoloRange()) settings.loop = clock.loopEnabled();
                     break;
                 }
                 case TransportCommand::ToggleMute:
@@ -3554,8 +3557,8 @@ int main(int argc, char** argv) {
                 case TransportCommand::RunFilmBenchmark:
                 case TransportCommand::RunFilmBenchmarkFromController: {
                     const bool fromController = (cmd == TransportCommand::RunFilmBenchmarkFromController);
-                    // A controller's request is only good for this frame, so it does not wait for another one.
-                    if (!fromController && holdDialogForCamera(cmd)) break;
+                    // After the wait a controller's request is checked again against the same window and pad.
+                    if (holdDialogForCamera(cmd)) break;
                     auto controllerBenchmarkStillValid = [&]() -> bool {
                         if (!fromController) return true;
                         return window.isForegroundNow() &&
@@ -3609,7 +3612,6 @@ int main(int argc, char** argv) {
                     const bool resume = pauseTransportForModalOrSuspend(clock);
                     audio.setExploreAmbient(false);
                     audio.setPaused(true);
-                    stopCamera("the film is paused for a graphics benchmark.");
                     // Recheck foreground and input generation before opening the benchmark modal.
                     if (!controllerBenchmarkStillValid()) {
                         gamepadSession.invalidateContext();
@@ -3632,7 +3634,7 @@ int main(int argc, char** argv) {
                     hadModalThisFrame = true;
                     viewerGamepad.resetForContextChange();
                     {
-                        MainWatchdogPauseScope pauseWatchdog(watchdog);
+                        DialogScope dialog(window);
                         resetDuringBenchmark = openResultsDialog(window.hwnd(), context, &gamepadSession);
                     }
                     gamepadSession.invalidateContext();
@@ -4219,7 +4221,7 @@ int main(int argc, char** argv) {
         if (tick.loopedThisTick) orchestrator.resetTo(tick.filmTimeSeconds);
         if (audioClockReady) {
             if (tick.loopedThisTick &&
-                (!audio.hasExternalAudioFile() || settings.playbackMode == PlaybackMode::FullFilm)) {
+                (!audio.hasExternalAudioFile() || !inSoloRange())) {
                 audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, tick.samplePosition)));
             }
             // Seeking describes this snapshot, even for a frame step while paused.

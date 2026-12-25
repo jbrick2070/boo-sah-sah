@@ -381,12 +381,13 @@ final class FilmMeshRenderer {
 
             /// The scene is back after a cut. If something else had been loading the GPU when it was scaled down,
             /// its scaled frames were cheap since: give full size another try, twice at most.
-            mutating func revisit(fullSizeCost: Double) {
+            mutating func revisit(fullSizeCost: Double) -> Bool {
                 guard scaled, retriesLeft > 0, let p95,
-                      p95 * fullSizeCost * 1.1 < FilmMeshRenderer.metalFXPromotionMs else { return }
+                      p95 * fullSizeCost * 1.1 < FilmMeshRenderer.metalFXPromotionMs else { return false }
                 retriesLeft -= 1
                 scaled = false
                 restart()
+                return true
             }
 
             private mutating func restart() {
@@ -395,14 +396,16 @@ final class FilmMeshRenderer {
             }
         }
         private var windows: [BudgetKey: Window] = [:]
-        private var current: BudgetKey?
+        private var sceneID: String?
 
         mutating func record(_ gpuMs: Double, for key: BudgetKey) -> Bool {
             guard key.outputHeight > 1080, gpuMs.isFinite, gpuMs > 0 else { return false }
-            if key != current {
-                current = key
+            // Only a cut counts. Switching a feature off and on again changes the key inside the same shot.
+            if key.sceneID != sceneID {
+                sceneID = key.sceneID
                 let ratio = key.tensor ? Double(key.outputHeight) / 1080 : 1080.0 / 900
-                windows[key]?.revisit(fullSizeCost: ratio * ratio)
+                // This frame was still drawn at the small size, so it is no part of the new measurement.
+                if windows[key]?.revisit(fullSizeCost: ratio * ratio) == true { return false }
             }
             return windows[key, default: Window()].record(gpuMs)
         }
@@ -1405,12 +1408,18 @@ final class FilmMeshRenderer {
         guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto went back to a size it cannot hold") }
         // Cheap ones earn full size again at the next cut, never in the middle of a shot, and only twice.
         visit(6)
+        _ = budget.record(6, for: shaded)
+        _ = budget.record(6, for: tensor)
         guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto changed size inside a shot") }
         for retry in 1...3 {
             _ = budget.record(10, for: other)
             _ = budget.record(6, for: tensor)
             guard budget.heightCap(for: tensor) == (retry <= 2 ? 1440 : 1080) else {
                 throw PreviewError("Auto retry \(retry) of full size went wrong")
+            }
+            // Five full-size frames to warm up, then twenty to judge by.
+            for i in 1...25 where budget.record(19, for: tensor) != (retry <= 2 && i == 25) {
+                throw PreviewError("Auto judged retry \(retry) at frame \(i)")
             }
             for _ in 0..<40 { _ = budget.record(19, for: tensor) }
             guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto kept a size it cannot hold") }

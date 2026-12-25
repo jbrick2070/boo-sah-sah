@@ -783,6 +783,12 @@ void AppWindow::pushCommandFromWndProc(TransportCommand cmd) {
         // Nothing is playing yet, so a playback key must not wait in the queue and act on the film's first
         // frame. Closing the app works at once, as the window's close button does.
         if (cmd == TransportCommand::Quit) { closeWhileLoadingFromWndProc(); return; }
+        // These two were asked for by name, so they open with the first frame, once each.
+        if (cmd == TransportCommand::OpenWorldPortal || cmd == TransportCommand::ShowMapAttribution) {
+            std::erase(commandQueue_, cmd);
+            commandQueue_.push_back(cmd);
+            return;
+        }
         if (cmd != TransportCommand::ToggleFullscreen && cmd != TransportCommand::LeaveFullscreen &&
             cmd != TransportCommand::SystemSuspend && cmd != TransportCommand::SystemResume) return;
     }
