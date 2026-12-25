@@ -254,29 +254,21 @@ final class FilmRenderer {
         labelTextureDescriptor = texDesc
     }
 
-    func sceneState(at filmSeconds: Float) -> FilmSceneState {
+    func sceneState(at filmSeconds: Double) -> FilmSceneState {
         let totalSeconds = durationSeconds
         let clampedAtEnd = totalSeconds > 0
-            && Double(filmSeconds) >= totalSeconds
-            && Double(filmSeconds) <= totalSeconds + 1e-4
-        let wrappedSeconds: Double
-        if clampedAtEnd {
-            wrappedSeconds = totalSeconds
-        } else if totalSeconds > 0 {
-            var t = Double(filmSeconds).truncatingRemainder(dividingBy: totalSeconds)
-            if t < 0 { t += totalSeconds }
-            wrappedSeconds = t
-        } else {
-            wrappedSeconds = max(0, Double(filmSeconds))
-        }
+            && filmSeconds >= totalSeconds
+            && filmSeconds <= totalSeconds + 1e-4
 
+        // The nearest sample, as film_core.cpp takes it. Rounding down put 1.3 s on sample 62,399.
         let rate = Double(sampleRate)
-        let rawSample = Int64((wrappedSeconds * rate).rounded(.down))
+        let rawSample = Int64((filmSeconds * rate).rounded())
         let sample: Int64
         if clampedAtEnd && durationSamples > 0 {
             sample = durationSamples
         } else if durationSamples > 0 {
-            sample = ((rawSample % durationSamples) + durationSamples) % durationSamples
+            sample = rawSample == durationSamples ? durationSamples
+                : ((rawSample % durationSamples) + durationSamples) % durationSamples
         } else {
             sample = max(0, rawSample)
         }
@@ -294,21 +286,21 @@ final class FilmRenderer {
             startSeconds: startSeconds,
             endSeconds: endSeconds,
             progress: progress,
-            filmSeconds: wrappedSeconds,
+            filmSeconds: Double(sample) / rate,
             sample: sample
         )
     }
 
     @discardableResult
     func encode(_ cmd: MTLCommandBuffer, to target: MTLRenderPassDescriptor,
-                filmSeconds: Float, showOverlay: Bool = false) throws -> FilmSceneState {
+                filmSeconds: Double, showOverlay: Bool = false) throws -> FilmSceneState {
         let state = sceneState(at: filmSeconds)
         let m1Period = Float(TaipeiDurationSeconds)
-        let isDirectM1 = filmSeconds >= 0 && filmSeconds < m1Period
+        let isDirectM1 = filmSeconds >= 0 && Float(filmSeconds) < m1Period
 
         let m1Seconds: Float
         if isDirectM1 {
-            m1Seconds = filmSeconds
+            m1Seconds = Float(filmSeconds)
         } else {
             var wrapped = state.filmSeconds.truncatingRemainder(dividingBy: Double(TaipeiDurationSeconds))
             if wrapped < 0 { wrapped += Double(TaipeiDurationSeconds) }
@@ -326,7 +318,7 @@ final class FilmRenderer {
         return state
     }
 
-    func renderAndWait(to texture: MTLTexture, filmSeconds: Float, showOverlay: Bool = false) throws -> (gpuMilliseconds: Double, scene: FilmSceneState) {
+    func renderAndWait(to texture: MTLTexture, filmSeconds: Double, showOverlay: Bool = false) throws -> (gpuMilliseconds: Double, scene: FilmSceneState) {
         guard let command = pipeline.queue.makeCommandBuffer() else {
             throw PreviewError("Could not create the Metal command buffer.")
         }
@@ -386,7 +378,7 @@ final class FilmRenderer {
     }
 
     /// Offscreen diagnostics can also inspect the plan for a requested canvas.
-    func liveFilmState(outputWidth: Int, outputHeight: Int, filmSeconds: Float) -> LiveFilmState? {
+    func liveFilmState(outputWidth: Int, outputHeight: Int, filmSeconds: Double) -> LiveFilmState? {
         guard let mesh = filmMeshRenderer, outputWidth > 0, outputHeight > 0 else { return nil }
         let plan = mesh.resolutionPlan(outputWidth: outputWidth, outputHeight: outputHeight,
                                        sceneID: sceneState(at: filmSeconds).id)
@@ -438,7 +430,7 @@ final class FilmRenderer {
     func encodeFilmRaster(
         _ cmd: MTLCommandBuffer,
         to target: MTLRenderPassDescriptor,
-        filmSeconds: Float,
+        filmSeconds: Double,
         flipVertical: Bool = false,
         showOverlay: Bool = false,
         codecHijackActive: Bool? = nil,
@@ -459,7 +451,7 @@ final class FilmRenderer {
         }
         #if BOO_FILM_DIRECTOR
         if let director, let live = controls {
-            let mood = director.evaluate(seconds: Float(state.filmSeconds), edition: edition,
+            let mood = director.evaluate(seconds: state.filmSeconds, edition: edition,
                                          envelope: live.directorEnvelope, playing: live.directorPlaying)
             controls?.mood = mood
             director.observe(cmd, applied: mood?.inferred == true)
@@ -468,7 +460,7 @@ final class FilmRenderer {
         _ = try meshRenderer.encode(
             cmd,
             to: target,
-            filmSeconds: Float(state.filmSeconds),
+            filmSeconds: state.filmSeconds,
             sceneID: state.id,
             edition: edition,
             flipVertical: flipVertical,
@@ -502,7 +494,7 @@ final class FilmRenderer {
 
     func renderFilmRasterAndWait(
         to texture: MTLTexture,
-        filmSeconds: Float,
+        filmSeconds: Double,
         codecHijackActive: Bool? = nil,
         live: FilmLiveControls? = nil
     ) throws -> (gpuMilliseconds: Double, scene: FilmSceneState, cpuMilliseconds: Double) {
@@ -533,7 +525,7 @@ final class FilmRenderer {
 
     /// Export the clean RGB10A2 frame before dither, broadcast effects or UI.
     /// This is a blocking, one-shot file export. The live receiver stays GPU-only.
-    func exportCleanFrame(seconds: Float, height: Int, to url: URL) throws {
+    func exportCleanFrame(seconds: Double, height: Int, to url: URL) throws {
         let mesh = try ensureFilmMeshRenderer()
         let state = sceneState(at: seconds)
         let desc = MTLTextureDescriptor.texture2DDescriptor(
@@ -549,7 +541,7 @@ final class FilmRenderer {
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .dontCare
         var copy: (buffer: MTLBuffer, width: Int, height: Int, pitch: Int)?
-        try mesh.encode(command, to: pass, filmSeconds: Float(state.filmSeconds),
+        try mesh.encode(command, to: pass, filmSeconds: state.filmSeconds,
                         sceneID: state.id, edition: edition, captureClean: { canvas in
             let pitch = (canvas.width * 4 + 255) & ~255
             guard canvas.pixelFormat == .rgb10a2Unorm,
@@ -584,7 +576,7 @@ final class FilmRenderer {
 
     func renderFilmRasterCaptureAndWait(
         to texture: MTLTexture,
-        filmSeconds: Float,
+        filmSeconds: Double,
         flipVertical: Bool = false,
         showOverlay: Bool = false,
         codecHijackActive: Bool? = nil
@@ -596,7 +588,7 @@ final class FilmRenderer {
             : nil
         let (gpuMs, nonFinite) = try meshRenderer.renderCaptureAndVerify(
             to: texture,
-            filmSeconds: Float(state.filmSeconds),
+            filmSeconds: state.filmSeconds,
             sceneID: state.id,
             edition: edition,
             flipVertical: flipVertical,

@@ -515,9 +515,9 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         showCaptions.toggle()
     }
 
-    private func updateCaption(in view: MTKView) {
-        guard let view = view as? TaipeiView, let captionStrings, let transportClock else { return }
-        let caption = FilmCaptions.evaluate(seconds: transportClock.currentSeconds,
+    private func updateCaption(in view: MTKView, seconds: Double) {
+        guard let view = view as? TaipeiView, let captionStrings else { return }
+        let caption = FilmCaptions.evaluate(seconds: seconds,
                                             midnight: edition == .midnight, enabled: showCaptions)
         view.captionView.raised = showProgress
         // The volume level briefly takes the caption's place, except over the closing card.
@@ -640,6 +640,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         #endif
         demoFrame = nil
         filmRenderer.demoMesh?.resetHistory()
+        filmRenderer.demoMesh?.resetMotionBlur()
         #if BOO_FILM_TEMPORAL
         filmRenderer.demoMesh?.resetTemporal()
         #endif
@@ -673,6 +674,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         var controls = FilmLiveControls()
         controls.reducedFlash = reducedFlash
         controls.reducedMotion = reducedMotion
+        controls.paused = !clock.isPlaying
         controls.held = demoRayMode == .held && !clock.isPlaying && !clock.isAtEnd && !comparingTextures
         if !controls.held {
             controls.audioLow = audio.low
@@ -726,11 +728,13 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     }
 
     func draw(in view: MTKView) {
-        updateCaption(in: view)
         guard let clock = transportClock else { return }
+        // One sample for the picture, its text, the clean output and the frame key.
+        let sample = clock.currentSample
+        let seconds = Double(sample) / Double(clock.sampleRate)
+        updateCaption(in: view, seconds: seconds)
         // Keep the held picture and its clean output intact under the comparison.
         if comparingTextures && demoRayMode == .held { return }
-        let seconds = clock.currentSeconds
         let live = liveControls(clock: clock, seconds: seconds)
         #if BOO_FILM_CODEC
         if let codec = filmRenderer.codec, codec.playing != clock.isPlaying {
@@ -739,7 +743,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         }
         #endif
         let key = FrameKey(
-            sample: Int64((seconds * Double(filmRenderer.sampleRate)).rounded(.down)),
+            sample: sample,
             width: Int(view.drawableSize.width), height: Int(view.drawableSize.height),
             edition: edition, overlay: showProgress, signalHijack: enableSignalHijack,
             m1Slice: useM1Slice, metalFX: useMetalFX, flip: flipFilmRaster, live: live)
@@ -781,8 +785,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         let audit = presentationAudit
         let moving = clock.isPlaying
         let sampleBudget = moving && !view.inLiveResize && !interpolating
-        let filmSeconds = Float(seconds)
-        let state = filmRenderer.sceneState(at: filmSeconds)
+        let state = filmRenderer.sceneState(at: seconds)
         let useRasterThisFrame = !useM1Slice
         let overlayThisFrame = showProgress
         let timing = hudTiming
@@ -796,11 +799,11 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             }
             #endif
             if useRasterThisFrame && sourceRender {
-                try filmRenderer.encodeFilmRaster(command, to: pass, filmSeconds: filmSeconds,
+                try filmRenderer.encodeFilmRaster(command, to: pass, filmSeconds: seconds,
                                                   flipVertical: flipFilmRaster, showOverlay: overlayThisFrame,
                                                   live: live)
             } else if !useRasterThisFrame {
-                try filmRenderer.encode(command, to: pass, filmSeconds: filmSeconds, showOverlay: overlayThisFrame)
+                try filmRenderer.encode(command, to: pass, filmSeconds: seconds, showOverlay: overlayThisFrame)
             }
             #if BOO_FILM_TEMPORAL
             let counters = interpolating ? interpolationTiming : nil
@@ -810,7 +813,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
                 endpoint = filmRenderer.demoMesh?.displayedPair
             }
             let generated = interpolating && sourceRender && endpoint != nil
-            let shownSeconds = Double(saved?.seconds ?? endpoint?.middleSeconds ?? filmSeconds)
+            let shownSeconds = saved?.seconds ?? endpoint?.middleSeconds ?? seconds
             counters?.submit(generated: generated)
             #else
             let shownSeconds = seconds
@@ -901,7 +904,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     }
 
     /// `lead` draws that many 60 fps frames first, so motion blur has motion to use.
-    func capture(seconds: Float, height: Int, lead: Int = 0, to url: URL) throws {
+    func capture(seconds: Double, height: Int, lead: Int = 0, to url: URL) throws {
         let width = height * 16 / 9
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false)
@@ -916,7 +919,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         let useRaster = !useM1Slice
         if useRaster {
             for frame in stride(from: lead, to: 0, by: -1) {
-                _ = try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: seconds - Float(frame) / 60)
+                _ = try filmRenderer.renderFilmRasterAndWait(to: output, filmSeconds: seconds - Double(frame) / 60)
             }
             let res = try filmRenderer.renderFilmRasterCaptureAndWait(
                 to: output, filmSeconds: seconds, flipVertical: flipFilmRaster, showOverlay: showOverlay)
@@ -1003,12 +1006,12 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
 
     /// `explicitSeconds` plays 120 consecutive film frames from that time, as playback would. Without it, the nine fixed
     /// moments are measured. GPU time is the command buffer's own; CPU time is the encode call alone.
-    func profileFilmRaster(heights: [Int], explicitSeconds: Float? = nil, rays: Bool = false) throws {
+    func profileFilmRaster(heights: [Int], explicitSeconds: Double? = nil, rays: Bool = false) throws {
         try filmRenderer.preloadFilmRaster()
-        let moments: [Float]
+        let moments: [Double]
         let labelNote: String
         if let t = explicitSeconds {
-            moments = (0..<120).map { t + Float($0) / 60 }
+            moments = (0..<120).map { t + Double($0) / 60 }
             labelNote = String(format: "t=%.2fs, 120 frames", t)
         } else {
             moments = [16, 64, 118, 166, 213, 256, 284, 298, 326]
@@ -1100,7 +1103,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
 
         // 3 samples per scene (7 scenes = 21 samples), avoiding scene boundaries,
         // including each scene's heaviest moment (e.g. neural_velvet 118 s, particle_mutiny 213 s, orbital cutaway 298 s).
-        let samples: [(scene: String, seconds: Float)] = [
+        let samples: [(scene: String, seconds: Double)] = [
             ("taipei_intro", 16),
             ("taipei_intro", 27),
             ("taipei_intro", 38),
@@ -1288,7 +1291,7 @@ func sceneStartSeconds(for sceneID: String) throws -> Double {
     throw PreviewError("Unknown scene '\(sceneID)'. Available scenes: \(available.joined(separator: ", "))")
 }
 
-func runBirdsDump(seconds: Float, edition: UInt32) throws {
+func runBirdsDump(seconds: Double, edition: UInt32) throws {
     @inline(__always)
     func fmt9g(_ value: Float) -> String {
         let clean: Float = (value == 0.0) ? 0.0 : value
@@ -1413,7 +1416,7 @@ func runSandboxSelfTest(renderer: TaipeiRenderer, resourcesURL: URL, edition: Fi
     guard let target = renderer.pipeline.device.makeTexture(descriptor: texDesc) else {
         throw PreviewError("Sandbox self-test could not allocate render target.")
     }
-    let testMoments: [Float] = [16.0, 118.0, 298.0]
+    let testMoments: [Double] = [16.0, 118.0, 298.0]
     var frameTimesMs: [Double] = []
     for t in testMoments {
         let res = try renderer.filmRenderer.renderFilmRasterAndWait(to: target, filmSeconds: t)
@@ -1771,7 +1774,7 @@ func printHelp() {
     }
     if !arguments.isEmpty, arguments[0] == "--birds-dump" {
         guard arguments.count == 2,
-              let seconds = Float(arguments[1]), seconds.isFinite else {
+              let seconds = Double(arguments[1]), seconds.isFinite else {
             throw PreviewError("Usage: TaipeiPreview --birds-dump <seconds>")
         }
         let editionCode: UInt32 = (edition == .midnight) ? 1 : 0
@@ -1788,7 +1791,7 @@ func printHelp() {
     }
     if !arguments.isEmpty, arguments[0] == "--constants-dump" {
         guard arguments.count == 2,
-              let seconds = Float(arguments[1]), seconds.isFinite else {
+              let seconds = Double(arguments[1]), seconds.isFinite else {
             throw PreviewError("Usage: TaipeiPreview --constants-dump <film-seconds>")
         }
         let editionCode: UInt32 = (edition == .midnight) ? 1 : 0
@@ -1899,7 +1902,7 @@ func printHelp() {
     var flipFilmRaster = false
     var enableSignalHijack = false
     var startSceneID: String?
-    var explicitSeconds: Float?
+    var explicitSeconds: Double?
     var explicitOutPath: String?
     var exportClean = false
     var explicitHeight: Int?
@@ -2032,7 +2035,7 @@ func printHelp() {
             index += 2
         case "--seconds":
             guard index + 1 < arguments.count,
-                  let t = Float(arguments[index + 1]), t.isFinite else {
+                  let t = Double(arguments[index + 1]), t.isFinite else {
                 throw PreviewError("Missing or invalid float value after --seconds.")
             }
             explicitSeconds = t
@@ -2064,7 +2067,7 @@ func printHelp() {
                 index += 1
             } else if arg.hasPrefix("--seconds=") {
                 let raw = String(arg.dropFirst("--seconds=".count))
-                guard let t = Float(raw), t.isFinite else {
+                guard let t = Double(raw), t.isFinite else {
                     throw PreviewError("Invalid float value in \(arg).")
                 }
                 explicitSeconds = t
@@ -2173,11 +2176,11 @@ func printHelp() {
 
     if let profileHeights {
         if !useM1Slice {
-            let profSec: Float?
+            let profSec: Double?
             if let explicitSeconds {
                 profSec = explicitSeconds
             } else if let startSceneID {
-                profSec = Float(try sceneStartSeconds(for: startSceneID))
+                profSec = try sceneStartSeconds(for: startSceneID)
             } else {
                 profSec = nil
             }
@@ -2189,7 +2192,7 @@ func printHelp() {
     }
 
     let usage = "Usage: TaipeiPreview [--help] [--credits] [--no-tensor|--scalar] [--no-metalfx] [--edition family|midnight] [--overlay] [--m1-slice] [--film-raster] [--film-raster-flip] [--enable-signal-hijack] [[--muted] [--duration s] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --birds-dump <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile-film | --profile heights... | seconds output.png [height]]"
-    let filmDuration = Float(renderer.filmRenderer.durationSeconds)
+    let filmDuration = renderer.filmRenderer.durationSeconds
     if captureLead > 0, explicitOutPath == nil || exportClean || useM1Slice {
         throw PreviewError("--lead goes with a film capture (--out).")
     }
@@ -2200,15 +2203,15 @@ func printHelp() {
         if let startSceneID {
             _ = try sceneStartSeconds(for: startSceneID)
         }
-        let captureSeconds: Float
+        let captureSeconds: Double
         if let explicitSeconds {
             guard (0...filmDuration).contains(explicitSeconds) else {
                 throw PreviewError("Film seconds \(explicitSeconds) out of range 0...\(filmDuration).")
             }
-            guard explicitSeconds * 60 >= Float(captureLead) else { throw PreviewError("--lead starts before the film.") }
+            guard explicitSeconds * 60 >= Double(captureLead) else { throw PreviewError("--lead starts before the film.") }
             captureSeconds = explicitSeconds
         } else if let startSceneID {
-            captureSeconds = Float(try sceneStartSeconds(for: startSceneID))
+            captureSeconds = try sceneStartSeconds(for: startSceneID)
         } else {
             throw PreviewError("Missing --seconds (or --scene) with --out.")
         }
@@ -2227,12 +2230,12 @@ func printHelp() {
             guard (1...2).contains(positional.count), !muted, !showTechnologies else {
                 throw PreviewError(usage)
             }
-            let startSeconds = Float(try sceneStartSeconds(for: startSceneID))
+            let startSeconds = try sceneStartSeconds(for: startSceneID)
             let height = positional.count == 2 ? try renderHeight(positional[1]) : 540
             try renderer.capture(seconds: startSeconds, height: height, to: URL(fileURLWithPath: positional[0]))
         } else {
             guard (2...3).contains(positional.count), !muted, !showTechnologies,
-                  let seconds = Float(positional[0]), seconds.isFinite,
+                  let seconds = Double(positional[0]), seconds.isFinite,
                   (0..<filmDuration).contains(seconds) else {
                 throw PreviewError(usage)
             }
@@ -2242,7 +2245,7 @@ func printHelp() {
     } else {
         let startSeconds: Double
         if let explicitSeconds {
-            startSeconds = Double(explicitSeconds)
+            startSeconds = explicitSeconds
         } else if let startSceneID {
             startSeconds = try sceneStartSeconds(for: startSceneID)
         } else {
@@ -2591,7 +2594,7 @@ func printHelp() {
                         view.keyDown(with: ev)
                     }
                     let t = renderer?.transportClock?.currentSeconds ?? -1
-                    let sceneID = renderer?.filmRenderer.sceneState(at: Float(max(0, t))).id ?? "unknown"
+                    let sceneID = renderer?.filmRenderer.sceneState(at: max(0, t)).id ?? "unknown"
                     print(String(format: "live input | key 4 -> scene=%@ t=%.2fs", sceneID, t))
                     fflush(stdout)
                 }
@@ -2613,7 +2616,7 @@ func printHelp() {
                         view.keyDown(with: ev)
                     }
                     let t = renderer?.transportClock?.currentSeconds ?? -1
-                    let sceneID = renderer?.filmRenderer.sceneState(at: Float(max(0, t))).id ?? "unknown"
+                    let sceneID = renderer?.filmRenderer.sceneState(at: max(0, t)).id ?? "unknown"
                     print(String(format: "live input | key Right (+5s) -> scene=%@ t=%.2fs", sceneID, t))
                     fflush(stdout)
                 }

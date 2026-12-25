@@ -460,7 +460,11 @@ func technologies(
     let causticsName = strings.text("mac.demo.caustics", fallback: "Neural caustics")
     let causticsLine: TechnologyLine
     if snapshot.liveFilm {
-        if snapshot.tensorCaustics {
+        if !snapshot.m1Slice, snapshot.demo?.caustics == false {
+            // The view from orbit draws nothing that samples the field, so the pass is not run.
+            causticsLine = TechnologyLine(technology: causticsName, status: strings.text("mac.demo.idle", fallback: "Idle"),
+                                          evidence: snapshot.tensorCaustics ? "Metal 4" : "Metal")
+        } else if snapshot.tensorCaustics {
             causticsLine = TechnologyLine(
                 technology: causticsName,
                 status: snapshot.demo?.resolution != nil || (snapshot.m1Slice && snapshot.framesCompleted > 0)

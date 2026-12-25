@@ -917,11 +917,11 @@ struct BooDirector {
 BooDirector* boo_director_create(void) { return new (std::nothrow) BooDirector{}; }
 void boo_director_destroy(BooDirector* handle) { delete handle; }
 
-bool boo_director_eligible(float seconds) {
+bool boo_director_eligible(double seconds) {
     if (!std::isfinite(seconds) || seconds < 0 || seconds > 360) return false;
     FrameContext ctx{};
     ctx.sampleRate = kDefaultSampleRate;
-    ctx.samplePosition = std::llround(double(seconds) * ctx.sampleRate);
+    ctx.samplePosition = std::llround(seconds * ctx.sampleRate);
     const auto mode = ShowVisualMode::FullFilm360s;
     const auto& cue = film360Acts()[findFilmActIndexAtSample(ctx.samplePosition)];
     // Last Light before the handoff, the river and space cutaways, and the
@@ -930,7 +930,7 @@ bool boo_director_eligible(float seconds) {
            shanghaiRiverSample(mode, ctx) < 0 && !isOrbitalCutaway(mode, ctx);
 }
 
-bool boo_director_input(BooDirector* handle, float seconds, uint32_t edition, uint64_t seed,
+bool boo_director_input(BooDirector* handle, double seconds, uint32_t edition, uint64_t seed,
                         bool reset, double dt, float envelope, float features[16], uint32_t* category) {
     if (!handle || !features || !category || !std::isfinite(seconds) || !std::isfinite(dt)) return false;
     try {
@@ -976,14 +976,14 @@ void applyLiveControls(FilmRasterOptions& opts, const BooFilmLiveControls* live)
 } // namespace
 
 float boo_film_evaluate_mood_iris(
-    float film_seconds,
+    double film_seconds,
     uint32_t edition,
     uint64_t seed) {
     return boo_film_evaluate_mood_iris_live(film_seconds, edition, seed, nullptr);
 }
 
 float boo_film_evaluate_mood_iris_live(
-    float film_seconds,
+    double film_seconds,
     uint32_t edition,
     uint64_t seed,
     const BooFilmLiveControls* live) {
@@ -997,7 +997,7 @@ float boo_film_evaluate_mood_iris_live(
 
 bool boo_film_scene_prepare_frame(
     BooFilmSceneHandle* handle,
-    float film_seconds,
+    double film_seconds,
     uint32_t width,
     uint32_t height,
     uint32_t edition,
@@ -1012,7 +1012,7 @@ bool boo_film_scene_prepare_frame(
 
 bool boo_film_scene_prepare_frame_rays(
     BooFilmSceneHandle* handle,
-    float film_seconds,
+    double film_seconds,
     uint32_t width,
     uint32_t height,
     uint32_t edition,
@@ -1028,7 +1028,7 @@ bool boo_film_scene_prepare_frame_rays(
 
 bool boo_film_scene_prepare_frame_live(
     BooFilmSceneHandle* handle,
-    float film_seconds,
+    double film_seconds,
     uint32_t width,
     uint32_t height,
     uint32_t edition,
@@ -1717,6 +1717,7 @@ bool boo_film_scene_prepare_frame_live(
     std::copy_n(districtKit, 4, out_frame->draw_constants.taipei_kit);
     out_frame->draw_constants.instance_base = 0u;
     out_frame->film_time = filmTime;
+    out_frame->film_sample = f.samplePosition;
     out_frame->reveal_open01 = camera.revealOpen01;
     out_frame->deterministic_seed = static_cast<uint32_t>(f.randomSeed);
     out_frame->is_orbital = orbital;

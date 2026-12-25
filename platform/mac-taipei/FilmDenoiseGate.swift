@@ -21,7 +21,7 @@ func runFilmDenoiseGate(_ film: FilmRenderer) throws {
     func check(_ yes: Bool, _ label: String) throws {
         if !yes { throw PreviewError("Denoise gate failed: \(label)") }
     }
-    func frame(_ t: Float, held: Bool = false, width: Int = 640) throws -> Frame {
+    func frame(_ t: Double, held: Bool = false, width: Int = 640) throws -> Frame {
         try autoreleasepool {
             try mesh.gateCapture(width: width, height: width * 9 / 16, filmSeconds: t, sceneID: film.sceneState(at: t).id,
                                  edition: film.edition, captureScaledClean: true, held: held)
@@ -62,7 +62,7 @@ func runFilmDenoiseGate(_ film: FilmRenderer) throws {
     ray.highDiffusePath = true
     ray.splitGuides = true
     mesh.heldEnabled = true
-    let dt: Float = 1/60
+    let dt = 1.0 / 60
     func validate(_ f: Frame, reset: Bool) throws -> FilmDenoise.Report {
         guard let sample = mesh.lastDenoise?.afterCompletion(), let result = f.report,
               result.denoiseApplied && !result.splitApplied, result.highPathLevel == 3,
@@ -78,7 +78,7 @@ func runFilmDenoiseGate(_ film: FilmRenderer) throws {
     }
 
     let profile = ProcessInfo.processInfo.environment["BOO_DENOISE_PROFILE"] == "1"
-    let study: [Float] = [105, 154, 206, 250, 8, 85, 95, 315]
+    let study: [Double] = [105, 154, 206, 250, 8, 85, 95, 315]
     let cues = profile ? study + [120, 218, 266, 327] : study
     for t in cues {
         ray.traceGlass = t == 154 || t == 250
@@ -91,7 +91,7 @@ func runFilmDenoiseGate(_ film: FilmRenderer) throws {
         var moving = first
         for i in 1...7 {
             filter.captureForGate = i == 7
-            moving = try frame(t - Float(7-i)*dt)
+            moving = try frame(t - Double(7-i)*dt)
             let r = try validate(moving, reset: false)
             if i == 7 {
                 print("\(t)s | glass \(ray.traceGlass) | ray/raster \(moving.report!.splitBatches)/\(moving.report!.splitRasterBatches) | \(moving.splitCounters[1]) queries | \(r)")
@@ -146,7 +146,7 @@ func runFilmDenoiseGate(_ film: FilmRenderer) throws {
     _ = try frame(298)
     try check(mesh.lastDenoise == nil, "orbital bypass")
     try compareReset(try frame(250), restored, "retry after rejected draws")
-    for cut: Float in [150, 195] {
+    for cut: Double in [150, 195] {
         _ = try frame(cut - dt)
         _ = try validate(frame(cut), reset: true)
     }
@@ -175,7 +175,7 @@ func runFilmDenoiseGate(_ film: FilmRenderer) throws {
     print("MetalFX ray denoising passed | \(film.edition)")
 }
 
-private func measureDenoiseQuality(_ t: Float, raw: [UInt16], spatial: [UInt16], result: [UInt16],
+private func measureDenoiseQuality(_ t: Double, raw: [UInt16], spatial: [UInt16], result: [UInt16],
                                    reference: [UInt16], mask: UnsafeMutablePointer<UInt8>) throws {
     func psnr(_ a: [UInt16]) throws -> Double {
         func display(_ u: UInt16) -> Double {
@@ -202,14 +202,14 @@ private func profileDenoise(_ film: FilmRenderer, _ mesh: FilmMeshRenderer) thro
     d.storageMode = .private
     d.usage = .renderTarget
     guard let target = mesh.device.makeTexture(descriptor: d) else { throw PreviewError("No denoise profile target") }
-    for t: Float in [105, 250] {
+    for t: Double in [105, 250] {
         for (height, enabled) in [(1440, false), (1440, true), (720, true)] {
             mesh.renderHeightLimit = height
             mesh.denoiseEnabled = enabled
             var ms = [Double]()
             for i in -3..<21 {
                 let gpu = try autoreleasepool {
-                    try film.renderFilmRasterAndWait(to: target, filmSeconds: t + Float(i)/60).gpuMilliseconds
+                    try film.renderFilmRasterAndWait(to: target, filmSeconds: t + Double(i)/60).gpuMilliseconds
                 }
                 guard gpu > 0, mesh.lastFrameResolution?.height == height,
                       mesh.lastFrameScaled == (height < 1440), mesh.lastTemporal == nil,

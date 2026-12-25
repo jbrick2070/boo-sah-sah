@@ -24,7 +24,7 @@ private struct CityHit {
 private typealias CV3 = SIMD3<Double>
 
 func runRayCityGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL: URL, conversionURL: URL,
-                    seconds: Float, outDirectory: URL) throws {
+                    seconds: Double, outDirectory: URL) throws {
     let film = try renderer.filmRenderer.receiverCheckRenderer()
     guard film.rayLighting == nil else { throw PreviewError("Ray lighting must start disabled.") }
     try FileManager.default.createDirectory(at: outDirectory, withIntermediateDirectories: true)
@@ -47,7 +47,7 @@ func runRayCityGate(renderer: TaipeiRenderer, edition: FilmEdition, libraryURL: 
     }
     func capture() throws -> FilmMeshRenderer.GateCapture {
         let state = renderer.filmRenderer.sceneState(at: seconds)
-        return try film.gateCapture(width: width, height: height, filmSeconds: Float(state.filmSeconds), sceneID: state.id, edition: edition)
+        return try film.gateCapture(width: width, height: height, filmSeconds: state.filmSeconds, sceneID: state.id, edition: edition)
     }
     guard let queue = film.device.makeCommandQueue(),
           let function = renderer.pipeline.makeFunction(named: "verifyReceiverRays") else {

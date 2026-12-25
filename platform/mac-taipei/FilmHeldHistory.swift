@@ -9,13 +9,13 @@ struct FilmHeldHistory {
     struct Key: Equatable {
         let catalogue: ObjectIdentifier
         let scene: String
-        let seconds: Float
+        let seconds: Double
         let edition: FilmEdition
         let outputWidth, outputHeight: Int
         let tensor, scaled: Bool
         let inputs: SHA256.Digest
 
-        init(frame: BooFilmFrameView, scene: String, seconds: Float, edition: FilmEdition,
+        init(frame: BooFilmFrameView, scene: String, seconds: Double, edition: FilmEdition,
              outputWidth: Int, outputHeight: Int, tensor: Bool, scaled: Bool,
              snapshot: FilmRayReceiverAtlas.Snapshot, patches: [FilmRayReceiverAtlas.AppliedPatch],
              staged: MTLBuffer, rest: UnsafeRawPointer) {

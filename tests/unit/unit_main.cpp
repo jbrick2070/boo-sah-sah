@@ -2,10 +2,13 @@
 #include "boo/audio.hpp"
 #include "boo/audio_reactive.hpp"
 #include "boo/bmesh.hpp"
+#include "boo/film_flights.hpp"
 #include "boo/btex.hpp"
 #include "boo/canopy_cloth.hpp"
 #include "boo/city_modules.hpp"
+#include <cstdio>
 #include <fstream>
+#include "boo/camera_session.hpp"
 #include "boo/clock.hpp"
 #include "boo/crc32.hpp"
 #include "boo/cues.hpp"
@@ -40,6 +43,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -56,7 +60,13 @@ int gTestsFailed = 0;
         }                                                                                                \
     } while (0)
 
+// "--part 2/4" runs every fourth test, starting with the second, so four processes can share the suite.
+int gPart = 1;
+int gParts = 1;
+int gTestIndex = 0;
+
 void runTest(const char* name, bool (*fn)()) {
+    if (gTestIndex++ % gParts != gPart - 1) return;
     ++gTestsRun;
     if (fn()) {
         std::cout << "[PASS] " << name << "\n";
@@ -362,6 +372,86 @@ bool testPrecisionTransport() {
     ticks += 48000;
     BOO_CHECK(clock.tickFrame().samplePosition == 2880000);
     BOO_CHECK(clock.state() == TransportState::Paused);
+    return true;
+}
+
+// A Solo plays one act in a loop. Nothing the viewer does inside it may show another act.
+bool testSoloTransportStaysInItsRange() {
+    using namespace boo;
+    constexpr int64_t kFrame = 800;
+    // RT, Tensor, CUDA, Finale and Codec ranges, and one that ends with the film.
+    const std::pair<int64_t, int64_t> ranges[] = {
+        {2160000, 4800000}, {4800000, 7200000}, {9600000, 11760000}, {11760000, 13200000}, {15840000, 17280000}};
+    for (const auto& [start, end] : ranges) {
+        for (const bool paused : {true, false}) {
+            int64_t ticks = 0;
+            TimelineClock clock;
+            clock.configure(48000, TimelineClock::kFullFilmSamples);
+            clock.setCustomMonotonicSource([&] { return ticks; }, 48000);
+            clock.start(false, false);
+            if (paused) clock.pause();
+            clock.setLoopRange(start, end);
+            clock.setLoopEnabled(true);
+            const auto inside = [&] { return clock.currentSample() >= start && clock.currentSample() < end; };
+
+            for (const int seconds : {-2, -10}) {
+                clock.seekToSample(start);
+                clock.seekRelativeSeconds(seconds);
+                BOO_CHECK(clock.currentSample() == start);
+                ticks += kFrame;
+                BOO_CHECK(clock.tickFrame().samplePosition == (paused ? start : start + kFrame));
+            }
+            for (const int seconds : {2, 10}) {
+                clock.seekToSample(end - kFrame);
+                clock.seekRelativeSeconds(seconds);
+                BOO_CHECK(clock.currentSample() == end - kFrame);
+            }
+            clock.seekToSample(start + 48000);
+            clock.seekRelativeSeconds(2);
+            BOO_CHECK(clock.currentSample() == start + 3 * 48000); // Ordinary jogs are untouched.
+
+            clock.pause();
+            clock.seekToSample(start);
+            clock.stepFrame(-1);
+            BOO_CHECK(clock.currentSample() == start);
+            clock.stepFrame(1);
+            BOO_CHECK(clock.currentSample() == start + kFrame);
+            clock.seekToSample(end - kFrame);
+            clock.stepFrame(1);
+            BOO_CHECK(clock.currentSample() == end - kFrame);
+            clock.resume();
+            ticks += kFrame;
+            const auto wrapped = clock.tickFrame();
+            BOO_CHECK(wrapped.loopedThisTick && wrapped.samplePosition == start);
+
+            // With looping switched off the solo stops on its own last frame, never on the next act's first.
+            clock.setLoopEnabled(false);
+            ticks += end - start + 48000;
+            BOO_CHECK(clock.tickFrame().endedThisTick);
+            BOO_CHECK(clock.state() == TransportState::Ended && inside());
+            BOO_CHECK(clock.currentSample() == end - kFrame);
+            // Playing on starts over, and says so: the picture's history belongs to the end of the act.
+            clock.resume();
+            const auto again = clock.tickFrame();
+            BOO_CHECK(again.samplePosition == start && again.state == TransportState::Seeking);
+            BOO_CHECK(clock.tickFrame().state == TransportState::Playing);
+
+            // A jump that names a film time leaves the solo first, and then lands where it says.
+            clock.clearLoopRange();
+            clock.seekToSeconds(338.0);
+            BOO_CHECK(clock.currentSample() == 16224000);
+        }
+    }
+    // The whole film still ends on its closing sample.
+    int64_t ticks = 0;
+    TimelineClock film;
+    film.configure(48000, TimelineClock::kFullFilmSamples);
+    film.setCustomMonotonicSource([&] { return ticks; }, 48000);
+    film.start(false, false);
+    film.seekToSample(TimelineClock::kFullFilmSamples - kFrame);
+    ticks += 2 * kFrame;
+    BOO_CHECK(film.tickFrame().endedThisTick);
+    BOO_CHECK(film.currentSample() == TimelineClock::kFullFilmSamples && film.activeStartSample() == 0);
     return true;
 }
 
@@ -912,7 +1002,7 @@ bool testSettingsAndPathRedaction() {
                                         "--no-resolve-firefly-clamp", "--no-horizon-belt", "--no-media-facades",
                                         "--no-river-craft", "--no-far-traffic",
                                         "--no-airspace-corridors", "--no-rooftop-strobes",
-                                        "--no-surface-relief", "--no-motion-blur", "--no-pool-light", "--no-ground-life", "--lock-quality"}, sw, &swErr));
+                                        "--no-surface-relief", "--no-motion-blur", "--no-pool-light", "--no-ground-life", "--no-keepsake-light", "--lock-quality"}, sw, &swErr));
         BOO_CHECK(sw.graphicsSwitches.noFroxelFog && sw.graphicsSwitches.noPracticalLights &&
                   sw.graphicsSwitches.noWetnessV2 && sw.graphicsSwitches.forceFroxelFog &&
                   sw.graphicsSwitches.noCaDefocusFix && sw.graphicsSwitches.noSkylineStage &&
@@ -924,7 +1014,8 @@ bool testSettingsAndPathRedaction() {
                   sw.graphicsSwitches.noRooftopStrobes && sw.graphicsSwitches.noSurfaceRelief &&
                   sw.graphicsSwitches.noMotionBlur && !AppSettings{}.graphicsSwitches.noMotionBlur &&
                   sw.graphicsSwitches.noPoolLight && !AppSettings{}.graphicsSwitches.noPoolLight &&
-                  sw.graphicsSwitches.noGroundLife && !AppSettings{}.graphicsSwitches.noGroundLife && sw.lockQuality);
+                  sw.graphicsSwitches.noGroundLife && !AppSettings{}.graphicsSwitches.noGroundLife &&
+                  sw.graphicsSwitches.noKeepsakeLight && !AppSettings{}.graphicsSwitches.noKeepsakeLight && sw.lockQuality);
         const std::string help = buildCliHelpText();
         BOO_CHECK(help.find("--no-horizon-belt") != std::string::npos);
         BOO_CHECK(help.find("--no-media-facades") != std::string::npos);
@@ -2600,6 +2691,111 @@ bool testMirrorWitnessMatchesItsReflection() {
     return true;
 }
 
+// The keepsake light starts with the flight home, and never touches a benchmark, the orbital cut or a Solo.
+// The shader's own times must follow the switch and the doorway.
+bool testKeepsakeLightSwitch() {
+    using namespace boo;
+    BOO_CHECK(!keepsakeLightOn(true, false, 332.999, false, false) && keepsakeLightOn(true, false, 333.0, false, false));
+    BOO_CHECK(keepsakeLightOn(true, false, 359.99, false, false));
+    BOO_CHECK(!keepsakeLightOn(false, false, 340.0, false, false) && !keepsakeLightOn(true, true, 340.0, false, false));
+    BOO_CHECK(!keepsakeLightOn(true, false, 340.0, true, false) && !keepsakeLightOn(true, false, 340.0, false, true));
+    std::ifstream file(resolveResourcePath("assets/shaders/m2_mesh.hlsl"), std::ios::binary);
+    const std::string source((std::istreambuf_iterator<char>(file)), {});
+    BOO_CHECK(source.find("(showFlags & 1024u) != 0u") != std::string::npos);
+    // The windows give their light, the veins carry it: nothing before the switch, all of it gone at the doorway.
+    BOO_CHECK(source.find("smoothstep(334.0f, 337.4f, time)") != std::string::npos && 334.0 > kKeepsakeLightStart);
+    BOO_CHECK(source.find("smoothstep(337.6f, 338.4f, time)") != std::string::npos && 338.4 < kKeepsakeDoorway);
+    return true;
+}
+
+// The bathroom without ray tracing draws its shadows, contact lines and mirror from simple shapes in the shader.
+// They must sit where the mesh really is.
+bool testKeepsakeRoomMatchesMesh() {
+    using namespace boo;
+    std::ifstream file(resolveResourcePath("assets/shaders/m2_mesh.hlsl"), std::ios::binary);
+    const std::string source((std::istreambuf_iterator<char>(file)), {});
+    // Every number in the braces after a constant's name.
+    const auto numbers = [&](const std::string& name) {
+        std::vector<float> out;
+        size_t at = source.find("static const float4 " + name);
+        if (at == std::string::npos) return out;
+        at = source.find('{', at);
+        const size_t end = source.find("};", at);
+        std::string body = source.substr(at, end - at);
+        for (size_t c; (c = body.find("//")) != std::string::npos;) body.erase(c, body.find('\n', c) - c);
+        for (size_t c = body.find("float4("); c != std::string::npos; c = body.find("float4(", c + 1u)) {
+            const char* s = body.c_str() + c + 7u;
+            for (int k = 0; k < 4; ++k) { char* next = nullptr; out.push_back(std::strtof(s, &next)); s = next + 2; }
+        }
+        return out;
+    };
+    const auto objects = numbers("kCounterObjects["), leaves = numbers("kPlantLeaves[");
+    BOO_CHECK(objects.size() == 20u && leaves.size() == 48u);
+    Bmesh room;
+    BOO_CHECK(loadBmesh(resolveResourcePath("assets/meshes/dawn_alcove.bmesh"), room));
+    const auto box = [&](uint32_t part, uint32_t material) {
+        std::array<float, 6> b{1e9f, 1e9f, 1e9f, -1e9f, -1e9f, -1e9f};
+        for (const auto& piece : room.submeshes) {
+            if (piece.part != part || piece.material != material) continue;
+            for (uint32_t v = 0; v < piece.vertexCount; ++v) for (int k = 0; k < 3; ++k) {
+                const float x = room.vertices[piece.firstVertex + v].positionMaterial[k];
+                b[k] = std::min(b[k], x); b[k + 3] = std::max(b[k + 3], x);
+            }
+        }
+        return b;
+    };
+    const auto near = [](float a, float b, float slack) { return std::abs(a - b) <= slack; };
+    // The planter, tumbler, bottle and vase: one round body each in its part and material.
+    for (const auto& [index, part, material] : {std::array<uint32_t, 3>{0u, 234u, 25u}, std::array<uint32_t, 3>{2u, 233u, 25u},
+                                                std::array<uint32_t, 3>{3u, 233u, 35u}, std::array<uint32_t, 3>{4u, 233u, 4u}}) {
+        const auto b = box(part, material);
+        const float* o = &objects[index * 4u];
+        BOO_CHECK(near(0.5f * (b[0] + b[3]), o[0], 0.004f) && near(0.5f * (b[2] + b[5]), o[1], 0.004f));
+        BOO_CHECK(near(0.5f * (b[3] - b[0]), o[2], 0.0025f));
+        BOO_CHECK(b[4] > 3.55f + o[3] - 0.002f && b[4] < 3.55f + o[3] + 0.030f);
+    }
+    // The basin: an oval 1.385 times as wide as it is deep.
+    const auto basin = box(232u, 27u);
+    BOO_CHECK(source.find("kBasinRound = float3(1.0f, 1.0f, 1.385f)") != std::string::npos);
+    BOO_CHECK(source.find("kBasin = float4(-0.180f, 6.245f * 1.385f, 0.246f, 0.132f)") != std::string::npos);
+    BOO_CHECK(near(0.5f * (basin[0] + basin[3]), -0.180f, 0.004f) && near(0.5f * (basin[2] + basin[5]), 6.245f, 0.004f));
+    BOO_CHECK(near(0.5f * (basin[3] - basin[0]), 0.246f, 0.008f) && near(0.5f * (basin[5] - basin[2]) * 1.385f, 0.246f, 0.008f));
+    BOO_CHECK(near(basin[4], 3.55f + 0.132f, 0.002f));
+    // The top of the spout's arch, and the folded towel.
+    BOO_CHECK(source.find("float2(3.779f, 6.386f)") != std::string::npos && source.find("- 0.086f) - 0.0122f") != std::string::npos);
+    BOO_CHECK(near(box(232u, 23u)[4], 3.779f + 0.086f + 0.0122f, 0.003f));
+    const auto towel = box(233u, 33u);
+    BOO_CHECK(source.find("float2(0.195f, 6.115f)) - float2(0.1025f, 0.071f)") != std::string::npos);
+    BOO_CHECK(near(towel[0], 0.0925f, 0.006f) && near(towel[3], 0.2975f, 0.006f) && near(towel[2], 6.044f, 0.008f) && near(towel[5], 6.186f, 0.008f));
+    // The mirror's glass: half 0.365 x 0.555 m round (-0.18, 4.39).
+    const auto mirror = box(230u, 34u);
+    BOO_CHECK(near(mirror[0], -0.545f, 0.004f) && near(mirror[3], 0.185f, 0.004f));
+    BOO_CHECK(near(mirror[1], 3.835f, 0.004f) && near(mirror[4], 4.945f, 0.004f));
+    // Each leaf's ellipse, seen from the sun, lies on the plant.
+    const auto dot = [](const std::array<float, 3>& a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    const float length = std::sqrt(0.80f * 0.80f + 0.34f * 0.34f + 0.49f * 0.49f);
+    const std::array<float, 3> sun{0.80f / length, 0.34f / length, -0.49f / length};
+    const float flat = std::hypot(sun[0], sun[2]);
+    const std::array<float, 3> across{-sun[2] / flat, 0.0f, sun[0] / flat};
+    const std::array<float, 3> up{across[1] * sun[2] - across[2] * sun[1], across[2] * sun[0] - across[0] * sun[2],
+                                  across[0] * sun[1] - across[1] * sun[0]};
+    for (size_t leaf = 0; leaf < 6u; ++leaf) {
+        const float* middle = &leaves[leaf * 8u];
+        const float* turn = middle + 4;
+        uint32_t inside = 0;
+        for (const auto& piece : room.submeshes) {
+            if (piece.part != 234u || piece.material != 29u) continue;
+            for (uint32_t v = 0; v < piece.vertexCount; ++v) {
+                const float* p = room.vertices[piece.firstVertex + v].positionMaterial;
+                const float x = dot(across, p) - middle[0], y = dot(up, p) - middle[1], depth = dot(sun, p) - middle[2];
+                inside += std::abs(depth) < 0.08f && std::hypot(x * turn[0] + y * turn[1], x * turn[2] + y * turn[3]) < 1.0f;
+            }
+        }
+        BOO_CHECK(inside > 500u);
+    }
+    return true;
+}
+
 // The scene's pixel shaders write UAVs, so the GPU shades hidden surfaces too unless [earlydepthstencil] stands
 // directly on the entry point. On any other function the attribute is ignored without a warning.
 bool testSceneShadersTestDepthFirst() {
@@ -3023,6 +3219,7 @@ struct FakeMediaConfig {
     bool ignoreCancel = false;
     bool releaseAll = false;
     bool latePublishAfterCancel = false;
+    std::atomic<uint32_t> blockedCalls{0}; // Times a worker had to wait, not counting sessions already stopped.
     std::atomic<uint32_t> cancelCalls{0};
     std::atomic<uint32_t> cancelOnUiThread{0};
     std::thread::id uiThreadId{};
@@ -3036,31 +3233,21 @@ public:
 
     bool activate(boo::MediaSourceMode, const std::filesystem::path&, const std::atomic<bool>& stopRequested) override {
         if (!cfg_) return false;
-        if (cfg_->blockActivation) {
-            std::unique_lock<std::mutex> lk(cfg_->mtx);
-            cfg_->cv.wait(lk, [&]() {
-                return cfg_->releaseAll || (!cfg_->ignoreCancel && (cancelled_.load() || stopRequested.load()));
-            });
-            if (!cfg_->latePublishAfterCancel && (cancelled_.load() || stopRequested.load())) return false;
-        }
-        return true;
+        return !cfg_->blockActivation || block(stopRequested);
     }
 
     bool readFrame(uint32_t frameIndex, std::vector<uint8_t>& outNv12, const std::atomic<bool>& stopRequested) override {
         if (!cfg_) return false;
         const bool shouldBlock = (frameIndex == 0u && cfg_->blockFirstRead) || (frameIndex > 0u && cfg_->blockSteadyRead);
-        if (shouldBlock) {
-            std::unique_lock<std::mutex> lk(cfg_->mtx);
-            cfg_->cv.wait(lk, [&]() {
-                return cfg_->releaseAll || (!cfg_->ignoreCancel && (cancelled_.load() || stopRequested.load()));
-            });
-            if (!cfg_->latePublishAfterCancel && (cancelled_.load() || stopRequested.load())) return false;
-        }
+        if (shouldBlock && !block(stopRequested)) return false;
         outNv12.assign(boo::MediaIngestSource::kNv12ByteSize, static_cast<uint8_t>(64u + (frameIndex & 0x3Fu)));
         return true;
     }
 
     void cancel() noexcept override {
+        // Under the lock: between a worker's check and its wait, the wake-up would be lost and the worker stuck.
+        std::unique_lock<std::mutex> lk;
+        if (cfg_) lk = std::unique_lock<std::mutex>(cfg_->mtx);
         cancelled_.store(true, std::memory_order_release);
         if (cfg_) {
             cfg_->cancelCalls.fetch_add(1u, std::memory_order_relaxed);
@@ -3072,6 +3259,16 @@ public:
     }
 
 private:
+    // False once the session was stopped, unless this fake is told to deliver late.
+    bool block(const std::atomic<bool>& stopRequested) {
+        const auto stopped = [&] { return cancelled_.load() || stopRequested.load(); };
+        const auto released = [&] { return cfg_->releaseAll || (!cfg_->ignoreCancel && stopped()); };
+        std::unique_lock<std::mutex> lk(cfg_->mtx);
+        if (!released()) cfg_->blockedCalls.fetch_add(1u);
+        cfg_->cv.wait(lk, released);
+        return cfg_->latePublishAfterCancel || !stopped();
+    }
+
     FakeMediaConfig* cfg_ = nullptr;
     std::atomic<bool> cancelled_{false};
 };
@@ -3091,6 +3288,17 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
         return src.liveSessionCountForTest() == 0u;
     };
 
+    // On a busy PC the worker thread may not have started within a short open timeout, and the timeout would then
+    // prove nothing. Wait longer until the worker really was blocked when the time ran out.
+    const auto timesOutWhileBlocked = [](MediaIngestSource& src, FakeMediaConfig& cfg, const auto& open) {
+        for (const uint32_t openMs : {60u, 600u, 6000u}) {
+            src.setTimeoutsForTest(openMs, 200u);
+            if (open()) return false;
+            if (cfg.blockedCalls.load() > 0u) return true;
+        }
+        return false;
+    };
+
     // 1. Blocked activation: open times out, cancels off UI thread, and reaps cleanly once unblocked.
     {
         FakeMediaConfig cfg{};
@@ -3100,8 +3308,7 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
 
         MediaIngestSource src;
         src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
-        src.setTimeoutsForTest(60u, 200u);
-        BOO_CHECK(!src.openLiveCamera(false));
+        BOO_CHECK(timesOutWhileBlocked(src, cfg, [&] { return src.openLiveCamera(false); }));
         BOO_CHECK(src.diagnosticCode() == "MEDIA_OPEN_TIMEOUT");
         BOO_CHECK(!src.isActive() && !src.isLiveCameraActive());
         BOO_CHECK(waitZeroLive(src));
@@ -3119,8 +3326,7 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
 
         MediaIngestSource src;
         src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
-        src.setTimeoutsForTest(60u, 200u);
-        BOO_CHECK(!src.openLocalFile("fake_first_read.mp4", false));
+        BOO_CHECK(timesOutWhileBlocked(src, cfg, [&] { return src.openLocalFile("fake_first_read.mp4", false); }));
         BOO_CHECK(src.diagnosticCode() == "MEDIA_OPEN_TIMEOUT");
         BOO_CHECK(!src.isActive());
         BOO_CHECK(waitZeroLive(src));
@@ -3140,7 +3346,7 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
         {
             MediaIngestSource src;
             src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
-            src.setTimeoutsForTest(200u, 60u);
+            src.setTimeoutsForTest(10000u, 60u); // The open must succeed; only the later read is meant to block.
             BOO_CHECK(src.openLiveCamera(false));
             BOO_CHECK(src.isActive() && src.isLiveCameraActive());
 
@@ -3237,6 +3443,134 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
     return true;
 }
 
+// A dialog blocks the player's loop, and with it the camera's stop key and stall check. The player stops the
+// session before it opens one; from then on nothing but a new request may bring the camera back.
+bool testDialogsWaitForACleanFrame() {
+    using namespace boo;
+    using C = TransportCommand;
+    using Queue = std::vector<C>;
+    DialogsAfterCleanFrame dialogs;
+    // Asked for while loading: both wait for the first frame, once each and in order.
+    BOO_CHECK(!dialogs.cleanFrameShown());
+    BOO_CHECK(dialogs.hold(C::OpenWorldPortal) && dialogs.hold(C::ShowMapAttribution) && dialogs.hold(C::OpenWorldPortal));
+    BOO_CHECK((dialogs.presented(false) == Queue{C::OpenWorldPortal, C::ShowMapAttribution}));
+    BOO_CHECK(!dialogs.hold(C::OpenWorldPortal)); // The window shows a clean frame: open at once.
+    BOO_CHECK(dialogs.presented(false).empty());
+
+    // A camera frame is on screen. A menu has already stopped the camera, so its own stop() finds nothing to stop.
+    // Its last picture is still there, and every dialog waits, however many frames that takes.
+    BOO_CHECK(dialogs.presented(true).empty() && !dialogs.cleanFrameShown());
+    BOO_CHECK(dialogs.hold(C::RunFilmBenchmark) && dialogs.hold(C::OpenAudioFileDialog));
+    BOO_CHECK(dialogs.presented(true).empty());
+    BOO_CHECK((dialogs.presented(false) == Queue{C::RunFilmBenchmark, C::OpenAudioFileDialog}));
+    BOO_CHECK(dialogs.cleanFrameShown() && dialogs.presented(false).empty());
+    return true;
+}
+
+bool testCameraSessionStopsForDialogs() {
+    using namespace boo;
+    using OpenResult = MediaIngestSource::OpenResult;
+    const auto until = [](const auto& done) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!done()) {
+            if (std::chrono::steady_clock::now() > deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return true;
+    };
+    enum class Phase { Requested, Opening, Live };
+    for (const Phase phase : {Phase::Requested, Phase::Opening, Phase::Live}) {
+        FakeMediaConfig cfg{};
+        cfg.uiThreadId = std::this_thread::get_id();
+        cfg.blockActivation = phase == Phase::Opening;
+        cfg.blockSteadyRead = true;
+        cfg.ignoreCancel = true;           // A driver that answers only after the dialog has opened.
+        cfg.latePublishAfterCancel = true; // And then delivers its picture anyway.
+        gFakeMediaCfg = &cfg;
+        {
+            MediaIngestSource source;
+            source.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
+            source.setTimeoutsForTest(10000u, 60u);
+            CameraSession camera(source);
+            std::vector<uint8_t> picture;
+            uint64_t sequence = 0;
+            BOO_CHECK(!camera.stop() && camera.startAllowed()); // Nothing to stop: a later W still works.
+
+            camera.request();
+            BOO_CHECK(camera.requested() && camera.engaged() && source.liveSessionCountForTest() == 0u);
+            if (phase != Phase::Requested) {
+                BOO_CHECK(camera.openCamera(false));
+                BOO_CHECK(!camera.requested() && camera.enabled() && camera.opening());
+            }
+            if (phase == Phase::Live) {
+                BOO_CHECK(until([&] { return camera.pollOpen() == OpenResult::Active; }));
+                BOO_CHECK(source.isLiveCameraActive() && source.copyLatestNv12Frame(picture, sequence));
+                BOO_CHECK(!camera.lostStream());
+            }
+
+            // The dialog opens, and a second one from inside it.
+            const auto t0 = std::chrono::steady_clock::now();
+            BOO_CHECK(camera.stop());
+            BOO_CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2)); // Never waits for the driver.
+            BOO_CHECK(!camera.stop());
+            const auto off = [&] {
+                return !camera.engaged() && !camera.enabled() && !camera.opening() && !source.isActive() &&
+                       !source.copyLatestNv12Frame(picture, sequence);
+            };
+            BOO_CHECK(off());
+
+            // The device answers late, while the dialog is still open and after it has closed.
+            {
+                std::lock_guard<std::mutex> lk(cfg.mtx);
+                cfg.releaseAll = true;
+            }
+            cfg.cv.notify_all();
+            BOO_CHECK(until([&] { return source.liveSessionCountForTest() == 0u; }));
+            BOO_CHECK(camera.pollOpen() == OpenResult::Idle && off());
+
+            // A W that was already waiting meant "stop".
+            camera.request();
+            BOO_CHECK(!camera.requested() && !camera.startAllowed());
+            BOO_CHECK(!camera.openCamera(false) && off() && source.liveSessionCountForTest() == 0u);
+            // One pressed after the return starts it again.
+            camera.endFrame();
+            camera.request();
+            BOO_CHECK(camera.requested());
+            BOO_CHECK(camera.openCamera(false));
+            BOO_CHECK(until([&] { return camera.pollOpen() == OpenResult::Active; }));
+            BOO_CHECK(source.isLiveCameraActive());
+            BOO_CHECK(camera.stop() && off());
+            BOO_CHECK(until([&] { return source.liveSessionCountForTest() == 0u; }));
+            BOO_CHECK(cfg.cancelOnUiThread.load() == 0u);
+        }
+        gFakeMediaCfg = nullptr;
+    }
+
+    // A video file is not a camera: a dialog leaves it playing, and it replaces a camera that was asked for.
+    FakeMediaConfig cfg{};
+    cfg.uiThreadId = std::this_thread::get_id();
+    cfg.blockSteadyRead = true;
+    gFakeMediaCfg = &cfg;
+    {
+        MediaIngestSource source;
+        source.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
+        source.setTimeoutsForTest(10000u, 200u);
+        CameraSession camera(source);
+        camera.request();
+        BOO_CHECK(camera.openFile("clip.mp4", false));
+        BOO_CHECK(!camera.engaged() && !camera.startAllowed());
+        BOO_CHECK(!camera.stop() && camera.opening());
+        BOO_CHECK(until([&] { return camera.pollOpen() == OpenResult::Active; }));
+        BOO_CHECK(!camera.stop() && source.isActive() && !source.isLiveCameraActive());
+        camera.endFrame();
+        camera.request(); // Only asked for: the file plays on until the camera opens.
+        BOO_CHECK(camera.stop() && source.isActive());
+        source.shutdown();
+    }
+    gFakeMediaCfg = nullptr;
+    return true;
+}
+
 struct FakeAudioDecodeCtrl {
     std::mutex mtx;
     std::condition_variable cv;
@@ -3319,7 +3653,7 @@ bool testAudioAsyncDecodeAndBoundedReclamation() {
         const uint64_t r1 = audio.loadExternalAudioFileAsync("stale_first.mp3");
         {
             std::unique_lock<std::mutex> lk(ctrl.mtx);
-            ctrl.cv.wait_for(lk, std::chrono::milliseconds(500), [&]() { return ctrl.firstEntered.load(std::memory_order_acquire); });
+            ctrl.cv.wait_for(lk, std::chrono::seconds(10), [&]() { return ctrl.firstEntered.load(std::memory_order_acquire); });
         }
         BOO_CHECK(ctrl.firstEntered.load(std::memory_order_acquire));
 
@@ -4284,8 +4618,13 @@ bool testPhase4AirspaceAndRooftopStrobes() {
     return true;
 }
 
-int main() {
+int main(int argc, char** argv) {
     boo::Logger::instance().setConsoleEnabled(false);
+    if (argc > 1 && (argc != 3 || std::string_view(argv[1]) != "--part" ||
+                     std::sscanf(argv[2], "%d/%d", &gPart, &gParts) != 2 || gPart < 1 || gPart > gParts)) {
+        std::cerr << "Usage: boo_unit_tests [--part N/COUNT]\n";
+        return 2;
+    }
 
     runTest("CityPracticalLightTable", testCityPracticalLightTable);
     runTest("TaipeiHorizonBeltAndPartRegistry", testTaipeiHorizonBeltAndPartRegistry);
@@ -4305,6 +4644,8 @@ int main() {
     runTest("SynthGoldenPcmHash", testSynthGoldenPcmHash);
     runTest("AudioAsyncDecodeAndBoundedReclamation", testAudioAsyncDecodeAndBoundedReclamation);
     runTest("MediaFoundationBlockingReaperAndCapacity", testMediaFoundationBlockingReaperAndCapacity);
+    runTest("CameraSessionStopsForDialogs", testCameraSessionStopsForDialogs);
+    runTest("DialogsWaitForACleanFrame", testDialogsWaitForACleanFrame);
     runTest("LiveCodecSeparationAndIdempotency", testLiveCodecSeparationAndIdempotency);
     runTest("PsdbForcedStreamRejectionLegacyFallback", testPsdbForcedStreamRejectionLegacyFallback);
     runTest("PresetBannerTimer", testPresetBannerTimer);
@@ -4330,6 +4671,8 @@ int main() {
     runTest("FilmFlightsAreSmooth", testFilmFlightsAreSmooth);
     runTest("MirrorWitnessMatchesItsReflection", testMirrorWitnessMatchesItsReflection);
     runTest("SceneShadersTestDepthFirst", testSceneShadersTestDepthFirst);
+    runTest("KeepsakeLightSwitch", testKeepsakeLightSwitch);
+    runTest("KeepsakeRoomMatchesMesh", testKeepsakeRoomMatchesMesh);
     runTest("FilmFlightsClearTheSet", testFilmFlightsClearTheSet);
     runTest("CityBitangentsKeepRoomsUpright", testCityBitangentsKeepRoomsUpright);
     runTest("DawnFocusSightline",testDawnFocusSightline);
@@ -4348,6 +4691,7 @@ int main() {
     runTest("InvalidCueFixturesRejected", testInvalidCueFixturesRejected);
     runTest("TimelineClockArithmeticAndFailover", testTimelineClockArithmeticAndFailover);
     runTest("PrecisionTransport", testPrecisionTransport);
+    runTest("SoloTransportStaysInItsRange", testSoloTransportStaysInItsRange);
     runTest("QualityLadderHysteresisAndVramPressure", testQualityLadderHysteresisAndVramPressure);
     runTest("LiteStartupAndLadder", testLiteStartupAndLadder);
     runTest("FallbackOrchestratorFaultIsolation", testFallbackOrchestratorFaultIsolation);

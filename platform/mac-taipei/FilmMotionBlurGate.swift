@@ -11,7 +11,7 @@ func runFilmMotionBlurGate(_ film: FilmRenderer) throws {
     func check(_ ok: Bool, _ why: String) throws {
         if !ok { throw PreviewError("Motion blur gate failed: \(why)") }
     }
-    func frame(_ t: Float, blur: Bool = true, width: Int = 960, held: Bool = false, canonical: Bool = true,
+    func frame(_ t: Double, blur: Bool = true, width: Int = 960, held: Bool = false, canonical: Bool = true,
                live: FilmLiveControls? = nil) throws -> Frame {
         try autoreleasepool {
             try mesh.gateCapture(width: width, height: width * 9 / 16, filmSeconds: t, sceneID: film.sceneState(at: t).id,
@@ -25,9 +25,9 @@ func runFilmMotionBlurGate(_ film: FilmRenderer) throws {
     func difference(_ a: Frame, _ b: Frame) -> Double {
         Double(zip(a.output, b.output).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(max(1, a.output.count))
     }
-    let step: Float = 1 / 60
+    let step = 1.0 / 60
     try check(mesh.motionBlurEnabled, "default")
-    for t: Float in [86, 236, 306] {
+    for t: Double in [86, 236, 306] {
         let sharp = try frame(t, blur: false)
         try check(same(try frame(t), sharp), "a seek to \(t) s must be sharp")
         _ = try frame(t - step)
@@ -38,7 +38,7 @@ func runFilmMotionBlurGate(_ film: FilmRenderer) throws {
         _ = try frame(t - step)
         try check(same(try frame(t), moving), "replay at \(t) s")
         // The shutter is open for 1/60 s of film whatever the frame rate.
-        for other: Float in [1 / 30, 1 / 120] {
+        for other in [1.0 / 30, 1.0 / 120] {
             _ = try frame(t - other)
             let change = difference(try frame(t), moving)
             try check(change < amount * 0.35, "shutter at \(1 / other) fps, \(t) s: \(change) of \(amount)")
@@ -53,9 +53,20 @@ func runFilmMotionBlurGate(_ film: FilmRenderer) throws {
             let reduced = try frame(t, live: live)
             try check(same(reduced, try frame(t, blur: false, live: live)), "reduced \(name) must be sharp at \(t) s")
         }
+        // Paused: a frame step or a short jump shows the still picture. Playing on blurs again from the second frame.
+        for from in [t - step, t + step, t - 0.25] {
+            _ = try frame(from, live: FilmLiveControls())
+            try check(same(try frame(t, live: FilmLiveControls(paused: true)), sharp), "paused at \(t) s from \(from) s must be sharp")
+        }
+        try check(same(try frame(t, live: FilmLiveControls()), sharp), "the first frame after a pause at \(t) s must be sharp")
+        _ = try frame(t - step, live: FilmLiveControls())
+        try check(same(try frame(t, live: FilmLiveControls()), moving), "playing on at \(t) s")
+        _ = try frame(t - 0.25)
+        mesh.resetMotionBlur()
+        try check(same(try frame(t), sharp), "a short seek to \(t) s must be sharp")
         print(String(format: "%.0f s | mean change %.2f/255 | seek, replay, repeat, 30 and 120 fps, held, second view, reduced settings", t, amount))
     }
-    for cut: Float in [82, 90, 150, 195, 245, 338.5] {
+    for cut: Double in [82, 90, 150, 195, 245, 338.5] {
         _ = try frame(cut - step)
         try check(same(try frame(cut), try frame(cut, blur: false)), "the cut at \(cut) s must be sharp")
     }

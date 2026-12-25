@@ -14,6 +14,7 @@ The app has an optional effect that mixes a live camera picture into the film.
 
 - The camera is **off** unless you turn it on, by pressing `W` or by starting the app with the camera option.
 - While the camera is on, a red **LIVE CAMERA** indicator is shown at the top of the window. Press `W` again to turn it off at once (in Explore, where `W` flies forward, press `F` to leave Explore first).
+- The camera switches off by itself before a menu, file picker or dialog opens, because they could cover the indicator. It stays off until you press `W` again.
 - Camera pictures are used in your PC's memory to draw the effect on your screen. The app does not record them, save them to a file or send them anywhere.
 - Windows asks for your permission before any app can use the camera. You can withdraw that permission at any time in Windows Settings > Privacy & security > Camera.
 

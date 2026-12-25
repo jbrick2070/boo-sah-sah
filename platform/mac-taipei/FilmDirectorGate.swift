@@ -91,7 +91,7 @@ private func waitForDirector(_ director: FilmDirector) throws {
 private func checkDirectorLifetime(url: URL, seed: UInt64) throws {
     let queue = DispatchQueue(label: "boo.director.gate")
     let director = FilmDirector(url: url, seed: seed, worker: queue)
-    func step(_ t: Float, _ now: Double, _ edition: FilmEdition = .family) -> FilmDirector.Mood? {
+    func step(_ t: Double, _ now: Double, _ edition: FilmEdition = .family) -> FilmDirector.Mood? {
         director.evaluate(seconds: t, edition: edition, envelope: 0.4, playing: true, now: now)
     }
     queue.suspend()
@@ -131,7 +131,7 @@ func runDirectorGate(_ film: FilmRenderer) throws {
     desc.storageMode = .shared
     desc.usage = .renderTarget
     guard let target = film.pipeline.device.makeTexture(descriptor: desc) else { throw PreviewError("Director gate target.") }
-    func render(_ seconds: Float, _ director: FilmDirector?, live: FilmLiveControls? = FilmLiveControls()) throws -> [UInt8] {
+    func render(_ seconds: Double, _ director: FilmDirector?, live: FilmLiveControls? = FilmLiveControls()) throws -> [UInt8] {
         film.director = director
         defer { film.director = nil }
         guard let cmd = film.pipeline.queue.makeCommandBuffer() else { throw PreviewError("Director gate command.") }
@@ -158,21 +158,20 @@ func runDirectorGate(_ film: FilmRenderer) throws {
 
     let director = FilmDirector(url: url, seed: film.seed)
     var positive = 0
-    for t: Float in [20, 38, 46, 75, 82, 105, 154, 175, 197, 225, 245, 250, 274.9, 275, 295, 350] {
+    for t: Double in [20, 38, 46, 75, 82, 105, 154, 175, 197, 225, 245, 250, 274.9, 275, 295, 350] {
         try autoreleasepool {
             let expected = try render(t, nil)
             let first = try render(t, director)
             try requireDirector(first == expected, "discontinuity at \(t)")
             try waitForDirector(director)
             let actual = try render(t, director)
-            let enabled = ![Float(20), 82, 245, 250, 274.9, 295, 350].contains(t)
+            let enabled = ![20.0, 82, 245, 250, 274.9, 295, 350].contains(t)
             try requireDirector(director.status == (enabled ? .active : .scripted), "status at \(t)")
-            let changed = stride(from: 0, to: actual.count, by: 4).reduce(0) { n, i in
-                n + ((actual[i] != expected[i] || actual[i+1] != expected[i+1] || actual[i+2] != expected[i+2]) ? 1 : 0)
-            }
+            var changed = 0
+            for i in stride(from: 0, to: actual.count, by: 4) where actual[i..<i+3] != expected[i..<i+3] { changed += 1 }
             print("t=\(t) \(director.status) | changed pixels \(changed)/230400")
             // The long flights are authored to the frame: the director runs, but may not move their camera.
-            if [Float(75), 105, 197].contains(t) { try requireDirector(changed == 0, "authored flight at \(t)") }
+            if [75.0, 105, 197].contains(t) { try requireDirector(changed == 0, "authored flight at \(t)") }
             else if enabled { positive += changed > 0 ? 1 : 0 }
             else { try requireDirector(changed == 0, "protected frame at \(t)") }
             if t == 154 {
@@ -211,7 +210,7 @@ private func checkMovingDirector(_ film: FilmRenderer, director: FilmDirector) t
         try autoreleasepool {
             guard let cmd = film.pipeline.queue.makeCommandBuffer() else { throw PreviewError("Moving director command.") }
             let start = ProcessInfo.processInfo.systemUptime
-            let seconds = 154 + Float(i) / 60
+            let seconds = 154 + Double(i) / 60
             var live = FilmLiveControls()
             live.directorEnvelope = 0.5 + 0.4 * sin(Float(i) / 15)
             let state = try film.encodeFilmRaster(cmd, to: pass, filmSeconds: seconds, live: live)

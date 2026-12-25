@@ -107,52 +107,11 @@ $ExpectedPsdbFamilies = @(
     'boo_sah_sah.psdb'
 )
 
-$RequiredBaseShaders = @(
-    'assets/shaders/m0_test_vs.cso',
-    'assets/shaders/m1_dxr_scene.cso',
-    'assets/shaders/m1_raster_scene.cso',
-    'assets/shaders/m1_bloom_down.cso',
-    'assets/shaders/m1_bloom_up.cso',
-    'assets/shaders/m1_composite_vs.cso',
-    'assets/shaders/m1_composite.cso',
-    'assets/shaders/m1_present_hud.cso',
-    'assets/shaders/m1_present_clean.cso',
-    'assets/shaders/m1_hud_cache.cso',
-    'assets/shaders/m1_hud_cache_clean.cso',
-    'assets/shaders/m1_present_cached.cso',
-    'assets/shaders/m1_particles_sub_cs.cso',
-    'assets/shaders/m1_particles_vs.cso',
-    'assets/shaders/m1_particles_ps.cso',
-    'assets/shaders/m1_tensor_sub_cs.cso',
-    'assets/shaders/m1_nv12_pack_cs.cso',
-    'assets/shaders/m2_mesh_vs.cso',
-    'assets/shaders/m2_depth_cutout_ps.cso',
-    'assets/shaders/m2_mesh_ps.cso',
-    'assets/shaders/m2_facade_ps.cso',
-    'assets/shaders/m2_mesh_glass_ps.cso',
-    'assets/shaders/m2_mesh_cutout_ps.cso',
-    'assets/shaders/m2_sky_vs.cso',
-    'assets/shaders/m2_sky_ps.cso',
-    'assets/shaders/m2_mesh_rt_ps.cso',
-    'assets/shaders/m2_mesh_rt_cutout_ps.cso',
-    'assets/shaders/m2_sky_rt_ps.cso',
-    'assets/shaders/m2_accum_vs.cso',
-    'assets/shaders/m2_accum_blend_ps.cso',
-    'assets/shaders/m2_accum_resolve_ps.cso',
-    'assets/shaders/m2_denoise_resolve_ps.cso',
-    'assets/shaders/m2_nrd_unpack_ps.cso',
-    'assets/shaders/m2_nrd_pack_cs.cso',
-    'assets/shaders/froxel_fog_inject_cs.cso',
-    'assets/shaders/froxel_fog_filter_cs.cso',
-    'assets/shaders/froxel_fog_integrate_cs.cso',
-    'assets/shaders/froxel_fog_composite_cs.cso',
-    'assets/shaders/motion_blur_cs.cso'
-)
-$RequiredTcShaders = @(
-    'assets/shaders/neural_ntc_decode_tc_cs.cso',
-    'assets/shaders/neural_nrc_infer_tc_cs.cso',
-    'assets/shaders/neural_composite_tc_cs.cso'
-)
+# Every shader the player loads, read from its source, so a new one cannot be forgotten here.
+$ShaderLists = (& python (Join-Path $RepoRoot 'tools/shader_inventory.py') | Out-String | ConvertFrom-Json)
+if ($LASTEXITCODE -ne 0 -or -not $ShaderLists.required) { throw 'tools/shader_inventory.py could not list the shaders.' }
+$RequiredBaseShaders = @($ShaderLists.required)
+$RequiredTcShaders = @($ShaderLists.linalg)
 
 $ForbiddenPattern = '(?i)(^|/)(D3D12StateObjectCompiler[^/]*|d3d12SDKLayers[^/]*|d3dconfig[^/]*|nvd3d12scx[^/]*|PhysX_[^/]*|nvflow[^/]*|repro-nvd3d12scx)(/|$)|\.sodb$|\.psdb-(shm|wal|journal)$'
 

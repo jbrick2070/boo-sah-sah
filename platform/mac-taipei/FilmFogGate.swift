@@ -17,7 +17,7 @@ func runFilmFogGate(_ film: FilmRenderer) throws {
     func check(_ ok: Bool, _ why: String) throws {
         if !ok { throw PreviewError("Froxel fog failed: \(why)") }
     }
-    func frame(_ t: Float, held: Bool = false, small: Bool = false) throws -> Frame {
+    func frame(_ t: Double, held: Bool = false, small: Bool = false) throws -> Frame {
         try autoreleasepool {
             try mesh.gateCapture(width: small ? 320 : 640, height: small ? 180 : 360,
                                  filmSeconds: t, sceneID: film.sceneState(at: t).id, edition: film.edition, held: held)
@@ -56,7 +56,7 @@ func runFilmFogGate(_ film: FilmRenderer) throws {
     try check(!fog.volumesAllocated, "eager allocation")
     fog.captureForGate = true
     var shadows = 0, lamps = 0, clouds = 0
-    for t: Float in [8, 25, 38, 85, 250, 315] {
+    for t: Double in [8, 25, 38, 85, 250, 315] {
         let analytic = try frame(t)
         mesh.fogEnabled = true
         let mist = try frame(t)
@@ -89,7 +89,7 @@ func runFilmFogGate(_ film: FilmRenderer) throws {
         var last = start
         var samples = [Double]()
         for i in 1...12 {
-            let next = try frame(250 + Float(i) / 60)
+            let next = try frame(250 + Double(i) / 60)
             let rms = impact(last, next).rms
             try check((mesh.lastFog != nil) == mesh.fogEnabled && !mesh.fogFallback &&
                       rms > 0 && rms.isFinite, "motion sample \(i)")
@@ -100,7 +100,7 @@ func runFilmFogGate(_ film: FilmRenderer) throws {
     }
     let baseline = try motion(from: analytic)
     mesh.fogEnabled = true
-    for (start, end): (Float, Float) in [(0, 45), (82, 90), (245, 275), (301, 338.5)] {
+    for (start, end): (Double, Double) in [(0, 45), (82, 90), (245, 275), (301, 338.5)] {
         for t in [start, end - 1/60, end] {
             _ = try frame(t, small: true)
             try check((mesh.lastFog != nil) == (t < end) && !mesh.fogFallback, "cue boundary \(t)")
@@ -162,7 +162,7 @@ private func profileFog(_ film: FilmRenderer, _ mesh: FilmMeshRenderer) throws {
     mesh.renderHeightLimit = 1440
     // Match film_capture_gate.hpp's clean RGB10 → RGBA8 conversion. The old
     // Windows manifest includes mean luma, but no per-frame fog telemetry.
-    for t: Float in [20, 82, 250, 330] {
+    for t: Double in [20, 82, 250, 330] {
         for enabled in [false, true] {
             mesh.fogEnabled = enabled
             try autoreleasepool {
@@ -180,13 +180,13 @@ private func profileFog(_ film: FilmRenderer, _ mesh: FilmMeshRenderer) throws {
             }
         }
     }
-    for t: Float in [16, 85, 250, 315] {
+    for t: Double in [16, 85, 250, 315] {
         for enabled in [false, true] {
             mesh.fogEnabled = enabled
             var ms = [Double]()
             for i in -3..<21 {
                 let time = try autoreleasepool {
-                    try film.renderFilmRasterAndWait(to: target, filmSeconds: t + Float(i) / 60).gpuMilliseconds
+                    try film.renderFilmRasterAndWait(to: target, filmSeconds: t + Double(i) / 60).gpuMilliseconds
                 }
                 guard time > 0, mesh.lastFrameResolution?.height == 1440, !mesh.lastFrameScaled,
                       (mesh.lastFog != nil) == enabled, !mesh.fogFallback else { throw PreviewError("Fog profile route") }

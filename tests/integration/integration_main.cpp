@@ -1,3 +1,4 @@
+#include "boo/film_flights.hpp"
 #include "boo/audio.hpp"
 #include "boo/benchmark.hpp"
 #include "boo/capabilities.hpp"
@@ -114,7 +115,10 @@ std::string captureDriverVersion(const boo::D3D12Context& d3d) {
         }                                                                                                \
     } while (0)
 
+std::string gOnlyTest; // --only NAME
+
 void runTest(const char* name, bool (*fn)()) {
+    if (!gOnlyTest.empty() && gOnlyTest != name) return;
     ++gTestsRun;
     if (fn()) {
         std::cout << "[PASS] " << name << "\n";
@@ -1033,6 +1037,17 @@ bool testPhase1BloomAndToneMapGate() {
     return true;
 }
 
+// A no-activate window may not come to the front. The user, who may be working on this PC, may switch windows.
+bool neverTookForeground(HWND before) {
+    const HWND now = GetForegroundWindow();
+    if (now == before || !now) return true; // No window at all is in front while Windows switches between two.
+    DWORD owner = 0;
+    GetWindowThreadProcessId(now, &owner);
+    std::cout << "  The foreground window changed during the test. It belongs to process " << owner
+              << (owner == GetCurrentProcessId() ? ", this test.\n" : ", another program.\n");
+    return owner != GetCurrentProcessId();
+}
+
 bool testNoActivateWindowTransitions() {
     using namespace boo;
     const HWND foreground = GetForegroundWindow();
@@ -1115,7 +1130,7 @@ bool testNoActivateWindowTransitions() {
     BOO_CHECK(!window.isMinimized());
     window.toggleBorderlessFullscreen();
     window.toggleBorderlessFullscreen();
-    BOO_CHECK(GetForegroundWindow() == foreground);
+    BOO_CHECK(neverTookForeground(foreground));
     d3d.waitForGpu();
     fx.shutdown();
     BOO_CHECK(d3d.debugErrorCount() == 0);
@@ -1431,7 +1446,7 @@ bool testLiveNoActivateSwapchainDeterminism() {
     BOO_CHECK(fx.readLastRenderedCanvasForTest(rgbaScratch, w, h, &err, &rgb10Path5));
     BOO_CHECK(rgb10Path5 == rgb10Path1);
 
-    BOO_CHECK(GetForegroundWindow() == foreground);
+    BOO_CHECK(neverTookForeground(foreground));
     d3d.waitForGpu();
     fx.shutdown();
     BOO_CHECK(d3d.debugErrorCount() == 0);
@@ -1562,7 +1577,7 @@ bool testM2LiveNoActivateSwapchainDeterminism() {
     BOO_CHECK(rgb10Path5 == rgb10Path1);
 
     }
-    BOO_CHECK(GetForegroundWindow() == foreground);
+    BOO_CHECK(neverTookForeground(foreground));
     d3d.waitForGpu();
     fx.shutdown();
     BOO_CHECK(d3d.debugErrorCount() == 0);
@@ -3253,6 +3268,182 @@ bool testFilmMotionBlur() {
     d3d.shutdown();
     return true;
 }
+
+// Between 295 s and 301 s the film draws only the Earth from orbit. Nothing there samples the caustic field, and no
+// birds fly, so neither may be reported as working or fed to the workout governor.
+bool testOrbitalShotLeavesCityWorkIdle() {
+    using namespace boo;
+    D3D12Context d3d; std::string error;
+    BOO_CHECK(initializeTestD3D(d3d, nullptr, 640, 360, false, true, &error));
+    const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
+    auto spec = findQualityPresetSpec(presets, QualityPresetId::Showcase);
+    spec.renderWidth = 640; spec.renderHeight = 360;
+    CueSheet cue; ValidationReport validation;
+    BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
+    M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, ShowVisualMode::FullFilm360s);
+    BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+
+    std::vector<uint8_t> rgba;
+    const auto draw = [&](int64_t sample, std::vector<uint32_t>& out) {
+        auto ctx = makeFilmGateContext(cue, sample, Edition::Family);
+        ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
+        ctx.gpuWorkout = 2u;
+        uint32_t w = 0, h = 0;
+        BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error, &out) && w == 640 && h == 360);
+        return true;
+    };
+    constexpr int64_t kFrame = 800; // 1/60 s
+    const int64_t start = 295LL * cue.sampleRate, end = 301LL * cue.sampleRate;
+    std::vector<uint32_t> picture, afterOrbit, direct;
+    HardwareResult city{}, tensor{};
+    fx.resetTo(double(start - kFrame) / cue.sampleRate);
+    BOO_CHECK(draw(start - kFrame, picture));
+    BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, city) && city.diagnosticCode != "TENSOR_FIELD_NOT_SAMPLED");
+    BOO_CHECK(fx.livePillarTelemetry(2).activeInScene);
+    BOO_CHECK(fx.birdCount() > 0u && fx.flockFocus().valid);
+    for (const int64_t sample : {start, start + 3 * cue.sampleRate, end - kFrame}) {
+        BOO_CHECK(draw(sample, picture));
+        BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, tensor));
+        BOO_CHECK(tensor.diagnosticCode == "TENSOR_FIELD_NOT_SAMPLED" && !tensor.successfullyExecutedTestWork);
+        BOO_CHECK(!fx.livePillarTelemetry(2).activeInScene && !fx.livePillarTelemetry(2).hardwareVerified);
+        BOO_CHECK(fx.birdCount() == 0u && !fx.flockFocus().valid);
+    }
+    // The first city frame after the shot must not show the caustic field from before it.
+    BOO_CHECK(draw(end, afterOrbit));
+    BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, tensor) && tensor.diagnosticCode == city.diagnosticCode);
+    BOO_CHECK(fx.birdCount() > 0u);
+    fx.resetTo(double(end) / cue.sampleRate);
+    BOO_CHECK(draw(end, direct) && direct == afterOrbit);
+    d3d.waitForGpu();
+    fx.shutdown();
+    BOO_CHECK(d3d.debugErrorCount() == 0);
+    d3d.shutdown();
+    return true;
+}
+
+// The city's light passes into the orchid and across the cut at 338.5 s. In both editions, with Reduced Motion and
+// Reduced Flash, and on Lite it must be there, start when it should, draw the same frame after a seek, and never flash.
+bool testKeepsakeLightAcrossTheCut() {
+    using namespace boo;
+    CaptureComScope com; // for the pictures that --capture-dir asks for
+    D3D12Context d3d; std::string error;
+    BOO_CHECK(initializeTestD3D(d3d, nullptr, 640, 360, false, true, &error));
+    const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
+    CueSheet cue; ValidationReport validation;
+    BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
+    struct Look { const char* name; Edition edition; bool reduced; QualityPresetId preset; };
+    for (const auto& look : {Look{"Family", Edition::Family, false, QualityPresetId::Showcase},
+                             Look{"Midnight", Edition::Midnight, false, QualityPresetId::Showcase},
+                             Look{"Reduced", Edition::Family, true, QualityPresetId::Showcase},
+                             Look{"Lite", Edition::Family, false, QualityPresetId::Lite}}) {
+        auto spec = findQualityPresetSpec(presets, look.preset);
+        spec.renderWidth = 640; spec.renderHeight = 360;
+        M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, ShowVisualMode::FullFilm360s);
+        BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+        fx.setDisableRt(true);
+        const auto draw = [&](int64_t sample, bool light, std::vector<uint32_t>& out, double& mean) {
+            auto switches = fx.graphicsFeatureSwitches();
+            switches.noKeepsakeLight = !light;
+            fx.setGraphicsFeatureSwitches(switches);
+            auto ctx = makeFilmGateContext(cue, sample, look.edition);
+            ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
+            ctx.qualityPreset = look.preset;
+            ctx.reducedFlash = look.reduced; ctx.motionScale = look.reduced ? 0.35f : 1.0f;
+            std::vector<uint8_t> rgba;
+            uint32_t w = 0, h = 0;
+            fx.resetTo(double(sample) / cue.sampleRate);
+            BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error, &out) && w == 640 && h == 360);
+            uint64_t sum = 0;
+            for (size_t p = 0; p < rgba.size(); p += 4u) sum += rgba[p] * 54u + rgba[p + 1u] * 183u + rgba[p + 2u] * 19u;
+            mean = double(sum) / (256.0 * 255.0 * double(rgba.size() / 4u));
+            return true;
+        };
+        constexpr int64_t kFrame = 800; // 1/60 s
+        const int64_t cut = static_cast<int64_t>(kKeepsakeDoorway * cue.sampleRate);
+        const int64_t start = static_cast<int64_t>(kKeepsakeLightStart * cue.sampleRate);
+        std::vector<uint32_t> with, without, again;
+        double lit = 0.0, plain = 0.0;
+        BOO_CHECK(draw(start - kFrame, true, with, lit) && draw(start - kFrame, false, without, plain) && with == without);
+        double before = 0.0;
+        for (const int64_t sample : {cut - 90 * kFrame, cut - kFrame, cut, cut + kFrame, cut + 20 * kFrame, cut + 90 * kFrame}) {
+            BOO_CHECK(draw(sample, true, with, lit) && draw(sample, false, without, plain));
+            size_t changed = 0;
+            for (size_t p = 0; p < with.size(); ++p) changed += with[p] != without[p];
+            std::cout << "  " << look.name << ' ' << double(sample) / cue.sampleRate << " s: " << 100.0 * double(changed) / double(with.size())
+                      << "% of pixels differ, brightness " << plain << " -> " << lit << '\n';
+            if (gFilmCaptureDirectory != "build/film_captures" && (sample == cut - kFrame || sample == cut + 90 * kFrame)) {
+                std::vector<uint8_t> rgba;
+                uint32_t w = 0, h = 0;
+                BOO_CHECK(draw(sample, true, with, lit) && fx.readLastRenderedCanvasForTest(rgba, w, h, &error));
+                std::filesystem::create_directories(gFilmCaptureDirectory);
+                BOO_CHECK(writeCapturePng(gFilmCaptureDirectory / (std::string(look.name) + (sample < cut ? "_before.png" : "_after.png")), rgba, w, h));
+            }
+            BOO_CHECK(changed > with.size() / 1000u);
+            BOO_CHECK(std::abs(lit - plain) < 0.08);
+            if (sample == cut + kFrame) BOO_CHECK(std::abs(lit - before) < 0.01); // The frames after the cut are steady.
+            before = lit;
+            BOO_CHECK(draw(sample, true, again, lit) && again == with);
+        }
+        d3d.waitForGpu();
+        fx.shutdown();
+    }
+    BOO_CHECK(d3d.debugErrorCount() == 0);
+    d3d.shutdown();
+    return true;
+}
+
+// The CUDA and Tensor comparisons each swap one producer. With the same producer on both sides nothing may be left
+// to see, or the split would credit the hardware with a difference in lighting.
+bool testComparisonsChangeOneThing() {
+    using namespace boo;
+    D3D12Context d3d; std::string error;
+    BOO_CHECK(initializeTestD3D(d3d, nullptr, 640, 360, false, true, &error));
+    const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
+    auto spec = findQualityPresetSpec(presets, QualityPresetId::Showcase);
+    spec.renderWidth = 640; spec.renderHeight = 360;
+    CueSheet cue; ValidationReport validation;
+    BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
+    M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, ShowVisualMode::FullFilm360s);
+    BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+    // Without the control, a real producer has to show somewhere, or the comparison did not run at all.
+    bool sceneShowsProducer[2]{}, onHardware[2]{};
+    for (const int64_t second : {30, 103, 168, 318, 352}) {
+        for (const auto engine : {AbCompareEngine::CUDA, AbCompareEngine::Tensor}) {
+            const size_t which = engine == AbCompareEngine::CUDA ? 0u : 1u;
+            fx.setAbCompareEngine(engine);
+            const char* name = engine == AbCompareEngine::CUDA ? "CUDA" : "Tensor";
+            for (const bool control : {true, false}) {
+                auto ctx = makeFilmGateContext(cue, second * cue.sampleRate, Edition::Family);
+                ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
+                ctx.hudMode = 2u; ctx.showOverlay = true;
+                fx.setSameProducersInComparisonForTest(control);
+                fx.resetTo(double(second));
+                std::vector<uint8_t> presented, left8, right8;
+                std::vector<uint32_t> left, right;
+                uint32_t w = 0, h = 0;
+                BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx, HudTelemetrySnapshot{}, 640, 360, presented, &error), error);
+                BOO_CHECK(fx.readLastRenderedCanvasForTest(left8, w, h, &error, &left));
+                BOO_CHECK(fx.readLastRenderedCanvasForTest(right8, w, h, &error, &right, true));
+                size_t changed = 0;
+                for (size_t i = 0; i < left.size(); ++i) changed += left[i] != right[i];
+                std::cout << "  Comparison " << name << ' ' << second << "s " << (control ? "control" : "live") << ": "
+                          << 100.0 * double(changed) / double(std::max<size_t>(1, left.size())) << "% of pixels differ\n";
+                if (control) BOO_CHECK(changed == 0);
+                else sceneShowsProducer[which] |= changed > 0;
+                HardwareResult producer{};
+                BOO_CHECK(fx.queryLiveEngineStatus(which ? EngineKind::Tensor : EngineKind::CUDA, producer));
+                onHardware[which] |= producer.status == BackendStatus::Accelerated;
+            }
+        }
+    }
+    fx.setSameProducersInComparisonForTest(false);
+    for (size_t k = 0; k < 2u; ++k) BOO_CHECK(sceneShowsProducer[k] || !onHardware[k]);
+    d3d.waitForGpu();
+    fx.shutdown();
+    BOO_CHECK(d3d.debugErrorCount() == 0);
+    d3d.shutdown();
+    return true;
+}
 #include "city_baseline.hpp"
 #include "film_stress_gate.hpp"
 
@@ -3398,18 +3589,19 @@ int main(int argc, char** argv) {
     boo::Logger::instance().setConsoleEnabled(false);
 
     bool cityBaseline = false;
-    bool noActivate = false, trilogyCaptures = false, filmCaptures = false, heroVideoCapture = false, interactiveCaptures = false, validationCaptures = false, filmStress = false, lifecycleTests = false, phase1Gate = false;
+    bool noActivate = false, trilogyCaptures = false, filmCaptures = false, heroVideoCapture = false, keepsakeCost = false, interactiveCaptures = false, validationCaptures = false, filmStress = false, lifecycleTests = false, phase1Gate = false;
     bool effectsCaptures = false, directorCaptures = false;
     for (int arg = 1; arg < argc; ++arg) {
         const std::string option = argv[arg];
         if (option == "--no-activate") noActivate = true;
         else if (option == "--low-power-gpu") gLowPowerGpu = true;
+        else if (option == "--only" && arg + 1 < argc) gOnlyTest = argv[++arg];
         else if (option == "--help") {
             std::cout << "Usage: boo_integration_tests.exe [options]\n"
                       << "  --low-power-gpu              Prefer the low-power adapter\n"
                       << "  --no-activate                Run window tests without activation\n"
                       << "  --require-debug-layer        Require the D3D12 debug layer\n"
-                      << "  --trilogy-captures | --film-captures | --hero-video-capture\n"
+                      << "  --trilogy-captures | --film-captures | --hero-video-capture | --hero-video-raster\n"
                       << "  --interactive-captures | --validation-captures | --director-captures\n"
                       << "  --effects-captures | --film-stress | --lifecycle-tests\n"
                       << "  --city-baseline | --city-baseline-raster | --room-baseline\n"
@@ -3424,7 +3616,7 @@ int main(int argc, char** argv) {
                       << "  --no-ms-ggx | --no-local-probes | --no-resolve-firefly-clamp\n"
                       << "  --no-horizon-belt | --no-media-facades | --no-river-craft | --no-far-traffic\n"
                       << "  --no-airspace-corridors | --no-rooftop-strobes | --no-surface-relief | --disable-cuda (film captures)\n"
-                      << "  --no-motion-blur | --no-pool-light | --no-ground-life\n";
+                      << "  --no-motion-blur | --no-pool-light | --no-ground-life | --no-keepsake-light\n";
             return 0;
         }
         else if (option == "--no-froxel-fog") gGraphicsSwitches.noFroxelFog = true;
@@ -3447,6 +3639,7 @@ int main(int argc, char** argv) {
         else if (option == "--no-motion-blur") gGraphicsSwitches.noMotionBlur = true;
         else if (option == "--no-pool-light") gGraphicsSwitches.noPoolLight = true;
         else if (option == "--no-ground-life") gGraphicsSwitches.noGroundLife = true;
+        else if (option == "--no-keepsake-light") gGraphicsSwitches.noKeepsakeLight = true;
         else if (option == "--disable-cuda") gDisableCuda = true; // film captures: the particles every platform draws
         else if (option == "--require-debug-layer") gRequireDebugLayer = true;
         else if (option == "--trilogy-captures") trilogyCaptures = true;
@@ -3468,6 +3661,8 @@ int main(int argc, char** argv) {
         else if (option == "--city-baseline-raster") { cityBaseline = true; gCityForceRaster = true; }
         else if (option == "--film-captures") filmCaptures = true;
         else if (option == "--hero-video-capture") heroVideoCapture = true;
+        else if (option == "--hero-video-raster") heroVideoCapture = gHeroCaptureRaster = true;
+        else if (option == "--keepsake-cost") keepsakeCost = true;
         else if (option == "--interactive-captures") interactiveCaptures = true;
         else if (option == "--validation-captures") validationCaptures = true;
         else if (option == "--director-captures") directorCaptures = true;
@@ -3521,14 +3716,15 @@ int main(int argc, char** argv) {
     if (gHeroCaptureStartSeconds && !heroVideoCapture) { std::cerr << "--capture-start-seconds requires --hero-video-capture.\n"; return 2; }
     if (!gFilmCaptureSeconds.empty() && !filmCaptures) { std::cerr << "--film-capture-seconds requires --film-captures.\n"; return 2; }
     if (gFilmCaptureLead && gFilmCaptureSeconds.empty()) { std::cerr << "--film-capture-lead requires --film-capture-seconds.\n"; return 2; }
-    if (int(trilogyCaptures) + int(filmCaptures) + int(heroVideoCapture) + int(interactiveCaptures) + int(validationCaptures) + int(effectsCaptures) + int(directorCaptures) + int(filmStress) + int(lifecycleTests) + int(cityBaseline) + int(phase1Gate) > 1) { std::cerr << "Choose one dedicated integration suite.\n"; return 2; }
-    if ((trilogyCaptures || filmCaptures || heroVideoCapture || interactiveCaptures || validationCaptures || effectsCaptures || directorCaptures || filmStress || lifecycleTests || cityBaseline || phase1Gate) && !noActivate) {
+    if (int(trilogyCaptures) + int(filmCaptures) + int(heroVideoCapture) + int(keepsakeCost) + int(interactiveCaptures) + int(validationCaptures) + int(effectsCaptures) + int(directorCaptures) + int(filmStress) + int(lifecycleTests) + int(cityBaseline) + int(phase1Gate) > 1) { std::cerr << "Choose one dedicated integration suite.\n"; return 2; }
+    if ((trilogyCaptures || filmCaptures || heroVideoCapture || keepsakeCost || interactiveCaptures || validationCaptures || effectsCaptures || directorCaptures || filmStress || lifecycleTests || cityBaseline || phase1Gate) && !noActivate) {
         std::cerr << "Automated integration gates require --no-activate.\n";
         return 2;
     }
     if (trilogyCaptures) { runTest("M2CapturesAndDeterminism", testM2CapturesAndDeterminism); return gTestsFailed ? 1 : 0; }
     if (cityBaseline) { runTest("CityBaseline", testCityBaseline); return gTestsFailed ? 1 : 0; }
     if (filmCaptures) { runTest("FullFilmCapturesAndMontage", testFullFilmCaptureGate); return gTestsFailed ? 1 : 0; }
+    if (keepsakeCost) { runTest("KeepsakeLightCost", testKeepsakeLightCost); return gTestsFailed ? 1 : 0; }
     if (heroVideoCapture) { runTest("HeroTenSecondVideoCapture", testHeroVideoCaptureGate); return gTestsFailed ? 1 : 0; }
     if (interactiveCaptures) { runTest("InteractiveShowcaseCaptures", testInteractiveShowcaseCaptureGate); return gTestsFailed ? 1 : 0; }
     if (validationCaptures) { runTest("ValidationShowcaseCaptures", testValidationShowcaseCaptures); return gTestsFailed ? 1 : 0; }
@@ -3556,6 +3752,9 @@ int main(int argc, char** argv) {
     runTest("StageLightsFollowPlaybackMode", testStageLightsFollowPlaybackMode);
     runTest("FullFilm360sRevealsEditionsAndM7CombinedFailover", testFullFilm360sRevealsEditionsAndM7CombinedFailover);
     runTest("FilmMotionBlur", testFilmMotionBlur);
+    runTest("OrbitalShotLeavesCityWorkIdle", testOrbitalShotLeavesCityWorkIdle);
+    runTest("ComparisonsChangeOneThing", testComparisonsChangeOneThing);
+    runTest("KeepsakeLightAcrossTheCut", testKeepsakeLightAcrossTheCut);
     runTest("AudioReactiveDriveReachesCanvasDeterministically", testAudioReactiveDriveReachesCanvasDeterministically);
     runTest("Spout2CleanSenderAndLiveD3d11Receiver", testSpout2CleanSenderAndLiveD3d11Receiver);
     runTest("SignalHijackMediaIngestCameraPrivacyAndFallback", testSignalHijackMediaIngestCameraPrivacyAndFallback);
@@ -3569,6 +3768,7 @@ int main(int argc, char** argv) {
         runTest("M2LiveNoActivateSwapchainDeterminism", testM2LiveNoActivateSwapchainDeterminism);
     }
 
+    if (gTestsRun == 0) { std::cerr << "No test is named " << gOnlyTest << ".\n"; return 2; }
     std::cout << "\nIntegration Test Summary: " << (gTestsRun - gTestsFailed) << "/" << gTestsRun << " passed.\n";
     return gTestsFailed == 0 ? 0 : 1;
 }

@@ -86,6 +86,7 @@ struct GraphicsFeatureSwitches {
     bool noMotionBlur = false;
     bool noPoolLight = false;
     bool noGroundLife = false;
+    bool noKeepsakeLight = false;
 };
 
 // Neural rendering suite (include/boo/neural_rendering.hpp). Solo shows one feature on its own.

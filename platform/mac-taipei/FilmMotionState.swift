@@ -1,6 +1,13 @@
 import Metal
 import simd
 
+extension BooFilmFrameView {
+    /// 60 fps frame number, as src/render/trilogy_renderer.cpp counts it. Taken from film_time, a float, some frames
+    /// came out one too low: 256.05 s gave 15,362.
+    var frameNumber: UInt32 { UInt32(clamping: max(0, film_sample) * 60 / Int64(TaipeiSampleRate)) }
+    var exactSeconds: Double { Double(film_sample) / Double(TaipeiSampleRate) }
+}
+
 /// The scene bridge lends pointers only until the next evaluation. Own the last
 /// submitted camera, world rows and animated local positions independently.
 final class FilmMotionState {
@@ -48,7 +55,7 @@ final class FilmMotionState {
     private var last: Submission?
     private var scene = BooFilmSceneConstants()
     private var shot: UInt32 = 0
-    private var time: Float = 0
+    private var time = 0.0
     private var indices: [UInt64: Int] = [:], incoming: [UInt64: Int] = [:]
     private var worlds: [World] = []
     private var positions: [UInt32: [SIMD4<UInt32>]] = [:]
@@ -71,7 +78,7 @@ final class FilmMotionState {
               scene.width == now.width, scene.height == now.height else { return false }
         // Windows trilogy_renderer.cpp uses film sample time, even during the
         // river insert where the scene's local clock is different.
-        let dt = view.film_time - time
+        let dt = view.exactSeconds - time
         func vector(_ t: (Float, Float, Float)) -> SIMD3<Float> { SIMD3(t.0, t.1, t.2) }
         let shift = vector(now.eye) - vector(scene.eye)
         return dt > 0 && dt <= 0.5 && simd_length_squared(shift) <= 36 &&
@@ -118,7 +125,7 @@ final class FilmMotionState {
         var saved = false
         defer { if !saved { reset() } }
         let reuse = continuous(view, command: command)
-        let seconds = reuse ? view.film_time - time : 0
+        let seconds = reuse ? Float(view.exactSeconds - time) : 0
         var previous = reuse ? scene : view.scene_constants
         if !reuse { previous.width = 0 }
         let count = Int(view.instance_count)
@@ -170,7 +177,7 @@ final class FilmMotionState {
         let submission = Submission(command)
         slots[ringSlot] = Slot(submission: submission, transforms: transforms, deforms: deforms)
         scene = view.scene_constants
-        time = view.film_time
+        time = view.exactSeconds
         shot = view.motion_shot
         last = submission
         saved = true

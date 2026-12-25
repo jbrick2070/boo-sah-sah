@@ -110,7 +110,7 @@ final class FilmTemporal {
                 throw PreviewError("Incompatible temporal texture usage")
             }
             if lastRoute != route { reset() }
-            let sample = UInt32(max(0, view.film_time * 60))
+            let sample = view.frameNumber
             let pixel = SIMD2(Self.halton(sample + 1, 2), Self.halton(sample + 1, 3))
             var current = view
             current.scene_constants = scene

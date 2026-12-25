@@ -91,6 +91,8 @@ bool localProbesEnabled() { return (interFlags & (1u << 29u)) != 0u; }
 bool surfaceReliefEnabled() { return (interFlags & (1u << 30u)) != 0u; }
 bool poolLightEnabled() { return (interFlags & (1u << 6u)) != 0u; }
 bool groundLifeEnabled() { return (interFlags & (1u << 11u)) != 0u; }
+// The city's light passing into the orchid and on into the bathroom (333 s to the end of the full film).
+bool keepsakeLightEnabled() { return (showFlags & 1024u) != 0u; }
 
 // Phase 1 (#2): Restrained, C1-feathered static Shenzhen skyline staging behind the eVTOL rotor arc (act == 1).
 // Preserves Spring Bamboo tapered supertall landmark (16.5, 69.0, max radius 4.53), vertiport pad (part 1),
@@ -1279,7 +1281,9 @@ float ignitionOrder(float orderHash, float storeyCentre) {
     return lerp(orderHash, saturate((storeyCentre + 0.4f) / 16.0f), 0.15f);
 }
 
-float3 facadeIgnition(uint m, uint buildingSeed, float3 p, float3 n, float3 footprint) {
+struct FacadeRoom { float orderHash; float flickHash; float storeyCentre; float resolved; };
+
+FacadeRoom facadeRoom(uint m, uint buildingSeed, float3 p, float3 n, float3 footprint) {
     bool front = abs(n.z) >= abs(n.x);
     bool hotel = m == 13u;
     bool campus = m == 5u;
@@ -1291,17 +1295,36 @@ float3 facadeIgnition(uint m, uint buildingSeed, float3 p, float3 n, float3 foot
     float face = front ? (n.z >= 0.0f ? 0.0f : 1.0f) : (n.x >= 0.0f ? 2.0f : 3.0f);
     float2 cell = floor(float2((front ? p.x : p.z) / roomWidth, (p.y + 0.31f) / floorHeight));
     float seed = float(buildingSeed & 65535u);
-    float orderHash = hash21(cell + float2(seed * 0.137f + face * 19.1f, seed * 0.071f + 41.3f));
-    float flickHash = hash21(cell.yx + float2(seed * 0.053f + face * 31.7f, seed * 0.113f + 73.1f));
-    float storeyCentre = (cell.y + 0.5f) * floorHeight - 0.31f;
+    FacadeRoom room;
+    room.orderHash = hash21(cell + float2(seed * 0.137f + face * 19.1f, seed * 0.071f + 41.3f));
+    room.flickHash = hash21(cell.yx + float2(seed * 0.053f + face * 31.7f, seed * 0.113f + 73.1f));
+    room.storeyCentre = (cell.y + 0.5f) * floorHeight - 0.31f;
+    float2 width = float2((front ? footprint.x : footprint.z) / roomWidth, footprint.y / floorHeight);
+    room.resolved = 1.0f - smoothstep(0.20f, 0.60f, max(width.x, width.y));
+    return room;
+}
+
+float3 facadeIgnition(uint m, uint buildingSeed, float3 p, float3 n, float3 footprint) {
+    FacadeRoom room = facadeRoom(m, buildingSeed, p, n, footprint);
     float progress = windowNightProgress();
     float strike = 0.0f;
-    float switched = windowIgnition(progress, ignitionOrder(orderHash, storeyCentre), flickHash, strike);
-    float2 width = float2((front ? footprint.x : footprint.z) / roomWidth, footprint.y / floorHeight);
-    float resolved = 1.0f - smoothstep(0.20f, 0.60f, max(width.x, width.y));
+    float switched = windowIgnition(progress, ignitionOrder(room.orderHash, room.storeyCentre), room.flickHash, strike);
     float average = saturate((progress - 0.01f) / 0.90f);
-    float night = lerp(average, switched, resolved);
-    return night * lerp(float3(1.0f, 1.0f, 1.0f), float3(0.76f, 0.96f, 1.16f), strike * resolved);
+    float night = lerp(average, switched, room.resolved);
+    return night * lerp(float3(1.0f, 1.0f, 1.0f), float3(0.76f, 0.96f, 1.16f), strike * room.resolved);
+}
+
+// While the flower takes up the city's warm light (334 to 337.4 s), two rooms in five go down to a fifth of their
+// light, one after another. The others, the towers' own lights and the sky stay as they are.
+static const float kKeepsakeRooms = 0.40f;
+static const float kKeepsakeRoomLeft = 0.20f;
+float keepsakeWindowLight(uint m, uint buildingSeed, float3 p, float3 n, float3 footprint) {
+    if (time <= 334.0f) return 1.0f;
+    FacadeRoom room = facadeRoom(m, buildingSeed, p, n, footprint);
+    float given = room.orderHash < kKeepsakeRooms
+        ? smoothstep(0.0f, 1.0f, time - 334.0f - 2.4f * room.orderHash / kKeepsakeRooms) : 0.0f;
+    float average = kKeepsakeRooms * smoothstep(334.0f, 337.4f, time);
+    return 1.0f - (1.0f - kKeepsakeRoomLeft) * lerp(average, given, room.resolved);
 }
 
 // City street furniture (module part 63) and rooftop sets (64), src/render/city_modules.cpp. A tree or
@@ -2080,6 +2103,8 @@ float3 emissive(uint m, float3 p, float filterW) {
             float floorNight = min(nightFactor, 0.1f);
             return winCol * (winFactor * intensity * audioGain) * (floorNight + (1.0f - floorNight) * strikeCol * winNight);
         }
+        if (act == 2u && keepsakeLightEnabled() && time < 338.5f)
+            intensity *= 1.0f - (1.0f - kKeepsakeRoomLeft) * kKeepsakeRooms * smoothstep(334.0f, 337.4f, time);
         return winCol * (winFactor * intensity * nightFactor * audioGain);
     }
     if (m == 21u) {
@@ -2260,6 +2285,34 @@ void buildOrthonormalBasis(float3 n, out float3 b1, out float3 b2) {
     float3 upRef = (abs(n.y) < 0.94) ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0);
     b1 = norm(cross(upRef, n));
     b2 = cross(n, b1);
+}
+
+// Light arriving at a wall or object of the dawn bathroom: window sky, the sun patch and the opal sconce.
+float3 dawnRoomBounce(float3 p, float3 n) {
+    float dawnRamp = timeRamp(336.0, 346.0);
+    float3 sDir = sceneSunDir();
+    float3 sRad = sceneSunRadiance();
+    float sunNdotL = saturate(dot(n, sDir));
+    // Analytical window-aperture projection estimates sunlit floor/vanity/wall patch for warm 2nd-bounce color bleeding
+    float tWin = (1.62 - p.x) / max(sDir.x, 0.08);
+    float3 winHit = p + sDir * max(tWin, 0.0);
+    float inWinPatch = (tWin > 0.0)
+        ? (smoothstep(2.90, 3.25, winHit.y) * (1.0 - smoothstep(5.45, 5.75, winHit.y)) *
+           smoothstep(2.75, 3.20, winHit.z) * (1.0 - smoothstep(6.35, 6.60, winHit.z)))
+        : 0.0;
+    // Physically Lambert-normalized directional window bounce (preserves Cycles' deep west-wall & basin chiaroscuro!)
+    float3 toWinH = float3(1.58, clamp(p.y, 3.12, 5.35), clamp(p.z, 3.12, 6.35)) - p;
+    float dWinH = length(toWinH);
+    float3 lWinH = toWinH / max(dWinH, 0.25);
+    float faceWin = pow(saturate(dot(n, lWinH)), 1.25);
+    float roomPortalVis = smoothstep(-2.35, 1.35, p.x) * smoothstep(2.25, 3.85, p.z);
+    float vanityBlock = (p.x > -0.95 && p.x < 0.56 && p.y < 3.50 && p.z > 5.70) ? 0.14f : 1.0f;
+    float3 skyBounce = float3(0.010, 0.010, 0.012)
+                     + float3(0.36, 0.33, 0.30) * (faceWin * roomPortalVis * vanityBlock * dawnRamp / (1.0 + 0.28 * dWinH * dWinH));
+    float3 sunBounce = sRad * (sunNdotL * inWinPatch * vanityBlock * 0.24);
+    float3 toSc = float3(0.08, 4.44, 2.32) - p;
+    float3 pracBounce = lampsOff() ? (float3)0.0 : (float3(0.20, 0.12, 0.05) / (0.85 + 2.40 * dot(toSc, toSc)));
+    return skyBounce + sunBounce + pracBounce;
 }
 
 #if defined(M2_RT)
@@ -2474,30 +2527,7 @@ void traceBathroomGiRay(float3 origin, float3 direction, out float3 giRad, out f
         float3 hitWN = norm(mul(hitObjN, (float3x3)q.CommittedWorldToObject3x4()));
         if (dot(hitWN, direction) > 0.0) hitWN = -hitWN;
 
-        float dawnRamp = timeRamp(336.0, 346.0);
-        float3 sDir = sceneSunDir();
-        float3 sRad = sceneSunRadiance();
-        float sunNdotL = saturate(dot(hitWN, sDir));
-        // Analytical window-aperture projection estimates sunlit floor/vanity/wall patch for warm 2nd-bounce color bleeding
-        float tWin = (1.62 - hitP.x) / max(sDir.x, 0.08);
-        float3 winHit = hitP + sDir * max(tWin, 0.0);
-        float inWinPatch = (tWin > 0.0)
-            ? (smoothstep(2.90, 3.25, winHit.y) * (1.0 - smoothstep(5.45, 5.75, winHit.y)) *
-               smoothstep(2.75, 3.20, winHit.z) * (1.0 - smoothstep(6.35, 6.60, winHit.z)))
-            : 0.0;
-        // Physically Lambert-normalized directional window bounce (preserves Cycles' deep west-wall & basin chiaroscuro!)
-        float3 toWinH = float3(1.58, clamp(hitP.y, 3.12, 5.35), clamp(hitP.z, 3.12, 6.35)) - hitP;
-        float dWinH = length(toWinH);
-        float3 lWinH = toWinH / max(dWinH, 0.25);
-        float faceWin = pow(saturate(dot(hitWN, lWinH)), 1.25);
-        float roomPortalVis = smoothstep(-2.35, 1.35, hitP.x) * smoothstep(2.25, 3.85, hitP.z);
-        float vanityBlock = (hitP.x > -0.95 && hitP.x < 0.56 && hitP.y < 3.50 && hitP.z > 5.70) ? 0.14f : 1.0f;
-        float3 skyBounce = float3(0.010, 0.010, 0.012)
-                         + float3(0.36, 0.33, 0.30) * (faceWin * roomPortalVis * vanityBlock * dawnRamp / (1.0 + 0.28 * dWinH * dWinH));
-        float3 sunBounce = sRad * (sunNdotL * inWinPatch * vanityBlock * 0.24);
-        float3 toSc = float3(0.08, 4.44, 2.32) - hitP;
-        float3 pracBounce = lampsOff() ? (float3)0.0 : (float3(0.20, 0.12, 0.05) / (0.85 + 2.40 * dot(toSc, toSc)));
-        giRad = hitAlb * (skyBounce + sunBounce + pracBounce) * smoothstep(0.004, 0.080, hitT);
+        giRad = hitAlb * dawnRoomBounce(hitP, hitWN) * smoothstep(0.004, 0.080, hitT);
         if (hm == 15u && !lampsOff()) {
             float emScale = (hitP.z < 3.2) ? 0.85 : ((hitP.y < 3.3) ? 0.12f : 0.24f);
             giRad += float3(0.95, 0.66, 0.36) * emScale;
@@ -3277,11 +3307,34 @@ bool glassSceneSample(float2 uv, float glassDist, float bias, float4 tileUv, out
     return true;
 }
 
+// Where a view ray that enters a round glass vessel at p comes out and what it then meets: the counter, the tiled
+// wall or the distance. `path` is the length of glass on the way.
+float3 throughRoundGlass(float3 p, float3 inside, float2 axis, out float path) {
+    float2 radial = p.xz - axis;
+    float radius = max(length(radial), 0.004f), flat2 = max(dot(inside.xz, inside.xz), 1e-4f);
+    float chord = max(-2.0f * dot(radial, inside.xz) / flat2, 0.0f);
+    float base = inside.y < -1e-4f ? max(p.y - 3.552f, 0.0f) / -inside.y : 1e3f;
+    float along = min(chord, base);
+    float3 q = p + inside * along;
+    // Walls 7 mm thick round a hollow, and a solid foot.
+    float hollow = max(radius - 0.007f, 0.0f), nearest2 = max(radius * radius - 0.25f * chord * chord * flat2, 0.0f);
+    float empty = 2.0f * sqrt(max(hollow * hollow - nearest2, 0.0f) / flat2);
+    path = max(along - empty * smoothstep(3.560f, 3.572f, min(p.y, q.y)), 0.004f);
+    if (base <= chord) return q;
+    float3 wall = float3(q.x - axis.x, 0.0f, q.z - axis.y) / radius;
+    float3 leaving = refract(inside, -wall, 1.50f);
+    if (dot(leaving, leaving) < 0.5f) leaving = reflect(inside, -wall);
+    float reach = 4.0f;
+    if (leaving.y < -1e-3f) reach = min(reach, (3.55f - q.y) / leaving.y);
+    if (leaving.z > 1e-3f && q.x + leaving.x * (6.53f - q.z) / leaving.z < 0.50f) reach = min(reach, (6.53f - q.z) / leaving.z);
+    return q + leaving * max(reach, 0.0f);
+}
+
 // Returns false only when neither refracted nor unshifted scene pixels are usable.
 // The caller then evaluates the environment fallback, avoiding sky work on a hit.
 bool glassSceneRefraction(VOut i, float dist, float ndotv, uint matId,
                           float refrBend, bool isCanopy, bool isThinPetal,
-                          float3 refrDir, out float3 result,
+                          float3 refrDir, bool roundGlass, float3 seenPoint, float2 edgeShift, out float3 result,
                           out float3 dispersionRed, out float3 dispersionBlue) {
     int2 dims = int2(max(width, 1u), max(height, 1u));
     float2 baseUv = i.pos.xy / float2(dims);
@@ -3300,18 +3353,20 @@ bool glassSceneRefraction(VOut i, float dist, float ndotv, uint matId,
 
     float thick = clamp(i.uv.z, (matId == 35u) ? 0.028f : 0.008f, 0.12f) / max(ndotv, 0.28f);
     float travelScale = isThinPetal ? 2.5f : (isCanopy ? 1.2f : 1.0f);
-    float3 d = i.world + refrDir * (thick * travelScale) - eye;
+    float3 d = (roundGlass ? seenPoint : i.world + refrDir * (thick * travelScale)) - eye;
     float z = dot(d, forward);
     if (z <= 0.12f) return baseValid;
     float fy = 1.0f / tan(fov * 0.5f);
     float2 ndc = float2(dot(d, right) * fy / aspect, dot(d, up) * fy) / z + jitterNdc;
     float2 delta = float2(0.5f + 0.5f * ndc.x, 0.5f - 0.5f * ndc.y) - baseUv;
     float deltaLength = length(delta * float2(aspect, 1.0f));
-    if (deltaLength > 0.10f) delta *= 0.10f / deltaLength;
+    float deltaLimit = roundGlass ? 0.16f : 0.10f;
+    if (deltaLength > deltaLimit) delta *= deltaLimit / deltaLength;
+    delta += edgeShift;
     float2 refrUv = baseUv + delta;
     float3 refrColor;
     bool refrValid = glassSceneSample(refrUv, dist, bias, tileUv, refrColor);
-    if (!refrValid) return baseValid;
+    if (!refrValid) return baseValid && !roundGlass;
     float2 edge = min(refrUv, 1.0f - refrUv);
     float fade = smoothstep(0.0f, 0.035f, min(edge.x, edge.y));
     result = baseValid ? lerp(baseColor, refrColor, fade) : refrColor;
@@ -3440,12 +3495,246 @@ float mirrorWitnessCover(float3 origin, float3 ray) {
     }
     return along > 0.0f ? 1.0f - smoothstep(-0.012f, 0.012f, reach) : 0.0f;
 }
+
+// The dawn bathroom without rays: the traced room's sun, windows, lamp and objects as simple shapes in room
+// coordinates (sizes from tools/gen_trilogy_meshes.py). Nothing here follows the camera.
+static const float kCounterTop = 3.55f;
+// Upright objects on the counter: x, z, radius, height.
+static const float4 kCounterObjects[5] = {
+    float4(-0.650f, 6.265f, 0.092f, 0.156f),   // planter
+    float4(-0.180f, 6.472f, 0.019f, 0.229f),   // faucet, below its spout
+    float4( 0.155f, 6.315f, 0.038f, 0.102f),   // tumbler
+    float4( 0.285f, 6.365f, 0.036f, 0.142f),   // amber bottle
+    float4( 0.395f, 6.250f, 0.034f, 0.130f),   // vase, up to its narrow neck
+};
+// The basin is an oval: round once z is stretched.
+static const float3 kBasinRound = float3(1.0f, 1.0f, 1.385f);
+static const float4 kBasin = float4(-0.180f, 6.245f * 1.385f, 0.246f, 0.132f);
+// The plant's six big leaves as the sun sees them, measured from the mesh: ellipses across the sunlight. First row:
+// middle (across, up, along the sun) and half width. Second row: the turn and scale that make the ellipse a unit circle.
+static const float4 kPlantLeaves[12] = {
+    float4(4.9316f, 4.8873f, -2.4208f, 0.021f), float4(-12.94f, -8.32f, 25.75f, -40.06f),
+    float4(5.0686f, 5.0283f, -2.3579f, 0.054f), float4(12.06f, -4.36f, 6.30f, 17.41f),
+    float4(4.8699f, 4.9273f, -2.1877f, 0.071f), float4(8.55f, 5.95f, -8.04f, 11.56f),
+    float4(4.9499f, 4.8177f, -2.2758f, 0.042f), float4(16.24f, 6.64f, -9.01f, 22.04f),
+    float4(5.0771f, 4.8814f, -2.2782f, 0.013f), float4(17.53f, -3.40f, 14.64f, 75.52f),
+    float4(5.0359f, 4.8384f, -2.1597f, 0.054f), float4(10.96f, -8.22f, 11.11f, 14.81f),
+};
+
+float softSpan(float x, float lo, float hi, float w) {
+    return smoothstep(lo - w, lo + w, x) * (1.0f - smoothstep(hi - w, hi + w, x));
+}
+
+// The sun is a disc, so an edge t metres away casts a penumbra about 0.021 t wide to either side.
+float roomPenumbra(float t) { return 0.003f + 0.021f * max(t, 0.0f); }
+
+float sunThroughRoomWindows(float3 p, float3 sun) {
+    float lit = 0.0f;
+    if (sun.x > 0.02f) {
+        float t = max(1.515f - p.x, 0.0f) / sun.x;
+        float2 q = p.yz + sun.yz * t;
+        lit = softSpan(q.x, 2.98f, 5.71f, roomPenumbra(t)) * softSpan(q.y, 4.70f, 6.55f, roomPenumbra(t));
+    }
+    if (sun.z > 0.02f) {
+        float t = max(6.58f - p.z, 0.0f) / sun.z;
+        float2 q = p.xy + sun.xy * t;
+        lit = max(lit, softSpan(q.x, 0.55f, 1.47f, roomPenumbra(t)) * softSpan(q.y, 2.98f, 5.71f, roomPenumbra(t)));
+    }
+    return lit;
+}
+
+// How much of the sun an upright round object keeps from p. `off` is the ray's distance from its axis, in radii.
+float roundObjectShadow(float3 p, float3 sun, float4 object, out float off) {
+    float2 toAxis = object.xy - p.xz;
+    float t = dot(toAxis, sun.xz) / max(dot(sun.xz, sun.xz), 1e-4f);
+    float miss = length(toAxis - sun.xz * t), w = roomPenumbra(t);
+    off = miss / object.z;
+    if (t <= 0.0f || dot(toAxis, toAxis) < object.z * object.z * 1.05f) return 0.0f;
+    float below = kCounterTop + object.w - (p.y + sun.y * t);
+    return (1.0f - smoothstep(object.z - w, object.z + w, miss)) * smoothstep(-w, w, below) * step(kCounterTop, p.y + sun.y * t);
+}
+
+// Sunlight reaching a point of the room, coloured where it came through the amber bottle or the vase.
+float3 roomSun(float3 p, float3 sun, uint partId) {
+    float3 light = sunThroughRoomWindows(p, sun).xxx;
+    // The sun comes down from the window, so nothing on the counter shades a point higher than itself.
+    if (light.x <= 0.0f || (p.y > 4.0f && p.z < 6.514f)) return light;
+    float off;
+    // All the things on the counter stand inside one circle. Most rays pass it by.
+    float2 toCounter = float2(-0.155f, 6.310f) - p.xz;
+    float reach2 = 0.66f * 0.66f * dot(sun.xz, sun.xz), aside = toCounter.x * sun.z - toCounter.y * sun.x;
+    [branch] if (p.y < kCounterTop + 0.23f && aside * aside < reach2) {
+        if (partId != 232u) light *= 1.0f - roundObjectShadow(p * kBasinRound, sun * kBasinRound, kBasin, off);
+        [loop] for (uint k = 0u; k < 5u; ++k) {
+            float cover = roundObjectShadow(p, sun, kCounterObjects[k], off);
+            float3 through = k == 3u ? float3(0.62f, 0.20f, 0.035f) : (k == 4u ? float3(0.24f, 0.62f, 0.40f) : 0.0f.xxx);
+            through *= 0.65f + 0.85f * exp(-7.0f * off * off);   // round glass gathers light along its middle
+            light *= 1.0f - cover * (1.0f - through);
+        }
+    }
+    [branch] if (p.x < -0.2f && p.y < 3.88f) {
+        // The spout's arch, a ring of pipe standing across the room.
+        float s = (-0.180f - p.x) / max(sun.x, 1e-3f), w = roomPenumbra(s);
+        float2 q = p.yz + sun.yz * s - float2(3.779f, 6.386f);
+        float pipe = abs(length(q) - 0.086f) - 0.0122f;
+        light *= 1.0f - (1.0f - smoothstep(-w, w, pipe)) * step(0.02f, s) * smoothstep(-0.024f - w, -0.024f + w, q.x);
+    }
+    [branch] if (p.z > 6.514f && partId != 230u && p.x < 0.20f) {
+        // The mirror stands 2 cm off the tiles.
+        float s = (6.512f - p.z) / min(sun.z, -1e-3f), w = roomPenumbra(s);
+        float2 q = max(abs(p.xy + sun.xy * s - float2(-0.180f, 4.390f)) - float2(0.0f, 0.190f), 0.0f);
+        light *= smoothstep(-w, w, length(q) - 0.373f);
+    }
+    [branch] if (partId != 234u && p.x < -0.45f) {
+        float3 across = norm(cross(sun, float3(0.0f, 1.0f, 0.0f)));
+        float3 q = float3(dot(p, across), dot(p, cross(across, sun)), dot(p, sun));
+        // The same for the leaves: a circle round all six, wider the further their shadow has come.
+        [branch] if (length(q.xy - float2(4.989f, 4.897f)) < 0.24f + 3.2f * roomPenumbra(-2.18f - q.z))
+        [loop] for (uint leaf = 0u; leaf < 12u; leaf += 2u) {
+            float4 middle = kPlantLeaves[leaf], turn = kPlantLeaves[leaf + 1u];
+            float2 d = q.xy - middle.xy;
+            d = float2(dot(d, turn.xy), dot(d, turn.zw));
+            float s = middle.z - q.z, w = roomPenumbra(s) / middle.w;
+            d.y *= 1.0f + 0.45f * d.x * d.x;   // drawn out towards the tip
+            if (s > 0.0f) light *= smoothstep(1.0f - w, 1.0f + w, length(d));
+        }
+    }
+    [branch] if (partId != 231u && p.x < -0.88f) {
+        // The cabinet and its counter stand between the window and the wall beside them.
+        float2 ray = float2(max(sun.x, 1e-3f), min(sun.z, -1e-3f));
+        float2 a = (float2(-0.895f, 6.58f) - p.xz) / ray, b = (float2(0.515f, 5.99f) - p.xz) / ray;
+        float enter = max(max(a.x, a.y), 0.0f), leave = min(b.x, b.y), w = roomPenumbra(enter);
+        float covered = smoothstep(0.0f, 2.0f * w, leave - enter);
+        covered *= 1.0f - smoothstep(kCounterTop - w, kCounterTop + w, p.y + sun.y * enter);
+        light *= 1.0f - covered;
+    }
+    return light;
+}
+
+// Sky light kept from a flat surface by an upright object beside it, plus the dark line where the two meet.
+float besideObject(float gap, float radius, float height) {
+    float x = max(gap, 0.0f) / height;
+    float hidden = 0.5f * (1.0f - x / sqrt(1.0f + x * x)) * radius / (radius + max(gap, 0.0f));
+    return (1.0f - hidden) * (1.0f - 0.45f * exp(-max(gap, 0.0f) / 0.006f));
+}
+
+float roomContact(float3 p, float3 n, uint partId) {
+    float above = p.y - kCounterTop;
+    bool overCounter = p.x > -0.90f && p.x < 0.52f && p.z > 5.98f;
+    if (!overCounter || above < -0.004f || above > 0.20f) return 1.0f;
+    if (partId == 231u && n.y > 0.7f && above < 0.004f) {
+        float open = 1.0f;
+        [loop] for (uint k = 0u; k < 5u; ++k)
+            open *= besideObject(length(kCounterObjects[k].xy - p.xz) - kCounterObjects[k].z, kCounterObjects[k].z, kCounterObjects[k].w);
+        // The basin overhangs its foot, so the counter goes on darkening under the rim.
+        float reach = length(kBasin.xy - p.xz * kBasinRound.xz);
+        open *= besideObject(reach - kBasin.z, kBasin.z, kBasin.w) * lerp(0.42f, 1.0f, smoothstep(0.172f, 0.262f, reach));
+        float2 towel = max(abs(p.xz - float2(0.195f, 6.115f)) - float2(0.1025f, 0.071f), 0.0f);
+        open *= besideObject(length(towel), 0.10f, 0.027f);
+        return open;
+    }
+    // Things standing on the counter darken towards it.
+    if (partId >= 232u && partId <= 234u && n.y < 0.7f)
+        return (1.0f - 0.55f * exp(-max(above, 0.0f) / 0.009f)) * (1.0f - 0.45f * saturate(-n.y) * exp(-max(above, 0.0f) / 0.05f));
+    if (partId == 231u) return 1.0f - 0.35f * exp(-max(above, 0.0f) / 0.010f);
+    return 1.0f;
+}
+
+// What the flat bathroom mirror shows: the wall behind the camera with its oak slats, picture and lamp, the
+// shower on the right, and the side walls. A real reflection of a fixed room. The baked dawn stands in for the sky:
+// one more copy of sky() here adds 17 KB to a shader that ships compiled for 40 kinds of GPU.
+float3 mirroredRoom(float3 p, float3 ray, float footprint) {
+    if (ray.z > -0.05f) return sampleIblEnv(ray, 0.35f, true);
+    float3 d = float3(abs(ray.x) < 1e-3f ? 1e-3f : ray.x, abs(ray.y) < 1e-3f ? 1e-3f : ray.y, ray.z);
+    float3 t = (float3(d.x > 0.0f ? 1.46f : -2.40f, d.y > 0.0f ? 5.86f : 2.68f, 2.25f) - p) / d;
+    float reach = min(t.x, min(t.y, t.z));
+    float3 q = p + d * reach;
+    float aa = max(footprint, 0.003f);
+    uint mat = 24u;
+    float2 uv = q.xy * 0.54f;
+    float3 n = float3(0.0f, 0.0f, 1.0f);
+    float shade = 1.0f;
+    if (t.z > reach) {
+        n = t.x > t.y ? float3(0.0f, -sign(d.y), 0.0f) : float3(-sign(d.x), 0.0f, 0.0f);
+        uv = (t.x > t.y ? q.xz : q.zy) * 0.54f;
+        if (d.x > 0.0f && t.x <= t.y && q.z > 4.70f && q.z < 6.55f && q.y > 2.98f && q.y < 5.71f) return sampleIblEnv(d, 0.06f, true);
+        if (t.x > t.y && d.y < 0.0f) mat = 32u;
+    } else if (q.x > 0.42f) {
+        mat = 28u;
+        uv = q.yx * 2.0f;
+    } else if (q.y < 3.98f) {
+        mat = 26u;
+        uv = q.xy * 1.47f;
+        float gap = abs(frac((q.x + 2.32f) / 0.096f + 0.5f) - 0.5f) * 0.096f - 0.029f;
+        shade = lerp(1.0f - 0.80f * smoothstep(-aa, aa, gap), 0.68f, smoothstep(0.02f, 0.06f, aa));
+    }
+    float3 wall = gAlbedoAlphaTex.SampleLevel(anisoWrap, float3(uv, (float)mat), 4.5f).rgb * shade;
+    if (mat == 24u && n.z > 0.5f) {
+        float2 a = abs(q.xy - float2(-0.36f, 4.48f));
+        float frame = max(a.x - 0.241f, a.y - 0.311f), mount = max(a.x - 0.140f, a.y - 0.200f);
+        wall = lerp(wall, float3(0.055f, 0.044f, 0.036f), 1.0f - smoothstep(-aa, aa, frame));
+        wall = lerp(wall, float3(0.60f, 0.57f, 0.50f), 1.0f - smoothstep(-aa, aa, frame + 0.022f));
+        wall = lerp(wall, float3(0.030f, 0.030f, 0.032f), 1.0f - smoothstep(-aa, aa, mount));
+        // The porcelain leaves inside, on one stem.
+        float2 leafA = float2(q.x + 0.395f, q.y - 4.43f), leafB = float2(q.x + 0.322f, q.y - 4.52f);
+        leafA = float2(leafA.x * 0.84f + leafA.y * 0.54f, leafA.y * 0.84f - leafA.x * 0.54f);
+        leafB = float2(leafB.x * 0.87f - leafB.y * 0.50f, leafB.y * 0.87f + leafB.x * 0.50f);
+        float leaves = min(length(leafA / float2(0.036f, 0.056f)), length(leafB / float2(0.038f, 0.058f)));
+        wall = lerp(wall, float3(0.42f, 0.56f, 0.48f), 1.0f - smoothstep(1.0f - aa * 18.0f, 1.0f + aa * 18.0f, leaves));
+    }
+    // Behind the camera the room is lit only by what the sunlit side sends back, least of all in the shower.
+    float3 seen = wall * dawnRoomBounce(q, n) * (mat == 28u ? 0.22f : 0.42f);
+    if (!lampsOff()) {
+        float along;
+        float gap = raySegmentDistance(p, d, float3(0.08f, 4.30f, 2.285f), float3(0.08f, 4.58f, 2.285f), along);
+        float2 fromLamp = q.xy - float2(0.08f, 4.44f);
+        if (n.z > 0.5f) seen += wall * float3(1.00f, 0.56f, 0.22f) * (0.050f / (0.060f + dot(fromLamp, fromLamp)));
+        seen += float3(2.60f, 1.80f, 0.98f) * (1.0f - smoothstep(0.028f - aa, 0.028f + aa, gap));
+    }
+    return seen;
+}
 #endif
+
+// The light the orchid takes from the city, in its own petal coordinates (u: 0 at the heart, 1 at the tip; v: across).
+// From 334.5 to 338.2 s it is drawn down the petal's fine veins, a little unevenly, as glass fibres carry light. The
+// heart keeps it through the cut into the bathroom at 338.5 s and lets go as the day takes over. Reduced Motion and
+// Flash get the same light without the movement.
+float3 keepsakeVein(float u, float v, float vWidth) {
+    const float kVeins = 4.5f;   // to each side of the middle one
+    float place = v * kVeins, which = floor(place + 0.5f);
+    float off = abs(place - which) / kVeins, order = hash21(float2(which, 3.7f));
+    float aa = max(vWidth, 0.003f);
+    float strand = (1.0f - smoothstep(0.004f, 0.007f + aa, off)) * saturate(0.012f / aa);
+    float glow = exp(-off * off * 1500.0f) * 0.16f;
+    float light = (strand + glow) * lerp(1.0f, 0.45f, saturate(abs(which) / kVeins)) * smoothstep(1.02f, 0.86f, abs(v));
+    float heart = exp(-6.5f * u) * smoothstep(336.2f, 338.2f, time) * (1.0f - smoothstep(341.5f, 345.5f, time));
+    float run;
+    if ((interFlags & (1u << 14u)) != 0u || liteMode()) {
+        run = 0.40f * smoothstep(334.5f, 337.0f, time) * (1.0f - smoothstep(337.4f, 338.4f, time));
+    } else {
+        float at = lerp(1.12f, -0.55f, smoothstep(334.4f + 0.7f * order, 337.6f + 0.7f * order, time)), x = u - at;
+        run = smoothstep(-0.05f, 0.04f, x) * exp(-2.6f * max(x, 0.0f)) * (1.0f - smoothstep(337.6f, 338.4f, time));
+    }
+    return float3(1.00f, 0.58f, 0.25f) * (0.85f * run * light + 0.42f * heart * (0.45f + 0.55f * light));
+}
+
+// The small warm light the flower lays on the counter round the foot of its vase, until the sun outshines it.
+float3 keepsakePool(float3 p) {
+    float2 d = (p.xz - float2(0.375f, 6.225f)) / float2(0.085f, 0.060f);
+    float held = smoothstep(338.5f, 339.6f, time) * (1.0f - smoothstep(341.5f, 345.5f, time));
+    return float3(1.00f, 0.54f, 0.22f) * (0.55f * exp(-dot(d, d)) * held);
+}
 
 // Must stay directly on PSMain: it writes UAVs, so without this hidden surfaces are shaded too.
 [earlydepthstencil]
 Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
+#if defined(BOO_ALPHA_CUTOUT)
+    // Only the two leaf materials reach this pipeline (isCutoutMaterial in both renderers). Saying so here lets the
+    // compiler drop all the others, which makes the ray-traced variant four times smaller.
+    uint matId = i.mat == 36u ? 36u : 29u;
+#else
     uint matId = min(i.mat, 41u);
+#endif
     uint partId = i.flags & 0xffffu;
     bool aircraft = (act == 1u && partId >= 100u && partId <= 125u);
     bool districtFacade = isDistrictGlazing(matId, partId);
@@ -3572,6 +3861,13 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         float2 d = max(abs(mirrorPos - float2(-0.18f, 4.39f)) - core, 0.0f.xx);
         float visible = 1.0f - smoothstep(0.015f, 0.08f, px);
         float noise = sin(mirrorPos.x * 28.0f) * cos(mirrorPos.y * 22.0f) * (0.025f * visible);
+#if !defined(BOO_ALPHA_CUTOUT) && !defined(BOO_GLASS_REFRACTION)
+        if (keepsakeLightEnabled()) {
+            // Steam clears in uneven patches, not in waves.
+            float2 patches = mirrorPos * 9.0f;
+            noise = ((groundValueNoise(patches) - 0.5f) * 0.075f + (groundValueNoise(patches * 2.7f + 5.3f) - 0.5f) * 0.035f) * visible;
+        }
+#endif
         float aa = max(px, 0.005f);
         mirrorSteam = smoothstep(0.015f - aa, 0.14f + aa, length(d) + noise);
         mirrorSteam *= 0.55f + 0.45f * (1.0f - smoothstep(3.90f, 4.90f, mirrorPos.y));
@@ -3690,6 +3986,11 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         if (act == 1u && skylineStageEnabled()) {
             facadeLight *= shenzhenSkylineStageGain(partId, i.world);
         }
+#if !defined(BOO_ALPHA_CUTOUT) && !defined(BOO_GLASS_REFRACTION)
+        [branch] if (act == 2u && keepsakeLightEnabled() && time < 338.5f) {
+            facadeLight *= keepsakeWindowLight(matId, i.seed, facadePos, nGeom, facadeFootprint);
+        }
+#endif
     } else if (isCurtainWall(matId)) {
         float floorH = (matId == 5u) ? 0.34f : 0.38f;
         float bayW   = (matId == 5u) ? 0.25f : 0.32f;
@@ -3777,11 +4078,25 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     float rtContactAO = 1.0;
     float3 reflected = sampleIblEnv(reflect(-v, n), rough, inBath);
     float3 transmitted = 0.0f.xxx;
+    float glassThickness3D = 0.0;
 #if defined(BOO_GLASS_REFRACTION)
     float3 ssrRed = 0.0f.xxx;
     float3 ssrBlue = 0.0f.xxx;
+    float2 edgeShift = 0.0f.xx;
+    bool roundGlass = false;
+    float3 seenPoint = 0.0f.xxx;
+    [branch] if (keepsakeLightEnabled()) {
+        // A petal thins towards its margin, so its edge bends the view inwards like the rim of a lens.
+        float margin = i.uv.y < 0.0f ? abs(i.uv.y) : abs(i.uv.y * 2.0f - 1.0f);
+        float2 outward = float2(ddx(margin), ddy(margin));
+        if (isOrchidHero && !inBath && matId == 3u)
+            edgeShift = -outward * rsqrt(max(dot(outward, outward), 1e-12f)) / float2(aspect, 1.0f)
+                      * (0.030f * smoothstep(0.30f, 1.0f, margin) * smoothstep(333.0f, 335.0f, time));
+        roundGlass = inBath && matId == 4u && partId == 233u;
+        if (roundGlass) seenPoint = throughRoundGlass(i.world, refract(-v, nPreRivulet, 1.0f / 1.50f), float2(0.395f, 6.250f), glassThickness3D);
+    }
     bool sceneHit = isGlass && glassSceneRefraction(i, dist, ndotvRefr, matId, refrBend,
-        isCanopy, isThinCrystalPetal, refrDir, transmitted, ssrRed, ssrBlue);
+        isCanopy, isThinCrystalPetal, refrDir, roundGlass, seenPoint, edgeShift, transmitted, ssrRed, ssrBlue);
     [branch] if (!sceneHit && (!liteMode() || isGlass)) {
         if (matId == 18u)
             transmitted = float3(0.043f, 0.070f, 0.085f) * (0.65f + 0.35f * daylight);
@@ -3798,7 +4113,6 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     bool hasTracedBathGi = false;
     float3 tracedBathGi = (float3)0.0;
     float3 restirDirect = (float3)0.0;
-    float glassThickness3D = 0.0;
     bool glassTir = false;
     float diffHitDist = 2.0;
     float specHitDist = 16.0;
@@ -4190,6 +4504,12 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
     }
 #endif
 
+#if !defined(M2_RT)
+    [branch] if (inBath && keepsakeLightEnabled()) {
+        sunTrans = roomSun(i.world, sunDir, partId);
+        rtContactAO = roomContact(i.world, nGeom, partId);
+    }
+#endif
     float sunVisScalar = saturate(dot(sunTrans, float3(0.333333, 0.333334, 0.333333)));
     float combinedAO = texAO * rtContactAO;
     float3 neural = tensorField.SampleLevel(linearClamp, frac(i.world.xz * 0.035), 0.0).rgb;
@@ -4418,6 +4738,10 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         iblSpecEnv *= seen;
         coatRefl *= seen;
     }
+#if !defined(BOO_ALPHA_CUTOUT) && !defined(BOO_GLASS_REFRACTION)
+    [branch] if (inBath && matId == 34u && keepsakeLightEnabled())
+        iblSpecEnv = mirroredRoom(i.world, reflDir, 2.0f * max(worldFootprint.x, worldFootprint.y));
+#endif
 #endif
     if (inBath) iblSpecEnv *= (0.18 + 0.82 * rtContactAO);
     float rayConfidence = hasTracedReflection ? saturate(1.0 - max(rough - 0.62, 0.0) * 2.5) : 0.0;
@@ -4461,6 +4785,9 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
                      * (lampsOff() ? 0.0 : lerp(1.0, 0.28, daylight));
     }
     emissiveTerm += groundLight;
+#if !defined(BOO_ALPHA_CUTOUT) && !defined(BOO_GLASS_REFRACTION)
+    if (inBath && partId == 231u && matId == 31u && nGeom.y > 0.7f && keepsakeLightEnabled()) emissiveTerm += base * keepsakePool(i.world);
+#endif
     float3 nonIndirectColor = directSunOnly + emissiveTerm + (matId == 20u ? stageTrim * sheenIrradiance : 0.0f.xxx);
     if (partId == 191u) {
         // Thin silk lets the low sun through: lit from behind, the banner glows.
@@ -4643,6 +4970,10 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
                   + specRim  * float3(0.38, 0.48, 0.58) * (inBath ? 0.25f : 1.0f)
                   + specUp   * float3(0.45, 0.28, 0.12) * ((act == 2u && !inBath && !isDynamicMarble) ? 1.0f : 0.0f)
                   + neural * (isDynamicMarble ? 0.0 : (0.010 * edgeRim));
+#if !defined(BOO_ALPHA_CUTOUT)
+            if (keepsakeLightEnabled() && isOrchidHero && partId <= 16u && matId == 3u && abs(i.world.x) < 3.0f)
+                color += keepsakeVein(uBlade, vBlade, i.uv.y < 0.0f ? uvWidth.y : 2.0f * uvWidth.y);
+#endif
         }
     }
 

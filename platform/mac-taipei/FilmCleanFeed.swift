@@ -56,12 +56,12 @@ final class FilmCleanFeed {
         skipped = false
     }
 
-    func record(_ command: MTLCommandBuffer, clean: MTLTexture, seconds: Float, scene: String,
+    func record(_ command: MTLCommandBuffer, clean: MTLTexture, sample filmSample: Int64, scene: String,
                 edition: FilmEdition, scaled: Bool, live: FilmLiveControls?) {
         let current = Route(width: clean.width, height: clean.height, scene: scene, edition: edition,
                             scaled: scaled, reducedFlash: live?.reducedFlash == true,
                             reducedMotion: live?.reducedMotion == true)
-        let position = UInt64(max(0, Double(seconds) * Double(TaipeiSampleRate)).rounded(.down))
+        let position = UInt64(max(0, filmSample))
         if current.width != route?.width || current.height != route?.height {
             stop()
             publisher = BSSCleanPublisher(device: clean.device, width: current.width,

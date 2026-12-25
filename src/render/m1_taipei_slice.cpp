@@ -35,6 +35,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <future>
 #include <limits>
@@ -1481,6 +1482,7 @@ struct M1TaipeiSliceEffect::Impl {
     bool dxrPipelineReady = false;
     bool dxrQuarantined = false;
     bool orbitalViewActive = false;
+    bool tensorFieldIdle = false; // The last canonical frame drew nothing that samples the caustic field.
     bool dxrVerified = false;
     uint64_t dxrStaticBytes = 0;
 
@@ -1631,7 +1633,8 @@ struct M1TaipeiSliceEffect::Impl {
         bool recordTimestamps,
         bool compareDirectorLighting = false,
         bool pairedCapture = false,
-        bool soloNeuralComparison = false);
+        bool soloNeuralComparison = false,
+        bool matchedResolve = false);
 
     void recordNv12PackAndReadback(
         ID3D12GraphicsCommandList* cmd,
@@ -2808,7 +2811,16 @@ void M1TaipeiSliceEffect::Impl::updateLiveAuxiliaryStatuses(
         t.engine = EngineKind::Tensor;
         t.requestedBackend = "PTX_MMA_Sync_m16n8k16_SIREN64";
         t.capabilityDetected = !isWarp && liveAccel.tensorHardwareAvailable();
-        if (!isWarp && !disableTensor && presetAllowsTensor && livePillars[2].hardwareVerified) {
+        if (tensorFieldIdle) {
+            t.status = BackendStatus::Substituted;
+            t.health = t.capabilityDetected && !disableTensor && presetAllowsTensor ? HealthState::Ready
+                                                                                  : HealthState::ActiveSubstitute;
+            t.activeBackend = "Idle";
+            t.diagnosticCode = "TENSOR_FIELD_NOT_SAMPLED";
+            t.humanReadableReason = "The orbital cutaway samples no caustic field. It resumes with the city.";
+            livePillars[2] = {};
+            livePillars[2].status = t.status;
+        } else if (!isWarp && !disableTensor && presetAllowsTensor && livePillars[2].hardwareVerified) {
             t.status = BackendStatus::Accelerated;
             t.health = HealthState::ActiveAccelerated;
             t.activeBackend = liveAccel.tensorBackendName();
@@ -3295,6 +3307,15 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
     if (prewarmFroxelFog) {
         if (!impl_->froxelFog) impl_->froxelFog = std::make_unique<FroxelFogPass>(d3d_);
         impl_->froxelFog->beginPipelinePrewarm(&fogCompiler);
+    }
+    if (!d3d_.benchmark() && !d3d_.isWarp() && !graphicsSwitches_.noMotionBlur && !impl_->motionBlur && impl_->trilogy &&
+        activeSpec_.id != QualityPresetId::Lite && activeSpec_.id != QualityPresetId::Safe) {
+        impl_->motionBlur = std::make_unique<MotionBlurPass>(d3d_);
+        // The film plays without it when it fails, so a failure is no reason to stop start-up.
+        std::error_code noSize;
+        const auto blurBytes = std::filesystem::file_size(resolveResourcePath("assets/shaders/motion_blur_cs.cso"), noSize);
+        presentCompiler.start("motion_blur_cs.cso", noSize ? 0u : static_cast<uint64_t>(blurBytes),
+                              [blur = impl_->motionBlur.get()] { try { blur->prepare(); } catch (...) {} return true; });
     }
     startupStep(prewarmFroxelFog
         ? "M1 graphics and compute pipelines (7; present and 4 froxel fog pipelines carry on compiling)"
@@ -4100,7 +4121,8 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
     bool recordTimestamps,
     bool compareDirectorLighting,
     bool pairedCapture,
-    bool soloNeuralComparison) {
+    bool soloNeuralComparison,
+    bool matchedResolve) {
     // This is before the first scene draw in the command list; the old instance
     // buffer can be retired before reserving the optional rigid-body slots.
     if (isCanonicalPass && frame.physxBodies && frame.physxBodies->count && trilogyMesh && !trilogyMesh->reservePhysxBodies())
@@ -4142,8 +4164,18 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
         skipSharedTensorUpdate = tensorKey == tensorInput && livePillars[2].activeInScene &&
             livePillars[2].hardwareVerified == tensorInput.hardware;
 
+    const bool orbital = trilogyMesh && isOrbitalCutaway(visualMode, ctx);
+    const bool orbitalOnly = orbital && ctx.interactive.aovMode == 0 && !ctx.interactive.accumulate;
+    // Only the city's surfaces, glass and sky sample the caustic field, and the orbital view draws none of them.
+    // A benchmark keeps its fixed workload.
+    const bool fieldUnused = orbitalOnly && !d3d.benchmark();
+    if (isCanonicalPass) {
+        tensorFieldIdle = fieldUnused;
+        if (fieldUnused) livePillars[2] = {};
+    }
+
     // 1. Update 320x180 RGBA16F Tensor Core neural caustic / spectral field (or scalar HLSL substitute)
-    if (!skipSharedTensorUpdate) {
+    if (!fieldUnused && !skipSharedTensorUpdate) {
         bool uploadedHwTensor = false;
         if (tensorInput.hardware) {
             LivePillarTelemetry tTel{};
@@ -4219,7 +4251,6 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
         cmd->EndQuery(rtTsHeap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 2u);
     }
 
-    const bool orbital = trilogyMesh && isOrbitalCutaway(visualMode, ctx);
     if (isCanonicalPass) {
         orbitalViewActive = orbital;
         lastFroxelFogActive = false;
@@ -4250,7 +4281,7 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
         } else if (solo) {
             sr = soloDlssPrepared;
         }
-        if (orbital && ctx.interactive.aovMode == 0 && !ctx.interactive.accumulate) {
+        if (orbitalOnly) {
             trilogyMesh->recordOrbital(cmd,ctx,sceneHdr.Get(),sceneDepth.Get(),canvasW,canvasH,slot,isCanonicalPass);
             renderedOrbital = true;
         } else {
@@ -4290,7 +4321,7 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
             bool froxelFogActive = false;
             FroxelFogFrameParams fogParams{};
             meshUsedRt = trilogyMesh->record(cmd,ctx,cam,sr ? dlss.color() : sceneHdr.Get(),sr ? dlss.distance() : sceneDepth.Get(),
-                dofActive ? (sr ? dlss.dofDistance() : sceneDofDepth.Get()) : nullptr, srvGpuAt(7u).ptr,width,height,slot,useDxr,isCanonicalPass,compareDirectorLighting || solo,jitter,sr && dlss.renderNoisyRays(),sr,
+                dofActive ? (sr ? dlss.dofDistance() : sceneDofDepth.Get()) : nullptr, srvGpuAt(7u).ptr,width,height,slot,useDxr,isCanonicalPass,compareDirectorLighting || matchedResolve || solo,jitter,sr && dlss.renderNoisyRays(),sr,
                 d3d.integratedAdapter() && tensorFieldIsSubstitute, allowFroxelFog, &froxelFogActive, &fogParams);
             // Both views use the same spatial resolve throughout a solo. Keep evaluating
             // DLSS on canonical frames so its feature and temporal history stay warm.
@@ -4929,8 +4960,8 @@ void M1TaipeiSliceEffect::Impl::recordSwapchainPresentPass(
     uint32_t modePacked = 0u;
     for (uint32_t p = 0; p < 4u; ++p) {
         uint32_t nib = 2u; // OFF / STANDBY
-        if ((p == 1u && particleDrawIdle) || (p == 3u && !codecViewActive)) {
-            nib = 4u; // IDLE: no codec work was requested for this frame.
+        if ((p == 1u && particleDrawIdle) || (p == 2u && tensorFieldIdle) || (p == 3u && !codecViewActive)) {
+            nib = 4u; // IDLE: this frame asked for none of its work.
         } else if (livePillars[p].status == BackendStatus::Faulted) {
             nib = 3u;
         } else if (livePillars[p].hardwareVerified) {
@@ -5480,13 +5511,16 @@ void M1TaipeiSliceEffect::render(const FrameContext& frame) {
         !impl_->ensureCodecTextureResources(d3d_)) throw std::runtime_error("Could not allocate codec texture resources");
 
     const ActGrade frameGrade = evalFrameGrade(impl_->visualMode, ctx);
+    // These comparisons change one producer. The lighting has to be resolved alike on both sides, or the wipe
+    // would show a second difference that belongs to neither. The RT comparison differs in lighting by intent.
+    const bool matchedResolve = abSplitActive && (abEngine == AbCompareEngine::CUDA || abEngine == AbCompareEngine::Tensor);
     // 1. Render canonical CanvasClean once (timestamps 1..3 measure canonical live scene + particles + bloom + composite)
     impl_->recordScenePipelineToCanvas(
         d3d_, cmd, ctx, frameGrade,
         canonDxr, canonCuda, canonTensor,
         false, false,
         impl_->canvasClean.Get(), 5u,
-        slot, true, true, abSplitActive && abEngine == AbCompareEngine::NPU, soloVerified);
+        slot, true, true, abSplitActive && abEngine == AbCompareEngine::NPU, soloVerified, false, matchedResolve);
 
     impl_->updateLiveRtStatus(disableRT_, activeSpec_.allowDxr);
 
@@ -5566,18 +5600,18 @@ void M1TaipeiSliceEffect::render(const FrameContext& frame) {
             lastRenderHadSecondPass_ = true;
             impl_->recordScenePipelineToCanvas(
                 d3d_, cmd, ctx, frameGrade,
-                canonDxr, false, canonTensor,
-                false, true,
+                canonDxr, sameProducersInComparisonForTest_ && canonCuda, canonTensor,
+                sameProducersInComparisonForTest_, true,
                 impl_->canvasAbCompare.Get(), 6u,
-                slot, false, false);
+                slot, false, false, false, false, false, matchedResolve);
         } else if (abEngine == AbCompareEngine::Tensor && (soloVerified || impl_->livePillars[2].hardwareVerified)) {
             lastRenderHadSecondPass_ = true;
             impl_->recordScenePipelineToCanvas(
                 d3d_, cmd, ctx, frameGrade,
-                canonDxr, canonCuda, soloVerified ? canonTensor : false,
-                true, soloVerified,
+                canonDxr, canonCuda, soloVerified || sameProducersInComparisonForTest_ ? canonTensor : false,
+                true, soloVerified || sameProducersInComparisonForTest_,
                 impl_->canvasAbCompare.Get(), 6u,
-                slot, false, false, false, soloVerified, soloVerified);
+                slot, false, false, false, soloVerified, soloVerified, matchedResolve);
         }
     }
 
@@ -5798,6 +5832,8 @@ bool M1TaipeiSliceEffect::renderHeadlessCanvasForTest(
     const bool canonCuda   = !disableCUDA_ && activeSpec_.allowCuda;
     const bool canonTensor = !disableTensor_ && activeSpec_.allowTensor;
     const bool wantAbSplice = ctx.showOverlay && (ctx.hudMode == 2u) && (abCompareEngine_ != AbCompareEngine::Codec);
+    const bool matchedResolve = wantAbSplice &&
+        (abCompareEngine_ == AbCompareEngine::CUDA || abCompareEngine_ == AbCompareEngine::Tensor);
     if (wantAbSplice) {
         if (FAILED(dev->CreateCommittedResource(
                 &rbHeap, D3D12_HEAP_FLAG_NONE, &rbDesc,
@@ -5818,7 +5854,7 @@ bool M1TaipeiSliceEffect::renderHeadlessCanvasForTest(
             canonDxr, canonCuda, canonTensor,
             false, false,
             impl_->canvasClean.Get(), 5u,
-            kHeadlessSlot, true, false, wantAbSplice && abCompareEngine_ == AbCompareEngine::NPU);
+            kHeadlessSlot, true, false, wantAbSplice && abCompareEngine_ == AbCompareEngine::NPU, false, false, matchedResolve);
 
         if (wantAbSplice) {
             const bool abDxr    = (abCompareEngine_ == AbCompareEngine::RT)     ? false : canonDxr;
@@ -5829,7 +5865,7 @@ bool M1TaipeiSliceEffect::renderHeadlessCanvasForTest(
                 abDxr, abCuda, abTensor,
                 abCuda == canonCuda, abTensor == canonTensor,
                 impl_->canvasAbCompare.Get(), 6u,
-                kHeadlessSlot, false, false, abCompareEngine_ == AbCompareEngine::NPU);
+                kHeadlessSlot, false, false, abCompareEngine_ == AbCompareEngine::NPU, false, false, matchedResolve);
         }
 
         transitionResource(cmd, impl_->canvasClean.Get(), kCanvasReadState, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -6207,6 +6243,7 @@ bool M1TaipeiSliceEffect::renderHeadlessPresentedFrameForTest(
     ++impl_->dxrGeneration;
 
     const ActGrade frameGrade = evalFrameGrade(impl_->visualMode, ctx);
+    const bool matchedResolve = abSplitActive && (abEngine == AbCompareEngine::CUDA || abEngine == AbCompareEngine::Tensor);
     // Phase A: Render canonical CanvasClean (+ single-variable A/B or NV12 pack) and resolve exact GPU timestamps
     const bool phaseAOk = d3d_.executeSingleCommandListAndWait([&](void* rawCmd) {
         auto* cmd = static_cast<ID3D12GraphicsCommandList*>(rawCmd);
@@ -6215,18 +6252,20 @@ bool M1TaipeiSliceEffect::renderHeadlessPresentedFrameForTest(
             canonDxr, canonCuda, canonTensor,
             false, false,
             impl_->canvasClean.Get(), 5u,
-            kHeadlessSlot, true, false, abSplitActive && abEngine == AbCompareEngine::NPU, soloVerified);
+            kHeadlessSlot, true, false, abSplitActive && abEngine == AbCompareEngine::NPU, soloVerified, false, matchedResolve);
 
         if (abSplitActive && abEngine != AbCompareEngine::Codec) {
+            const bool sameProducers = sameProducersInComparisonForTest_;
             const bool abDxr    = (abEngine == AbCompareEngine::RT)     ? false : canonDxr;
-            const bool abCuda   = (abEngine == AbCompareEngine::CUDA)   ? false : canonCuda;
-            const bool abTensor = (abEngine == AbCompareEngine::Tensor && !soloVerified) ? false : canonTensor;
+            const bool abCuda   = (abEngine == AbCompareEngine::CUDA && !sameProducers) ? false : canonCuda;
+            const bool abTensor = (abEngine == AbCompareEngine::Tensor && !soloVerified && !sameProducers) ? false : canonTensor;
             impl_->recordScenePipelineToCanvas(
                 d3d_, cmd, ctx, frameGrade,
                 abDxr, abCuda, abTensor,
                 abCuda == canonCuda, abTensor == canonTensor,
                 impl_->canvasAbCompare.Get(), 6u,
-                kHeadlessSlot, false, false, abEngine == AbCompareEngine::NPU, soloVerified, soloVerified && abEngine == AbCompareEngine::Tensor);
+                kHeadlessSlot, false, false, abEngine == AbCompareEngine::NPU, soloVerified,
+                soloVerified && abEngine == AbCompareEngine::Tensor, matchedResolve);
         }
 
         if (useHwCodec && !impl_->externalNv12Active) {

@@ -213,7 +213,7 @@ final class FilmTransportClock {
     }
 
     var currentSample: Int64 {
-        let raw = Int64((currentSeconds * Double(sampleRate)).rounded(.down))
+        let raw = Int64((currentSeconds * Double(sampleRate)).rounded())
         return min(durationSamples, max(0, raw))
     }
 
@@ -328,8 +328,9 @@ final class FilmTransportClock {
     @discardableResult
     func stepFrame(_ direction: Int) -> Bool {
         guard !isPlaying else { return false }
-        let target = currentSeconds + (direction < 0 ? -1.0 : 1.0) / 60.0
-        seek(to: min(target, durationSeconds - 0.01))
+        let frame = Int64(sampleRate) / 60
+        let target = min(currentSample + (direction < 0 ? -frame : frame), durationSamples - frame)
+        seek(to: Double(target) / Double(sampleRate))
         return true
     }
 
@@ -533,6 +534,16 @@ func runTransportSelfTest() throws {
     record("frame step", !stepWhilePlaying && stepped && abs(afterStep - before - 1.0 / 60.0) < 1e-6
         && abs(actClock.currentSeconds - before) < 1e-6 && actClock.isPaused,
            String(format: "%.4f > %.4f > %.4f", before, afterStep, actClock.currentSeconds))
+    // Forward and back over many frames lands on the sample it left.
+    actClock.seek(to: 256.05)
+    let stepStart = actClock.currentSample
+    var exact = stepStart == 12_290_400
+    for n in 1...600 {
+        actClock.stepFrame(1)
+        exact = exact && actClock.currentSample == stepStart + Int64(n) * 800
+    }
+    for _ in 1...600 { actClock.stepFrame(-1) }
+    record("600 frame steps and back", exact && actClock.currentSample == stepStart, "sample \(actClock.currentSample)")
     actClock.seek(to: durationSeconds - 0.001)
     actClock.stepFrame(1)
     record("frame step near end", !actClock.isAtEnd && actClock.currentSeconds < durationSeconds,

@@ -81,6 +81,7 @@ public:
     void togglePause();
     void seekToSample(int64_t targetSample);
     void seekToSeconds(double seconds);
+    // Relative moves stay inside the active loop range. Absolute seeks go where they say.
     void stepFrame(int direction);
     void seekRelativeSeconds(int seconds);
 
@@ -93,6 +94,7 @@ public:
     }
     void setLoopRange(int64_t startSample, int64_t endSample);
     void clearLoopRange();
+    int64_t activeStartSample() const noexcept { return hasCustomLoopRange_ ? loopStartSample_ : 0; }
 
     // Seamlessly switches between audio clock and monotonic clock without jumping timeline position.
     void switchToSilentFallback();
@@ -116,6 +118,9 @@ public:
 private:
     int64_t readMonotonicSamples() const noexcept;
     void rebaseAnchors(int64_t timelineSample);
+    void seekWithinRange(int64_t targetSample);
+    int64_t lastRestingSample() const noexcept;
+    int64_t frameSamples() const noexcept { return sampleRate_ / 60; }
 
     int32_t sampleRate_ = kDefaultSampleRate;
     int64_t durationSamples_ = kFullFilmSamples;

@@ -53,8 +53,8 @@ private func checkInset(_ fallback: [UInt8], _ hardware: [UInt8]) throws {
 
 func runFilmCodecGate(_ film: FilmRenderer) throws {
     let mesh = try film.receiverCheckRenderer()
-    let cue: Float = 250
-    func capture(_ seconds: Float, full: Bool = true, hud: Bool = false, width: Int = 1280,
+    let cue: Double = 250
+    func capture(_ seconds: Double, full: Bool = true, hud: Bool = false, width: Int = 1280,
                  edition: FilmEdition? = nil) throws -> FilmMeshRenderer.GateCapture {
         try autoreleasepool {
             try mesh.gateCapture(width: width, height: width * 9 / 16, filmSeconds: seconds,
@@ -134,8 +134,20 @@ func runFilmCodecGate(_ film: FilmRenderer) throws {
     let first = try capture(cue)
     try checkCodec(first.output == baseline.output && !codec.sampledHardware, "stale generation after seek")
     try settle()
-    let full = try capture(cue)
-    try checkCodec(codec.status == .hardware && full.canvasClean == baseline.canvasClean && full.output != baseline.output, "V clean isolation")
+    // A decoded picture counts as fresh for 100 ms. The first encode and decode on a cold Mac can take longer, and the
+    // player then rightly shows the shader version once more. Draw until a fresh picture arrives.
+    var full = try capture(cue), draws = 1
+    while codec.status != .hardware && draws < 20 {
+        try checkCodec(full.output == baseline.output && full.canvasClean == baseline.canvasClean,
+                       "draw \(draws) without a fresh picture differs from the shader version")
+        try settle()
+        full = try capture(cue)
+        draws += 1
+    }
+    if draws > 1 { print("First hardware picture on draw \(draws)") }
+    try checkCodec(codec.status == .hardware, "no hardware picture in \(draws) draws")
+    try checkCodec(full.canvasClean == baseline.canvasClean, "the codec changed the clean canvas")
+    try checkCodec(full.output != baseline.output, "the decoded picture is not on screen")
     try checkFullFrame(requireSample(), full)
     try settle()
     if mesh.supportsMetalFXSpatial {
@@ -171,7 +183,7 @@ func runFilmCodecGate(_ film: FilmRenderer) throws {
     _ = try capture(cue, full: false, hud: true, width: 960, edition: alternate)
     try checkCodec(!codec.sampledHardware, "resize")
     try settle()
-    for (time, width) in [(Float(275), 1280), (cue, 512), (Float(244.99), 1280)] {
+    for (time, width) in [(Double(275), 1280), (cue, 512), (Double(244.99), 1280)] {
         _ = try capture(time, full: false, hud: true, width: width)
         try checkCodec(!codec.isBusy && !codec.sampledHardware, "ineligible monitor")
     }
@@ -217,7 +229,7 @@ private func movingCodecGate(_ film: FilmRenderer, _ codec: FilmCodec) throws {
     var lastTime: Float = -1
     for index in 0..<90 {
         try autoreleasepool {
-            let seconds = 250 + Float(index) / 60
+            let seconds = 250 + Double(index) / 60
             let begin = ProcessInfo.processInfo.systemUptime
             let result = try film.renderFilmRasterAndWait(to: target, filmSeconds: seconds, codecHijackActive: true)
             let usedScale = film.demoMesh?.lastFrameScaled == true
@@ -228,7 +240,7 @@ private func movingCodecGate(_ film: FilmRenderer, _ codec: FilmCodec) throws {
                 if usedScale { scaled += 1 }
                 if let frame = codec.selected, codec.sampledHardware {
                     sampled += 1
-                    let delta = Double(seconds - frame.seconds)
+                    let delta = seconds - Double(frame.seconds)
                     try checkCodec(delta > 0 && delta <= 0.101 && frame.seconds >= lastTime, "moving frame order")
                     age = max(age, delta)
                     if frame.seconds > lastTime { costs.append(frame.workerMS) }

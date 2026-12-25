@@ -10,7 +10,7 @@ enum DemoRayMode: Int, Comparable {
 /// Capture evidence during encoding. Publish it only after that same command
 /// completes, and only if it still belongs to the selected settings.
 struct DemoFrame {
-    let rays, paths, spatial, particles, rotorWash, audio, focus, scaled: Bool
+    let rays, paths, spatial, particles, rotorWash, caustics, audio, focus, scaled: Bool
     let batches, glassBatches, rasterPanes, historySamples: Int
     let resolution: (width: Int, height: Int, outputWidth: Int, outputHeight: Int)?
     var gpuMS: Double = 0
@@ -45,6 +45,7 @@ struct DemoFrame {
         historySamples = spatial ? mesh?.historySamples ?? 0 : 0
         rotorWash = mesh?.lastFrameRotorWash == true
         particles = rotorWash || mesh?.lastFrameDrewParticles == true
+        caustics = mesh?.lastFrameSampledCaustics == true
         audio = live.audioLevel > 0 || live.audioBeat > 0
         focus = mesh?.lastFrameFocus == true
         scaled = mesh?.lastFrameScaled == true
@@ -569,7 +570,7 @@ struct DashboardLayout {
         case .caustics:
             available = film.tensorCausticsSupported
             on = film.usesFilmTensorCaustics
-            used = on && frame?.resolution != nil
+            used = on && frame?.resolution != nil && frame?.caustics == true
             detail = on ? "Metal 4" : "Scalar"
         case .particles:
             on = film.particlesEnabled

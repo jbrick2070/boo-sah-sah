@@ -77,6 +77,8 @@ enum class TransportCommand : uint8_t {
     NextMusicTrack,
     PrevMusicTrack,
     OpenAudioFileDialog,
+    OpenWorldPortal,
+    ShowMapAttribution,
     ClearCustomAudio,
     // Neural rendering suite (dashboard NEURAL rows, Shift+N)
     ToggleNeuralRendering, ToggleNeuralTensorCores,
@@ -151,15 +153,18 @@ public:
         latencyPingPending_ = false;
         return pending;
     }
-    // Called on the window thread as native modal loops start and end. Loops may nest.
-    using ModalLoopCallback = void (*)(void* context, bool entering) noexcept;
+    // Called on the window thread as native modal loops start and end. Loops may nest. Moving or sizing the
+    // window leaves the last picture in view; a menu or a dialog can cover it and takes the keyboard.
+    enum class ModalLoop : uint8_t { MoveOrSize, MenuOrDialog };
+    using ModalLoopCallback = void (*)(void* context, bool entering, ModalLoop kind) noexcept;
     void setModalLoopCallback(ModalLoopCallback callback, void* context = nullptr) noexcept;
-    void notifyModalLoopFromWndProc(bool entering) noexcept;
+    void notifyModalLoopFromWndProc(bool entering, ModalLoop kind) noexcept;
 
     bool popCommand(TransportCommand& outCmd);
     bool popDroppedFile(std::wstring& outPath);
     void onDroppedFileFromWndProc(std::wstring path);
     void setTitle(const std::string& utf8Title);
+    void showMapAttribution(); // Blocks until the credits are closed.
     void toggleBorderlessFullscreen();
     void showGraphicsFailure(const std::string& reason);
     bool paintGraphicsFailureFromWndProc();

@@ -51,29 +51,15 @@ function Assert-StorePackage([string]$path) {
   try {
     $entries = @{}
     foreach ($entry in $archive.Entries) { $entries[$entry.FullName] = $entry }
+    # Every shader the player loads, read from its source (tools/shader_inventory.py).
+    $loadedShaders = @((& python (Join-Path $PSScriptRoot '..\..\tools\shader_inventory.py') | Out-String | ConvertFrom-Json).required)
+    if ($LASTEXITCODE -ne 0 -or $loadedShaders.Count -eq 0) { throw 'tools\shader_inventory.py could not list the shaders.' }
     $required = @(
       'AppxManifest.xml', 'resources.pri', 'boo_sah_sah.exe', 'assets/manifest.json', 'config/default.toml',
       'LICENSE', 'LICENSE-ASSETS.md', 'LICENSES.md',
       'config/quality_presets.json', 'assets/cues/film_360s.json', 'assets/models/madame_n_director.xml',
-      'assets/models/madame_n_director.bin', 'assets/meshes/shenzhen_evtol.bmesh', 'assets/meshes/taipei_basin_relief.bmesh',
-      # Required by M1 and trilogy initialization, including the RT-capable hardware paths.
-      'assets/shaders/m0_test_vs.cso', 'assets/shaders/m1_dxr_scene.cso', 'assets/shaders/m1_raster_scene.cso',
-      'assets/shaders/m1_bloom_down.cso', 'assets/shaders/m1_bloom_up.cso', 'assets/shaders/m1_composite_vs.cso', 'assets/shaders/m1_composite.cso',
-      'assets/shaders/m1_present_hud.cso', 'assets/shaders/m1_present_clean.cso',
-      'assets/shaders/m1_hud_cache.cso', 'assets/shaders/m1_hud_cache_clean.cso', 'assets/shaders/m1_present_cached.cso',
-      'assets/shaders/m1_particles_sub_cs.cso', 'assets/shaders/m1_particles_vs.cso', 'assets/shaders/m1_particles_ps.cso',
-      'assets/shaders/m1_tensor_sub_cs.cso', 'assets/shaders/m1_nv12_pack_cs.cso',
-      'assets/shaders/m2_mesh_vs.cso', 'assets/shaders/m2_depth_cutout_ps.cso', 'assets/shaders/m2_mesh_ps.cso',
-      'assets/shaders/m2_facade_ps.cso',
-      'assets/shaders/m2_mesh_glass_ps.cso', 'assets/shaders/m2_mesh_cutout_ps.cso',
-      'assets/shaders/m2_sky_vs.cso', 'assets/shaders/m2_sky_ps.cso',
-      'assets/shaders/m2_mesh_rt_ps.cso', 'assets/shaders/m2_mesh_rt_cutout_ps.cso', 'assets/shaders/m2_sky_rt_ps.cso',
-      'assets/shaders/m2_accum_vs.cso', 'assets/shaders/m2_accum_blend_ps.cso', 'assets/shaders/m2_accum_resolve_ps.cso',
-      'assets/shaders/m2_denoise_resolve_ps.cso', 'assets/shaders/m2_nrd_unpack_ps.cso', 'assets/shaders/m2_nrd_pack_cs.cso',
-      'assets/shaders/froxel_fog_inject_cs.cso', 'assets/shaders/froxel_fog_filter_cs.cso',
-      'assets/shaders/froxel_fog_integrate_cs.cso', 'assets/shaders/froxel_fog_composite_cs.cso',
-      'assets/shaders/motion_blur_cs.cso'
-    )
+      'assets/models/madame_n_director.bin', 'assets/meshes/shenzhen_evtol.bmesh', 'assets/meshes/taipei_basin_relief.bmesh'
+    ) + $loadedShaders
     if ($RequireHardwareSidecars) {
       $required += @('openvino/openvino.dll', 'openvino/openvino_c.dll', 'openvino/openvino_ir_frontend.dll',
                      'openvino/openvino_intel_npu_plugin.dll', 'openvino/openvino_intel_npu_compiler_loader.dll',
@@ -83,12 +69,7 @@ function Assert-StorePackage([string]$path) {
                      'streamline/sl.interposer.dll', 'streamline/sl.common.dll', 'streamline/sl.dlss_g.dll',
                      'streamline/sl.reflex.dll', 'streamline/sl.pcl.dll', 'streamline/nvngx_dlssg.dll',
                      'streamline/license.txt', 'streamline/3rd-party-licenses.md', 'streamline/nvngx_dlss.license.txt',
-                     'streamline/reflex.license.txt', 'assets/shaders/dlss_resolve.cso',
-                     'assets/shaders/m1_present_frame_generation.cso', 'assets/shaders/m1_present_clean_frame_generation.cso',
-                     'assets/shaders/m1_present_cached_frame_generation.cso',
-                     'assets/shaders/m2_motion_vs.cso',
-                     'assets/shaders/m2_motion_ps.cso', 'assets/shaders/m2_motion_cutout_ps.cso',
-                     'assets/shaders/m2_sky_motion_ps.cso',
+                     'streamline/reflex.license.txt',
                      'openvino/LICENSE-OpenVINO-Apache-2.0.txt', 'nrd/LICENSE-NVIDIA-NRD.txt',
                      'openvino/licensing/runtime-third-party-programs.txt', 'openvino/licensing/onednn_third-party-programs.txt',
                      'openvino/licensing/onetbb_third-party-programs.txt')

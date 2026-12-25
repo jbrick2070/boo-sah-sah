@@ -120,6 +120,8 @@ struct FilmCaptureStats {
 /// nil everywhere in captures, profiling and the ray gates, which keep the reference defaults.
 struct FilmLiveControls: Equatable {
     var held = false
+    /// The film clock stands still. Frame steps and seeks then show stills, and a still has no motion blur.
+    var paused = false
     static let reducedMotionScale: Float = 0.35 // as settings.cpp on Windows
     var reducedFlash = false
     var reducedMotion = false
@@ -321,6 +323,7 @@ final class FilmMeshRenderer {
     #endif
     /// What the last encoded frame did with the live particles (main thread; for the Technologies panel).
     private(set) var lastFrameDrewParticles = false
+    private(set) var lastFrameSampledCaustics = true
     private(set) var lastFrameRotorWash = false
     private(set) var lastFrameFocus = false
     private(set) var lastFrameScaled = false
@@ -356,27 +359,56 @@ final class FilmMeshRenderer {
             var warmupRemaining = FilmMeshRenderer.measuredCostWarmupFrames
             var samples: [Double] = []
             var scaled = false
+            var retriesLeft = 2
+
+            private var p95: Double? {
+                guard samples.count >= FilmMeshRenderer.measuredCostMinSamples else { return nil }
+                return samples.sorted()[(samples.count * 95 + 99) / 100 - 1]
+            }
 
             mutating func record(_ gpuMs: Double) -> Bool {
-                guard !scaled else { return false }
                 if warmupRemaining > 0 {
                     warmupRemaining -= 1
                     return false
                 }
                 samples.append(gpuMs)
                 if samples.count > FilmMeshRenderer.measuredCostWindowFrames { samples.removeFirst() }
-                guard samples.count >= FilmMeshRenderer.measuredCostMinSamples else { return false }
-                let p95 = samples.sorted()[(samples.count * 95 + 99) / 100 - 1]
-                guard p95 > FilmMeshRenderer.metalFXPromotionMs else { return false }
+                guard !scaled, let p95, p95 > FilmMeshRenderer.metalFXPromotionMs else { return false }
                 scaled = true
-                samples = []
+                restart()
                 return true
+            }
+
+            /// The scene is back after a cut. If something else had been loading the GPU when it was scaled down,
+            /// its scaled frames were cheap since: give full size another try, twice at most.
+            mutating func revisit(fullSizeCost: Double) -> Bool {
+                guard scaled, retriesLeft > 0, let p95,
+                      p95 * fullSizeCost * 1.1 < FilmMeshRenderer.metalFXPromotionMs else { return false }
+                retriesLeft -= 1
+                scaled = false
+                restart()
+                return true
+            }
+
+            private mutating func restart() {
+                samples = []
+                warmupRemaining = FilmMeshRenderer.measuredCostWarmupFrames
             }
         }
         private var windows: [BudgetKey: Window] = [:]
+        private var sceneID: String?
 
         mutating func record(_ gpuMs: Double, for key: BudgetKey) -> Bool {
+            // Only a cut counts. Switching a feature off and on again changes the key inside the same shot, and so
+            // does growing a window that was too small to measure when the cut came.
+            let cut = key.sceneID != sceneID
+            sceneID = key.sceneID
             guard key.outputHeight > 1080, gpuMs.isFinite, gpuMs > 0 else { return false }
+            if cut {
+                let ratio = key.tensor ? Double(key.outputHeight) / 1080 : 1080.0 / 900
+                // This frame was still drawn at the small size, so it is no part of the new measurement.
+                if windows[key]?.revisit(fullSizeCost: ratio * ratio) == true { return false }
+            }
             return windows[key, default: Window()].record(gpuMs)
         }
 
@@ -582,6 +614,14 @@ final class FilmMeshRenderer {
     var historySamples: Int { history.samples }
     var canRefine: Bool { heldEnabled && history.canAdvance }
     var refining: Bool { history.pending }
+
+    /// A seek starts from a sharp picture, however short the jump.
+    func resetMotionBlur() {
+        // Only after use: value() waits for the pipelines, which a film without blur never needs.
+        guard motionBlurHasHistory else { return }
+        try? motionBlur.value().reset()
+        motionBlurHasHistory = false
+    }
 
     func resetHistory() {
         history = FilmHeldHistory()
@@ -1360,7 +1400,39 @@ final class FilmMeshRenderer {
               budget.heightCap(for: tensor) == 1080, budget.heightCap(for: other) == 1440 else {
             throw PreviewError("Auto rolling p95 or scene isolation failed")
         }
-        print("PASS: Auto resolution warmup, single spike, sustained load, scene, cache, shading, temporal, tensor and output height isolation")
+        // Scaled frames that would still be too slow at full size keep the cap when the scene comes back.
+        func visit(_ ms: Double) {
+            _ = budget.record(10, for: other)
+            for _ in 0..<40 { _ = budget.record(ms, for: tensor) }
+        }
+        visit(9)
+        visit(9)
+        guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto went back to a size it cannot hold") }
+        // Cheap ones earn full size again at the next cut, never in the middle of a shot, and only twice.
+        visit(6)
+        _ = budget.record(6, for: shaded)
+        _ = budget.record(6, for: tensor)
+        guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto changed size inside a shot") }
+        // Nor when the cut came while the window was too small to measure and the window then grew.
+        _ = budget.record(10, for: other)
+        _ = budget.record(6, for: BudgetKey(sceneID: "test", tensor: true, outputHeight: 1080))
+        _ = budget.record(6, for: tensor)
+        guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto took a growing window for a cut") }
+        for retry in 1...3 {
+            _ = budget.record(10, for: other)
+            _ = budget.record(6, for: tensor)
+            guard budget.heightCap(for: tensor) == (retry <= 2 ? 1440 : 1080) else {
+                throw PreviewError("Auto retry \(retry) of full size went wrong")
+            }
+            // Five full-size frames to warm up, then twenty to judge by.
+            for i in 1...25 where budget.record(19, for: tensor) != (retry <= 2 && i == 25) {
+                throw PreviewError("Auto judged retry \(retry) at frame \(i)")
+            }
+            for _ in 0..<40 { _ = budget.record(19, for: tensor) }
+            guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto kept a size it cannot hold") }
+            for _ in 0..<40 { _ = budget.record(6, for: tensor) }
+        }
+        print("PASS: Auto resolution warmup, single spike, sustained load, return to full size, scene, cache, shading, temporal, tensor and output height isolation")
     }
 
     func resolutionPlan(outputWidth: Int, outputHeight: Int, sceneID: String) -> InternalResolutionPlan {
@@ -1534,7 +1606,7 @@ final class FilmMeshRenderer {
     }
 
     /// The exact instance table the raster path would upload for this film time, in a fresh shared buffer.
-    func receiverFrame(filmSeconds: Float, edition: FilmEdition, width: Int = 1920, height: Int = 1080, rayOnly: Bool = false)
+    func receiverFrame(filmSeconds: Double, edition: FilmEdition, width: Int = 1920, height: Int = 1080, rayOnly: Bool = false)
         throws -> (view: BooFilmFrameView, instances: MTLBuffer) {
         let view = try prepareFrameView(filmSeconds: filmSeconds, width: width, height: height, edition: edition, rayOnly: rayOnly)
         guard view.instance_stride == 112, view.instance_count > 0, let table = view.instances,
@@ -1548,14 +1620,14 @@ final class FilmMeshRenderer {
 
     /// Evaluates the baked physics and the production film scene for one film time. The returned view's
     /// pointers (instances, batches, deform patches) stay valid only until the next prepare call.
-    private func prepareFrameView(filmSeconds: Float, width: Int, height: Int, edition: FilmEdition, rayOnly: Bool = false,
+    private func prepareFrameView(filmSeconds: Double, width: Int, height: Int, edition: FilmEdition, rayOnly: Bool = false,
                                   live: FilmLiveControls? = nil) throws -> BooFilmFrameView {
         let editionCode: UInt32 = (edition == .midnight) ? 1 : 0
         var liveC = live?.cStruct
         let moodIris = withOptionalPointer(to: &liveC) { boo_film_evaluate_mood_iris_live(filmSeconds, editionCode, filmSeed, $0) }
         // Baked physics follows the same clamp as the Windows renderer (cityFlightMotion(reducedFlash, motionScale)).
         let bakedFrame = try bakedEvaluator.evaluateFrame(
-            filmSeconds: filmSeconds,
+            filmSeconds: Float(filmSeconds),
             moodIrisAngle: moodIris,
             motionScale: live?.bakedMotion ?? 1.0,
             tensorSolo: false)
@@ -1631,7 +1703,7 @@ final class FilmMeshRenderer {
     func encode(
         _ command: MTLCommandBuffer,
         to outputPass: MTLRenderPassDescriptor,
-        filmSeconds: Float,
+        filmSeconds: Double,
         sceneID: String,
         edition: FilmEdition,
         flipVertical: Bool = false,
@@ -1724,8 +1796,8 @@ final class FilmMeshRenderer {
         #else
         let otherMotion = false
         #endif
-        // As on Windows: the film camera only, never a comparison view, a held picture or reduced motion.
-        var wantBlur = motionBlurEnabled && canonical && !wantsHistory && live?.held != true &&
+        // As on Windows: the film camera only, never a comparison view, a paused picture or reduced motion.
+        var wantBlur = motionBlurEnabled && canonical && !wantsHistory && live?.held != true && live?.paused != true &&
             live?.reducedFlash != true && (live?.motionScale ?? 1) > 0.99
         boo_film_scene_set_motion(sceneHandle, wantBlur || otherMotion)
         let frameCatalogue = rayLighting?.atlas.acquire()
@@ -1901,7 +1973,9 @@ final class FilmMeshRenderer {
         // 1. Update 320x180 RGBA16F tensorField via 64-layer SIREN network:
         //    Metal 4 cooperative tensors on Apple GPU family 10+, scalar SIREN64 fallback below or with --no-tensor
         //    (from src/render/m1_taipei_slice.cpp:4098-4141 & src/render/live_accelerators.cpp:2301-2308)
-        do {
+        //    Only the city's surfaces, glass and sky sample it, and the view from orbit draws none of them.
+        if canonical { lastFrameSampledCaustics = !frameView.is_orbital }
+        if !frameView.is_orbital {
             guard let compute = command.makeComputeCommandEncoder() else {
                 throw PreviewError("Could not create tensorField compute encoder.")
             }
@@ -2130,7 +2204,7 @@ final class FilmMeshRenderer {
                 // plus linear reflectance. Never add the split lighting to it.
                 splitCB = rayOpaqueCB
                 splitCB.interFlags |= 1 << 18
-                splitCB.accumFrame = UInt32(max(0, frameView.film_time * 60))
+                splitCB.accumFrame = frameView.frameNumber
                 rayReport.denoiseApplied = true
             }
         } else if canonical { denoiser?.reset() }
@@ -2767,11 +2841,7 @@ final class FilmMeshRenderer {
                 motionBlurEnabled = false
                 NSLog("Motion blur unavailable: %@", String(describing: error))
             }
-        } else if canonical && motionBlurHasHistory {
-            // Only after use: value() waits for the pipelines, which a film without blur never needs.
-            try? motionBlur.value().reset()
-            motionBlurHasHistory = false
-        }
+        } else if canonical { resetMotionBlur() }
 
         // 5. Pass 2A & 2B: Six-Level Karis 13-Tap Downsample + Weighted 9-Tap Tent Additive HDR Bloom
         //    (from src/render/m1_taipei_slice.cpp:3931-3974; src/render/m1_post.hpp:9-64; assets/shaders/m1_taipei_slice.hlsl:1637-1728)
@@ -2916,7 +2986,7 @@ final class FilmMeshRenderer {
         #endif
         #if BOO_FILM_CLEAN
         if !suspendCleanFeed {
-            cleanFeed?.record(command, clean: presentSrcTex, seconds: filmSeconds, scene: sceneID,
+            cleanFeed?.record(command, clean: presentSrcTex, sample: frameView.film_sample, scene: sceneID,
                               edition: edition, scaled: activeSpatialFX != nil, live: live)
         }
         #endif
@@ -3085,7 +3155,7 @@ final class FilmMeshRenderer {
     }
 
     /// `motionBlur` is off by default: most gates compare exact pictures of one moment, however they reached it.
-    func gateCapture(width outW: Int, height outH: Int, filmSeconds: Float, sceneID: String, edition: FilmEdition,
+    func gateCapture(width outW: Int, height outH: Int, filmSeconds: Double, sceneID: String, edition: FilmEdition,
                      capturePreGlass: Bool = false, showPresentOverlay: Bool = false,
                      codecHijackActive: Bool = false, captureScaledClean: Bool = false, held: Bool = false,
                      canonical: Bool = true, motionBlur: Bool = false,
@@ -3177,7 +3247,7 @@ final class FilmMeshRenderer {
 
     func renderCaptureAndVerify(
         to texture: MTLTexture,
-        filmSeconds: Float,
+        filmSeconds: Double,
         sceneID: String,
         edition: FilmEdition,
         flipVertical: Bool,

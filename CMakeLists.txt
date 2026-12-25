@@ -862,7 +862,10 @@ if(BOO_BUILD_TESTS)
         add_test(NAME BooCompareCapturesTool
             COMMAND "${Python3_EXECUTABLE}" tests/tools/test_compare_captures.py -v
             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
-        set_tests_properties(BooCompareCapturesTool PROPERTIES LABELS "unit")
+        add_test(NAME BooShaderInventory
+            COMMAND "${Python3_EXECUTABLE}" tests/tools/test_shader_inventory.py -v
+            WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+        set_tests_properties(BooCompareCapturesTool BooShaderInventory PROPERTIES LABELS "unit")
     endif()
 
     add_test(NAME BooCueValidation COMMAND boo_cue_validate WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")

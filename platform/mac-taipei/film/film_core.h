@@ -529,7 +529,7 @@ const std::vector<FilmPartTableEntry>& filmPartDrawTable() noexcept;
 uint32_t findFilmActIndexAtSample(int64_t samplePosition) noexcept;
 SceneCue makeFilmSceneCue(uint32_t actIndex, uint64_t baseSeed = kDefaultFilmSeed, int32_t sampleRate = kDefaultSampleRate);
 FrameContext makeFilmFrameContext(
-    float filmSeconds,
+    double filmSeconds,
     const FilmRasterOptions& options = {},
     ScriptedDirector* persistentDirector = nullptr);
 M1CameraState evaluateFilmCamera(
@@ -551,14 +551,14 @@ SceneConstants buildSceneConstants(
 
 // End-to-end single-call helper: evaluates cue + ScriptedDirector + camera + SceneConstants at filmSeconds.
 SceneConstants evaluateFilmSceneConstantsAt(
-    float filmSeconds,
+    double filmSeconds,
     const FilmRasterOptions& options = {},
     M1CameraState* outCamera = nullptr,
     FrameContext* outContext = nullptr) noexcept;
 
 // Active part list query at filmSeconds across the 7 acts of film_360s.json.
 std::vector<FilmPartTableEntry> evaluateActivePartsAt(
-    float filmSeconds,
+    double filmSeconds,
     const FilmRasterOptions& options = {});
 
 // Returns districtKit[4] for cbuffer Draw : register(b1) (from src/render/trilogy_renderer.cpp:3038-3041).
@@ -779,7 +779,7 @@ BooFilmLetterboxViewport boo_film_letterbox_16x9(
     uint32_t swapchain_height);
 
 void boo_film_build_present_constants(
-    float film_seconds,
+    double film_seconds,
     uint32_t target_width,
     uint32_t target_height,
     uint32_t canvas_width,
@@ -798,7 +798,7 @@ bool boo_film_cbuffer_asserts_compiled(void);
 
 // Evaluates SceneConstants at film_seconds with Showcase raster defaults (edition: 0 = Family, 1 = Midnight).
 void boo_film_evaluate_scene_constants(
-    float film_seconds,
+    double film_seconds,
     uint32_t width,
     uint32_t height,
     uint32_t edition,
@@ -808,7 +808,7 @@ void boo_film_evaluate_scene_constants(
 
 // Prints the 40 SceneConstants as `name = value (0xHEX)` lines plus the active parts (mesh id, bphys id).
 bool boo_film_dump_constants(
-    float film_seconds,
+    double film_seconds,
     uint32_t edition,
     const char* resources_dir);
 
@@ -842,7 +842,7 @@ typedef struct BooFilmBirdsResult {
 // Evaluates all active film birds at film_seconds via src/render/bird_flight.hpp.
 // Writes up to capacity entries into out_birds (may be NULL to query total_count).
 bool boo_film_evaluate_birds(
-    float film_seconds,
+    double film_seconds,
     uint32_t edition,
     uint64_t seed,
     BooFilmBirdPose* out_birds,

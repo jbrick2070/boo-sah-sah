@@ -33,7 +33,7 @@ func runFilmInterpolationGate(_ film: FilmRenderer) throws {
         if !ok { throw PreviewError("Frame interpolation gate failed at \(name)") }
     }
     typealias Frame = FilmMeshRenderer.GateCapture
-    func frame(_ t: Float, _ width: Int = 640, held: Bool = false, overlay: Bool = false) throws -> Frame {
+    func frame(_ t: Double, _ width: Int = 640, held: Bool = false, overlay: Bool = false) throws -> Frame {
         try autoreleasepool {
             try mesh.gateCapture(width: width, height: width * 9 / 16, filmSeconds: t,
                                  sceneID: film.sceneState(at: t).id, edition: film.edition,
@@ -47,7 +47,7 @@ func runFilmInterpolationGate(_ film: FilmRenderer) throws {
     }
     try check(mesh.supportsInterpolation && !mesh.interpolate, "default")
     try check(FilmInterpolationTiming.selfTest(), "duplicate and stale presentation counters")
-    let dt: Float = 1 / 60
+    let dt = 1.0 / 60
     mesh.useMetalFX = true
     mesh.renderHeightLimit = 360
     let profile = ProcessInfo.processInfo.environment["BOO_INTERPOLATION_PROFILE"] == "1"
@@ -57,7 +57,7 @@ func runFilmInterpolationGate(_ film: FilmRenderer) throws {
     for (time, width, height) in tests {
         try autoreleasepool {
             mesh.renderHeightLimit = height
-            let t = Float(time)
+            let t = Double(time)
             mesh.interpolate = false
             let reference = try frame(t, width)
             let control = try frame(t + dt/2, width)
@@ -86,12 +86,12 @@ func runFilmInterpolationGate(_ film: FilmRenderer) throws {
     mesh.interpolate = false
     let control = try frame(105)
     mesh.interpolate = true
-    for cut: Float in [82, 90, 150, 195, 245, 338.5] {
+    for cut: Double in [82, 90, 150, 195, 245, 338.5] {
         _ = try frame(cut - dt)
         _ = try frame(cut)
         try check(mesh.interpolation?.pair == nil, "shot cut \(cut)")
     }
-    for t: Float in [298, 105, 105, 105 + 2*dt, 105] {
+    for t: Double in [298, 105, 105, 105 + 2*dt, 105] {
         _ = try frame(t)
         try check(mesh.interpolation?.pair == nil, "discontinuity \(t)")
     }
@@ -100,23 +100,23 @@ func runFilmInterpolationGate(_ film: FilmRenderer) throws {
     _ = try frame(105)
     _ = try frame(105 + dt, 960)
     try check(mesh.interpolation?.pair == nil, "resize")
-    for i in 2...4 { _ = try frame(105 + Float(i)*dt, 960) }
+    for i in 2...4 { _ = try frame(105 + Double(i)*dt, 960) }
     try check(mesh.interpolation?.pair != nil && mesh.lastFrameScaled, "scaled pair")
     mesh.temporalEnabled = true
     _ = try frame(105, 960)
     try check(mesh.interpolation?.pair == nil && mesh.lastTemporal?.reset == true, "temporal prime")
-    for i in 1...3 { _ = try frame(105 + Float(i)*dt, 960) }
+    for i in 1...3 { _ = try frame(105 + Double(i)*dt, 960) }
     try check(mesh.interpolation?.pair != nil && mesh.lastTemporal?.reset == false, "shared temporal guides")
     mesh.temporalEnabled = false
     mesh.interpolation?.forceFallback = true
     try check(identical(control, try frame(105)) && mesh.interpolation?.pair == nil, "fallback")
     mesh.interpolation?.forceFallback = false
     _ = try frame(105)
-    for i in 1...3 { _ = try frame(105 + Float(i)*dt) }
+    for i in 1...3 { _ = try frame(105 + Double(i)*dt) }
     guard let pair = mesh.interpolation?.pair else { throw PreviewError("No interpolation recovery") }
     let none = try readInterpolation(pair.midpoint, queue: mesh.queue)
     _ = try frame(105, overlay: true)
-    for i in 1...3 { _ = try frame(105 + Float(i)*dt, overlay: true) }
+    for i in 1...3 { _ = try frame(105 + Double(i)*dt, overlay: true) }
     guard let hud = mesh.interpolation?.pair else { throw PreviewError("Missing HUD pair") }
     try check(try readInterpolation(hud.midpoint, queue: mesh.queue) == none, "HUD leakage")
     mesh.showInterpolatedFrame = true
@@ -156,13 +156,13 @@ private func profileInterpolation(_ film: FilmRenderer, _ mesh: FilmMeshRenderer
         d.storageMode = .private
         d.usage = .renderTarget
         guard let target = mesh.device.makeTexture(descriptor: d) else { throw PreviewError("No interpolation target") }
-        for t: Float in [105, 250] {
+        for t: Double in [105, 250] {
             mesh.renderHeightLimit = limit
             mesh.interpolate = true
             var values: [Double] = []
             for i in -3..<21 {
                 let ms = try autoreleasepool {
-                    try film.renderFilmRasterAndWait(to: target, filmSeconds: t + Float(i) / 60).gpuMilliseconds
+                    try film.renderFilmRasterAndWait(to: target, filmSeconds: t + Double(i) / 60).gpuMilliseconds
                 }
                 if i >= 0 {
                     guard ms > 0, mesh.interpolation?.pair != nil, mesh.lastFrameResolution?.height == limit else {

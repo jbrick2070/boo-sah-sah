@@ -42,7 +42,7 @@ private struct GradeOracle {
     }
 
     func check(_ base: GradeFrame, _ full: GradeFrame, _ split: GradeFrame, _ result: FilmShading.Result,
-               at time: Float) throws {
+               at time: Double) throws {
         let pixels = base.width * base.height
         try requireGrade(pixels == result.pixels && base.hdr.count == pixels * 4 &&
                          full.hdr.count == base.hdr.count && split.hdr.count == base.hdr.count, "pixel count")
@@ -112,7 +112,7 @@ func runFilmShadingGate(_ film: FilmRenderer) throws {
         a.output == b.output && a.hdr == b.hdr && a.distance == b.distance &&
         a.dofDistance == b.dofDistance && a.canvasClean == b.canvasClean
     }
-    func frame(_ t: Float, _ width: Int, _ height: Int) throws -> GradeFrame {
+    func frame(_ t: Double, _ width: Int, _ height: Int) throws -> GradeFrame {
         try autoreleasepool {
             try mesh.gateCapture(width: width, height: height, filmSeconds: t,
                                  sceneID: film.sceneState(at: t).id, edition: film.edition)
@@ -120,7 +120,7 @@ func runFilmShadingGate(_ film: FilmRenderer) throws {
     }
     mesh.configureShading(.init())
     let orbit = try frame(298, 176, 99)
-    let cues: [Float] = [8, 65, 95, 105, 154, 197, 213, 228, 250, 333]
+    let cues: [Double] = [8, 65, 95, 105, 154, 197, 213, 228, 250, 333]
     for automatic in [true, false] {
         let tensor = automatic && film.pipeline.usesNeuralCaustics
         for (i, t) in (automatic ? cues : [105, 250]).enumerated() {
@@ -169,7 +169,7 @@ private func profileShading(_ film: FilmRenderer, _ mesh: FilmMeshRenderer) thro
     desc.usage = .renderTarget
     guard let output = mesh.device.makeTexture(descriptor: desc) else { throw PreviewError("No profiling target") }
     mesh.useMetalFX = true
-    for t: Float in [105, 250] {
+    for t: Double in [105, 250] {
         for (enabled, tensor, height) in [(false, true, 1440), (true, true, 1440), (true, true, 1080), (true, false, 1440)] {
             mesh.configureShading(.init())
             mesh.configureShading(.init(enabled: enabled), allowTensor: tensor && film.pipeline.usesNeuralCaustics)
@@ -178,7 +178,7 @@ private func profileShading(_ film: FilmRenderer, _ mesh: FilmMeshRenderer) thro
             var label = "raster"
             for i in -5..<60 {
                 let result = try autoreleasepool {
-                    try film.renderFilmRasterAndWait(to: output, filmSeconds: t + Float(i) / 60)
+                    try film.renderFilmRasterAndWait(to: output, filmSeconds: t + Double(i) / 60)
                 }
                 let sample = mesh.lastShading?.afterCompletion()
                 try requireGrade((sample != nil) == enabled && mesh.lastFrameResolution?.height == height &&
