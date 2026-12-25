@@ -98,6 +98,8 @@ Earlier runs showed up to 4 ms more at p95 at 336 s. That was the test and not t
 - Playback on the Mac should not look slower. Automatic scaling treats 4:35 to 6:00 as one scene, and 2.6.0 already passed its 14 ms limit there, so the Mac plays this shot at 1080p with MetalFX in both versions. At that size the highest p95 is 13.3 ms. Someone who jumps straight to 5:40 at 1440p also stays under the limit, at 13.7 ms.
 - Most of what is left on the M6 comes from bathroom code that does not run at 336 s but makes the shader larger. Compiling the bathroom as a shader of its own would remove most of it.
 
+**2.6.0 against this version, RTX 5080, 336 s with rays.** One early run looked 3.5 ms slower. Three alternating rounds did not repeat it: median 29.4, 29.9 and 25.9 ms for 2.6.0, and 29.3, 25.7 and 27.1 ms for this version.
+
 **First start.** With the driver's cache defeated on purpose, the ray-traced leaf pipeline compiles in 2.8 s instead of about 22 s. The start still takes 52 s, as in 2.6.0, because the main ray-traced pipeline compiles beside it and needs 22 to 24 s.
 
 ## Package size
@@ -144,12 +146,28 @@ The saving comes from the pipelines for leaves. They compiled all 42 materials a
 
 `--selftest-ray-lighting` cannot check 342 or 347 s, because it needs visible sky. 2.6.0 has the same limit.
 
+**RTX 4060 laptop** (RTX 4060 Laptop GPU and Intel Iris Xe), with the same Windows build. A live stream was running on that laptop, so the tests ran at low priority on a Windows desktop that is never shown. **Its speed figures do not count.**
+
+| Check | Result |
+| --- | --- |
+| Unit tests | 79 of 79 |
+| GPU suite, one process for each test | 26 of 26. The Spout test was left out, because OBS on that laptop could have shown its picture |
+| Player on the RTX 4060 | Lite at 1:40, 5:36 and 5:47, and Showcase with rays at the start and at 5:47: no warnings or errors |
+| Player on the Iris Xe | Lite at 5:36 and 5:47, both versions: no errors. One warning, that `--lock-quality` is ignored on integrated graphics, as intended |
+| Pictures at 336, 339, 342 and 347 s, with and without rays, against the RTX 5080 | Seven of eight match at 67 dB or better. The eighth, 336 s with rays, is slightly brighter on the 4060 (35.7 dB) |
+
+- The brighter frame is not a fault. Volumetric fog is on by default only for the RTX 5080, a rule from 2.4.2. With `--no-froxel-fog` on the 5080, that frame matches the 4060 at 78.9 dB.
+- The first start took 118 s with 2.6.0 and 95 s with this version, while the driver compiled the shaders. Later starts took 15 to 18 s. After its first run, each version also stayed in memory for more than a minute after closing, past the test's time limit, so the script ended both. Later runs were gone after a second.
+- On the Iris Xe in Lite at 347 s, four alternating rounds gave a median of 8.8 ms for 2.6.0, 8.8 ms with the light off and 9.8 ms with it on. At 336 s there was no difference. This is a hint of the cost, not a measurement.
+- Not done there: pictures from the Iris Xe, and speed on an idle laptop.
+
 ## Left for later
 
 Before a release:
 
 - [ ] Build all 40 shader databases and the package, and read the real size.
-- [ ] Run it on the RTX 4060 laptop and on an Intel Iris Xe. Only the RTX 5080 and the M6 were tested here.
+- [x] Run it on the RTX 4060 laptop and on an Intel Iris Xe. Done during a live stream; see Validation.
+- [ ] Measure speed on that laptop when nothing is streaming, and run the Spout test there.
 - [ ] Watch 5:19 to 6:00 on a real display, in HDR too, and look for uneven frames. Every measurement here was of GPU time, not of what reached the screen.
 - [ ] Press the controller's exit button with a real webcam running. The waiting rule has unit tests, but no test drives the main loop with a camera.
 - [ ] Show the scene to five people who have not seen it, as the plan asks: do they notice the light moving into the flower?
@@ -163,6 +181,6 @@ Ideas, none of them urgent:
 
 ## Recommendation
 
-Release this as the next feature version on both stores, after the first four checks above. Two fixes are worth having soon: the webcam no longer keeps recording behind a menu or dialog, and the Mac no longer leaves motion blur on a paused picture. Without ray tracing, the bathroom is a clear step up.
+Release this as the next feature version on both stores, after the open checks above. Two fixes are worth having soon: the webcam no longer keeps recording behind a menu or dialog, and the Mac no longer leaves motion blur on a paused picture. Without ray tracing, the bathroom is a clear step up.
 
 The one real trade is speed: the bathroom costs 0.3 to 0.8 ms more without ray tracing. If a slower GPU cannot afford that, `--no-keepsake-light` brings back the 2.6.0 picture on Windows. The Mac has no such switch.
