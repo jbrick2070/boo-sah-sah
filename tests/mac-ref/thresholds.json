@@ -219,6 +219,22 @@
       "ssim": 0.978
     }
   },
+  "film/silicon_rebellion-336": {
+    "mode": "structural",
+    "ssim": 0.911,
+    "full": {
+      "psnr": 45.85,
+      "ssim": 0.978
+    }
+  },
+  "film/silicon_rebellion-342": {
+    "mode": "structural",
+    "ssim": 0.955,
+    "full": {
+      "psnr": 46.5,
+      "ssim": 0.976
+    }
+  },
   "film/silicon_rebellion-347": {
     "mode": "structural",
     "ssim": 0.962,

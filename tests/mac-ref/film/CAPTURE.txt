@@ -61,3 +61,8 @@ RECAPTURED 2026-12-22 (motion blur, pool light, ground life)
 All 28 frames were captured again with the same command. A single frame has no motion, so these stay sharp.
 Moving frames are in tests/mac-ref/motion: 86, 236 and 306 s, with --film-capture-lead 4 added, which draws the four 60 fps frames before each one. check.sh asks the Mac player for the same with --lead 4.
 Every limit is the Mac result minus 1 dB PSNR and 0.02 SSIM, or the earlier limit where that was higher and still met. Four small-picture SSIM limits (177, 78, 238 and 305 s) are up to 0.06 lower than before. Their full-size pictures match at 51 to 53 dB.
+
+RECAPTURED 2026-12-24 (the last light in the orchid)
+347 s was captured again with the same command, because the bathroom has real sunlight, shadows and a mirror now. Its limits are unchanged: the Mac matches it at 50.4 dB.
+336 and 342 s are new. They hold the Mac to the light entering the orchid and to the flower on the counter. Their limits are the Mac result minus 1 dB PSNR and 0.02 SSIM.
+The other 27 frames were not touched, and the Mac still meets every one of their limits.
