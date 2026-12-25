@@ -6,7 +6,6 @@ bool gHeroCaptureRaster = false;
 // --film-capture-seconds: a quick look pass. Only the full film, family edition, at these seconds.
 std::vector<int> gFilmCaptureSeconds;
 int gFilmCaptureLead = 0; // consecutive 60 fps frames drawn before each capture, so motion blur has motion
-bool gRequireDebugLayer = false;
 
 struct CaptureComScope {
     HRESULT result = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -545,7 +544,7 @@ bool testKeepsakeLightCost() {
                 ctx.presentationFrame = f;
                 ctx.qualityPreset = preset;
                 double gpuMs = 0.0;
-                window.pumpMessages();
+                BOO_CHECK(window.pumpMessages());
                 BOO_CHECK(d3d.beginFrame());
                 fx.render(ctx);
                 BOO_CHECK(d3d.endFrameAndPresent(false, gpuMs));
@@ -559,7 +558,10 @@ bool testKeepsakeLightCost() {
         }
         d3d.waitForGpu();
         fx.shutdown();
+        BOO_CHECK(d3d.debugErrorCount() == 0);
         d3d.shutdown();
+        window.destroy();
+        MSG msg{}; while (PeekMessageW(&msg, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE)) {}
     }
     return true;
 }

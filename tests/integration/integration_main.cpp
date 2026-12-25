@@ -40,6 +40,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <commctrl.h>
 
 #ifdef BOO_HAS_AGILITY_SDK
 // Windows selects the runtime from the executable's exports. Match the player
@@ -54,6 +55,7 @@ int gTestsRun = 0;
 int gTestsFailed = 0;
 bool gLowPowerGpu = false;
 bool gDisableCuda = false;
+bool gRequireDebugLayer = false;
 
 bool initializeTestD3D(boo::D3D12Context& d3d, HWND hwnd, uint32_t width, uint32_t height,
                        bool forceWarp, bool enableDebugLayer, std::string* error = nullptr);
@@ -64,6 +66,12 @@ bool initializeTestD3D(boo::D3D12Context& d3d, HWND hwnd, uint32_t width, uint32
     d3d.preferLowPowerAdapter(gLowPowerGpu);
     d3d.setGraphicsFeatureSwitches(gGraphicsSwitches);
     if (!d3d.initialize(hwnd, width, height, forceWarp, enableDebugLayer, error)) return false;
+    if (gRequireDebugLayer && enableDebugLayer && !forceWarp && !d3d.debugLayerActive()) {
+        if (error) *error = "D3D12 debug layer required (--require-debug-layer), but Windows Graphics Tools is unavailable.";
+        std::cerr << "  D3D12 debug layer required (--require-debug-layer), but Windows Graphics Tools is unavailable.\n";
+        d3d.shutdown();
+        return false;
+    }
     static bool reported = false;
     if (!forceWarp && !reported) {
         std::cout << "Integration adapter: " << d3d.adapterName() << "\n" << std::flush;
@@ -1037,22 +1045,44 @@ bool testPhase1BloomAndToneMapGate() {
     return true;
 }
 
-// A no-activate window may not come to the front. The user, who may be working on this PC, may switch windows.
-bool neverTookForeground(HWND before) {
-    const HWND now = GetForegroundWindow();
-    if (now == before || !now) return true; // No window at all is in front while Windows switches between two.
-    DWORD owner = 0;
-    GetWindowThreadProcessId(now, &owner);
-    std::cout << "  The foreground window changed during the test. It belongs to process " << owner
-              << (owner == GetCurrentProcessId() ? ", this test.\n" : ", another program.\n");
-    return owner != GetCurrentProcessId();
-}
+// A no-activate window may never activate or take focus, while the user may freely switch other programs.
+struct NoActivateWatch {
+    uint32_t activations = 0;
+
+    static LRESULT CALLBACK subclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                         UINT_PTR id, DWORD_PTR refData) {
+        auto* self = reinterpret_cast<NoActivateWatch*>(refData);
+        if ((msg == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE) ||
+            (msg == WM_ACTIVATEAPP && wParam != FALSE) ||
+            msg == WM_SETFOCUS ||
+            (msg == WM_NCACTIVATE && wParam != FALSE)) {
+            ++self->activations;
+        }
+        const LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+        if (msg == WM_MOUSEACTIVATE && result != MA_NOACTIVATE && result != MA_NOACTIVATEANDEAT) {
+            ++self->activations;
+        }
+        if (msg == WM_NCDESTROY) {
+            RemoveWindowSubclass(hwnd, subclassProc, id);
+        }
+        return result;
+    }
+
+    bool attach(HWND hwnd) {
+        if (!hwnd) return false;
+        if (GetForegroundWindow() == hwnd || GetActiveWindow() == hwnd || GetFocus() == hwnd) {
+            ++activations;
+        }
+        return SetWindowSubclass(hwnd, subclassProc, 1, reinterpret_cast<DWORD_PTR>(this)) != FALSE;
+    }
+};
 
 bool testNoActivateWindowTransitions() {
     using namespace boo;
-    const HWND foreground = GetForegroundWindow();
+    NoActivateWatch watch;
     AppWindow window;
     BOO_CHECK(window.create("BOO lifecycle test", 640, 360, false, true));
+    BOO_CHECK(watch.attach(window.hwnd()));
     BOO_CHECK(SendMessageW(window.hwnd(), WM_MOUSEACTIVATE, 0, MAKELPARAM(HTCLIENT, WM_LBUTTONDOWN)) == MA_NOACTIVATE);
     const std::pair<WPARAM, TransportCommand> keys[] = {
         {VK_OEM_COMMA, TransportCommand::StepBack}, {VK_OEM_PERIOD, TransportCommand::StepForward},
@@ -1088,6 +1118,7 @@ bool testNoActivateWindowTransitions() {
     {
         AppWindow loading;
         BOO_CHECK(loading.create("BOO loading keys test", 640, 360, false, true));
+        BOO_CHECK(watch.attach(loading.hwnd()));
         loading.showLoading();
         for (WPARAM key : {WPARAM(VK_SPACE), WPARAM('N'), WPARAM('F')}) SendMessageW(loading.hwnd(), WM_KEYDOWN, key, 0);
         BOO_CHECK(!loading.popCommand(queued) && !loading.closeRequested());
@@ -1130,13 +1161,13 @@ bool testNoActivateWindowTransitions() {
     BOO_CHECK(!window.isMinimized());
     window.toggleBorderlessFullscreen();
     window.toggleBorderlessFullscreen();
-    BOO_CHECK(neverTookForeground(foreground));
     d3d.waitForGpu();
     fx.shutdown();
     BOO_CHECK(d3d.debugErrorCount() == 0);
     d3d.shutdown();
     window.destroy();
     MSG msg{}; while (PeekMessageW(&msg, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE)) {}
+    BOO_CHECK(watch.activations == 0);
     return true;
 }
 
@@ -1336,9 +1367,10 @@ bool testLiveFourPillarHardwareAttributionAndAbSplits() {
 
 bool testLiveNoActivateSwapchainDeterminism() {
     using namespace boo;
-    const HWND foreground = GetForegroundWindow();
+    NoActivateWatch watch;
     AppWindow window;
     BOO_CHECK(window.create("BOO live swapchain determinism test", 960, 540, false, true));
+    BOO_CHECK(watch.attach(window.hwnd()));
 
     D3D12Context d3d;
     std::string err;
@@ -1446,21 +1478,22 @@ bool testLiveNoActivateSwapchainDeterminism() {
     BOO_CHECK(fx.readLastRenderedCanvasForTest(rgbaScratch, w, h, &err, &rgb10Path5));
     BOO_CHECK(rgb10Path5 == rgb10Path1);
 
-    BOO_CHECK(neverTookForeground(foreground));
     d3d.waitForGpu();
     fx.shutdown();
     BOO_CHECK(d3d.debugErrorCount() == 0);
     d3d.shutdown();
     window.destroy();
     MSG msg{}; while (PeekMessageW(&msg, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE)) {}
+    BOO_CHECK(watch.activations == 0);
     return true;
 }
 
 bool testM2LiveNoActivateSwapchainDeterminism() {
     using namespace boo;
-    const HWND foreground = GetForegroundWindow();
+    NoActivateWatch watch;
     AppWindow window;
     BOO_CHECK(window.create("BOO live swapchain determinism test", 960, 540, false, true));
+    BOO_CHECK(watch.attach(window.hwnd()));
 
     D3D12Context d3d;
     std::string err;
@@ -1577,13 +1610,13 @@ bool testM2LiveNoActivateSwapchainDeterminism() {
     BOO_CHECK(rgb10Path5 == rgb10Path1);
 
     }
-    BOO_CHECK(neverTookForeground(foreground));
     d3d.waitForGpu();
     fx.shutdown();
     BOO_CHECK(d3d.debugErrorCount() == 0);
     d3d.shutdown();
     window.destroy();
     MSG msg{}; while (PeekMessageW(&msg, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE)) {}
+    BOO_CHECK(watch.activations == 0);
     return true;
 }
 
@@ -3375,7 +3408,9 @@ bool testKeepsakeLightAcrossTheCut() {
                 std::vector<uint8_t> rgba;
                 uint32_t w = 0, h = 0;
                 BOO_CHECK(draw(sample, true, with, lit) && fx.readLastRenderedCanvasForTest(rgba, w, h, &error));
-                std::filesystem::create_directories(gFilmCaptureDirectory);
+                std::error_code ec;
+                std::filesystem::create_directories(gFilmCaptureDirectory, ec);
+                BOO_CHECK(!ec);
                 BOO_CHECK(writeCapturePng(gFilmCaptureDirectory / (std::string(look.name) + (sample < cut ? "_before.png" : "_after.png")), rgba, w, h));
             }
             BOO_CHECK(changed > with.size() / 1000u);
@@ -3452,7 +3487,9 @@ bool testDirectorComparisonCaptures() {
     using namespace boo;
     CaptureComScope com;
     BOO_CHECK(SUCCEEDED(com.result) || com.result == RPC_E_CHANGED_MODE);
-    std::filesystem::create_directories(gFilmCaptureDirectory);
+    std::error_code ec;
+    std::filesystem::create_directories(gFilmCaptureDirectory, ec);
+    BOO_CHECK(!ec);
     OpenVinoDirector director;
     OpenVinoDirectorConfig config;
     config.modelXmlPath = resolveResourcePath("assets/models/madame_n_director.xml");
@@ -3595,15 +3632,19 @@ int main(int argc, char** argv) {
         const std::string option = argv[arg];
         if (option == "--no-activate") noActivate = true;
         else if (option == "--low-power-gpu") gLowPowerGpu = true;
-        else if (option == "--only" && arg + 1 < argc) gOnlyTest = argv[++arg];
+        else if (option == "--only" && arg + 1 < argc) {
+            gOnlyTest = argv[++arg];
+            if (gOnlyTest.empty()) { std::cerr << "--only requires a test name.\n"; return 2; }
+        }
         else if (option == "--help") {
             std::cout << "Usage: boo_integration_tests.exe [options]\n"
                       << "  --low-power-gpu              Prefer the low-power adapter\n"
                       << "  --no-activate                Run window tests without activation\n"
+                      << "  --only <name>                Run only the named test\n"
                       << "  --require-debug-layer        Require the D3D12 debug layer\n"
                       << "  --trilogy-captures | --film-captures | --hero-video-capture | --hero-video-raster\n"
                       << "  --interactive-captures | --validation-captures | --director-captures\n"
-                      << "  --effects-captures | --film-stress | --lifecycle-tests\n"
+                      << "  --effects-captures | --keepsake-cost | --film-stress | --lifecycle-tests\n"
                       << "  --city-baseline | --city-baseline-raster | --room-baseline\n"
                       << "  --dred                      Enable D3D12 device removal diagnostics for baseline captures\n"
                       << "  --room-baseline-raster | --show-baseline | --show-baseline-raster\n"
@@ -3661,7 +3702,7 @@ int main(int argc, char** argv) {
         else if (option == "--city-baseline-raster") { cityBaseline = true; gCityForceRaster = true; }
         else if (option == "--film-captures") filmCaptures = true;
         else if (option == "--hero-video-capture") heroVideoCapture = true;
-        else if (option == "--hero-video-raster") heroVideoCapture = gHeroCaptureRaster = true;
+        else if (option == "--hero-video-raster") gHeroCaptureRaster = true;
         else if (option == "--keepsake-cost") keepsakeCost = true;
         else if (option == "--interactive-captures") interactiveCaptures = true;
         else if (option == "--validation-captures") validationCaptures = true;
@@ -3711,32 +3752,44 @@ int main(int argc, char** argv) {
         }
         else { std::cerr << "Unknown or incomplete option: " << option << "\n"; return 2; }
     }
+    const bool anyHeroVideo = heroVideoCapture || gHeroCaptureRaster;
     if (gBaseline4K && !cityBaseline) { std::cerr << "--baseline-4k requires a baseline capture suite.\n"; return 2; }
     if (gCityDred && !cityBaseline) { std::cerr << "--dred requires a baseline capture suite.\n"; return 2; }
-    if (gHeroCaptureStartSeconds && !heroVideoCapture) { std::cerr << "--capture-start-seconds requires --hero-video-capture.\n"; return 2; }
+    if (gHeroCaptureStartSeconds && !anyHeroVideo) { std::cerr << "--capture-start-seconds requires --hero-video-capture or --hero-video-raster.\n"; return 2; }
     if (!gFilmCaptureSeconds.empty() && !filmCaptures) { std::cerr << "--film-capture-seconds requires --film-captures.\n"; return 2; }
     if (gFilmCaptureLead && gFilmCaptureSeconds.empty()) { std::cerr << "--film-capture-lead requires --film-capture-seconds.\n"; return 2; }
-    if (int(trilogyCaptures) + int(filmCaptures) + int(heroVideoCapture) + int(keepsakeCost) + int(interactiveCaptures) + int(validationCaptures) + int(effectsCaptures) + int(directorCaptures) + int(filmStress) + int(lifecycleTests) + int(cityBaseline) + int(phase1Gate) > 1) { std::cerr << "Choose one dedicated integration suite.\n"; return 2; }
-    if ((trilogyCaptures || filmCaptures || heroVideoCapture || keepsakeCost || interactiveCaptures || validationCaptures || effectsCaptures || directorCaptures || filmStress || lifecycleTests || cityBaseline || phase1Gate) && !noActivate) {
+    if (int(trilogyCaptures) + int(filmCaptures) + int(heroVideoCapture) + int(gHeroCaptureRaster) + int(keepsakeCost) + int(interactiveCaptures) + int(validationCaptures) + int(effectsCaptures) + int(directorCaptures) + int(filmStress) + int(lifecycleTests) + int(cityBaseline) + int(phase1Gate) > 1) { std::cerr << "Choose one dedicated integration suite.\n"; return 2; }
+    if ((trilogyCaptures || filmCaptures || anyHeroVideo || keepsakeCost || interactiveCaptures || validationCaptures || effectsCaptures || directorCaptures || filmStress || lifecycleTests || cityBaseline || phase1Gate) && !noActivate) {
         std::cerr << "Automated integration gates require --no-activate.\n";
         return 2;
     }
-    if (trilogyCaptures) { runTest("M2CapturesAndDeterminism", testM2CapturesAndDeterminism); return gTestsFailed ? 1 : 0; }
-    if (cityBaseline) { runTest("CityBaseline", testCityBaseline); return gTestsFailed ? 1 : 0; }
-    if (filmCaptures) { runTest("FullFilmCapturesAndMontage", testFullFilmCaptureGate); return gTestsFailed ? 1 : 0; }
-    if (keepsakeCost) { runTest("KeepsakeLightCost", testKeepsakeLightCost); return gTestsFailed ? 1 : 0; }
-    if (heroVideoCapture) { runTest("HeroTenSecondVideoCapture", testHeroVideoCaptureGate); return gTestsFailed ? 1 : 0; }
-    if (interactiveCaptures) { runTest("InteractiveShowcaseCaptures", testInteractiveShowcaseCaptureGate); return gTestsFailed ? 1 : 0; }
-    if (validationCaptures) { runTest("ValidationShowcaseCaptures", testValidationShowcaseCaptures); return gTestsFailed ? 1 : 0; }
-    if (directorCaptures) { runTest("DirectorComparisonCaptures", testDirectorComparisonCaptures); return gTestsFailed ? 1 : 0; }
-    if (effectsCaptures) { runTest("EffectsDetailCaptures", testEffectsDetailCaptures); return gTestsFailed ? 1 : 0; }
-    if (filmStress) { runTest("FullFilmStressAndRecovery", testFilmStressGate); return gTestsFailed ? 1 : 0; }
-    if (phase1Gate) { runTest("Phase1BloomAndToneMapGate", testPhase1BloomAndToneMapGate); return gTestsFailed ? 1 : 0; }
+    const auto finish = [](bool summary = false) {
+        if (gTestsRun == 0) {
+            if (!gOnlyTest.empty()) std::cerr << "No test is named " << gOnlyTest << ".\n";
+            else std::cerr << "No integration tests ran.\n";
+            return 2;
+        }
+        if (summary) {
+            std::cout << "\nIntegration Test Summary: " << (gTestsRun - gTestsFailed) << "/" << gTestsRun << " passed.\n";
+        }
+        return gTestsFailed == 0 ? 0 : 1;
+    };
+    if (trilogyCaptures) { runTest("M2CapturesAndDeterminism", testM2CapturesAndDeterminism); return finish(); }
+    if (cityBaseline) { runTest("CityBaseline", testCityBaseline); return finish(); }
+    if (filmCaptures) { runTest("FullFilmCapturesAndMontage", testFullFilmCaptureGate); return finish(); }
+    if (keepsakeCost) { runTest("KeepsakeLightCost", testKeepsakeLightCost); return finish(); }
+    if (anyHeroVideo) { runTest("HeroTenSecondVideoCapture", testHeroVideoCaptureGate); return finish(); }
+    if (interactiveCaptures) { runTest("InteractiveShowcaseCaptures", testInteractiveShowcaseCaptureGate); return finish(); }
+    if (validationCaptures) { runTest("ValidationShowcaseCaptures", testValidationShowcaseCaptures); return finish(); }
+    if (directorCaptures) { runTest("DirectorComparisonCaptures", testDirectorComparisonCaptures); return finish(); }
+    if (effectsCaptures) { runTest("EffectsDetailCaptures", testEffectsDetailCaptures); return finish(); }
+    if (filmStress) { runTest("FullFilmStressAndRecovery", testFilmStressGate); return finish(); }
+    if (phase1Gate) { runTest("Phase1BloomAndToneMapGate", testPhase1BloomAndToneMapGate); return finish(); }
     if (lifecycleTests) {
         runTest("QuarantinedGpuRetirement", testQuarantinedGpuRetirement);
         runTest("SingleSubmissionFailureRetiresQueue", testSingleSubmissionFailureRetiresQueue);
         runTest("Spout2CleanSenderAndLiveD3d11Receiver", testSpout2CleanSenderAndLiveD3d11Receiver);
-        return gTestsFailed ? 1 : 0;
+        return finish();
     }
     runTest("CapabilityProbeHonestyAndPermutations", testCapabilityProbeHonestyAndPermutations);
     runTest("D3D12HeadlessAndShaderFallback", testD3D12HeadlessAndShaderFallback);
@@ -3768,7 +3821,5 @@ int main(int argc, char** argv) {
         runTest("M2LiveNoActivateSwapchainDeterminism", testM2LiveNoActivateSwapchainDeterminism);
     }
 
-    if (gTestsRun == 0) { std::cerr << "No test is named " << gOnlyTest << ".\n"; return 2; }
-    std::cout << "\nIntegration Test Summary: " << (gTestsRun - gTestsFailed) << "/" << gTestsRun << " passed.\n";
-    return gTestsFailed == 0 ? 0 : 1;
+    return finish(true);
 }

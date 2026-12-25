@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -4792,10 +4793,21 @@ bool testPhase4AirspaceAndRooftopStrobes() {
 
 int main(int argc, char** argv) {
     boo::Logger::instance().setConsoleEnabled(false);
-    if (argc > 1 && (argc != 3 || std::string_view(argv[1]) != "--part" ||
-                     std::sscanf(argv[2], "%d/%d", &gPart, &gParts) != 2 || gPart < 1 || gPart > gParts)) {
-        std::cerr << "Usage: boo_unit_tests [--part N/COUNT]\n";
-        return 2;
+    if (argc > 1) {
+        const auto parsePart = [&]() {
+            if (argc != 3 || std::string_view(argv[1]) != "--part") return false;
+            const std::string_view spec(argv[2]);
+            const char* const begin = spec.data();
+            const char* const end = begin + spec.size();
+            const auto first = std::from_chars(begin, end, gPart);
+            if (first.ec != std::errc{} || first.ptr == end || *first.ptr != '/') return false;
+            const auto second = std::from_chars(first.ptr + 1, end, gParts);
+            return second.ec == std::errc{} && second.ptr == end && gPart >= 1 && gPart <= gParts;
+        };
+        if (!parsePart()) {
+            std::cerr << "Usage: boo_unit_tests [--part N/COUNT]\n";
+            return 2;
+        }
     }
 
     runTest("CityPracticalLightTable", testCityPracticalLightTable);
@@ -4880,6 +4892,10 @@ int main(int argc, char** argv) {
     runTest("ResultsStartupAndComparison", testResultsStartupAndComparison);
     runTest("UiStringCatalogs", testUiStringCatalogs);
 
+    if (gTestsRun == 0) {
+        std::cerr << "No unit tests ran.\n";
+        return 2;
+    }
     std::cout << "\nUnit Test Summary: " << (gTestsRun - gTestsFailed) << "/" << gTestsRun << " passed.\n";
     return gTestsFailed == 0 ? 0 : 1;
 }
