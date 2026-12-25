@@ -11,7 +11,7 @@ bash fetch-spv.sh && bash build.sh
 open ".build/Taipei Preview.app"
 ```
 
-The Film menu includes **Reduce Flashing** and **Reduce Motion**. Both start off. Switching songs preserves mute. The player measures frequency bands in the current audio file for live effects and leaves reference captures independent of playback.
+The Film menu includes **Reduce Flashing** and **Reduce Motion**. Both start off. Switching songs preserves mute. The player measures frequency bands in the current audio file for live effects and leaves reference captures independent of playback. It follows a song of your own for up to an hour, and a damaged song as far as it can be read.
 
 Use `Space` to play/pause, `Left`/`Right` scrub ±5 s (`Shift` ±30 s), `N`/`P` next/previous act, `R` restart, `,`/`.` step one frame while paused, `Up`/`Down` app volume, `1`–`7` jump to scene, `K` captions (on by default; the closing card always shows), `Z` / `Shift-Z` next / previous soundtrack (four songs, then the generated film score; also in the Soundtrack menu), `Command-O` play your own song (looped; not remembered after quitting), `H` toggle the HUD overlay (off by default; `--overlay` starts with it on), `V` toggle Signal Hijack, `Cmd-T` open Technologies, and `Cmd-Shift-M` toggle mute. To open the Technologies panel with the score muted:
 
