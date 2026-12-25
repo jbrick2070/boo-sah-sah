@@ -149,16 +149,19 @@ void runTest(const char* name, bool (*fn)()) {
     if (!gOnlyTest.empty() && gOnlyTest != name) return;
     ++gTestsRun;
     gCurrentTestSkipped = false;
-    if (fn()) {
+    const auto started = std::chrono::steady_clock::now();
+    const bool passed = fn();
+    const std::chrono::duration<double> took = std::chrono::steady_clock::now() - started;
+    if (passed) {
         if (gCurrentTestSkipped) {
             ++gTestsSkipped;
-            std::cout << "[SKIP] " << name << "\n";
+            std::cout << "[SKIP] " << name << " (" << took.count() << " s)" << std::endl;
         } else {
-            std::cout << "[PASS] " << name << "\n";
+            std::cout << "[PASS] " << name << " (" << took.count() << " s)" << std::endl;
         }
     } else {
         ++gTestsFailed;
-        std::cerr << "[FAIL] " << name << "\n";
+        std::cerr << "[FAIL] " << name << " (" << took.count() << " s)" << std::endl;
     }
 }
 
@@ -3729,18 +3732,6 @@ bool testComparisonsChangeOneThing() {
     const bool expectRt = adapterSupportsDxr11(d3d, caps);
     const bool expectCuda = !d3d.isWarp() && d3d.adapterVendorId() == 0x10DEu && caps.cudaDriverDllPresent;
     const int cudaMajor = cudaComputeMajorOf(d3d, caps);
-    if (!expectRt) {
-        std::cout << "  skipped: adapter does not support DXR 1.1\n";
-        gCurrentTestSkipped = true;
-        d3d.shutdown();
-        return true;
-    }
-    if (!expectCuda) {
-        std::cout << "  skipped: CUDA and Tensor producers require an NVIDIA GPU\n";
-        gCurrentTestSkipped = true;
-        d3d.shutdown();
-        return true;
-    }
     const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
     auto spec = findQualityPresetSpec(presets, QualityPresetId::Showcase);
     spec.renderWidth = 640; spec.renderHeight = 360;
@@ -3756,6 +3747,7 @@ bool testComparisonsChangeOneThing() {
             fx.setAbCompareEngine(engine);
             const char* name = engine == AbCompareEngine::CUDA ? "CUDA" : "Tensor";
             for (const bool control : {true, false}) {
+                if (!control && !expectCuda) continue; // Both sides would draw the same stand-in.
                 auto ctx = makeFilmGateContext(cue, second * cue.sampleRate, Edition::Family);
                 ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
                 ctx.hudMode = 2u; ctx.showOverlay = true;
@@ -3766,7 +3758,8 @@ bool testComparisonsChangeOneThing() {
                 uint32_t w = 0, h = 0;
                 BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx, HudTelemetrySnapshot{}, 640, 360, presented, &error), error);
                 HardwareResult rt{};
-                BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::RT, rt) && rt.status == BackendStatus::Accelerated && rt.successfullyExecutedTestWork);
+                BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::RT, rt));
+                BOO_CHECK(!expectRt || (rt.status == BackendStatus::Accelerated && rt.successfullyExecutedTestWork));
                 BOO_CHECK(fx.readLastRenderedCanvasForTest(left8, w, h, &error, &left));
                 BOO_CHECK(fx.readLastRenderedCanvasForTest(right8, w, h, &error, &right, true));
                 size_t changed = 0;
@@ -3782,8 +3775,11 @@ bool testComparisonsChangeOneThing() {
         }
     }
     fx.setSameProducersInComparisonForTest(false);
-    BOO_CHECK(onHardware[0] && sceneShowsProducer[0]);
-    if (cudaMajor >= 8) {
+    BOO_CHECK(!expectCuda || (onHardware[0] && sceneShowsProducer[0]));
+    if (!expectCuda) {
+        std::cout << "  skipped: only the controls ran, because the CUDA and Tensor producers need an NVIDIA GPU\n";
+        gCurrentTestSkipped = true;
+    } else if (cudaMajor >= 8) {
         BOO_CHECK(onHardware[1] && sceneShowsProducer[1]);
     } else {
         std::cout << "  skipped: the Tensor producer needs CUDA compute capability 8.0 (RTX 30 or newer); this card: "

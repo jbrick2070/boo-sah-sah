@@ -57,7 +57,8 @@ public:
     static constexpr uint32_t kCodecWidth         = 1280u;
     static constexpr uint32_t kCodecHeight        = 720u;
     static constexpr uint32_t kCodecTargetBitrate = 950000u; // 0.95 Mbps low-latency H.264 showcase stream
-    // Off-screen frames wait for the encoder to start and then for their own picture. The live view never waits.
+    // Off-screen frames of the codec view, which only tests draw, wait for the encoder to start and then for their
+    // own picture. The live view never waits, and F12 saves the scene without the encoder.
     // A start takes 0.2 s, but half a minute on a PC that has parked its cores. Only a hang uses all this time:
     // a PC without an encoder says so at once.
     static constexpr uint32_t kCodecInitWaitMs = 120000u;

@@ -6145,12 +6145,12 @@ bool M1TaipeiSliceEffect::renderHeadlessAbCompareForTest(
     const bool canonDxr    = !disableRT_ && activeSpec_.allowDxr;
     const bool canonCuda   = !disableCUDA_ && activeSpec_.allowCuda;
     const bool canonTensor = !disableTensor_ && activeSpec_.allowTensor;
-    const bool sameProducers = sameProducersInComparisonForTest_;
-    const bool abDxr       = (abCompareEngine_ == AbCompareEngine::RT)     ? false : canonDxr;
-    const bool abCuda      = (abCompareEngine_ == AbCompareEngine::CUDA && !sameProducers)   ? false : canonCuda;
-    const bool abTensor    = (abCompareEngine_ == AbCompareEngine::Tensor && !sameProducers) ? false : canonTensor;
-    const bool matchedResolve =
-        abCompareEngine_ == AbCompareEngine::CUDA || abCompareEngine_ == AbCompareEngine::Tensor;
+    const auto ab = planAbComparison(
+        true, abCompareEngine_, canonDxr, canonCuda, canonTensor, false, sameProducersInComparisonForTest_, true);
+    if (!ab.secondPass) {
+        if (outError) *outError = "This comparison has no second picture of the scene";
+        return false;
+    }
 
     impl_->slotPending = {};
     ++impl_->dxrGeneration;
@@ -6163,14 +6163,14 @@ bool M1TaipeiSliceEffect::renderHeadlessAbCompareForTest(
             canonDxr, canonCuda, canonTensor,
             false, false,
             impl_->canvasClean.Get(), 5u,
-            kHeadlessSlot, true, false, abCompareEngine_ == AbCompareEngine::NPU, true, false, matchedResolve);
+            kHeadlessSlot, true, false, ab.compareDirector, true, false, ab.matchedResolve);
 
         impl_->recordScenePipelineToCanvas(
             d3d_, cmd, ctx, frameGrade,
-            abDxr, abCuda, abTensor,
-            abCuda == canonCuda, abTensor == canonTensor,
+            ab.abDxr, ab.abCuda, ab.abTensor,
+            ab.skipParticleSim, ab.skipTensorUpdate,
             impl_->canvasAbCompare.Get(), 6u,
-            kHeadlessSlot, false, false, abCompareEngine_ == AbCompareEngine::NPU, false, false, matchedResolve);
+            kHeadlessSlot, false, false, ab.compareDirector, false, false, ab.matchedResolve);
 
         transitionResource(cmd, impl_->canvasClean.Get(), kCanvasReadState, D3D12_RESOURCE_STATE_COPY_SOURCE);
         transitionResource(cmd, impl_->canvasAbCompare.Get(), kCanvasReadState, D3D12_RESOURCE_STATE_COPY_SOURCE);
