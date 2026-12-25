@@ -464,7 +464,10 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         }
     }
 
-    @objc func toggleReducedFlash(_ sender: Any?) { reducedFlash.toggle() }
+    @objc func toggleReducedFlash(_ sender: Any?) {
+        reducedFlash.toggle()
+        resetDemoEvidence()
+    }
     @objc func toggleReducedMotion(_ sender: Any?) {
         reducedMotion.toggle()
         resetDemoEvidence()

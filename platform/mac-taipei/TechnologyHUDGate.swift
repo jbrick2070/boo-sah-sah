@@ -533,6 +533,7 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
         try verifyDemo(changed, "\(effect.rawValue) did not affect any checked cue")
     }
     if film.usesFilmTensorCaustics {
+        defer { mesh.resetLiveBudgetForGate() }
         hud.set(.caustics, false)
         _ = try frame(105)
         try verifyDemo(!mesh.usesMetal4TensorCaustics, "scalar")
@@ -541,6 +542,17 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
             for _ in 0..<30 { _ = film.recordFilmGpuTime(sceneID: scene, outputHeight: 1440, gpuMs: 19) }
             let scalar = film.liveFilmState(outputWidth: 2560, outputHeight: 1440, filmSeconds: 105)
             try verifyDemo(scalar?.scaledWithMetalFX == true && scalar?.internalHeight == 900, "scaler")
+            for i in 0..<30 {
+                if let f = mesh.beginLiveFrame(sceneID: scene, outputHeight: 1440) {
+                    mesh.recordMeasuredGpuTime(f, gpuMs: 19)
+                }
+                if i == 0 {
+                    try verifyDemo(film.liveFilmState(outputWidth: 2560, outputHeight: 1440, filmSeconds: 105)?.internalHeight == 1080,
+                                   "live scaler inherited the offscreen cap")
+                }
+            }
+            let live = film.liveFilmState(outputWidth: 2560, outputHeight: 1440, filmSeconds: 105)
+            try verifyDemo(live?.scaledWithMetalFX == true && live?.internalHeight == 900, "live scaler")
             hud.set(.metalFX, false)
             try verifyDemo(film.liveFilmState(outputWidth: 2560, outputHeight: 1440, filmSeconds: 105)?.scaledWithMetalFX == false,
                            "scaler disabled")

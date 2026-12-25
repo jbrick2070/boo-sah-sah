@@ -1374,6 +1374,12 @@ final class FilmMeshRenderer {
         _ = automaticBudget.record(gpuMs, for: frame)
     }
 
+    func resetLiveBudgetForGate() {
+        budgetLock.lock()
+        defer { budgetLock.unlock() }
+        automaticBudget = AutomaticResolutionBudget()
+    }
+
     /// Records a synchronous gate or profile time for `sceneID` and automatically steps that scene's internal
     /// render height down with MetalFX spatial scaling whenever its rolling p95 exceeds `metalFXPromotionMs`:
     /// - With Metal 4 tensors: 1440p -> 1080p + MetalFX

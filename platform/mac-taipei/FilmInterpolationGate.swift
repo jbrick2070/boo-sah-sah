@@ -94,7 +94,9 @@ func runFilmInterpolationGate(_ film: FilmRenderer) throws {
         for i in 1...3 { _ = try frame(cut + Double(i)*dt) }
         try check(mesh.interpolation?.pair != nil, "no recovery after shot cut \(cut)")
     }
-    for t: Double in [298, 105, 105, 105 + 2*dt, 105] {
+    for t: Double in [298, 105 + 2*dt, 105 - dt, 105] {
+        for i in -3...0 { _ = try frame(105 + Double(i)*dt) }
+        try check(mesh.interpolation?.pair != nil, "no pair before discontinuity \(t)")
         _ = try frame(t)
         try check(mesh.interpolation?.pair == nil, "discontinuity \(t)")
     }

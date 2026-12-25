@@ -281,6 +281,7 @@ final class AudioBandTrack {
 /// Until a file's analysis is ready `track(for:)` returns nil and the drive holds at rest; nothing is invented.
 final class AudioBandAnalyzer {
     private let queue = DispatchQueue(label: "boo.audio.bands", qos: .utility)
+    private let customQueue = DispatchQueue(label: "boo.audio.bands.custom", qos: .utility)
     private var tracks: [String: AudioBandTrack] = [:]
     private var pending: [String: CancelFlag] = [:]
     private var failed: Set<String> = []
@@ -311,7 +312,10 @@ final class AudioBandAnalyzer {
         if pending[key] != nil || failed.contains(key) { return nil }
         let flag = CancelFlag()
         if maxSeconds != nil {
-            for other in cappedKeys where other != key { pending[other]?.cancel() }
+            for other in cappedKeys where other != key && pending[other] != nil {
+                pending[other]?.cancel()
+                tracks[other] = nil
+            }
             cappedKeys.removeAll { $0 == key }
             cappedKeys.append(key)
             while cappedKeys.count > Self.cappedKeep {
@@ -322,13 +326,20 @@ final class AudioBandAnalyzer {
             }
         }
         pending[key] = flag
-        queue.async { [weak self] in
-            let result = flag.isCancelled ? nil : Self.analyze(url, maxSeconds: maxSeconds, isCancelled: { flag.isCancelled })
+        let workQueue = maxSeconds == nil ? queue : customQueue
+        workQueue.async { [weak self] in
+            let result = Self.analyze(url, maxSeconds: maxSeconds, isCancelled: { flag.isCancelled }, onPrefix: { prefix in
+                DispatchQueue.main.async {
+                    guard let self, self.pending[key] === flag, !flag.isCancelled else { return }
+                    self.tracks[key] = prefix
+                }
+            })
             DispatchQueue.main.async {
-                guard let self else { return }
-                if self.pending[key] === flag { self.pending[key] = nil }
+                guard let self, self.pending[key] === flag else { return }
+                self.pending[key] = nil
                 if flag.isCancelled { return }
-                if let result { self.tracks[key] = result } else { self.failed.insert(key) }
+                if let result { self.tracks[key] = result }
+                else if self.tracks[key] == nil { self.failed.insert(key) }
             }
         }
         return nil
@@ -360,8 +371,9 @@ final class AudioBandAnalyzer {
         }
     }
 
-    static func analyze(_ url: URL, maxSeconds: Double? = nil, isCancelled: () -> Bool = { false }) -> AudioBandTrack? {
-        guard let file = try? AVAudioFile(forReading: url), file.length > 0 else { return nil }
+    static func analyze(_ url: URL, maxSeconds: Double? = nil, isCancelled: () -> Bool = { false },
+                        prefixSeconds: Double = 360, onPrefix: ((AudioBandTrack) -> Void)? = nil) -> AudioBandTrack? {
+        guard !isCancelled(), let file = try? AVAudioFile(forReading: url), file.length > 0 else { return nil }
         let format = file.processingFormat
         let rate = format.sampleRate
         let channels = Int(format.channelCount)
@@ -379,6 +391,12 @@ final class AudioBandAnalyzer {
         if let maxSeconds, maxSeconds.isFinite, maxSeconds > 0 {
             frameLimit = min(frameLimit, AVAudioFramePosition((maxSeconds * rate).rounded(.up)))
         }
+        // Finish a whole block before reading any of the tail, which may fail to decode.
+        var prefixEnd = frameLimit
+        if onPrefix != nil, prefixSeconds > 0, prefixSeconds < Double(frameLimit) / rate {
+            let prefixBlocks = Int((prefixSeconds * AudioBandTrack.blocksPerSecond).rounded(.up))
+            prefixEnd = min(frameLimit, blockEnd(prefixBlocks - 1))
+        }
         let blocks = Int(Double(frameLimit) / rate * AudioBandTrack.blocksPerSecond) + 1
         low.reserveCapacity(blocks); mid.reserveCapacity(blocks); high.reserveCapacity(blocks); level.reserveCapacity(blocks)
         var sums = (low: 0.0, mid: 0.0, high: 0.0, all: 0.0)
@@ -394,10 +412,14 @@ final class AudioBandAnalyzer {
             sums = (0, 0, 0, 0)
             count = 0
         }
-        while file.framePosition < frameLimit {
+        while position < frameLimit {
             if isCancelled() { return nil }
-            let want = AVAudioFrameCount(min(16384, frameLimit - file.framePosition))
-            do { try file.read(into: buffer, frameCount: want) } catch { return nil }
+            let limit = position < prefixEnd ? prefixEnd : frameLimit
+            let want = AVAudioFrameCount(min(16384, limit - position))
+            do { try file.read(into: buffer, frameCount: want) } catch {
+                if position < prefixEnd || prefixEnd == frameLimit { return nil }
+                break // The end cannot be read: what there is reaches further than the prefix.
+            }
             let frames = Int(buffer.frameLength)
             if frames == 0 { break }
             guard let data = buffer.floatChannelData else { return nil }
@@ -413,7 +435,12 @@ final class AudioBandAnalyzer {
                 position += 1
                 if position == end { flush(); end = blockEnd(level.count) }
             }
+            if position == prefixEnd && position < frameLimit {
+                guard !isCancelled() else { return nil }
+                onPrefix?(AudioBandTrack(low: low, mid: mid, high: high, level: level))
+            }
         }
+        if isCancelled() { return nil }
         if count > 0 { flush() }
         return level.isEmpty ? nil : AudioBandTrack(low: low, mid: mid, high: high, level: level)
     }
@@ -628,8 +655,9 @@ func runSoundtrackSelfTest(resourcesURL: URL) throws {
            "5>\(afterMine), back to \(backToMine), then \(deck.slot)")
 
     // Prefetch: the next album song is warm before the current one ends, and the change reuses it.
+    // The work is low priority and a busy Mac may start it seconds late; the wait ends as soon as it is ready.
     deck.select(1)
-    let deadline = Date(timeIntervalSinceNow: 3)
+    let deadline = Date(timeIntervalSinceNow: 10)
     while deck.prefetchedSlot != 2, Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
     let warm = deck.prefetchedPlayer
     record("prefetches the next song", deck.prefetchedSlot == 2 && warm != nil && warm !== deck.player,
@@ -709,12 +737,38 @@ func runSoundtrackSelfTest(resourcesURL: URL) throws {
         let file = try AVAudioFile(forWriting: tone, settings: format.settings)
         try file.write(from: pcm)
     }
-    if let track = AudioBandAnalyzer.analyze(tone), let a = track.sample(at: 0.5), let c = track.sample(at: 1.5) {
+    var prefixes = [AudioBandTrack]()
+    let full = AudioBandAnalyzer.analyze(tone, prefixSeconds: 1, onPrefix: { prefixes.append($0) })
+    if let track = full, let a = track.sample(at: 0.5), let c = track.sample(at: 1.5) {
         record("bands measure the file", a.low > 4 * a.high && c.high > 4 * c.low && abs(track.duration - 2) < 0.05,
                String(format: "0.5s low %.2f high %.2f | 1.5s low %.2f high %.2f", a.low, a.high, c.low, c.high))
     } else {
         record("bands measure the file", false, "analysis failed")
     }
+    if let prefix = prefixes.first, let full {
+        record("one prefix before the full track", prefixes.count == 1 && prefix.duration == 1 && full.duration == 2,
+               "\(prefix.duration)s then \(full.duration)s")
+        record("prefix matches every block", prefix.low.elementsEqual(full.low.prefix(60)) &&
+               prefix.mid.elementsEqual(full.mid.prefix(60)) && prefix.high.elementsEqual(full.high.prefix(60)) &&
+               prefix.level.elementsEqual(full.level.prefix(60)), "first second of all four bands")
+    } else {
+        record("one prefix before the full track", false, "missing prefix or full track")
+    }
+    var shortPrefix = false
+    let short = AudioBandAnalyzer.analyze(tone, prefixSeconds: 2, onPrefix: { _ in shortPrefix = true })
+    record("no prefix for a short song", !shortPrefix && short?.duration == 2, "two-second song and prefix")
+    let flag = AudioBandAnalyzer.CancelFlag()
+    let cancelled = AudioBandAnalyzer.analyze(tone, isCancelled: { flag.isCancelled }, prefixSeconds: 1,
+                                              onPrefix: { _ in flag.cancel() })
+    record("cancel after the prefix", flag.isCancelled && cancelled == nil, "no full track")
+    // A file that ends early keeps everything that could be read, not only the prefix.
+    let cut = FileManager.default.temporaryDirectory.appendingPathComponent("boo-cut-\(UUID().uuidString).wav")
+    defer { try? FileManager.default.removeItem(at: cut) }
+    let bytes = try Data(contentsOf: tone)
+    try bytes.prefix(bytes.count * 3 / 4).write(to: cut)
+    let cutTrack = AudioBandAnalyzer.analyze(cut, prefixSeconds: 0.5, onPrefix: { _ in })
+    record("a file cut short keeps what was read", (cutTrack?.duration ?? 0) > 1.3 && (cutTrack?.duration ?? 9) < 1.7,
+           String(format: "%.2f of 2 s", cutTrack?.duration ?? 0))
     // The measured bands must still be in time after a minute, whatever the file's sample rate.
     for rate in [22_050.0, 32_000, 44_100, 48_000] {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("boo-drift-\(UUID().uuidString).wav")
