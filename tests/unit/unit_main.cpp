@@ -71,11 +71,14 @@ int gTestIndex = 0;
 void runTest(const char* name, bool (*fn)()) {
     if (gTestIndex++ % gParts != gPart - 1) return;
     ++gTestsRun;
-    if (fn()) {
-        std::cout << "[PASS] " << name << "\n";
+    const auto started = std::chrono::steady_clock::now();
+    const bool passed = fn();
+    const std::chrono::duration<double> took = std::chrono::steady_clock::now() - started;
+    if (passed) {
+        std::cout << "[PASS] " << name << " (" << took.count() << " s)" << std::endl;
     } else {
         ++gTestsFailed;
-        std::cerr << "[FAIL] " << name << "\n";
+        std::cerr << "[FAIL] " << name << " (" << took.count() << " s)" << std::endl;
     }
 }
 
@@ -3969,6 +3972,18 @@ bool testCameraSessionStopsForDialogs() {
         camera.request(); // Only asked for: the file plays on until the camera opens.
         BOO_CHECK(camera.stop() && source.isActive());
         source.shutdown();
+    }
+
+    // A slow file may take half a minute to open. If the viewer has left the codec view meanwhile, it stays away.
+    {
+        AppSettings view{};
+        view.openingMediaTakesView = true;
+        view.leaveCodecView();
+        BOO_CHECK(!view.enableSignalHijack && !view.openingMediaTakesView);
+        std::ifstream file(resolveResourcePath("src/app/main.cpp"), std::ios::binary);
+        const std::string player((std::istreambuf_iterator<char>(file)), {});
+        BOO_CHECK(player.find("if (settings.openingMediaTakesView)") != std::string::npos);
+        BOO_CHECK(player.find("enableSignalHijack = false") == std::string::npos); // Every way out uses leaveCodecView().
     }
 
     // A start refused at once refuses a second W waiting in the same frame, just as a later open failure does.

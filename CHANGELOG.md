@@ -27,7 +27,7 @@ All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 - The built-in score lines up with the picture again whenever play resumes, also after Explore. Songs play on as before.
 - Closing the window switches the webcam off at once. A `W` that is lost to a drag or to another window still stops it. Each dialog opens once, in the order it was asked for, also after a graphics failure.
 - A start-up worker that Windows refuses to create no longer sends the film to its fallback picture.
-- Your own video gets 30 seconds to open instead of 3.5, so one on a sleeping disk, in a network folder or on a busy PC is no longer dropped. The film plays on meanwhile.
+- Your own video gets 30 seconds to open instead of 3.5, so one on a sleeping disk, in a network folder or on a busy PC is no longer dropped. The film plays on meanwhile, and a video that opens late does not replace what you have chosen since.
 - The live encoder view (`V`) no longer flickers to its substitute when a single picture comes late.
 - `--start-seconds` stays inside the Solo it starts. A cue sheet longer than a day is refused with a message.
 - macOS: Next Act no longer skips an act when pressed just before a boundary, and `.` on the finished film no longer steps back. Pausing, Reduce Motion, Reduce Flashing and a change of edition leave no streak.

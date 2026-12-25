@@ -92,6 +92,10 @@ struct AppSettings {
 
     // Hardware & fault-injection flags (Section 8.3)
     bool enableSignalHijack = false;
+    // Live state: a camera or video that is still opening switches the codec view on when it is ready. A slow file
+    // may take half a minute, and must not replace what the viewer has chosen meanwhile.
+    bool openingMediaTakesView = false;
+    void leaveCodecView() noexcept { enableSignalHijack = openingMediaTakesView = false; }
     bool disableRT = false;
     bool disableCUDA = false;
     bool disableTensor = false;

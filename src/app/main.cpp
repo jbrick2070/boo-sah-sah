@@ -1093,7 +1093,7 @@ struct InteractiveExploreController {
             settings.disableCUDA = false;
             settings.disableTensor = false;
             settings.disableNVENC = false;
-            settings.enableSignalHijack = false;
+            settings.leaveCodecView();
             orchestrator.setDisableRt(false);
             orchestrator.setDisableCuda(false);
             orchestrator.setDisableTensor(false);
@@ -2462,6 +2462,7 @@ int main(int argc, char** argv) {
         if (liveM1Ptr) liveM1Ptr->clearExternalNv12Frame();
         lastMediaFrameSeq = 0;
         const bool opening = openCamera ? camera.openCamera(injectFailure) : camera.openFile(path, injectFailure);
+        settings.openingMediaTakesView = opening;
         if (!opening) BOO_LOG_WARN("Media", mediaIngest.statusReason());
     };
     if (window.closeRequested()) {
@@ -2832,7 +2833,7 @@ int main(int argc, char** argv) {
         settings.disableCUDA = false;
         settings.disableTensor = false;
         settings.disableNVENC = false;
-        settings.enableSignalHijack = false;
+        settings.leaveCodecView();
         orchestrator.setDisableRt(false);
         orchestrator.setDisableCuda(false);
         orchestrator.setDisableTensor(false);
@@ -3167,8 +3168,10 @@ int main(int argc, char** argv) {
         checkCameraStream();
         switch (camera.pollOpen()) {
             case MediaIngestSource::OpenResult::Active:
-                settings.enableSignalHijack = true;
-                orchestrator.setCodecSignalHijackActive(true);
+                if (settings.openingMediaTakesView) {
+                    settings.enableSignalHijack = true;
+                    orchestrator.setCodecSignalHijackActive(true);
+                }
                 BOO_LOG_INFO("Media", mediaIngest.statusReason());
                 break;
             case MediaIngestSource::OpenResult::Failed:
@@ -3780,7 +3783,7 @@ int main(int argc, char** argv) {
                         orchestrator.setDisableCodec(true);
                         BOO_LOG_INFO("Render", "Runtime Codec pillar [V]: SHADER QUANTIZATION SUBSTITUTE");
                     } else {
-                        settings.enableSignalHijack = false;
+                        settings.leaveCodecView();
                         settings.disableNVENC = false;
                         orchestrator.setDisableCodec(false);
                         orchestrator.setCodecSignalHijackActive(false);
@@ -4024,7 +4027,7 @@ int main(int argc, char** argv) {
                     settings.disableCUDA = false;
                     settings.disableTensor = false;
                     settings.disableNVENC = false;
-                    settings.enableSignalHijack = false;
+                    settings.leaveCodecView();
 
                     const bool isFullFilm = (cueSheet.durationSamples >= TimelineClock::kFullFilmSamples);
                     const char* soloDesc = "";
