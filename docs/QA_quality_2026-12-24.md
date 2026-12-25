@@ -152,7 +152,7 @@ The saving comes from the pipelines for leaves. They compiled all 42 materials a
 | --- | --- |
 | Unit tests | 79 of 79 |
 | GPU suite, one process for each test | 26 of 26. The Spout test was left out, because OBS on that laptop could have shown its picture |
-| Player on the RTX 4060 | Lite at 1:40, 5:36 and 5:47, and Showcase with rays at the start and at 5:47: no warnings or errors |
+| Player on the RTX 4060 | Lite at 1:40, 5:36 and 5:47, and Showcase with rays at 5:36 and 5:47: no warnings or errors |
 | Player on the Iris Xe | Lite at 5:36 and 5:47, both versions: no errors. One warning, that `--lock-quality` is ignored on integrated graphics, as intended |
 | Pictures at 336, 339, 342 and 347 s, with and without rays, against the RTX 5080 | Seven of eight match at 67 dB or better. The eighth, 336 s with rays, is slightly brighter on the 4060 (35.7 dB) |
 
