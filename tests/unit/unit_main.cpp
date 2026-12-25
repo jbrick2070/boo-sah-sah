@@ -2940,8 +2940,10 @@ bool testKeepsakeRoomMatchesMesh() {
     const auto sconceSeg = floatsAfter(source, "raySegmentDistance(p, d, float3(", 6, mirroredAt);
     BOO_CHECK(sconceSeg.size() == 6u);
     const auto sconce = box(238u, 15u);
-    BOO_CHECK(near(0.5f * (sconce[0] + sconce[3]), sconceSeg[0], 0.004f) &&
-              near(0.5f * (sconce[2] + sconce[5]), sconceSeg[2], 0.004f));
+    for (const size_t end : {0u, 3u}) { // It stands upright: both ends lie on its middle line.
+        BOO_CHECK(near(0.5f * (sconce[0] + sconce[3]), sconceSeg[end], 0.004f) &&
+                  near(0.5f * (sconce[2] + sconce[5]), sconceSeg[end + 2u], 0.004f));
+    }
     BOO_CHECK(near(sconce[1], sconceSeg[1], 0.008f) && near(sconce[4], sconceSeg[4], 0.008f));
 
     // The floating cabinet and counter slab box in roomSun.
@@ -3025,7 +3027,27 @@ std::string extractFunctionBodyForTest(const std::string& clean, std::string_vie
     return {};
 }
 
-// Secondary hits and bounces must evaluate the same keepsake lights as surfaces seen directly.
+// So that a search does not depend on how the source is spaced.
+std::string withoutSpacesForTest(std::string text) {
+    std::erase_if(text, [](unsigned char ch) { return std::isspace(ch) != 0; });
+    return text;
+}
+
+// The condition under which a call is made: that of the nearest if before it, without spaces. Empty without one.
+std::string conditionOfCallForTest(const std::string& body, std::string_view call) {
+    const std::string text = withoutSpacesForTest(body);
+    const size_t at = text.find(call);
+    const size_t from = at == std::string::npos ? at : text.rfind("if(", at);
+    if (from == std::string::npos) return {};
+    int depth = 0;
+    for (size_t i = from + 2u; i < at; ++i) {
+        depth += text[i] == '(' ? 1 : text[i] == ')' ? -1 : 0;
+        if (depth == 0) return text.substr(from + 3u, i - from - 3u);
+    }
+    return {};
+}
+
+// Secondary hits and bounces must evaluate the same keepsake lights as surfaces seen directly, and on the same ones.
 bool testKeepsakeLightReachesTracedHits() {
     std::ifstream file(boo::resolveResourcePath("assets/shaders/m2_mesh.hlsl"), std::ios::binary);
     const std::string raw((std::istreambuf_iterator<char>(file)), {});
@@ -3036,26 +3058,29 @@ bool testKeepsakeLightReachesTracedHits() {
     const std::string traceDiffusePath = extractFunctionBodyForTest(shader, "float3 traceDiffusePath(");
     BOO_CHECK(!traceSceneEx.empty() && !traceMirrorScene.empty() &&
               !traceBathroomGiRay.empty() && !traceDiffusePath.empty());
-    BOO_CHECK(traceSceneEx.find("keepsakeWindowLight(") != std::string::npos);
-    BOO_CHECK(traceSceneEx.find("keepsakeVein(") != std::string::npos &&
-              traceMirrorScene.find("keepsakeVein(") != std::string::npos);
-    BOO_CHECK(traceSceneEx.find("keepsakePool(") != std::string::npos &&
-              traceBathroomGiRay.find("keepsakePool(") != std::string::npos &&
-              traceDiffusePath.find("keepsakePool(") != std::string::npos);
+    const auto calledIf = [](const std::string& body, std::string_view call, std::initializer_list<std::string_view> needs) {
+        const std::string condition = conditionOfCallForTest(body, call);
+        return !condition.empty() && std::all_of(needs.begin(), needs.end(), [&](std::string_view need) {
+            return condition.find(need) != std::string::npos;
+        });
+    };
+    BOO_CHECK(calledIf(traceSceneEx, "keepsakeWindowLight(", {"keepsakeLightEnabled()", "act==2u", "time<338.5f"}));
+    // The veins run through the flower's petals, which are parts 10 to 16 near the middle of the scene.
+    for (const std::string* body : {&traceSceneEx, &traceMirrorScene})
+        BOO_CHECK(calledIf(*body, "keepsakeVein(", {">=10u", "<=16u", "<3.0f"}));
+    // The pool lies on top of the marble counter: part 231, material 31.
+    for (const std::string* body : {&traceSceneEx, &traceBathroomGiRay, &traceDiffusePath})
+        BOO_CHECK(calledIf(*body, "keepsakePool(", {"keepsakeLightEnabled()", "==231u", "==31u", ".y>0.7f"}));
     return true;
 }
 
-// The partial glass snapshot box in trilogy_renderer.cpp must cover glassSceneRefraction's furthest dispersed sample.
+// The partial glass snapshot box in trilogy_renderer.cpp must cover glassSceneRefraction's furthest sample.
 bool testGlassSnapshotCoversRefractionReach() {
-    constexpr double kRefRoundReach = 0.16 * 1.14;
-    constexpr double kRefPetalReach = (0.10 + 0.030) * 1.14;
     const auto failMissing = [&](const char* what) {
-        std::cerr << "  [FAIL] GlassSnapshotCoversRefractionReach: missing pattern '" << what
-                  << "' (expected reach bounds " << kRefRoundReach << " and " << kRefPetalReach << ")\n";
+        std::cerr << "  [FAIL] GlassSnapshotCoversRefractionReach: missing pattern '" << what << "'\n";
         return false;
     };
     const auto readFloatAt = [](const std::string& s, size_t at, float& out, size_t* after = nullptr) {
-        while (at < s.size() && std::isspace(static_cast<unsigned char>(s[at]))) ++at;
         if (at >= s.size() || (!std::isdigit(static_cast<unsigned char>(s[at])) && s[at] != '.')) return false;
         char* end = nullptr;
         out = std::strtof(s.c_str() + at, &end);
@@ -3067,59 +3092,63 @@ bool testGlassSnapshotCoversRefractionReach() {
     };
 
     std::ifstream hlslFile(boo::resolveResourcePath("assets/shaders/m2_mesh.hlsl"), std::ios::binary);
-    const std::string shader = stripCCommentsForTest(std::string((std::istreambuf_iterator<char>(hlslFile)), {}));
+    const std::string shader = withoutSpacesForTest(
+        stripCCommentsForTest(std::string((std::istreambuf_iterator<char>(hlslFile)), {})));
     size_t fnEnd = 0;
-    const std::string refractBody = extractFunctionBodyForTest(shader, "bool glassSceneRefraction(", &fnEnd);
+    const std::string refractBody = extractFunctionBodyForTest(shader, "boolglassSceneRefraction(", &fnEnd);
     if (refractBody.empty()) return failMissing("glassSceneRefraction");
 
-    float roundLimit = 0.0f, flatLimit = 0.0f, edgeShift = 0.0f, blueTap = 0.0f, padFactor = 0.0f;
+    // The shift is limited for round glass and for petals, and petals bend a little more at their edge.
+    float roundLimit = 0.0f, flatLimit = 0.0f, edgeShift = 0.0f;
     {
-        const size_t limAt = refractBody.find("deltaLimit");
-        const size_t qAt = limAt == std::string::npos ? std::string::npos : refractBody.find('?', limAt);
-        size_t afterRound = 0;
-        if (qAt == std::string::npos || !readFloatAt(refractBody, qAt + 1u, roundLimit, &afterRound))
-            return failMissing("deltaLimit roundGlass value");
-        const size_t cAt = refractBody.find(':', afterRound);
-        if (cAt == std::string::npos || !readFloatAt(refractBody, cAt + 1u, flatLimit))
-            return failMissing("deltaLimit flat value");
-    }
-    {
-        const size_t blueAssign = refractBody.rfind("dispersionBlue =");
-        const size_t tapAnchor = blueAssign == std::string::npos ? std::string::npos
-            : refractBody.rfind("baseUv + delta *", blueAssign);
-        if (tapAnchor == std::string::npos ||
-            !readFloatAt(refractBody, tapAnchor + std::string_view("baseUv + delta *").size(), blueTap))
-            return failMissing("blue dispersion tap (1.14f)");
+        constexpr std::string_view limit = "deltaLimit=roundGlass?";
+        const size_t limitAt = refractBody.find(limit);
+        size_t after = 0;
+        if (limitAt == std::string::npos || !readFloatAt(refractBody, limitAt + limit.size(), roundLimit, &after) ||
+            refractBody.compare(after, 1u, ":") != 0 || !readFloatAt(refractBody, after + 1u, flatLimit))
+            return failMissing("deltaLimit = roundGlass ? <limit> : <limit>");
     }
     {
         const size_t callAt = shader.find("glassSceneRefraction(", fnEnd);
-        const size_t declAt = callAt == std::string::npos ? std::string::npos : shader.rfind("float2 edgeShift", callAt);
-        const size_t assignAt = (declAt == std::string::npos || callAt == std::string::npos) ? std::string::npos
-            : shader.find("edgeShift =", declAt + 16u);
-        const size_t mulAt = (assignAt == std::string::npos || assignAt >= callAt) ? std::string::npos
-            : shader.find("* (", assignAt);
-        if (mulAt == std::string::npos || mulAt >= callAt || !readFloatAt(shader, mulAt + 3u, edgeShift))
+        const size_t shiftAt = callAt == std::string::npos ? callAt : shader.rfind("edgeShift=-outward", callAt);
+        const size_t factorAt = shiftAt == std::string::npos ? shiftAt : shader.find("*(", shiftAt);
+        if (factorAt == std::string::npos || factorAt >= callAt || !readFloatAt(shader, factorAt + 2u, edgeShift))
             return failMissing("petal edgeShift (0.030f)");
     }
+    // The picture itself is taken at the whole shift, red a little nearer and blue a little further out.
+    float furthestTap = 1.0f;
+    {
+        constexpr std::string_view tap = "baseUv+delta*";
+        size_t taps = 0;
+        for (size_t at = refractBody.find(tap); at != std::string::npos; at = refractBody.find(tap, at + 1u), ++taps) {
+            float factor = 0.0f;
+            if (!readFloatAt(refractBody, at + tap.size(), factor)) return failMissing("a colour tap's factor");
+            furthestTap = std::max(furthestTap, factor);
+        }
+        if (taps != 2u || refractBody.find("refrUv=baseUv+delta;") == std::string::npos)
+            return failMissing("the picture's tap, the red one and the blue one");
+    }
+    float padFactor = 0.0f, padPixels = 0.0f;
     {
         std::ifstream cppFile(boo::resolveResourcePath("src/render/trilogy_renderer.cpp"), std::ios::binary);
-        const std::string cpp = stripCCommentsForTest(std::string((std::istreambuf_iterator<char>(cppFile)), {}));
-        const std::string_view prefix = "const float pad=std::ceil(";
-        const std::string_view suffix = "*float(height))+2.0f;";
+        const std::string cpp = withoutSpacesForTest(
+            stripCCommentsForTest(std::string((std::istreambuf_iterator<char>(cppFile)), {})));
+        constexpr std::string_view prefix = "constfloatpad=std::ceil(", middle = "*float(height))+";
         const size_t padAt = cpp.find(prefix);
-        size_t afterFactor = 0;
-        if (padAt == std::string::npos || !readFloatAt(cpp, padAt + prefix.size(), padFactor, &afterFactor) ||
-            cpp.compare(afterFactor, suffix.size(), suffix) != 0)
-            return failMissing("const float pad=std::ceil(<factor>f*float(height))+2.0f;");
+        size_t after = 0;
+        if (padAt == std::string::npos || !readFloatAt(cpp, padAt + prefix.size(), padFactor, &after) ||
+            cpp.compare(after, middle.size(), middle) != 0 || !readFloatAt(cpp, after + middle.size(), padPixels))
+            return failMissing("const float pad=std::ceil(<factor>*float(height))+<pixels>;");
     }
 
-    const double roundReach = double(roundLimit) * double(blueTap);
-    const double petalReach = (double(flatLimit) + double(edgeShift)) * double(blueTap);
+    const double roundReach = double(roundLimit) * double(furthestTap);
+    const double petalReach = (double(flatLimit) + double(edgeShift)) * double(furthestTap);
     const double required = std::max(roundReach, petalReach);
-    if (double(padFactor) + 1e-6 < required) {
-        std::cerr << "  [FAIL] GlassSnapshotCoversRefractionReach: padding factor " << padFactor
-                  << " is less than required reach " << required
-                  << " (round " << roundReach << ", petal " << petalReach << ")\n";
+    // Two pixels more for the filter, which also reads the neighbours.
+    if (double(padFactor) + 1e-6 < required || padPixels < 2.0f) {
+        std::cerr << "  [FAIL] GlassSnapshotCoversRefractionReach: the box is wider by " << padFactor << " of the height and "
+                  << padPixels << " pixels; it needs " << required << " (round " << roundReach << ", petal " << petalReach
+                  << ") and 2 pixels\n";
         return false;
     }
     return true;
@@ -3775,7 +3804,9 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
         BOO_CHECK(waitZeroLive(src));
     }
 
-    // 5. 20 rapid replacements: each replacement revokes prior generation within < 50 ms and stays bounded <= 4.
+    // 5. 20 rapid replacements: each revokes the one before and the number of sessions stays bounded. A camera that
+    // replaces a file and a file that replaces a camera each have to be quick. The median leaves out single tries
+    // that a busy PC interrupted.
     {
         auto cfg = std::make_shared<FakeMediaConfig>();
         cfg->blockSteadyRead = true;
@@ -3784,8 +3815,7 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
         FakeMediaScope fakeScope(cfg);
         src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
         src.setTimeoutsForTest(kAnswerLimitMs, kAnswerLimitMs);
-        std::vector<double> openTimesMs;
-        openTimesMs.reserve(20);
+        std::array<std::vector<double>, 2> openTimesMs; // Files, cameras
         for (int i = 0; i < 20; ++i) {
             const bool asCamera = (i & 1) != 0;
             // Replaced sessions end on their own threads. On a busy PC they may need a moment before the next fits.
@@ -3794,13 +3824,15 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
             const bool opened = asCamera ? src.openLiveCamera(false) : src.openLocalFile("rapid.mp4", false);
             const double openMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             BOO_CHECK(opened);
-            openTimesMs.push_back(openMs);
+            openTimesMs[asCamera].push_back(openMs);
             BOO_CHECK(src.isActive());
             BOO_CHECK(src.isLiveCameraActive() == asCamera);
             BOO_CHECK(src.liveSessionCountForTest() <= MediaIngestSource::kMaxLiveSessions);
         }
-        std::sort(openTimesMs.begin(), openTimesMs.end());
-        BOO_CHECK(0.5 * (openTimesMs[9] + openTimesMs[10]) < 200.0);
+        for (std::vector<double>& times : openTimesMs) {
+            std::sort(times.begin(), times.end());
+            BOO_CHECK(times.size() == 10u && 0.5 * (times[4] + times[5]) < 200.0);
+        }
         // This reader answers a stop, so the wait for it ends with its answer and leaves no session behind.
         src.shutdown();
         BOO_CHECK(src.liveSessionCountForTest() == 0u);
@@ -3878,6 +3910,32 @@ bool testDialogsWaitForACleanFrame() {
     win.forgetBenchmarkRequests();
     BOO_CHECK(win.popCommand(cmd) && cmd == C::OpenWorldPortal);
     BOO_CHECK(!win.popCommand(cmd));
+
+    // A dropped file waits in line with the keys pressed before and after it.
+    AppWindow drops;
+    std::wstring path;
+    drops.pushCommandFromWndProc(C::ToggleCodecRuntime);
+    drops.onDroppedFileFromWndProc(L"first.mp4");
+    drops.pushCommandFromWndProc(C::ToggleExploreMode);
+    drops.onDroppedFileFromWndProc(L"second.mp3");
+    BOO_CHECK(drops.popCommand(cmd) && cmd == C::ToggleCodecRuntime);
+    BOO_CHECK(drops.popCommand(cmd) && cmd == C::OpenDroppedFile && drops.popDroppedFile(path) && path == L"first.mp4");
+    BOO_CHECK(drops.popCommand(cmd) && cmd == C::ToggleExploreMode);
+    BOO_CHECK(drops.popCommand(cmd) && cmd == C::OpenDroppedFile && drops.popDroppedFile(path) && path == L"second.mp3");
+    BOO_CHECK(!drops.popCommand(cmd) && !drops.popDroppedFile(path));
+    // One dropped on the loading screen waits for the film, unlike a key pressed there. An empty path is no file, and
+    // of a whole folder of files at once the first eight are taken, each with its own place in the line.
+    drops.showLoading();
+    drops.pushCommandFromWndProc(C::ToggleExploreMode);
+    drops.onDroppedFileFromWndProc(L"");
+    for (int i = 0; i < 12; ++i) drops.onDroppedFileFromWndProc(L"loading.mp4");
+    drops.hideLoading();
+    int opened = 0;
+    while (drops.popCommand(cmd)) {
+        BOO_CHECK(cmd == C::OpenDroppedFile && drops.popDroppedFile(path) && path == L"loading.mp4");
+        ++opened;
+    }
+    BOO_CHECK(opened == 8 && !drops.popDroppedFile(path));
     return true;
 }
 
@@ -3901,6 +3959,7 @@ bool testCameraSessionStopsForDialogs() {
             uint64_t sequence = 0;
             BOO_CHECK(!camera.stop() && camera.startAllowed()); // Nothing to stop: a later W still works.
 
+            const auto asked = std::chrono::steady_clock::now();
             camera.request();
             BOO_CHECK(camera.requested() && camera.engaged() && source.liveSessionCountForTest() == 0u);
             if (phase != Phase::Requested) {
@@ -3910,7 +3969,8 @@ bool testCameraSessionStopsForDialogs() {
             if (phase == Phase::Live) {
                 BOO_CHECK(waitUntil([&] { return camera.pollOpen() == OpenResult::Active; }));
                 BOO_CHECK(source.isLiveCameraActive() && source.copyLatestNv12Frame(picture, sequence));
-                BOO_CHECK(!camera.lostStream());
+                // As of the request: this thread may have been without a core for longer than a picture may stand still.
+                BOO_CHECK(!camera.lostStream(asked));
             }
             if (phase != Phase::Requested) {
                 BOO_CHECK(waitUntil([&] { return cfg->blockedCalls.load() > 0u; }));
@@ -3953,6 +4013,37 @@ bool testCameraSessionStopsForDialogs() {
         }
     }
 
+    // A camera whose picture has stood still for two seconds is lost, and not earlier.
+    {
+        auto cfg = std::make_shared<FakeMediaConfig>();
+        cfg->blockSteadyRead = true;
+        MediaIngestSource source;
+        FakeMediaScope fakeScope(cfg);
+        source.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
+        source.setTimeoutsForTest(kAnswerLimitMs, 200u);
+        CameraSession camera(source);
+        const auto asked = std::chrono::steady_clock::now(); // The only picture arrives between this and "live".
+        camera.request();
+        BOO_CHECK(camera.openCamera(false));
+        BOO_CHECK(waitUntil([&] { return camera.pollOpen() == OpenResult::Active; }));
+        const auto live = std::chrono::steady_clock::now();
+        BOO_CHECK(!camera.lostStream(asked + std::chrono::milliseconds(1999)) && source.isLiveCameraActive());
+        BOO_CHECK(camera.lostStream(live + std::chrono::seconds(2)) && !source.isLiveCameraActive());
+        BOO_CHECK(source.diagnosticCode() == "CAMERA_STALLED");
+        BOO_CHECK(camera.stop() && !camera.engaged());
+    }
+
+    // The window's X takes the LIVE CAMERA label off the screen, so it stops the camera first, whatever the player is
+    // doing. While another thread works on the window it only hides.
+    for (const bool busy : {false, true}) {
+        AppWindow closing;
+        int stops = 0;
+        closing.setCameraStopCallback([](void* context, const char*) noexcept { ++*static_cast<int*>(context); }, &stops);
+        closing.setBusy(busy);
+        BOO_CHECK(closing.closeWhileLoadingFromWndProc() == busy);
+        BOO_CHECK(stops == 1 && closing.closeRequested() == busy);
+    }
+
     // A video file is not a camera: a dialog leaves it playing, and it replaces a camera that was asked for.
     {
         auto cfg = std::make_shared<FakeMediaConfig>();
@@ -3977,7 +4068,7 @@ bool testCameraSessionStopsForDialogs() {
     // A slow file may take half a minute to open. If the viewer has left the codec view meanwhile, it stays away.
     {
         AppSettings view{};
-        view.openingMediaTakesView = true;
+        view.enableSignalHijack = view.openingMediaTakesView = true;
         view.leaveCodecView();
         BOO_CHECK(!view.enableSignalHijack && !view.openingMediaTakesView);
         std::ifstream file(resolveResourcePath("src/app/main.cpp"), std::ios::binary);
@@ -4056,28 +4147,29 @@ bool testAudioAsyncDecodeAndBoundedReclamation() {
 
     // 1. UI non-blocking gate (<= 5 ms) on a real bundled soundtrack file via loadExternalAudioFileAsync.
     {
-        AudioEngine audio;
         const auto flacPath = resolveResourcePath("assets/audio/01_neon_orchid.flac");
         if (std::filesystem::exists(flacPath)) {
             // Decoding on this thread would slow every try. One that a busy PC interrupted is quick when repeated.
+            // Every try has its own engine: the first import also starts the worker, which later ones find running.
             double uiBlockMs = 6.0;
             for (int attempt = 0; attempt < 5 && uiBlockMs > 5.0; ++attempt) {
+                AudioEngine audio;
                 const auto t0 = std::chrono::steady_clock::now();
                 const uint64_t reqId = audio.loadExternalAudioFileAsync(flacPath);
                 uiBlockMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
                 BOO_CHECK(reqId > 0u);
                 // Immediately cancel/clear before slow decode finishes -> stale completion must be dropped!
                 audio.clearExternalAudioFile();
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                audio.pollTrackMaintenance();
+                BOO_CHECK(!audio.hasExternalAudioFile());
+                BOO_CHECK(audio.ownedExternalTrackCountForTest() == 0u);
+                audio.shutdown();
             }
             BOO_CHECK(uiBlockMs <= 5.0);
-            std::this_thread::sleep_for(std::chrono::milliseconds(40));
-            audio.pollTrackMaintenance();
-            BOO_CHECK(!audio.hasExternalAudioFile());
-            BOO_CHECK(audio.ownedExternalTrackCountForTest() == 0u);
         } else {
             std::cout << "  [SKIP] AudioAsyncDecodeAndBoundedReclamation: bundled FLAC missing\n";
         }
-        audio.shutdown();
     }
 
     // 2. Stale completion dropped & decode failure leaves engine healthy.

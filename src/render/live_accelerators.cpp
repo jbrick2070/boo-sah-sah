@@ -889,7 +889,8 @@ private:
 
 class LiveCodecSession {
 public:
-    explicit LiveCodecSession(const std::atomic<bool>& stop) noexcept : stop_(stop) {}
+    LiveCodecSession(const std::atomic<bool>& stop, const std::atomic<uint64_t>& generation) noexcept
+        : stop_(stop), generation_(generation) {}
     ~LiveCodecSession() { shutdown(); }
 
     bool initialize(int32_t luidLow, int32_t luidHigh, std::string& outBackendName) {
@@ -1185,14 +1186,18 @@ public:
     bool isReady() const noexcept { return ready_; }
     // Some encoders or decoders need copies of the first picture before they give it back. The next picture comes after those.
     bool holdsCopies() const noexcept { return holdsCopies_; }
+    bool tookPicture() const noexcept { return tookPicture_; } // The encoder accepted the last picture
 
     bool encodeAndDecodeOneFrame(
         const uint8_t* nv12In,
         size_t nv12Len,
         std::vector<uint8_t>& outRgba8,
         LivePillarTelemetry& outTel,
-        uint32_t waitMs) {
+        uint32_t waitMs,
+        uint64_t generation) {
         outRgba8.clear();
+        wantedGeneration_ = generation;
+        tookPicture_ = false;
         constexpr uint32_t kW = LiveAcceleratorOrchestra::kCodecWidth;
         constexpr uint32_t kH = LiveAcceleratorOrchestra::kCodecHeight;
         constexpr size_t kExpectedNv12 = (static_cast<size_t>(kW) * kH * 3u) / 2u;
@@ -1220,7 +1225,9 @@ public:
             samp->SetSampleTime(static_cast<LONGLONG>(frameIndex_) * dur100ns);
             samp->SetSampleDuration(dur100ns);
             ++frameIndex_;
-            return SUCCEEDED(encoder_->ProcessInput(0, samp.Get(), 0));
+            if (FAILED(encoder_->ProcessInput(0, samp.Get(), 0))) return false;
+            tookPicture_ = true;
+            return true;
         };
 
         std::vector<uint8_t> bitstream;
@@ -1258,7 +1265,7 @@ public:
                 fedCurrent = feedOneEncoderInput();
             }
 
-            do {
+            while (std::chrono::steady_clock::now() < deadline) {
                 ComPtr<IMFMediaEvent> ev;
                 const HRESULT hrEv = nextEncoderEvent(deadline, !bitstream.empty(), ev);
                 if (hrEv == MF_E_NO_EVENTS_AVAILABLE) {
@@ -1308,7 +1315,7 @@ public:
                         }
                     }
                 }
-            } while (std::chrono::steady_clock::now() < deadline);
+            }
         } else {
             feedOneEncoderInput();
             for (int tries = 0; tries < 4 && bitstream.empty(); ++tries) {
@@ -1510,8 +1517,8 @@ private:
         const auto ready = [&]() {
             return !encEvChannel_->queue.empty() || encEvChannel_->closed || FAILED(encEvChannel_->terminalHr);
         };
-        // An off-screen frame may wait two minutes. Look now and then whether the player is closing.
-        while (!stop_.load(std::memory_order_acquire) &&
+        // An off-screen frame may wait two minutes. Look now and then whether anyone still wants it.
+        while (!stop_.load(std::memory_order_acquire) && generation_.load(std::memory_order_acquire) == wantedGeneration_ &&
                !encEvChannel_->cv.wait_until(lk, std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(100)), ready) &&
                std::chrono::steady_clock::now() < deadline) {}
         if (!encEvChannel_->queue.empty()) {
@@ -1653,7 +1660,10 @@ private:
     }
 
     const std::atomic<bool>& stop_;
+    const std::atomic<uint64_t>& generation_;
+    uint64_t wantedGeneration_ = 0;
     bool holdsCopies_ = false;
+    bool tookPicture_ = false;
     bool didCoInit_ = false;
     DWORD comThread_ = 0;
     bool mfStarted_ = false;
@@ -1751,7 +1761,8 @@ struct LiveAcceleratorOrchestra::Impl {
     uint64_t processedNv12Seq = 0;
     uint64_t decodedNv12Seq = 0;
     uint64_t latePictures = 0;
-    uint64_t codecGeneration = 1;
+    std::atomic<uint64_t> codecGeneration{1}; // Written under codecMutex
+    bool codecFound = false;
     std::chrono::steady_clock::time_point pendingSince{}, decodedSince{};
     std::vector<uint8_t> latestDecodedRgba;
     LivePillarTelemetry latestCodecTelemetry{};
@@ -1832,11 +1843,12 @@ struct LiveAcceleratorOrchestra::Impl {
         try {
             codecWorker = std::thread([this, targetLow, targetHigh]() {
               try {
-                auto session = std::make_unique<LiveCodecSession>(codecStop);
+                auto session = std::make_unique<LiveCodecSession>(codecStop, codecGeneration);
                 std::string bname;
                 const bool ok = session->initialize(targetLow, targetHigh, bname);
                 {
                     std::lock_guard<std::mutex> lk(codecMutex);
+                    codecFound = !bname.empty();
                     if (ok) {
                         codecName = bname;
                         codecReady.store(true, std::memory_order_release);
@@ -1875,7 +1887,7 @@ struct LiveAcceleratorOrchestra::Impl {
                     if (sessionGeneration && (sessionGeneration != generation || (exactFrame && lateInStream))) {
                         lateInStream = false;
                         session.reset();
-                        session = std::make_unique<LiveCodecSession>(codecStop);
+                        session = std::make_unique<LiveCodecSession>(codecStop, codecGeneration);
                         if (!session->initialize(targetLow, targetHigh, bname)) {
                             std::lock_guard<std::mutex> lk(codecMutex);
                             codecReady.store(false, std::memory_order_release);
@@ -1886,18 +1898,19 @@ struct LiveAcceleratorOrchestra::Impl {
                     }
                     sessionGeneration = generation;
                     LivePillarTelemetry tel{};
-                    const bool decOk = session->encodeAndDecodeOneFrame(localNv12.data(), localNv12.size(), localRgba, tel, waitMs);
+                    const bool decOk = session->encodeAndDecodeOneFrame(
+                        localNv12.data(), localNv12.size(), localRgba, tel, waitMs, generation);
                     lateInStream |= !decOk || session->holdsCopies();
                     {
                         std::lock_guard<std::mutex> lk(codecMutex);
-                        latePictures += decOk ? 0u : 1u;
+                        latePictures += !decOk && session->tookPicture() ? 1u : 0u;
                         if (generation != codecGeneration) continue;
                         if (decOk) {
                             latestDecodedRgba.swap(localRgba);
                             latestCodecTelemetry = tel;
                             decodedNv12Seq = targetSeq;
                             decodedSince = submitted;
-                        } // After a late picture the live view keeps the last one, until that is kCodecStallMs old.
+                        } // After a late picture the live view keeps the last one, until no new one has come for kCodecStallMs.
                         processedNv12Seq = targetSeq;
                     }
                     codecCv.notify_all();
@@ -2148,6 +2161,7 @@ void LiveAcceleratorOrchestra::shutdown() noexcept {
     {
         std::lock_guard<std::mutex> lk(impl_->codecMutex);
         impl_->codecStop = true;
+        ++impl_->codecGeneration; // Whoever still waits for an exact frame gives up, also once a new worker runs.
     }
     impl_->codecCv.notify_all();
     if (impl_->codecWorker.joinable()) {
@@ -2158,6 +2172,7 @@ void LiveAcceleratorOrchestra::shutdown() noexcept {
         impl_->codecWorkerRunning = false;
         impl_->codecStop = false;
         impl_->codecInitDoneFlag = false;
+        impl_->codecFound = false;
         impl_->codecReady.store(false, std::memory_order_release);
         impl_->codecInitAttempted.store(false, std::memory_order_release);
         impl_->pendingNv12.clear();
@@ -2194,7 +2209,10 @@ bool LiveAcceleratorOrchestra::waitForCodecReady(uint32_t timeoutMs) noexcept {
     std::unique_lock<std::mutex> lk(impl_->codecMutex);
     if (!impl_->codecAllowed || impl_->isWarp) return false;
     impl_->ensureCodecStartedLocked();
-    impl_->codecCv.wait_for(lk, std::chrono::milliseconds(timeoutMs), [&]() { return impl_->codecInitDoneFlag; });
+    const uint64_t generation = impl_->codecGeneration;
+    impl_->codecCv.wait_for(lk, std::chrono::milliseconds(timeoutMs), [&]() {
+        return impl_->codecInitDoneFlag || generation != impl_->codecGeneration;
+    });
     return impl_->codecReady.load(std::memory_order_acquire);
 }
 
@@ -2436,6 +2454,12 @@ uint64_t LiveAcceleratorOrchestra::lateCodecPicturesForTest() const noexcept {
     return impl_->latePictures;
 }
 
+bool LiveAcceleratorOrchestra::codecAbsentForTest() const noexcept {
+    if (!impl_) return true;
+    std::lock_guard<std::mutex> lk(impl_->codecMutex);
+    return impl_->codecInitDoneFlag && !impl_->codecFound;
+}
+
 void LiveAcceleratorOrchestra::invalidateCodecFrames() noexcept {
     if (!impl_) return;
     std::lock_guard<std::mutex> lk(impl_->codecMutex);
@@ -2493,7 +2517,7 @@ bool LiveAcceleratorOrchestra::processCodecRoundTrip(
 
         if (waitForExactFrame) {
             impl_->codecCv.wait_for(lk, std::chrono::milliseconds(kCodecExactFrameWaitMs), [&]() {
-                return impl_->processedNv12Seq >= submittedSeq || impl_->codecStop;
+                return impl_->processedNv12Seq >= submittedSeq || impl_->codecStop || generation != impl_->codecGeneration;
             });
         }
 

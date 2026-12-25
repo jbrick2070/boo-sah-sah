@@ -64,7 +64,7 @@ public:
     static constexpr uint32_t kCodecInitWaitMs = 120000u;
     static constexpr uint32_t kCodecExactFrameWaitMs = 120000u;
     static constexpr uint32_t kCodecLiveEncodeMs = 80u;       // Live view: longest wait for one encoded picture
-    static constexpr uint32_t kCodecStallMs = 400u;           // Live view: age at which the last decoded frame is dropped
+    static constexpr uint32_t kCodecStallMs = 400u;           // Live view: longest time without a new decoded picture
 
     LiveAcceleratorOrchestra();
     ~LiveAcceleratorOrchestra();
@@ -107,9 +107,10 @@ public:
     // Call on discontinuities (seek, input change, camera stop).
     void invalidateCodecFrames() noexcept;
 
-    // Test only: how long the live view waits for one encoded picture. With 0, pictures come late.
+    // Test only: how long the live view waits for one encoded picture. With 1, pictures come late.
     void setCodecLiveWaitForTest(uint32_t waitMs) noexcept;
-    uint64_t lateCodecPicturesForTest() const noexcept; // How many have not come back in time
+    uint64_t lateCodecPicturesForTest() const noexcept; // How many the encoder took and did not return in time
+    bool codecAbsentForTest() const noexcept;           // The start is over, and this GPU has no encoder
 
     // Test-only opaque identity of live CUDA/Tensor handles to verify startCodec() never disturbs core state.
     uintptr_t coreHandleIdentityForTest() const noexcept;

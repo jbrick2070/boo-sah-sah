@@ -4,6 +4,7 @@
 #include "boo/window.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <utility>
 #include <vector>
@@ -63,8 +64,8 @@ public:
     }
 
     // True once if the camera's stream has ended or stalled. The caller then stops the session.
-    bool lostStream() noexcept {
-        return enabled_ && !opening_ && (source_.expireStalledCamera() || !source_.isLiveCameraActive());
+    bool lostStream(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) noexcept {
+        return enabled_ && !opening_ && (source_.expireStalledCamera(now) || !source_.isLiveCameraActive());
     }
 
     // Returns whether there was a camera to stop. The device is released on another thread, so this never waits.

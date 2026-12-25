@@ -77,6 +77,7 @@ enum class TransportCommand : uint8_t {
     NextMusicTrack,
     PrevMusicTrack,
     OpenAudioFileDialog,
+    OpenDroppedFile, // The next path from popDroppedFile()
     OpenWorldPortal,
     ShowMapAttribution,
     ClearCustomAudio,

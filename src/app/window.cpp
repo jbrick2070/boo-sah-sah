@@ -332,6 +332,7 @@ bool AppWindow::create(
     if (hwnd_) return false;
     fullscreen_ = minimized_ = resized_ = false;
     commandQueue_.clear();
+    droppedFiles_.clear();
     graphicsFailureText_.clear();
     loading_ = false;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -515,6 +516,9 @@ bool AppWindow::popDroppedFile(std::wstring& outPath) {
 void AppWindow::onDroppedFileFromWndProc(std::wstring path) {
     if (!path.empty() && droppedFiles_.size() < 8u) {
         droppedFiles_.push_back(std::move(path));
+        // In line with the keys, so that a key pressed before the drop is also handled before it. Unlike a key, a file
+        // dropped on the loading screen waits for the film.
+        commandQueue_.push_back(TransportCommand::OpenDroppedFile);
     }
 }
 
@@ -589,10 +593,11 @@ bool AppWindow::paintGraphicsFailureFromWndProc() {
 }
 
 bool AppWindow::closeWhileLoadingFromWndProc() noexcept {
+    // First of all: the window is about to go, and the camera's label with it.
+    if (cameraStopCallback_) cameraStopCallback_(cameraStopContext_, "the window is closing.");
     if (!loading_ && !busy_) return false;
     // The loader thread still draws into this window: take it off the screen now, destroy it later.
     closeRequested_ = true;
-    if (cameraStopCallback_) cameraStopCallback_(cameraStopContext_, "the window is closing.");
     hide();
     return true;
 }

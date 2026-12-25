@@ -3628,8 +3628,9 @@ float3 roomSun(float3 p, float3 sun, uint partId) {
             if (s > 0.0f) light *= smoothstep(1.0f - w, 1.0f + w, length(d));
         }
     }
-    [branch] if (partId != 231u && p.y < kCounterTop && (p.z > 5.99f || sun.z > 0.0f) && (p.x < 0.515f || sun.x < 0.0f)) {
-        // The floating cabinet and its counter stand between the window and the wall and floor around them.
+    [branch] if (partId != 231u && (p.y < kCounterTop || sun.y < 0.0f) && (p.z > 5.99f || sun.z > 0.0f) && (p.x < 0.515f || sun.x < 0.0f)) {
+        // The floating cabinet and its counter stand between the window and the wall and floor around them. In
+        // Explore the sun can stand below the horizon and shine up past them, onto what is higher than the counter.
         float3 inv = 1.0f / float3(sun.x < 0.0f ? min(sun.x, -1e-5f) : max(sun.x, 1e-5f),
                                    sun.y < 0.0f ? min(sun.y, -1e-5f) : max(sun.y, 1e-5f),
                                    sun.z < 0.0f ? min(sun.z, -1e-5f) : max(sun.z, 1e-5f));

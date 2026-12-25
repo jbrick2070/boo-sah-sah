@@ -598,6 +598,16 @@ boo::M1TaipeiSliceEffect* createAndRegisterShowEffects(
     }
 }
 
+// The score goes to the picture's place and plays, or holds, with the film from there. When the film plays, Explore's
+// ambient playing ends first (the next frame switches it back on): the audio thread could otherwise play one more block
+// of it from the new place, and the score would run ahead of the picture from then on.
+void alignScoreWithFilm(boo::AudioEngine& audio, const boo::TimelineClock& clock) {
+    const bool playing = boo::isTransportActivelyPlaying(clock.state());
+    if (playing) audio.setExploreAmbient(false);
+    audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
+    audio.setPaused(!playing);
+}
+
 struct InteractiveExploreController {
     enum class DragTarget : uint8_t {
         None = 0,
@@ -730,8 +740,9 @@ struct InteractiveExploreController {
         boo::AudioEngine& audio,
         bool audioClockReady,
         boo::AppWindow& window,
-        const boo::AppSettings& settings,
+        boo::AppSettings& settings,
         float moodIris) {
+        settings.openingMediaTakesView = false;
         if (!exploreActive) {
             const boo::M1CameraState cur = boo::evaluateShowCamera(
                 showMode, clock.currentSample(), clock.sampleRate(), moodIris, settings.reducedFlash, settings.motionScale);
@@ -1048,9 +1059,7 @@ struct InteractiveExploreController {
         window.setExploreKeyCapture(false);
         clock.resume();
         if (audioClockReady) {
-            if (wasHeld) {
-                audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
-            }
+            if (wasHeld) alignScoreWithFilm(audio, clock);
             audio.setExploreAmbient(false);
             audio.setPaused(false);
         }
@@ -1087,6 +1096,7 @@ struct InteractiveExploreController {
         boo::FallbackOrchestrator& orchestrator,
         boo::AppWindow& window) {
         preset1To6 = std::clamp(preset1To6, 1u, 6u);
+        settings.openingMediaTakesView = false;
         if (soloEngine != 0u) {
             soloEngine = 0u;
             settings.disableRT = false;
@@ -1099,6 +1109,12 @@ struct InteractiveExploreController {
             orchestrator.setDisableTensor(false);
             orchestrator.setDisableCodec(false);
             orchestrator.setCodecSignalHijackActive(false);
+        }
+        int64_t rangeStart = 0, rangeEnd = 0;
+        if (settings.playbackMode != boo::PlaybackMode::FullFilm || clock.getLoopRange(rangeStart, rangeEnd)) {
+            settings.playbackMode = boo::PlaybackMode::FullFilm;
+            clock.clearLoopRange();
+            clock.setLoopEnabled(settings.loop);
         }
         const boo::ShowVisualMode curMode = boo::resolveShowVisualMode(cueSheet, settings.playbackMode);
 
@@ -1128,13 +1144,6 @@ struct InteractiveExploreController {
             for (int c = 0; c < 3; ++c) { pEye[c] = cam.eye[c]; pTgt[c] = cam.target[c]; }
             pFov = cam.fovYRadians;
         } else {
-            int64_t rangeStart = 0, rangeEnd = 0;
-            if (cueSheet.durationSamples >= boo::TimelineClock::kFullFilmSamples &&
-                (settings.playbackMode != boo::PlaybackMode::FullFilm || clock.getLoopRange(rangeStart, rangeEnd))) {
-                settings.playbackMode = boo::PlaybackMode::FullFilm;
-                clock.clearLoopRange();
-                clock.setLoopEnabled(settings.loop);
-            }
             switch (preset1To6) {
             case 1u:
                 targetSec = 343.5; label = "Dawn Penthouse Bathroom Wide";
@@ -1567,7 +1576,7 @@ struct InteractiveExploreController {
         const boo::QualityPresetSpec& activeSpec,
         bool canAccumulateExplore,
         const boo::CueSheet& cueSheet,
-        const boo::AppSettings& settings,
+        boo::AppSettings& settings,
         boo::TimelineClock& clock,
         boo::AudioEngine& audio,
         bool audioClockReady,
@@ -2597,7 +2606,8 @@ int main(int argc, char** argv) {
         int64_t targetSample = TimelineClock::secondsToSamples(settings.startSeconds, clock.sampleRate());
         int64_t rangeStart = 0, rangeEnd = 0;
         if (clock.getLoopRange(rangeStart, rangeEnd)) {
-            targetSample = std::clamp(targetSample, rangeStart, std::max(rangeStart, rangeEnd - clock.sampleRate() / 60));
+            if (targetSample >= rangeEnd) targetSample = rangeEnd - clock.sampleRate() / 60;
+            targetSample = std::max(targetSample, rangeStart);
         }
         clock.seekToSample(targetSample);
         if (audioClockReady) audio.resetPhase(static_cast<uint64_t>(clock.currentSample()));
@@ -2755,6 +2765,7 @@ int main(int argc, char** argv) {
     bool discardFrameStart = false;
     interactiveCtrl.studioDrawerOpen = !settings.noActivateWindow;
     interactiveCtrl.recomputeSunDir();
+    const bool mediaTakesView = settings.openingMediaTakesView;
     if (settings.initialExplorePreset >= 1u && settings.initialExplorePreset <= 6u) {
         interactiveCtrl.applyHeroPreset(
             settings.initialExplorePreset, cueSheet, settings, clock, audio, audioClockReady, orchestrator, window);
@@ -2762,6 +2773,7 @@ int main(int argc, char** argv) {
         interactiveCtrl.enterExplore(
             resolveShowVisualMode(cueSheet, settings.playbackMode), clock, audio, audioClockReady, window, settings, 0.5f);
     }
+    settings.openingMediaTakesView = mediaTakesView; // A video named beside the start view was asked for as well.
 
     auto leaveNpuView = [&]() {
         if (!npuViewReturn) return;
@@ -2790,9 +2802,8 @@ int main(int argc, char** argv) {
             else clock.resume();
         }
         if (audioClockReady) {
-            audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
             audio.setExploreAmbient(previous.exploring);
-            audio.setPaused(previous.paused || previous.ended);
+            alignScoreWithFilm(audio, clock);
         }
         interactiveCtrl.hasPrevState = false;
         orchestrator.resetTo(clock.currentSeconds());
@@ -2803,10 +2814,7 @@ int main(int argc, char** argv) {
         clock.setLoopEnabled(settings.loop);
     };
     const auto settleAfterSeek = [&] {
-        if (audioClockReady) {
-            audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
-            audio.setPaused(!isTransportActivelyPlaying(clock.state()));
-        }
+        if (audioClockReady) alignScoreWithFilm(audio, clock);
         orchestrator.resetTo(clock.currentSeconds());
     };
     auto openComparison = [&](AbCompareEngine engine) {
@@ -3208,17 +3216,6 @@ int main(int argc, char** argv) {
             benchRunning.load(std::memory_order_relaxed) || benchCompleted.load(std::memory_order_relaxed),
             clock.state() == TransportState::Ended);
 
-        // Drag-and-drop custom MP3/WAV/FLAC/M4A soundtrack (or MP4 Signal Hijack video) directly onto window!
-        std::wstring droppedFile;
-        while (window.popDroppedFile(droppedFile)) {
-            const std::filesystem::path dropPath(droppedFile);
-            if (boo::isAudioFileExtension(dropPath)) {
-                audio.loadExternalAudioFileAsync(dropPath);
-                BOO_LOG_INFO("Audio", "Queued custom soundtrack decode via drag and drop.");
-            } else if (boo::isVideoFileExtension(dropPath)) {
-                beginMedia(false, dropPath, false);
-            }
-        }
         if (interactiveCtrl.pendingScrubRatio >= 0.0f) {
             leaveNpuView();
             if (interactiveCtrl.exploreActive) {
@@ -3348,10 +3345,7 @@ int main(int argc, char** argv) {
                     }
                     const bool suspendedDuringModal = (window.suspendSerial() != suspendBeforeModal);
                     restoreTransportAfterModal(clock, wasPlaying, suspendedDuringModal);
-                    if (audioClockReady) {
-                        audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
-                        audio.setPaused(!isTransportActivelyPlaying(clock.state()));
-                    }
+                    if (audioClockReady) alignScoreWithFilm(audio, clock);
                     cpuFrameT0 = std::chrono::steady_clock::now();
                     previousFrameStart.reset();
                     break;
@@ -3377,7 +3371,7 @@ int main(int argc, char** argv) {
                 }
             }
             TransportCommand cmd = TransportCommand::None;
-            while (window.popCommand(cmd)) {
+            while (running && window.popCommand(cmd)) { // Nothing that waited behind Quit runs any more.
             ++hudInteractionSerial;
             // The neural networks may not be built (a light start on integrated graphics, or a GPU without a
             // feature they need): their controls then say why and change nothing, never showing the suite as on.
@@ -3442,7 +3436,7 @@ int main(int argc, char** argv) {
                     }
                     if (wasHeld && audioClockReady &&
                         (!audio.hasExternalAudioFile() || !inSoloRange())) {
-                        audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
+                        alignScoreWithFilm(audio, clock);
                     }
                     audio.setPaused(!isTransportActivelyPlaying(clock.state()));
                     break;
@@ -3550,6 +3544,7 @@ int main(int argc, char** argv) {
                     break;
                 case TransportCommand::ToggleBirdCam:
                     settings.birdCam = !settings.birdCam;
+                    if (settings.birdCam) settings.openingMediaTakesView = false;
                     interactiveCtrl.hasPrevState = false;
                     BOO_LOG_INFO("Workout", std::string("Bird camera ") + (settings.birdCam ? "ON" : "OFF"));
                     break;
@@ -3693,9 +3688,7 @@ int main(int argc, char** argv) {
                         restoreTransportAfterModal(clock, resume, suspendedDuringStop);
                         audio.setExploreAmbient(shouldPlayExploreAmbient(
                             interactiveCtrl.exploreActive, interactiveCtrl.exploreAmbientHeldBySuspend));
-                        if (audioClockReady) {
-                            audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
-                        }
+                        if (audioClockReady) alignScoreWithFilm(audio, clock);
                         audio.setPaused(!isTransportActivelyPlaying(clock.state()));
                         cpuFrameT0 = std::chrono::steady_clock::now();
                         previousFrameStart.reset();
@@ -3735,9 +3728,7 @@ int main(int argc, char** argv) {
                     restoreTransportAfterModal(clock, resume, suspendedDuringBench);
                     audio.setExploreAmbient(shouldPlayExploreAmbient(
                         interactiveCtrl.exploreActive, interactiveCtrl.exploreAmbientHeldBySuspend));
-                    if (audioClockReady) {
-                        audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
-                    }
+                    if (audioClockReady) alignScoreWithFilm(audio, clock);
                     audio.setPaused(!isTransportActivelyPlaying(clock.state()));
                     cpuFrameT0 = std::chrono::steady_clock::now();
                     previousFrameStart.reset();
@@ -3863,6 +3854,7 @@ int main(int argc, char** argv) {
                     previous.paused = clock.state() == TransportState::Paused;
                     previous.ended = clock.state() == TransportState::Ended;
                     npuViewReturn = previous;
+                    settings.openingMediaTakesView = false;
 
                     // Both sides share the current GPU settings, camera and soundtrack.
                     interactiveCtrl.soloEngine = 3u;
@@ -3887,11 +3879,7 @@ int main(int argc, char** argv) {
                     // The user's NPU preference still applies, even after another hardware solo.
                     asyncDirector.setDisableNpu(settings.disableNPU);
                     asyncDirector.retryIfDegraded();
-                    if (audioClockReady) {
-                        audio.resetPhase(static_cast<uint64_t>(clock.currentSample()));
-                        audio.setExploreAmbient(false);
-                        audio.setPaused(false);
-                    }
+                    if (audioClockReady) alignScoreWithFilm(audio, clock);
                     orchestrator.resetTo(clock.currentSeconds());
                     BOO_LOG_INFO("Show", "Director comparison [4]: same scene and camera, active director versus scripted controls.");
                     break;
@@ -3902,6 +3890,7 @@ int main(int argc, char** argv) {
                 case TransportCommand::SelectModeCUDA:
                 case TransportCommand::SelectModeFinale: {
                     leaveNpuView();
+                    settings.openingMediaTakesView = false;
                     const bool leavingPillSolo = interactiveCtrl.soloEngine != 0u;
                     if (cmd == TransportCommand::SelectModeFull) {
                         applyAllEnginesRestored();
@@ -4017,10 +4006,7 @@ int main(int argc, char** argv) {
                         interactiveCtrl.hasPrevState = false;
                         window.setExploreKeyCapture(false);
                     }
-                    if (clock.state() == TransportState::Paused || clock.state() == TransportState::Ended) {
-                        clock.resume();
-                        if (audioClockReady) audio.setPaused(false);
-                    }
+                    if (clock.state() == TransportState::Paused || clock.state() == TransportState::Ended) clock.resume();
 
                     interactiveCtrl.soloEngine = targetSolo;
                     settings.disableRT = false;
@@ -4091,10 +4077,7 @@ int main(int argc, char** argv) {
                     orchestrator.setCodecSignalHijackActive(settings.enableSignalHijack);
                     orchestrator.setAbCompareEngine(abCompareEngine);
                     interactiveCtrl.hasPrevState = false;
-                    if (audioClockReady) {
-                        audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
-                        audio.setPaused(false);
-                    }
+                    if (audioClockReady) alignScoreWithFilm(audio, clock);
                     orchestrator.resetTo(clock.currentSeconds());
                     BOO_LOG_INFO("Show", soloDesc);
                     break;
@@ -4179,6 +4162,19 @@ int main(int argc, char** argv) {
                     previousFrameStart.reset();
                     break;
                 }
+                case TransportCommand::OpenDroppedFile: {
+                    // Drag-and-drop custom MP3/WAV/FLAC/M4A soundtrack (or MP4 Signal Hijack video) directly onto window!
+                    std::wstring droppedFile;
+                    if (!window.popDroppedFile(droppedFile)) break;
+                    const std::filesystem::path dropPath(droppedFile);
+                    if (boo::isAudioFileExtension(dropPath)) {
+                        audio.loadExternalAudioFileAsync(dropPath);
+                        BOO_LOG_INFO("Audio", "Queued custom soundtrack decode via drag and drop.");
+                    } else if (boo::isVideoFileExtension(dropPath)) {
+                        beginMedia(false, dropPath, false);
+                    }
+                    break;
+                }
                 case TransportCommand::ClearCustomAudio:
                     if (audio.hasExternalAudioFile() || audio.externalAudioLoadInFlight()) {
                         audio.clearExternalAudioFile();
@@ -4226,8 +4222,7 @@ int main(int argc, char** argv) {
                     if (audioClockReady) {
                         audio.setExploreAmbient(shouldPlayExploreAmbient(
                             interactiveCtrl.exploreActive, interactiveCtrl.exploreAmbientHeldBySuspend));
-                        audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
-                        audio.setPaused(!isTransportActivelyPlaying(clock.state()));
+                        alignScoreWithFilm(audio, clock);
                     }
                     cpuFrameT0 = std::chrono::steady_clock::now();
                     previousFrameStart.reset();
