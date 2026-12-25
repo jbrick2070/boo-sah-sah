@@ -104,7 +104,26 @@ Earlier runs showed up to 4 ms more at p95 at 336 s. That was the test and not t
 
 ## Package size
 
-No package was built. The limit is 511,000,000 bytes and 2.6.0 used 509,470,439.
+A test package was built from `6c5c6d9` with all 40 shader databases. It is **471,596,262 bytes, 37.9 MB smaller than 2.6.0** (509,470,439), and 39.4 MB under the limit of 511,000,000. It still carries version 2.6.0.0 and has not been uploaded, so it is for testing only. A release needs a new version number and new databases.
+
+| Part, compressed | 2.6.0 | Test package | Change |
+| --- | --- | --- | --- |
+| 16 AMD databases | 89.6 MB | 66.2 MB | −23.4 MB |
+| Three Intel databases | 36.3 MB | 26.1 MB | −10.2 MB |
+| 21 NVIDIA databases | 86.8 MB | 83.4 MB | −3.4 MB |
+| Shader files | 4.1 MB | 3.3 MB | −0.8 MB |
+| Everything else | 292.7 MB | 292.6 MB | −0.1 MB |
+
+| Check | Result |
+| --- | --- |
+| Database audit, and strict package check with the limit unchanged | Passed, 40 databases with 2,952 pipelines |
+| Files in the package | The same list as 2.6.0 |
+| Installer and ZIP tests | Passed |
+| Player from the package: six Showcase runs, one Lite, one with software rendering | All exit cleanly. Showcase takes 71 of its 80 pipelines from the database. The first start took 33 s and later ones about 7 s, as in 2.6.0. One run took 6.6 s to close; it did not happen again |
+
+**Speed of the two packages at 1:28, Showcase with rays, RTX 5080.** Eight alternating runs each with the quality locked gave a median of 23.3 ms for the new package and 23.6 ms for 2.6.0. That scene is close to the point where the app lowers its quality by itself. In another eight runs each without the lock, both versions did so twice.
+
+### The estimate before it
 
 The risk was the 40 shader databases, because each holds its own copy of every scene shader. To estimate them, 2.6.0's recorded pipelines were given the new shaders and compiled for five kinds of GPU:
 
@@ -116,7 +135,7 @@ The risk was the 40 shader databases, because each holds its own copy of every s
 | Intel BMG | 12.22 MB | +0.18 MB | −3.29 MB |
 | Intel PTL | 10.51 MB | not measured | −3.24 MB |
 
-The first version would have grown the package by about 4 MB, past the limit. The shader files themselves are 0.8 MB smaller. Scaled to all 40 databases, the next package should be about 37 MB smaller than 2.6.0. That is an estimate from one of 21 NVIDIA, two of 16 AMD and two of three Intel databases; the release build has to confirm it.
+The first version would have grown the package by about 4 MB, past the limit. The shader files themselves are 0.8 MB smaller. Scaled to all 40 databases, the estimate was about 37 MB less than 2.6.0. The test package confirmed it.
 
 The saving comes from the pipelines for leaves. They compiled all 42 materials and only ever draw two. Sixty frames, thirty moments of the film with and without ray tracing, were compared before and after: 54 are identical, five differ by 1/255 and one has a single different pixel. The first step, which gave the bathroom mirror a cheaper sky, changed only the mirror's bright rim.
 
@@ -165,7 +184,7 @@ The saving comes from the pipelines for leaves. They compiled all 42 materials a
 
 Before a release:
 
-- [ ] Build all 40 shader databases and the package, and read the real size.
+- [x] Build all 40 shader databases and the package, and read the real size. See Package size.
 - [x] Run it on the RTX 4060 laptop and on an Intel Iris Xe. Done during a live stream; see Validation.
 - [ ] Measure speed on that laptop when nothing is streaming, and run the Spout test there.
 - [ ] Watch 5:19 to 6:00 on a real display, in HDR too, and look for uneven frames. Every measurement here was of GPU time, not of what reached the screen.
