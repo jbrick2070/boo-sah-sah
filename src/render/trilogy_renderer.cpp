@@ -4220,7 +4220,8 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
             const float maxX=((glassMaxNdcX+c.jitter[0])*0.5f+0.5f)*float(width);
             const float minY=(0.5f-(glassMaxNdcY+c.jitter[1])*0.5f)*float(height);
             const float maxY=(0.5f-(glassMinNdcY+c.jitter[1])*0.5f)*float(height);
-            const float pad=std::ceil(0.114f*float(height))+2.0f;
+            // Cover glassSceneRefraction's 0.16 deltaLimit times its 1.14 blue tap.
+            const float pad=std::ceil(0.183f*float(height))+2.0f;
             const int64_t l=std::clamp<int64_t>(static_cast<int64_t>(std::floor(minX-pad)),0,static_cast<int64_t>(width));
             const int64_t t=std::clamp<int64_t>(static_cast<int64_t>(std::floor(minY-pad)),0,static_cast<int64_t>(height));
             const int64_t r=std::clamp<int64_t>(static_cast<int64_t>(std::ceil(maxX+pad)),0,static_cast<int64_t>(width));

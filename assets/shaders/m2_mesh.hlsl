@@ -3389,6 +3389,7 @@ bool glassSceneRefraction(VOut i, float dist, float ndotv, uint matId,
     if (deltaLength > deltaLimit) delta *= deltaLimit / deltaLength;
     delta += edgeShift;
     float2 refrUv = baseUv + delta;
+    if (any(refrUv < 0.0f) || any(refrUv >= 1.0f)) return baseValid;
     float3 refrColor;
     bool refrValid = glassSceneSample(refrUv, dist, bias, tileUv, refrColor);
     if (!refrValid) return baseValid && !roundGlass;
@@ -3576,7 +3577,7 @@ float roundObjectShadow(float3 p, float3 sun, float4 object, out float off) {
     off = miss / object.z;
     if (t <= 0.0f || dot(toAxis, toAxis) < object.z * object.z * 1.05f) return 0.0f;
     float below = kCounterTop + object.w - (p.y + sun.y * t);
-    return (1.0f - smoothstep(object.z - w, object.z + w, miss)) * smoothstep(-w, w, below) * step(kCounterTop, p.y + sun.y * t);
+    return (1.0f - smoothstep(object.z - w, object.z + w, miss)) * smoothstep(-w, w, below) * smoothstep(kCounterTop - w, kCounterTop + w, p.y + sun.y * t);
 }
 
 // Sunlight reaching a point of the room, coloured where it came through the amber bottle or the vase.
@@ -3604,13 +3605,13 @@ float3 roomSun(float3 p, float3 sun, uint partId) {
         float pipe = abs(length(q) - 0.086f) - 0.0122f;
         light *= 1.0f - (1.0f - smoothstep(-w, w, pipe)) * step(0.02f, s) * smoothstep(-0.024f - w, -0.024f + w, q.x);
     }
-    [branch] if (p.z > 6.514f && partId != 230u && p.x < 0.20f) {
+    [branch] if (p.z > 6.514f && sun.z < -1e-3f && partId != 230u && p.x < 0.20f) {
         // The mirror stands 2 cm off the tiles.
         float s = (6.512f - p.z) / min(sun.z, -1e-3f), w = roomPenumbra(s);
         float2 q = max(abs(p.xy + sun.xy * s - float2(-0.180f, 4.390f)) - float2(0.0f, 0.190f), 0.0f);
         light *= smoothstep(-w, w, length(q) - 0.373f);
     }
-    [branch] if (partId != 234u && p.x < -0.45f) {
+    [branch] if (!sunOverridden() && partId != 234u && p.x < -0.45f) {
         float3 across = norm(cross(sun, float3(0.0f, 1.0f, 0.0f)));
         float3 q = float3(dot(p, across), dot(p, cross(across, sun)), dot(p, sun));
         // The same for the leaves: a circle round all six, wider the further their shadow has come.
@@ -3624,14 +3625,17 @@ float3 roomSun(float3 p, float3 sun, uint partId) {
             if (s > 0.0f) light *= smoothstep(1.0f - w, 1.0f + w, length(d));
         }
     }
-    [branch] if (partId != 231u && p.x < -0.88f) {
-        // The cabinet and its counter stand between the window and the wall beside them.
-        float2 ray = float2(max(sun.x, 1e-3f), min(sun.z, -1e-3f));
-        float2 a = (float2(-0.895f, 6.58f) - p.xz) / ray, b = (float2(0.515f, 5.99f) - p.xz) / ray;
-        float enter = max(max(a.x, a.y), 0.0f), leave = min(b.x, b.y), w = roomPenumbra(enter);
-        float covered = smoothstep(0.0f, 2.0f * w, leave - enter);
-        covered *= 1.0f - smoothstep(kCounterTop - w, kCounterTop + w, p.y + sun.y * enter);
-        light *= 1.0f - covered;
+    [branch] if (partId != 231u && p.y < kCounterTop && (p.z > 5.99f || sun.z > 0.0f) && (p.x < 0.515f || sun.x < 0.0f)) {
+        // The floating cabinet and its counter stand between the window and the wall and floor around them.
+        float3 inv = 1.0f / float3(sun.x < 0.0f ? min(sun.x, -1e-5f) : max(sun.x, 1e-5f),
+                                   sun.y < 0.0f ? min(sun.y, -1e-5f) : max(sun.y, 1e-5f),
+                                   sun.z < 0.0f ? min(sun.z, -1e-5f) : max(sun.z, 1e-5f));
+        float3 a = (float3(-0.895f, 3.109f, 5.99f) - p) * inv;
+        float3 b = (float3(0.515f, kCounterTop, 6.58f) - p) * inv;
+        float3 nearT = min(a, b), farT = max(a, b);
+        float enter = max(max(nearT.x, max(nearT.y, nearT.z)), 0.0f);
+        float leave = min(farT.x, min(farT.y, farT.z));
+        light *= 1.0f - smoothstep(0.0f, 2.0f * roomPenumbra(enter), leave - enter);
     }
     return light;
 }
@@ -3661,7 +3665,7 @@ float roomContact(float3 p, float3 n, uint partId) {
     // Things standing on the counter darken towards it.
     if (partId >= 232u && partId <= 234u && n.y < 0.7f)
         return (1.0f - 0.55f * exp(-max(above, 0.0f) / 0.009f)) * (1.0f - 0.45f * saturate(-n.y) * exp(-max(above, 0.0f) / 0.05f));
-    if (partId == 231u) return 1.0f - 0.35f * exp(-max(above, 0.0f) / 0.010f);
+    if (partId == 231u && above > 0.0f && p.z > 6.51f) return 1.0f - 0.35f * exp(-above / 0.010f);
     return 1.0f;
 }
 
@@ -3730,7 +3734,8 @@ float3 keepsakeVein(float u, float v, float vWidth) {
     float off = abs(place - which) / kVeins, order = hash21(float2(which, 3.7f));
     float aa = max(vWidth, 0.003f);
     float strand = (1.0f - smoothstep(0.004f, 0.007f + aa, off)) * saturate(0.012f / aa);
-    float glow = exp(-off * off * 1500.0f) * 0.16f;
+    float s2 = (1.0f / 3000.0f) + 0.25f * aa * aa;
+    float glow = exp(-0.5f * off * off / s2) * 0.16f * sqrt((1.0f / 3000.0f) / s2);
     float light = (strand + glow) * lerp(1.0f, 0.45f, saturate(abs(which) / kVeins)) * smoothstep(1.02f, 0.86f, abs(v));
     float heart = exp(-6.5f * u) * smoothstep(336.2f, 338.2f, time) * (1.0f - smoothstep(341.5f, 345.5f, time));
     float run;
