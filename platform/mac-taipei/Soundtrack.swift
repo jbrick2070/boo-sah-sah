@@ -778,21 +778,30 @@ func runSoundtrackSelfTest(resourcesURL: URL) throws {
     }
     let bytes = try Data(contentsOf: cut)
     try bytes.prefix(bytes.count * 3 / 4).write(to: cut)
-    var readError = false
-    do {
+    // How much of it can be read, in the same portions as the analysis: up to the prefix, then to the end. A portion
+    // that fails is lost.
+    func readable(prefix: Double) throws -> (frames: Int64, failed: Bool) {
         let input = try AVAudioFile(forReading: cut)
         let pcm = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: 16384)!
-        while input.framePosition < input.length {
-            try input.read(into: pcm, frameCount: AVAudioFrameCount(min(16384, input.length - input.framePosition)))
+        let part = min(input.length, Int64((prefix * input.processingFormat.sampleRate).rounded()))
+        var frames: Int64 = 0
+        while frames < input.length {
+            let limit = frames < part ? part : input.length
+            do { try input.read(into: pcm, frameCount: AVAudioFrameCount(min(16384, limit - frames))) } catch { return (frames, true) }
             if pcm.frameLength == 0 { break }
+            frames += Int64(pcm.frameLength)
         }
-    } catch { readError = true }
+        return (frames, false)
+    }
     for (prefix, early) in [(0.5, 1), (1.95, 0), (360.0, 0)] {
         var starts = 0
         let track = AudioBandAnalyzer.analyze(cut, prefixSeconds: prefix, onPrefix: { _ in starts += 1 })
-        let read = track?.duration ?? 0
-        record("a damaged song keeps what was read, prefix \(prefix) s", starts == early && read > 0.6 && read < 1.9,
-               String(format: "%.2f of 2 s, %@", read, readError ? "read error" : "ended early"))
+        let (frames, failed) = try readable(prefix: prefix)
+        let read = track?.duration ?? 0, blocks = Int((Double(frames) / 800).rounded(.up))
+        record("a damaged song keeps what was read, prefix \(prefix) s",
+               starts == early && read > 0.6 && read < 1.9 && track?.level.count == blocks,
+               String(format: "%.2f of 2 s, %d of %d blocks, %@", read, track?.level.count ?? 0, blocks,
+                      failed ? "read error" : "ended early"))
     }
     // The measured bands must still be in time after a minute, whatever the file's sample rate.
     for rate in [22_050.0, 32_000, 44_100, 48_000] {

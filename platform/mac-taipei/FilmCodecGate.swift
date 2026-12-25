@@ -226,8 +226,9 @@ private func movingCodecGate(_ film: FilmRenderer, _ codec: FilmCodec, settle: (
     desc.usage = .renderTarget
     desc.storageMode = .private
     guard let target = film.pipeline.device.makeTexture(descriptor: desc) else { throw PreviewError("No moving target.") }
-    // Age runs in film time, so a stalled Mac cannot age a picture out. The frames themselves keep real time and
-    // never wait for the worker: a codec too slow for playback still fails.
+    // Real time from here on, for the frames and for the age of a picture, and no frame waits for the worker: a codec
+    // too slow for playback fails every attempt. Another program holding the Mac up costs one attempt.
+    codec.timeForGate = nil
     for attempt in 1...3 {
         try settle()
         codec.invalidate()
@@ -237,7 +238,6 @@ private func movingCodecGate(_ film: FilmRenderer, _ codec: FilmCodec, settle: (
         for index in 0..<90 {
             try autoreleasepool {
                 let seconds = 250 + Double(index) / 60
-                codec.timeForGate = seconds
                 let begin = ProcessInfo.processInfo.systemUptime
                 let result = try film.renderFilmRasterAndWait(to: target, filmSeconds: seconds, codecHijackActive: true)
                 let usedScale = film.demoMesh?.lastFrameScaled == true

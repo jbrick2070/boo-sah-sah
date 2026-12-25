@@ -89,19 +89,23 @@ func runFilmMotionBlurGate(_ film: FilmRenderer) throws {
                             ("interpolation", { mesh.interpolate = true }, { mesh.interpolate = false })] {
         let available = name == "interpolation" ? mesh.supportsInterpolation : mesh.supportsTemporal
         guard available else { print("SKIP: \(name) unavailable here"); continue }
-        func pair(blur: Bool) throws -> Frame { _ = try frame(236 - step, blur: blur); return try frame(236, blur: blur) }
+        // Interpolation draws its first in-between frame after four frames in a row.
+        func settled(blur: Bool) throws -> Frame {
+            for back in [3.0, 2, 1] { _ = try frame(236 - back * step, blur: blur) }
+            return try frame(236, blur: blur)
+        }
         var active: Bool {
-            name == "interpolation" ? mesh.interpolation?.primed == true && mesh.interpolation?.failed == false
+            name == "interpolation" ? mesh.interpolation?.pair != nil && mesh.interpolation?.failed == false
                                     : mesh.lastTemporal != nil
         }
-        let control = try pair(blur: true)
+        let control = try settled(blur: true)
         on()
         defer { off() }
         mesh.resetTemporal()
-        let sharp = try pair(blur: false)
+        let sharp = try settled(blur: false)
         try check(active, "\(name) did not run without blur")
         mesh.resetTemporal()
-        let blurred = try pair(blur: true)
+        let blurred = try settled(blur: true)
         try check(active, "\(name) did not run with blur")
         let amount = difference(blurred, sharp)
         try check(amount > 0.05, "no blur with \(name): \(amount)")

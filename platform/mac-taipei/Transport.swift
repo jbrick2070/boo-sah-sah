@@ -172,6 +172,9 @@ final class FilmTransportClock {
         lastSeenUptime = ProcessInfo.processInfo.systemUptime
     }
 
+    /// Within half a sample of the end counts as the end.
+    private var endThreshold: Double { max(0.0, durationSeconds - 0.5 / Double(sampleRate)) }
+
     private func syncEndStateIfNeeded() {
         if playhead.isPlaying {
             notePosition()
@@ -183,7 +186,7 @@ final class FilmTransportClock {
         // carried forward, then tells the end from any other stop. Any other stop can read a few ms early.
         let now = playhead.currentTime
         let projected = lastSeenSeconds + (ProcessInfo.processInfo.systemUptime - lastSeenUptime)
-        if now >= durationSeconds - 0.05 || (now < 0.05 && projected >= durationSeconds - 0.5) {
+        if now >= endThreshold || (now < 0.05 && projected >= durationSeconds - 0.5) {
             reachedEnd = true
         } else if now < lastSeenSeconds {
             // Stopped by something else (output device change, interruption): stay paused where it was.
@@ -194,8 +197,7 @@ final class FilmTransportClock {
     var isAtEnd: Bool {
         syncEndStateIfNeeded()
         if reachedEnd { return true }
-        let eps = 0.5 / Double(sampleRate)
-        return !playhead.isPlaying && durationSeconds > 0 && playhead.currentTime >= durationSeconds - eps
+        return !playhead.isPlaying && durationSeconds > 0 && playhead.currentTime >= endThreshold
     }
 
     var isPlaying: Bool {
@@ -269,7 +271,6 @@ final class FilmTransportClock {
             playbackDesired = false
             playhead.pause()
         }
-        let endThreshold = max(0.0, durationSeconds - (0.5 / Double(sampleRate)))
         if durationSeconds > 0 && clamped >= endThreshold {
             // Film plays once and stops at the end on its last frame (no loop wrap).
             reachedEnd = true
@@ -514,7 +515,8 @@ func runTransportSelfTest() throws {
     // 5b. A stop the app did not ask for (device change, interruption) keeps the position, also just before the end
     // and also if the player then reads 0 or a little less. A rewind to 0 just before the end is how it finishes.
     for (stop, reads, ends) in [(180.0, 180.0, false), (180.0, 0, false),
-                                (359.75, 359.75, false), (359.75, 359.74, false), (359.75, 0, true)] {
+                                (359.75, 359.75, false), (359.75, 359.74, false), (359.975, 359.975, false),
+                                (359.75, 0, true)] {
         let interruptedHead = SimulatedAudioPlayhead(duration: durationSeconds)
         let interruptedClock = FilmTransportClock(playhead: interruptedHead,
                                                   sampleRate: sampleRate,

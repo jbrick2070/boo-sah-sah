@@ -191,8 +191,8 @@ func runDirectorGate(_ film: FilmRenderer) throws {
     try checkMovingDirector(film, director: director)
 }
 
-// Age runs in film time, so a stalled Mac cannot age a prediction out. After the warm-up the frames keep real time
-// and never wait for a model prediction.
+// Real time, for the frames and for the age of a prediction, and after the warm-up no frame waits for the model: one too
+// slow for playback fails every attempt. Another program holding the Mac up costs one attempt.
 private func checkMovingDirector(_ film: FilmRenderer, director: FilmDirector) throws {
     let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 2560, height: 1440, mipmapped: false)
     desc.storageMode = .private
@@ -204,10 +204,10 @@ private func checkMovingDirector(_ film: FilmRenderer, director: FilmDirector) t
     pass.colorAttachments[0].storeAction = .store
     film.director = director
     defer { film.director = nil }
+    director.timeForGate = nil
     for attempt in 1...3 {
         try waitForDirector(director)
         director.reset()
-        director.timeForGate = 154
         _ = director.evaluate(seconds: 154, edition: film.edition, envelope: 0.5, playing: true)
         try waitForDirector(director)
         var timings = [Double]()
@@ -218,7 +218,6 @@ private func checkMovingDirector(_ film: FilmRenderer, director: FilmDirector) t
                 guard let cmd = film.pipeline.queue.makeCommandBuffer() else { throw PreviewError("Moving director command.") }
                 let start = ProcessInfo.processInfo.systemUptime
                 let seconds = 154 + Double(i) / 60
-                director.timeForGate = seconds
                 var live = FilmLiveControls()
                 live.directorEnvelope = 0.5 + 0.4 * sin(Float(i) / 15)
                 let state = try film.encodeFilmRaster(cmd, to: pass, filmSeconds: seconds, live: live)

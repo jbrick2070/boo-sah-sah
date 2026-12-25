@@ -1794,11 +1794,11 @@ func printHelp() {
     }
     if !arguments.isEmpty, arguments[0] == "--bphys-dump" {
         guard arguments.count == 3,
-              let seconds = Float(arguments[2]), seconds.isFinite else {
+              let seconds = Double(arguments[2]), seconds.isFinite else {
             throw PreviewError("Usage: TaipeiPreview --bphys-dump <track> <seconds>")
         }
-        try checkFilmSeconds(Double(seconds))
-        try runBakedPhysicsDump(resourcesURL: resources, track: arguments[1], seconds: seconds)
+        try checkFilmSeconds(seconds)
+        try runBakedPhysicsDump(resourcesURL: resources, track: arguments[1], seconds: Float(seconds))
         return
     }
     if !arguments.isEmpty, arguments[0] == "--birds-dump" {
@@ -2621,11 +2621,14 @@ func printHelp() {
             let checkCleanOutput = cleanOutput
             #endif
             var jumped = false, scrubbed = false
+            // Where the last key left the film, and when.
+            var lastKey: (film: Double, uptime: Double)?
             if let delays = inputDelays {
                 let rate = Int64(transportClock.sampleRate)
-                let tolerance = rate / 4 // The score keeps playing during key handling.
+                let tolerance = rate / 4
                 let onTransport = renderer.onTransport
-                DispatchQueue.main.asyncAfter(deadline: .now() + delays.jump) {
+                // Presses a key. The film plays on meanwhile, so its position may be ahead by the time that took.
+                @MainActor func press(_ name: String, _ characters: String, _ keyCode: UInt16) -> (before: Int64, after: Int64, took: Int64) {
                     guard let ev = NSEvent.keyEvent(
                         with: .keyDown,
                         location: .zero,
@@ -2633,55 +2636,49 @@ func printHelp() {
                         timestamp: ProcessInfo.processInfo.systemUptime,
                         windowNumber: window.windowNumber,
                         context: nil,
-                        characters: "4",
-                        charactersIgnoringModifiers: "4",
+                        characters: characters,
+                        charactersIgnoringModifiers: characters,
                         isARepeat: false,
-                        keyCode: 21
+                        keyCode: keyCode
                     ) else {
-                        fputs("Live input failed to create key 4.\n", stderr)
+                        fputs("Live input failed to create the key \(name).\n", stderr)
                         exit(1)
                     }
-                    renderer.onTransport = { jumped = true; onTransport?() }
+                    var handled = false
+                    renderer.onTransport = { handled = true; onTransport?() }
+                    let begin = ProcessInfo.processInfo.systemUptime, before = transportClock.currentSample
                     view.keyDown(with: ev)
                     renderer.onTransport = onTransport
-                    let sample = transportClock.currentSample
-                    let t = Double(sample) / Double(rate)
-                    guard jumped, abs(sample - 150 * rate) <= tolerance else {
-                        fputs("Live input key 4 handled=\(jumped), expected 150s, got \(t)s.\n", stderr)
+                    let playing = transportClock.isPlaying, after = transportClock.currentSample
+                    let end = ProcessInfo.processInfo.systemUptime
+                    guard handled, playing else {
+                        fputs("Live input key \(name): handled=\(handled), playing afterwards=\(playing).\n", stderr)
                         exit(1)
                     }
+                    lastKey = (Double(after) / Double(rate), end)
+                    return (before, after, Int64((end - begin) * Double(rate)))
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + delays.jump) {
+                    let key = press("4", "4", 21)
+                    let t = Double(key.after) / Double(rate)
+                    guard (-tolerance...tolerance + key.took).contains(key.after - 150 * rate) else {
+                        fputs("Live input key 4: expected 150s, got \(t)s.\n", stderr)
+                        exit(1)
+                    }
+                    jumped = true
                     let sceneID = renderer.filmRenderer.sceneState(at: t).id
                     print(String(format: "live input | key 4 -> scene=%@ t=%.2fs", sceneID, t))
                     fflush(stdout)
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + delays.scrub) {
-                    let rightChar = String(UnicodeScalar(NSRightArrowFunctionKey)!)
-                    guard let ev = NSEvent.keyEvent(
-                        with: .keyDown,
-                        location: .zero,
-                        modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime,
-                        windowNumber: window.windowNumber,
-                        context: nil,
-                        characters: rightChar,
-                        charactersIgnoringModifiers: rightChar,
-                        isARepeat: false,
-                        keyCode: 124
-                    ) else {
-                        fputs("Live input failed to create the Right key.\n", stderr)
+                    let key = press("Right", String(UnicodeScalar(NSRightArrowFunctionKey)!), 124)
+                    let delta = key.after - key.before
+                    guard (-tolerance...tolerance + key.took).contains(delta - 5 * rate) else {
+                        fputs("Live input Right: expected +\(5 * rate) samples, got \(delta).\n", stderr)
                         exit(1)
                     }
-                    renderer.onTransport = { scrubbed = true; onTransport?() }
-                    let before = transportClock.currentSample
-                    view.keyDown(with: ev)
-                    renderer.onTransport = onTransport
-                    let sample = transportClock.currentSample
-                    let delta = sample - before
-                    guard scrubbed, abs(delta - 240_000) <= tolerance else {
-                        fputs("Live input Right handled=\(scrubbed), expected +240000 samples, got \(delta).\n", stderr)
-                        exit(1)
-                    }
-                    let t = Double(sample) / Double(rate)
+                    scrubbed = true
+                    let t = Double(key.after) / Double(rate)
                     let sceneID = renderer.filmRenderer.sceneState(at: t).id
                     print(String(format: "live input | key Right (+5s) -> scene=%@ t=%.2fs", sceneID, t))
                     fflush(stdout)
@@ -2694,6 +2691,15 @@ func printHelp() {
                     fputs("Live input incomplete after \(dur)s (key 4=\(jumped), Right=\(scrubbed)).\n", stderr)
                     exit(1)
                 }
+                let filmNow = transportClock.currentSeconds
+                if let lastKey {
+                    let passed = ProcessInfo.processInfo.systemUptime - lastKey.uptime
+                    guard transportClock.isPlaying, abs(filmNow - lastKey.film - passed) <= 0.5 else {
+                        fputs(String(format: "Live input: %.2fs after the last key the film had gone on by %.2fs.\n",
+                                     passed, filmNow - lastKey.film), stderr)
+                        exit(1)
+                    }
+                }
                 awaitFilmEvents(until: .now() + 2, ready: {
                     !requireEnd || (transportClock.isAtEnd && audit.reached(expectedDuration))
                 }) {
@@ -2703,11 +2709,11 @@ func printHelp() {
                     renderer.score?.stop()
                     renderer.soundtrack?.apply()
                     awaitFilmEvents(until: .now() + 2, ready: { audit.drained }) {
-                        finishAudit(ended)
+                        finishAudit(ended, inputThrough: lastKey == nil ? nil : filmNow)
                     }
                 }
             }
-            @MainActor func finishAudit(_ ended: Bool) {
+            @MainActor func finishAudit(_ ended: Bool, inputThrough: Double?) {
                 if let failure = renderer.recordedLiveCommandFailure() {
                     fputs("Live dry-run had a failed Metal command buffer: \(failure)\n", stderr)
                     exit(1)
@@ -2722,6 +2728,11 @@ func printHelp() {
                 }
                 if requireEnd && !ended {
                     fputs("Live playback failed: score never reached its end.\n", stderr)
+                    exit(1)
+                }
+                if let inputThrough, stats.lastFilm < inputThrough - 1 {
+                    fputs(String(format: "Live input: the last picture shows %.2fs, the film had reached %.2fs.\n",
+                                 stats.lastFilm, inputThrough), stderr)
                     exit(1)
                 }
                 let recorded = renderer.recordedLiveGpuTimings()
