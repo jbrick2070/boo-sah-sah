@@ -442,7 +442,14 @@ final class FilmMeshRenderer {
 
     private let bindings: FilmBindingsManifest
     private let bakedEvaluator: BakedPhysicsEvaluator
-    private let sceneHandle: OpaquePointer
+    /// Frees the scene with the renderer, and also when the renderer's initializer throws.
+    private final class SceneOwner {
+        let handle: OpaquePointer
+        init(_ handle: OpaquePointer) { self.handle = handle }
+        deinit { boo_film_scene_destroy(handle) }
+    }
+    private let sceneOwner: SceneOwner
+    private var sceneHandle: OpaquePointer { sceneOwner.handle }
     /// CPU views of the scene's immutable geometry; valid for the lifetime of `sceneHandle`.
     private let sceneStatic: BooFilmStaticBuffers
 
@@ -1139,10 +1146,10 @@ final class FilmMeshRenderer {
         let rawScene: OpaquePointer? = StartupTrace.span("scene geometry assembly") { bmeshViews.withUnsafeBufferPointer { viewsPtr in
             boo_film_scene_create(viewsPtr.baseAddress, UInt32(viewsPtr.count), true, &staticBufs, &sceneErr, sceneErr.count)
         } }
-        guard let validScene = rawScene else {
+        guard let rawScene else {
             throw PreviewError("boo_film_scene_create failed: \(String(cString: sceneErr))")
         }
-        self.sceneHandle = validScene
+        self.sceneOwner = SceneOwner(rawScene)
         self.sceneStatic = staticBufs
 
         guard staticBufs.vertex_stride == 64,
@@ -1154,7 +1161,6 @@ final class FilmMeshRenderer {
               let fPtr = staticBufs.first_indices,
               let lPtr = staticBufs.city_lights,
               let cPtr = staticBufs.city_light_cells else {
-            boo_film_scene_destroy(validScene)
             throw PreviewError("Invalid static buffers returned by boo_film_scene_create.")
         }
 
@@ -1183,14 +1189,12 @@ final class FilmMeshRenderer {
               let cb = device.makeBuffer(length: cbBytes, options: .storageModePrivate),
               let sirenBuf = device.makeBuffer(length: sirenBytes, options: .storageModePrivate),
               let verBuf = device.makeBuffer(length: 64, options: .storageModePrivate) else {
-            boo_film_scene_destroy(validScene)
             throw PreviewError("Could not allocate film static Metal buffers.")
         }
         taipeiSirenWeights(sirenStage.contents().assumingMemoryBound(to: UInt16.self))
         var pRing: [MTLBuffer] = []
         for slot in 0..<Self.frameRingSlots {
             guard let pBuf = device.makeBuffer(length: particleBufBytes, options: .storageModePrivate) else {
-                boo_film_scene_destroy(validScene)
                 throw PreviewError("Could not allocate film live particle buffer [\(slot)].")
             }
             pBuf.label = "Film GpuLiveParticle [\(slot)]"
@@ -1206,7 +1210,6 @@ final class FilmMeshRenderer {
 
         guard let uploadCmd = queue.makeCommandBuffer(),
               let blit = uploadCmd.makeBlitCommandEncoder() else {
-            boo_film_scene_destroy(validScene)
             throw PreviewError("Could not create film static buffer blit encoder.")
         }
         blit.label = "Upload film static buffers"
@@ -1232,7 +1235,6 @@ final class FilmMeshRenderer {
         uploadCmd.commit()
         uploadCmd.waitUntilCompleted()
         guard uploadCmd.status == .completed else {
-            boo_film_scene_destroy(validScene)
             throw PreviewError("Film static buffer upload failed: \(String(describing: uploadCmd.error))")
         }
         StartupTrace.record("scene buffer upload", since: staticStart)
@@ -1253,7 +1255,6 @@ final class FilmMeshRenderer {
         for slot in 0..<Self.frameRingSlots {
             guard let instBuf = device.makeBuffer(length: initialInstCap * 112, options: .storageModeShared),
                   let defBuf = device.makeBuffer(length: initialDeformBytes, options: .storageModeShared) else {
-                boo_film_scene_destroy(validScene)
                 throw PreviewError("Could not allocate film per-frame ring buffers.")
             }
             instBuf.label = "Film sceneInstances [\(slot)]"
@@ -1356,13 +1357,11 @@ final class FilmMeshRenderer {
         presentPipeline = try present.value()
     }
 
-    deinit {
-        boo_film_scene_destroy(sceneHandle)
-    }
-
-    func beginLiveFrame(sceneID: String, outputHeight: Int) -> BudgetFrame? {
+    /// `measured` is false in the modes whose frames are never timed, ray tracing and interpolation: nothing there
+    /// could step a scene back down, so a cut must not give it full size again.
+    func beginLiveFrame(sceneID: String, outputHeight: Int, measured: Bool = true) -> BudgetFrame? {
         let key = budgetKey(sceneID, outputHeight)
-        let automatic = renderHeightLimit == nil && useMetalFX && supportsMetalFXSpatial
+        let automatic = measured && renderHeightLimit == nil && useMetalFX && supportsMetalFXSpatial
         budgetLock.lock()
         defer { budgetLock.unlock() }
         return automaticBudget.beginFrame(for: key, automatic: automatic)

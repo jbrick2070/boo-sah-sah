@@ -222,7 +222,7 @@ struct DashboardLayout {
     let strings: UiStringsCatalog
     let details: () -> Void
     private weak var view: TaipeiView?
-    private var host: NSHostingView<DemoSurface>?
+    private weak var host: NSHostingView<DemoSurface>? // Owned by the film view; its root view holds this object.
     private var ticker: Timer?
     @Published private(set) var level: HUDLevel = .full
     @Published var onRight = false { didSet { positionCaptions() } }

@@ -271,7 +271,7 @@ final class AudioBandTrack {
 
     func sample(at seconds: Double) -> (low: Float, mid: Float, high: Float, level: Float)? {
         guard !level.isEmpty, seconds.isFinite, seconds >= 0 else { return nil }
-        let index = Int(seconds * Self.blocksPerSecond)
+        let index = Int(seconds * Self.blocksPerSecond + 1e-6) // A sample's time can fall a hair short of its block.
         guard index < level.count else { return nil }
         return (low[index], mid[index], high[index], level[index])
     }
@@ -720,6 +720,12 @@ func runSoundtrackSelfTest(resourcesURL: URL) throws {
     record("failed select keeps the song", !switched && partial.slot == 1 && partial.player === kept && partial.muted,
            "slot \(partial.slot)")
 
+    // Every block edge of the film reads its own block.
+    let ramp = (0..<21_600).map(Float.init)
+    let edges = AudioBandTrack(low: ramp, mid: ramp, high: ramp, level: ramp)
+    let early = ramp.indices.filter { edges.sample(at: Double($0 * 800) / 48_000)?.level != ramp[$0] }.count
+    record("bands at block edges", early == 0, "\(early) of \(ramp.count) read another block")
+
     // Measured bands: 100 Hz for the first second, 8 kHz for the second.
     let tone = FileManager.default.temporaryDirectory.appendingPathComponent("boo-tone-\(UUID().uuidString).wav")
     defer { try? FileManager.default.removeItem(at: tone) }
@@ -761,14 +767,38 @@ func runSoundtrackSelfTest(resourcesURL: URL) throws {
     let cancelled = AudioBandAnalyzer.analyze(tone, isCancelled: { flag.isCancelled }, prefixSeconds: 1,
                                               onPrefix: { _ in flag.cancel() })
     record("cancel after the prefix", flag.isCancelled && cancelled == nil, "no full track")
-    // A file that ends early keeps everything that could be read, not only the prefix.
-    let cut = FileManager.default.temporaryDirectory.appendingPathComponent("boo-cut-\(UUID().uuidString).wav")
+    // A song cut short keeps everything that could be read, not only the prefix. Reading the end of such a FLAC fails
+    // with an error (macOS 27); if another system just ends it early, the first check still holds.
+    let cut = FileManager.default.temporaryDirectory.appendingPathComponent("boo-cut-\(UUID().uuidString).flac")
     defer { try? FileManager.default.removeItem(at: cut) }
-    let bytes = try Data(contentsOf: tone)
+    try autoreleasepool {
+        let input = try AVAudioFile(forReading: tone)
+        let pcm = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: AVAudioFrameCount(input.length))!
+        try input.read(into: pcm)
+        let output = try AVAudioFile(forWriting: cut, settings: [
+            AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: input.processingFormat.sampleRate, AVNumberOfChannelsKey: 1])
+        try output.write(from: pcm)
+    }
+    let bytes = try Data(contentsOf: cut)
     try bytes.prefix(bytes.count * 3 / 4).write(to: cut)
-    let cutTrack = AudioBandAnalyzer.analyze(cut, prefixSeconds: 0.5, onPrefix: { _ in })
-    record("a file cut short keeps what was read", (cutTrack?.duration ?? 0) > 1.3 && (cutTrack?.duration ?? 9) < 1.7,
-           String(format: "%.2f of 2 s", cutTrack?.duration ?? 0))
+    var readError = false
+    do {
+        let input = try AVAudioFile(forReading: cut)
+        let pcm = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: 16384)!
+        while input.framePosition < input.length {
+            try input.read(into: pcm, frameCount: AVAudioFrameCount(min(16384, input.length - input.framePosition)))
+            if pcm.frameLength == 0 { break }
+        }
+    } catch { readError = true }
+    var starts = 0
+    let cutTrack = AudioBandAnalyzer.analyze(cut, prefixSeconds: 0.5, onPrefix: { _ in starts += 1 })
+    let read = cutTrack?.duration ?? 0
+    record("a damaged song keeps what was read", starts == 1 && read > 0.6 && read < 1.9,
+           String(format: "%.2f of 2 s, %@", read, readError ? "read error" : "ended early"))
+    if readError {
+        let unread = AudioBandAnalyzer.analyze(cut, prefixSeconds: 1.95, onPrefix: { _ in starts += 1 })
+        record("no track if the prefix cannot be read", unread == nil && starts == 1, "read error inside the prefix")
+    }
     // The measured bands must still be in time after a minute, whatever the file's sample rate.
     for rate in [22_050.0, 32_000, 44_100, 48_000] {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("boo-drift-\(UUID().uuidString).wav")

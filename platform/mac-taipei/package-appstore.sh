@@ -153,5 +153,6 @@ cat <<EOF
   Pkg: $PWD/$out_pkg
 
 ==> Built the lightweight player. This edition does not ship on the Mac App Store.
-  To stage the full app that ships, run bash platform/mac-taipei/package-appstore.sh --hud
+  The app that ships is staged with --hud. It needs the built parity preview and five BOO_ variables:
+  see "Package for the full HUD" in platform/mac-taipei/README.md.
 EOF

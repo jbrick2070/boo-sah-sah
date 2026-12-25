@@ -802,7 +802,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         let cpuStart = timing == nil ? 0 : ProcessInfo.processInfo.systemUptime
         let outputHeight = pass.colorAttachments[0].texture?.height ?? Int(view.drawableSize.height)
         let budgetFrame = useRasterThisFrame && sourceRender
-            ? filmRenderer.demoMesh?.beginLiveFrame(sceneID: state.id, outputHeight: outputHeight) : nil
+            ? filmRenderer.demoMesh?.beginLiveFrame(sceneID: state.id, outputHeight: outputHeight,
+                                                    measured: !interpolating && demoRayMode == .raster) : nil
         do {
             #if BOO_FILM_TEMPORAL
             if let saved {

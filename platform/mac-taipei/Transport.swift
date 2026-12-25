@@ -179,12 +179,14 @@ final class FilmTransportClock {
         }
         guard playbackDesired else { return }
         playbackDesired = false
-        // AVAudioPlayer rewinds to 0 when it finishes, so also project from the last position seen.
-        let endZone = durationSeconds - 0.5
+        // AVAudioPlayer rewinds to 0 when it finishes, often before it reports the end. The last position seen,
+        // carried forward, then tells the end from any other stop.
+        let now = playhead.currentTime
+        let rewound = now <= 0 || now < lastSeenSeconds
         let projected = lastSeenSeconds + (ProcessInfo.processInfo.systemUptime - lastSeenUptime)
-        if playhead.currentTime >= endZone || projected >= endZone {
+        if now >= durationSeconds - 0.05 || (rewound && projected >= durationSeconds - 0.5) {
             reachedEnd = true
-        } else {
+        } else if rewound {
             // Stopped by something else (output device change, interruption): stay paused where it was.
             playhead.currentTime = lastSeenSeconds
         }
@@ -510,21 +512,34 @@ func runTransportSelfTest() throws {
         format: "held=%.2fs paused_seek=%.2fs resumed=%.2fs playing=%@",
         heldSeconds, seekWhilePaused, afterResumeSeconds, clock.isPlaying ? "true" : "false"))
 
-    // 5b. A stop the app did not ask for (device change, interruption) keeps the position.
-    let interruptedHead = SimulatedAudioPlayhead(duration: durationSeconds)
-    let interruptedClock = FilmTransportClock(playhead: interruptedHead,
-                                              sampleRate: sampleRate,
-                                              durationSamples: Int64(durationSeconds) * Int64(sampleRate))
-    _ = interruptedClock.resume()
-    interruptedHead.advance(by: 180.0)
-    _ = interruptedClock.currentSeconds
-    interruptedHead.pause()
-    let heldAt = interruptedClock.currentSeconds
-    let okInterrupted = abs(heldAt - 180.0) < 1e-6 && interruptedClock.isPaused && !interruptedClock.isAtEnd
-    let resumedOk = interruptedClock.togglePlayPause() && abs(interruptedClock.currentSeconds - 180.0) < 1e-6
-    record("interrupted playback", okInterrupted && resumedOk, String(
-        format: "held=%.2fs paused=%@ resumed=%@", heldAt,
-        okInterrupted ? "true" : "false", resumedOk ? "true" : "false"))
+    // 5b. A stop the app did not ask for (device change, interruption) keeps the position, also just before the end
+    // and also if the player rewound itself. A rewind just before the end is how the player finishes.
+    for (stop, rewinds, ends) in [(180.0, false, false), (180.0, true, false), (359.75, false, false), (359.75, true, true)] {
+        let interruptedHead = SimulatedAudioPlayhead(duration: durationSeconds)
+        let interruptedClock = FilmTransportClock(playhead: interruptedHead,
+                                                  sampleRate: sampleRate,
+                                                  durationSamples: Int64(durationSeconds) * Int64(sampleRate))
+        _ = interruptedClock.resume()
+        interruptedHead.advance(by: stop)
+        _ = interruptedClock.currentSeconds
+        interruptedHead.pause()
+        if rewinds { interruptedHead.currentTime = 0 }
+        let heldAt = interruptedClock.currentSeconds
+        let okInterrupted = abs(heldAt - (ends ? durationSeconds : stop)) < 1e-6 && interruptedClock.isPaused
+            && interruptedClock.isAtEnd == ends
+        let resumedOk = interruptedClock.togglePlayPause()
+            && abs(interruptedClock.currentSeconds - (ends ? 0 : stop)) < 1e-6
+        record("interrupted at \(stop) s\(rewinds ? ", rewound" : "")", okInterrupted && resumedOk, String(
+            format: "held=%.2fs ok=%@ resumed=%@", heldAt,
+            okInterrupted ? "true" : "false", resumedOk ? "true" : "false"))
+    }
+    // Started at 0 and never looked at until it had finished: that rewind to 0 is the end too.
+    let unseenHead = SimulatedAudioPlayhead(duration: 0.4)
+    let unseenClock = FilmTransportClock(playhead: unseenHead, sampleRate: sampleRate,
+                                         durationSamples: Int64(0.4 * Double(sampleRate)))
+    _ = unseenClock.resume()
+    unseenHead.pause()
+    record("finished unseen", unseenClock.isAtEnd, String(format: "t=%.2fs", unseenClock.currentSeconds))
 
     // 5c. Acts wrap in both directions, restart and paused frame steps.
     let actHead = SimulatedAudioPlayhead(duration: durationSeconds, initialTime: 10.0)
