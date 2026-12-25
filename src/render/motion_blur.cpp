@@ -53,6 +53,7 @@ struct MotionBlurPass::Impl {
     bool createPipeline(ID3D12Device* device) {
         if (attempted) return pipeline != nullptr;
         attempted = true;
+        if (!device) return false;
         const D3D12_DESCRIPTOR_RANGE ranges[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3u, 0u, 0u, 0u},
                                                   {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1u, 0u, 0u, 3u}};
         D3D12_ROOT_PARAMETER params[2]{};
@@ -73,15 +74,29 @@ struct MotionBlurPass::Impl {
         pso.CS = {code.data(), code.size()};
         D3D12_DESCRIPTOR_HEAP_DESC views{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSlots * kViews,
                                          D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0u};
+        const bool deferRs = hasActiveExplicitPsdb(device);
         if (code.empty() || FAILED(device->CreateDescriptorHeap(&views, IID_PPV_ARGS(&heap))) ||
             FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)) ||
-            FAILED(createRootSignatureForPsdb(device, 0u, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)))) {
+            (!deferRs && FAILED(createRootSignatureForPsdb(device, 0u, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root))))) {
             BOO_LOG_WARN("Render", "Motion blur is unavailable; the film plays without it.");
             return false;
         }
         pso.pRootSignature = root.Get();
-        if (FAILED(device->CreateComputePipelineState(&pso, IID_PPV_ARGS(&pipeline))))
+        HRESULT hr = createComputePipelineStateWithSerializedRootSig(
+            device, &pso, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&pipeline));
+        if (!root && FAILED(createRootSignatureForPsdb(device, 0u, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)))) {
+            pipeline.Reset();
+            BOO_LOG_WARN("Render", "Motion blur is unavailable; the film plays without it.");
+            return false;
+        }
+        if (FAILED(hr) && deferRs) {
+            pso.pRootSignature = root.Get();
+            hr = device->CreateComputePipelineState(&pso, IID_PPV_ARGS(&pipeline));
+        }
+        if (FAILED(hr) || !pipeline) {
+            pipeline.Reset();
             BOO_LOG_WARN("Render", "Motion blur pipeline failed; the film plays without it.");
+        }
         return pipeline != nullptr;
     }
 

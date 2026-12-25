@@ -2358,6 +2358,8 @@ float3 sampleDiffuseDirection(float3 normal, inout uint state) {
     return normal * sqrt(1.0 - radius2) + (tangent * cos(phi) + bitangent * sin(phi)) * sqrt(radius2);
 }
 
+float3 keepsakePool(float3 p);
+
 // One cosine-weighted path per receiver. At the second surface, sample both the
 // directional key and an independent diffuse continuation toward the environment.
 // The Lambert cosine/PDF factors cancel for both sampled hemisphere directions.
@@ -2401,6 +2403,8 @@ float3 traceDiffusePath(float3 origin, float3 normal, uint state, out float firs
         objectNormal = a.n.xyz + bary.x * (b.n.xyz - a.n.xyz) + bary.y * (c.n.xyz - a.n.xyz);
     float3 hitNormal = norm(mul(norm(objectNormal), (float3x3)q.CommittedWorldToObject3x4()));
     if (dot(hitNormal, ray.Direction) > 0.0) hitNormal = -hitNormal;
+    [branch] if (keepsakeLightEnabled() && material == 31u && hitNormal.y > 0.7f && (sceneInstances[instance].flags & 0xffffu) == 231u)
+        radiance += reflectance * keepsakePool(p);
     float3 nextOrigin = p + 0.012 * hitNormal;
     float3 key = sceneSunDir();
     float cosine = saturate(dot(hitNormal, key));
@@ -2490,7 +2494,6 @@ float traceAmbientRay(float3 origin, float3 direction, float maxDist) {
 }
 
 float3 keepsakeVein(float u, float v, float vWidth);
-float3 keepsakePool(float3 p);
 
 void traceBathroomGiRay(float3 origin, float3 direction, out float3 giRad, out float occWeight, out float outHitT) {
     RayDesc ray;

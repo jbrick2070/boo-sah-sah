@@ -1039,6 +1039,7 @@ struct InteractiveExploreController {
         boo::AudioEngine& audio,
         bool audioClockReady,
         boo::AppWindow& window) {
+        const bool wasHeld = !boo::isTransportActivelyPlaying(clock.state());
         exploreActive = false;
         activePreset = 0;
         aovMode = 0u;
@@ -1047,6 +1048,9 @@ struct InteractiveExploreController {
         window.setExploreKeyCapture(false);
         clock.resume();
         if (audioClockReady) {
+            if (wasHeld) {
+                audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
+            }
             audio.setExploreAmbient(false);
             audio.setPaused(false);
         }
@@ -1083,6 +1087,19 @@ struct InteractiveExploreController {
         boo::FallbackOrchestrator& orchestrator,
         boo::AppWindow& window) {
         preset1To6 = std::clamp(preset1To6, 1u, 6u);
+        if (soloEngine != 0u) {
+            soloEngine = 0u;
+            settings.disableRT = false;
+            settings.disableCUDA = false;
+            settings.disableTensor = false;
+            settings.disableNVENC = false;
+            settings.enableSignalHijack = false;
+            orchestrator.setDisableRt(false);
+            orchestrator.setDisableCuda(false);
+            orchestrator.setDisableTensor(false);
+            orchestrator.setDisableCodec(false);
+            orchestrator.setCodecSignalHijackActive(false);
+        }
         const boo::ShowVisualMode curMode = boo::resolveShowVisualMode(cueSheet, settings.playbackMode);
 
         double targetSec = 343.5;
@@ -1111,8 +1128,9 @@ struct InteractiveExploreController {
             for (int c = 0; c < 3; ++c) { pEye[c] = cam.eye[c]; pTgt[c] = cam.target[c]; }
             pFov = cam.fovYRadians;
         } else {
+            int64_t rangeStart = 0, rangeEnd = 0;
             if (cueSheet.durationSamples >= boo::TimelineClock::kFullFilmSamples &&
-                settings.playbackMode != boo::PlaybackMode::FullFilm) {
+                (settings.playbackMode != boo::PlaybackMode::FullFilm || clock.getLoopRange(rangeStart, rangeEnd))) {
                 settings.playbackMode = boo::PlaybackMode::FullFilm;
                 clock.clearLoopRange();
                 clock.setLoopEnabled(settings.loop);
@@ -1955,7 +1973,13 @@ int main(int argc, char** argv) {
     CueSheet cueSheet{};
     ValidationReport cueReport{};
     const auto resolvedCue = resolveResourcePath(settings.cuePath);
-    if (!loadCueSheetFromFile(resolvedCue, cueSheet, cueReport)) {
+    constexpr int64_t kMaxCueDurationSamples = 86400LL * TimelineClock::kDefaultSampleRate;
+    bool cueLoaded = loadCueSheetFromFile(resolvedCue, cueSheet, cueReport);
+    if (cueLoaded && cueSheet.durationSamples > kMaxCueDurationSamples) {
+        cueReport.addError("INVALID_DURATION", "duration_samples exceeds 24-hour transport limit");
+        cueLoaded = false;
+    }
+    if (!cueLoaded) {
         for (const auto& iss : cueReport.issues) {
             BOO_LOG_WARN("Cues", "[" + iss.code + "] " + iss.message);
         }
@@ -2568,7 +2592,15 @@ int main(int argc, char** argv) {
         BOO_LOG_INFO("Audio", "Timeline samples presented during graphics warm-up: " + std::to_string(prerollAudioSamples));
     }
     clock.start(audioClockReady, settings.loop || isSoloOrLoopMode);
-    if(settings.startSeconds>0) { clock.seekToSeconds(settings.startSeconds); if(audioClockReady)audio.resetPhase(static_cast<uint64_t>(clock.currentSample())); }
+    if (settings.startSeconds > 0.0) {
+        int64_t targetSample = TimelineClock::secondsToSamples(settings.startSeconds, clock.sampleRate());
+        int64_t rangeStart = 0, rangeEnd = 0;
+        if (clock.getLoopRange(rangeStart, rangeEnd)) {
+            targetSample = std::clamp(targetSample, rangeStart, std::max(rangeStart, rangeEnd - clock.sampleRate() / 60));
+        }
+        clock.seekToSample(targetSample);
+        if (audioClockReady) audio.resetPhase(static_cast<uint64_t>(clock.currentSample()));
+    }
     if (audioClockReady && !window.closeRequested()) audio.setPaused(false);
     const int64_t initialSample = clock.currentSample();
     size_t lastActIdx = SIZE_MAX;
@@ -2749,11 +2781,15 @@ int main(int argc, char** argv) {
         if (previous.customRange) clock.setLoopRange(modeRange.startSample, modeRange.endSample);
         else clock.clearLoopRange();
         clock.setLoopEnabled(previous.loop);
-        clock.seekToSample(previous.sample);
-        if (previous.paused) clock.pause();
-        else clock.resume();
+        if (previous.ended) {
+            clock.restoreEnded(previous.sample);
+        } else {
+            clock.seekToSample(previous.sample);
+            if (previous.paused) clock.pause();
+            else clock.resume();
+        }
         if (audioClockReady) {
-            audio.resetPhase(static_cast<uint64_t>(previous.sample));
+            audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
             audio.setExploreAmbient(previous.exploring);
             audio.setPaused(previous.paused || previous.ended);
         }
@@ -2790,8 +2826,7 @@ int main(int argc, char** argv) {
         }
         BOO_LOG_INFO("Render", "Closed A/B comparison; HUD=" + std::to_string(hudMode));
     };
-    auto applyAllEnginesRestored = [&]() {
-        leaveNpuView();
+    auto clearSoloIsolation = [&]() {
         interactiveCtrl.soloEngine = 0u;
         settings.disableRT = false;
         settings.disableCUDA = false;
@@ -2803,10 +2838,12 @@ int main(int argc, char** argv) {
         orchestrator.setDisableTensor(false);
         orchestrator.setDisableCodec(false);
         orchestrator.setCodecSignalHijackActive(false);
-        settings.playbackMode = PlaybackMode::FullFilm;
-        clock.clearLoopRange();
-        clock.setLoopEnabled(settings.loop);
         interactiveCtrl.hasPrevState = false;
+    };
+    auto applyAllEnginesRestored = [&]() {
+        leaveNpuView();
+        clearSoloIsolation();
+        enterFullFilm();
     };
 
     // Neural settings may ask for networks that were never built here (the command line, or a recovery onto a
@@ -3389,15 +3426,16 @@ int main(int argc, char** argv) {
                     running = false;
                     break;
                 case TransportCommand::TogglePlayPause: {
+                    const bool wasHeld = !isTransportActivelyPlaying(clock.state());
                     const bool startsOver = clock.state() == TransportState::Ended;
                     clock.togglePause();
                     if (startsOver) {
                         // The same clean start as a loop: a viewer's own track plays on through a solo.
                         orchestrator.resetTo(clock.currentSeconds());
-                        if (audioClockReady &&
-                            (!audio.hasExternalAudioFile() || !inSoloRange())) {
-                            audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
-                        }
+                    }
+                    if (wasHeld && audioClockReady &&
+                        (!audio.hasExternalAudioFile() || !inSoloRange())) {
+                        audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
                     }
                     audio.setPaused(!isTransportActivelyPlaying(clock.state()));
                     break;
@@ -3855,8 +3893,11 @@ int main(int argc, char** argv) {
                 case TransportCommand::SelectModeCUDA:
                 case TransportCommand::SelectModeFinale: {
                     leaveNpuView();
+                    const bool leavingPillSolo = interactiveCtrl.soloEngine != 0u;
                     if (cmd == TransportCommand::SelectModeFull) {
                         applyAllEnginesRestored();
+                    } else if (leavingPillSolo) {
+                        clearSoloIsolation();
                     }
                     if (cmd == TransportCommand::SelectModeRT) settings.playbackMode = PlaybackMode::SoloRT;
                     if (cmd == TransportCommand::SelectModeTensor) settings.playbackMode = PlaybackMode::SoloTensor;
@@ -3872,6 +3913,9 @@ int main(int argc, char** argv) {
                         if (audioClockReady) {
                             audio.resetPhase(static_cast<uint64_t>(std::max<int64_t>(0, clock.currentSample())));
                         }
+                    } else if (leavingPillSolo && inSoloRange()) {
+                        clock.clearLoopRange();
+                        clock.setLoopEnabled(settings.loop);
                     }
                     break;
                 }

@@ -636,7 +636,7 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
         } else if (a == "--start-seconds") {
             const auto* v = requireNext(i, a); if (!v) return false;
             if (!readNumber(a, *v, ioSettings.startSeconds, outError)) return false;
-            ioSettings.startSeconds = std::max(0.0, ioSettings.startSeconds);
+            ioSettings.startSeconds = std::clamp(ioSettings.startSeconds, 0.0, 86400.0);
         } else if (a == "--duration-seconds") {
             const auto* v = requireNext(i, a); if (!v) return false;
             double seconds = 0.0;

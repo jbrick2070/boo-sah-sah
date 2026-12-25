@@ -4525,6 +4525,7 @@ void TrilogyMeshRenderer::recordOrbital(void* commandList, const FrameContext& f
         s.lastStats = {};
         s.hits = s.queries = s.denoiseMode = 0;
         s.verified = false;
+        s.activeDeforming = nullptr;
         // No birds fly here. Left over from the last city frame, they would let the workout governor read this
         // very cheap shot as room for more.
         s.lastBirdCount = 0;

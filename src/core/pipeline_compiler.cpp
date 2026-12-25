@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <exception>
 #include <mutex>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -16,6 +17,7 @@ namespace boo {
 
 namespace {
 std::atomic<int> gSlowDriverMs{0};
+std::atomic<bool> gFailThreadLaunchForTest{false};
 void slowDriverCompilePause() {
     const int ms = gSlowDriverMs.load(std::memory_order_relaxed);
     if (ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
@@ -24,6 +26,9 @@ void slowDriverCompilePause() {
 
 void setSimulatedSlowDriverMs(int ms) { gSlowDriverMs.store(ms > 0 ? ms : 0, std::memory_order_relaxed); }
 int simulatedSlowDriverMs() { return gSlowDriverMs.load(std::memory_order_relaxed); }
+void setSimulatedThreadLaunchFailureForTest(bool fail) noexcept {
+    gFailThreadLaunchForTest.store(fail, std::memory_order_relaxed);
+}
 
 struct PipelineCompiler::State {
     std::mutex mutex;
@@ -52,9 +57,7 @@ void PipelineCompiler::start(std::string name, uint64_t shaderBytes, std::functi
     StartupProgress::instance().shaderQueued(shaderBytes);
     const uint32_t task = StartupProgress::instance().taskBegin(StartupWork::Shaders, name);
     State* s = state_.get();
-    std::lock_guard<std::mutex> lock(s->mutex);
-    ++s->pending;
-    s->threads.emplace_back([s, task, name = std::move(name), shaderBytes, create = std::move(create)] {
+    auto run = [s, task, name = std::move(name), shaderBytes, create = std::move(create)] {
         const auto t0 = std::chrono::steady_clock::now();
         bool ok = false;
         try {
@@ -76,7 +79,23 @@ void PipelineCompiler::start(std::string name, uint64_t shaderBytes, std::functi
         --s->pending;
         if (!ok) s->allSucceeded = false;
         s->done.notify_all();
-    });
+    };
+    {
+        std::lock_guard<std::mutex> lock(s->mutex);
+        ++s->pending;
+        try {
+            if (gFailThreadLaunchForTest.load(std::memory_order_relaxed)) {
+                throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+            }
+            s->threads.emplace_back(run);
+            return;
+        } catch (...) {
+            try {
+                BOO_LOG_WARN("Startup", "Pipeline worker thread unavailable; compiling inline.");
+            } catch (...) {}
+        }
+    }
+    run();
 }
 
 bool PipelineCompiler::waitAll() {

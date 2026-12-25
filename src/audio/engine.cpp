@@ -2206,11 +2206,11 @@ void AudioEngine::audioThreadMain() noexcept {
     const uint32_t initSlot = selectedTrackSlot_.load(std::memory_order_acquire);
     const CustomAudioTrack48k* appliedTrack = resolveSlotTrack(initSlot, initWaiting);
     synth.setCustomTrack(appliedTrack);
+    uint64_t appliedPhaseGen = phaseResetGen_.load(std::memory_order_acquire);
     const uint64_t initSample = appliedTrack
         ? ((initialPlayedCounter_ > 0) ? lastSongSamplePos_.load(std::memory_order_relaxed) : 0ULL)
         : pendingPhaseSample_.load(std::memory_order_relaxed);
     synth.reset(initSample, 0.0f);
-    uint64_t appliedPhaseGen = phaseResetGen_.load(std::memory_order_acquire);
     publishVoiceAck(appliedSwitchGen);
 
     while (!stopRequested_.load(std::memory_order_acquire)) {

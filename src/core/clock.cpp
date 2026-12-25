@@ -164,14 +164,22 @@ void TimelineClock::seekRelativeSeconds(int seconds) {
     seekWithinRange(currentSample_ + static_cast<int64_t>(seconds) * sampleRate_);
 }
 
+void TimelineClock::restoreEnded(int64_t restingSample) {
+    seekToSample(restingSample);
+    state_ = TransportState::Ended;
+}
+
 // A step or a jog stays in the act a Solo is showing. Its end belongs to the next act, so the last stop is one
-// frame earlier. The whole film has no next act and keeps its closing sample.
+// frame earlier, or the picture already on screen when that is later still: ending or stepping forward never
+// shows an earlier one. The whole film has no next act and keeps its closing sample.
 void TimelineClock::seekWithinRange(int64_t targetSample) {
     seekToSample(std::clamp(targetSample, activeStartSample(), lastRestingSample()));
 }
 
 int64_t TimelineClock::lastRestingSample() const noexcept {
-    return hasCustomLoopRange_ ? std::max(loopStartSample_, loopEndSample_ - frameSamples()) : durationSamples_;
+    if (!hasCustomLoopRange_) return durationSamples_;
+    const int64_t lastFrame = std::max(loopStartSample_, loopEndSample_ - frameSamples());
+    return currentSample_ < loopEndSample_ ? std::max(lastFrame, currentSample_) : lastFrame;
 }
 
 void TimelineClock::seekToSeconds(double seconds) {

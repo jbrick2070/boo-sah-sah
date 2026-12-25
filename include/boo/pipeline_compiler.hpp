@@ -45,5 +45,6 @@ long compileWhilePainting(std::string name, uint64_t shaderBytes, const std::fun
 // changes nothing.
 void setSimulatedSlowDriverMs(int ms);
 int simulatedSlowDriverMs();
+void setSimulatedThreadLaunchFailureForTest(bool fail) noexcept;
 
 } // namespace boo

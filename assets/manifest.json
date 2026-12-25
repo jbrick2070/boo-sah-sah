@@ -224,7 +224,7 @@
       "upstream_sources": [
         "https://github.com/NVIDIA-RTX/RTXDI"
       ],
-      "sha256": "bed50a008d12d48eddb6dd029d40ceb75fb282093fbf7dc77dde0559fe4ca5c3"
+      "sha256": "e25b25a34f6efec5a9df17a97a284f8fe055389f684e9b4afda95cc4bc245810"
     },
     {
       "id": "model_madame_n_director_xml",

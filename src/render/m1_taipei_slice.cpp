@@ -215,6 +215,7 @@ bool soloWipeTimeline(ShowVisualMode mode, const FrameContext& frame,
                       AbCompareEngine& engine, float& ratio) noexcept {
     if (frame.qualityPreset == QualityPresetId::Lite || frame.qualityPreset == QualityPresetId::Safe ||
         frame.interactive.exploreActive || frame.interactive.aovMode != 0u ||
+        frame.neural.solo != NeuralSolo::None ||
         (frame.showOverlay && frame.hudMode == 2u)) return false;
     int64_t localSample = frame.samplePosition;
     if (frame.playbackMode != PlaybackMode::FullFilm) {
@@ -4168,7 +4169,7 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
     const bool orbitalOnly = orbital && ctx.interactive.aovMode == 0 && !ctx.interactive.accumulate;
     // Only the city's surfaces, glass and sky sample the caustic field, and the orbital view draws none of them.
     // A benchmark keeps its fixed workload.
-    const bool fieldUnused = orbitalOnly && !d3d.benchmark();
+    const bool fieldUnused = orbital && !d3d.benchmark();
     if (isCanonicalPass) {
         tensorFieldIdle = fieldUnused;
         if (fieldUnused) livePillars[2] = {};
@@ -5857,9 +5858,10 @@ bool M1TaipeiSliceEffect::renderHeadlessCanvasForTest(
             kHeadlessSlot, true, false, wantAbSplice && abCompareEngine_ == AbCompareEngine::NPU, false, false, matchedResolve);
 
         if (wantAbSplice) {
+            const bool sameProducers = sameProducersInComparisonForTest_;
             const bool abDxr    = (abCompareEngine_ == AbCompareEngine::RT)     ? false : canonDxr;
-            const bool abCuda   = (abCompareEngine_ == AbCompareEngine::CUDA)   ? false : canonCuda;
-            const bool abTensor = (abCompareEngine_ == AbCompareEngine::Tensor) ? false : canonTensor;
+            const bool abCuda   = (abCompareEngine_ == AbCompareEngine::CUDA && !sameProducers)   ? false : canonCuda;
+            const bool abTensor = (abCompareEngine_ == AbCompareEngine::Tensor && !sameProducers) ? false : canonTensor;
             impl_->recordScenePipelineToCanvas(
                 d3d_, cmd, ctx, frameGrade,
                 abDxr, abCuda, abTensor,
@@ -6111,9 +6113,12 @@ bool M1TaipeiSliceEffect::renderHeadlessAbCompareForTest(
     const bool canonDxr    = !disableRT_ && activeSpec_.allowDxr;
     const bool canonCuda   = !disableCUDA_ && activeSpec_.allowCuda;
     const bool canonTensor = !disableTensor_ && activeSpec_.allowTensor;
+    const bool sameProducers = sameProducersInComparisonForTest_;
     const bool abDxr       = (abCompareEngine_ == AbCompareEngine::RT)     ? false : canonDxr;
-    const bool abCuda      = (abCompareEngine_ == AbCompareEngine::CUDA)   ? false : canonCuda;
-    const bool abTensor    = (abCompareEngine_ == AbCompareEngine::Tensor) ? false : canonTensor;
+    const bool abCuda      = (abCompareEngine_ == AbCompareEngine::CUDA && !sameProducers)   ? false : canonCuda;
+    const bool abTensor    = (abCompareEngine_ == AbCompareEngine::Tensor && !sameProducers) ? false : canonTensor;
+    const bool matchedResolve =
+        abCompareEngine_ == AbCompareEngine::CUDA || abCompareEngine_ == AbCompareEngine::Tensor;
 
     impl_->slotPending = {};
     ++impl_->dxrGeneration;
@@ -6126,14 +6131,14 @@ bool M1TaipeiSliceEffect::renderHeadlessAbCompareForTest(
             canonDxr, canonCuda, canonTensor,
             false, false,
             impl_->canvasClean.Get(), 5u,
-            kHeadlessSlot, true, false, abCompareEngine_ == AbCompareEngine::NPU, true);
+            kHeadlessSlot, true, false, abCompareEngine_ == AbCompareEngine::NPU, true, false, matchedResolve);
 
         impl_->recordScenePipelineToCanvas(
             d3d_, cmd, ctx, frameGrade,
             abDxr, abCuda, abTensor,
             abCuda == canonCuda, abTensor == canonTensor,
             impl_->canvasAbCompare.Get(), 6u,
-            kHeadlessSlot, false, false, abCompareEngine_ == AbCompareEngine::NPU);
+            kHeadlessSlot, false, false, abCompareEngine_ == AbCompareEngine::NPU, false, false, matchedResolve);
 
         transitionResource(cmd, impl_->canvasClean.Get(), kCanvasReadState, D3D12_RESOURCE_STATE_COPY_SOURCE);
         transitionResource(cmd, impl_->canvasAbCompare.Get(), kCanvasReadState, D3D12_RESOURCE_STATE_COPY_SOURCE);

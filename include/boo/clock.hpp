@@ -84,6 +84,8 @@ public:
     // Relative moves stay inside the active loop range. Absolute seeks go where they say.
     void stepFrame(int direction);
     void seekRelativeSeconds(int seconds);
+    // Puts a show that had ended back at rest where it stopped, whatever its looping says now.
+    void restoreEnded(int64_t restingSample);
 
     void setLoopEnabled(bool enabled);
     bool loopEnabled() const noexcept { return loopEnabled_; }

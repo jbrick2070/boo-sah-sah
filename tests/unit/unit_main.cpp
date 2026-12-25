@@ -22,8 +22,10 @@
 #include "boo/logging.hpp"
 #include "boo/m1_scene.hpp"
 #include "boo/media_input.hpp"
+#include "boo/pipeline_compiler.hpp"
 #include "boo/settings.hpp"
 #include "boo/spout_sender.hpp"
+#include "boo/startup_progress.hpp"
 #include "../../src/app/world_portal.h"
 #include "../../src/render/bird_flight.hpp"
 #include "boo/ui_text.hpp"
@@ -440,6 +442,34 @@ bool testSoloTransportStaysInItsRange() {
             clock.clearLoopRange();
             clock.seekToSeconds(338.0);
             BOO_CHECK(clock.currentSample() == 16224000);
+
+            // A picture already closer to the end than that last frame stays: nothing here moves it back.
+            const int64_t late = end - kFrame / 2;
+            clock.setLoopRange(start, end);
+            clock.setLoopEnabled(false);
+            clock.seekToSample(late);
+            clock.pause();
+            clock.stepFrame(1);
+            BOO_CHECK(clock.currentSample() == late);
+            clock.seekRelativeSeconds(2);
+            BOO_CHECK(clock.currentSample() == late);
+            clock.resume();
+            ticks += kFrame;
+            BOO_CHECK(clock.tickFrame().endedThisTick);
+            BOO_CHECK(clock.state() == TransportState::Ended && clock.currentSample() == late && inside());
+
+            // Leaving the NPU view puts an ended solo back where it stopped. Looping armed since then waits for Play.
+            clock.setLoopRange(9600000, 11760000);
+            clock.seekToSample(9600000);
+            clock.setLoopRange(start, end);
+            clock.setLoopEnabled(true);
+            clock.restoreEnded(late);
+            BOO_CHECK(clock.state() == TransportState::Ended && clock.loopEnabled() && clock.currentSample() == late);
+            ticks += 48000;
+            BOO_CHECK(!clock.tickFrame().loopedThisTick);
+            BOO_CHECK(clock.state() == TransportState::Ended && clock.currentSample() == late);
+            clock.resume();
+            BOO_CHECK(clock.state() == TransportState::Loop && clock.tickFrame().samplePosition == start);
         }
     }
     // The whole film still ends on its closing sample.
@@ -910,6 +940,10 @@ bool testSettingsAndPathRedaction() {
                                         "--vsync", "off", "--no-activate"}, options));
         BOO_CHECK(options.startSeconds == 0 && options.benchIterations == 3 && options.width == 1280);
         BOO_CHECK(options.workoutFloorFps == 59.94f && !options.vsync && options.noActivateWindow);
+        // A start time is turned into samples, so it is capped. A run may last longer than a day.
+        BOO_CHECK(parseCommandLineArgs({"--start-seconds", "1e20", "--duration-seconds", "1e20"}, options));
+        BOO_CHECK(options.startSeconds == 86400.0 && options.autoExitSeconds == 1e20);
+        BOO_CHECK(TimelineClock::secondsToSamples(options.startSeconds, 48000) == 4147200000LL);
     }
     {
         const auto config = std::filesystem::temp_directory_path() /
@@ -2653,6 +2687,34 @@ bool testAppIdentityPrecedesEveryDevice() {
         }
     }
     return creators >= 2; // the capability probe and the renderer
+}
+
+bool testPipelineCompilerInlineFallbackWhenThreadFails() {
+    using namespace boo;
+    struct ResetGuard {
+        ~ResetGuard() { setSimulatedThreadLaunchFailureForTest(false); }
+    } guard;
+    setSimulatedThreadLaunchFailureForTest(true);
+
+    auto& progress = StartupProgress::instance();
+    StartupProgress::Setup setup{};
+    progress.begin(setup);
+
+    PipelineCompiler compiler;
+    int ran = 0;
+    compiler.start("inline_ok.cso", 1200u, [&] { ++ran; return true; });
+    BOO_CHECK(ran == 1 && compiler.waitAll());
+    BOO_CHECK(progress.view().shaderBytesTotal == 1200u && progress.view().shaderBytesCompiled == 1200u);
+
+    compiler.start("inline_fail.cso", 800u, [&] { ++ran; return false; });
+    BOO_CHECK(ran == 2 && !compiler.waitAll());
+    BOO_CHECK(progress.view().shaderBytesTotal == 2000u && progress.view().shaderBytesCompiled == 2000u);
+
+    BOO_CHECK(compileWhilePainting("inline_paint.cso", 400u, [&] { ++ran; return 0L; }) == 0L);
+    BOO_CHECK(ran == 3 && progress.view().shaderBytesCompiled == 2400u);
+
+    progress.cancel();
+    return true;
 }
 
 // Without ray tracing, m2_mesh.hlsl draws the night heron's reflection from its own copy of the bird's flight.
@@ -4768,6 +4830,7 @@ int main(int argc, char** argv) {
     runTest("FlockFormations", testFlockFormations);
     runTest("WorkoutGovernor", testWorkoutGovernor);
     runTest("StartupProgress", testStartupProgress);
+    runTest("PipelineCompilerInlineFallbackWhenThreadFails", testPipelineCompilerInlineFallbackWhenThreadFails);
     runTest("ShadersRunOnEveryGpu", testShadersRunOnEveryGpu);
     runTest("AppIdentityPrecedesEveryDevice", testAppIdentityPrecedesEveryDevice);
     runTest("PhysxSuite", testPhysxSuite);
