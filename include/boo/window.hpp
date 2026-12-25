@@ -201,6 +201,7 @@ public:
 
     void pushCommandFromWndProc(TransportCommand cmd);
     void replayHeldDialogs(const std::vector<TransportCommand>& dialogs);
+    void forgetBenchmarkRequests(); // One dialog answers all that were made before it opened, on any device
     void pushMarbleKeyFromWndProc(); // Shift clears the marbles
     void onResizeFromWndProc(uint32_t w, uint32_t h, bool minimized);
 

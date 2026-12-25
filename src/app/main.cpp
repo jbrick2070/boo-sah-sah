@@ -3150,6 +3150,13 @@ int main(int argc, char** argv) {
     bool holdingDisplay = false; // Released by Windows when this thread ends.
     uint64_t pendingControllerBenchWindowGen = 0;
     uint64_t pendingControllerBenchPadGen = 0;
+    // A controller opens the film benchmark only while the film stands still, and not over the free view, the
+    // comparison or a running test. The keyboard may do it at any time.
+    const auto controllerBenchmarkFits = [&] {
+        return !interactiveCtrl.exploreActive && !(hudMode == 2u || npuViewReturn.has_value()) &&
+               (clock.state() == TransportState::Paused || clock.state() == TransportState::Ended) &&
+               !benchRunning.load(std::memory_order_relaxed);
+    };
     while (running && !window.closeRequested() && window.pumpMessages() && !checkTimedExit()) {
         auto cpuFrameT0 = std::chrono::steady_clock::now();
         bool manualPresetChanged = false;
@@ -3356,11 +3363,8 @@ int main(int argc, char** argv) {
                         !window.isMinimized() &&
                         !window.isInModalLoop() &&
                         (window.currentInputGeneration() == liveInputGen) &&
-                        !interactiveCtrl.exploreActive &&
-                        !(hudMode == 2u || npuViewReturn.has_value()) &&
-                        (clock.state() == TransportState::Paused || clock.state() == TransportState::Ended) &&
                         !graphicsUnavailable &&
-                        !benchRunning.load(std::memory_order_relaxed) &&
+                        controllerBenchmarkFits() &&
                         (padOut.benchmarkRequestGeneration == gamepadSession.generation());
                     if (stillEligible) {
                         pendingControllerBenchWindowGen = liveInputGen;
@@ -3620,7 +3624,7 @@ int main(int argc, char** argv) {
                 case TransportCommand::RunFilmBenchmark:
                 case TransportCommand::RunFilmBenchmarkFromController: {
                     const bool fromController = (cmd == TransportCommand::RunFilmBenchmarkFromController);
-                    // After the wait a controller's request is checked again against the same window and pad.
+                    // After the wait a controller's request is checked again: same window, same pad, film still at rest.
                     if (holdDialogForCamera(cmd)) break;
                     auto controllerBenchmarkStillValid = [&]() -> bool {
                         if (!fromController) return true;
@@ -3628,6 +3632,7 @@ int main(int argc, char** argv) {
                                !window.isMinimized() &&
                                !window.isInModalLoop() &&
                                !window.closeRequested() &&
+                               controllerBenchmarkFits() &&
                                (window.currentInputGeneration() == pendingControllerBenchWindowGen) &&
                                (gamepadSession.generation() == pendingControllerBenchPadGen);
                     };
@@ -3696,6 +3701,7 @@ int main(int argc, char** argv) {
                     bool resetDuringBenchmark = false;
                     hadModalThisFrame = true;
                     viewerGamepad.resetForContextChange();
+                    window.forgetBenchmarkRequests();
                     {
                         DialogScope dialog(window);
                         resetDuringBenchmark = openResultsDialog(window.hwnd(), context, &gamepadSession);

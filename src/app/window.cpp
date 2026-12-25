@@ -826,6 +826,11 @@ void AppWindow::replayHeldDialogs(const std::vector<TransportCommand>& dialogs) 
     commandQueue_.insert(firstDialog, dialogs.begin(), dialogs.end());
 }
 
+void AppWindow::forgetBenchmarkRequests() {
+    std::erase(commandQueue_, TransportCommand::RunFilmBenchmark);
+    std::erase(commandQueue_, TransportCommand::RunFilmBenchmarkFromController);
+}
+
 void AppWindow::pushMarbleKeyFromWndProc() {
     pushCommandFromWndProc((GetKeyState(VK_SHIFT) & 0x8000) ? TransportCommand::ClearMarbles
                                                             : TransportCommand::SpawnMarbles);
