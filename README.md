@@ -110,7 +110,7 @@ Debug-layer absence is recorded as unavailable, never as proof of zero warnings.
 Capability detection and verified execution are strictly separate across all five engines:
 
 1. **RT (`X`, `solo_rt.json`)**: Dynamic multi-mesh BLAS/TLAS + DXR 1.1/1.2 inline `RayQuery` verified by per-slot GPU hit-counter readback; substitutes matching SM 6.0 raster when absent/disabled.
-2. **CUDA (`C`, `solo_cuda.json`)**: Dynamic `nvcuda.dll` PTX `65,536–262,144` 16-substep 3D curl-vortex particles across 5 choreography formations. The kernel runs on the GPU; the results then pass through system memory to Direct3D, and the time shown is the kernel alone; substitutes `8,192 x 2`-step HLSL compute particles when absent/disabled.
+2. **CUDA (`C`, `solo_cuda.json`)**: Dynamic `nvcuda.dll` PTX `65,536–262,144` 16-substep 3D curl-vortex particles across 5 choreography formations. The kernel runs on the GPU; the results then pass through system memory to Direct3D, and the time shown is the kernel alone; substitutes `8,192 x 2`-step HLSL compute particles when absent/disabled (`2,048` on the Lite preset).
 3. **Tensor (`T`, `solo_tensor.json`)**: Dynamic PTX `mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32` 64-layer residual SIREN neural caustic & spectral dome field (`320x180`, `7.55 GFLOP/frame`); substitutes scalar HLSL compute when absent/disabled.
 4. **NPU (`U`, `solo_npu.json`)**: Dynamic `openvino_c.dll` explicit `"NPU"` compilation + verified `5 Hz` asynchronous inference of `assets/models/madame_n_director.xml` on physical `Intel(R) AI Boost`, with transparent failover to OpenVINO `"CPU"` and deterministic `ScriptedDirector` (never using unqualified `"AUTO"`).
 5. **Codec & Opt-In Media (`V`, `W`)**: In-memory Hardware H.264 MFT encode -> Annex-B verification -> H.264 decode round-trip (`1280x720 NV12`), with optional `--media-input <path>` and `--camera-input` (displaying an always-visible crimson `LIVE CAMERA` indicator when webcam is open) and `SHADER SIGNAL` substitute fallback.
@@ -146,17 +146,17 @@ If a WARP device cannot retire its GPU queue safely, the application logs the de
 
 ## Mac Version
 
-The macOS build (`platform/mac-taipei/`) is a native Metal film player for Apple Silicon. It is not a port of the Windows application, and it says which Apple technology stands in for each Windows one. There are two editions: the **parity** build (`build.sh --parity-preview`), which is the app in the Mac App Store, and a plain build with only the film.
+The macOS build (`platform/mac-taipei/`) is a native Metal film player for Apple Silicon. It is not a port of the Windows application, and it says which Apple technology stands in for each Windows one. There are two editions: the **parity** build (`build.sh --parity-preview`), which is the app in the Mac App Store, and a plain build with only the film. A third build, `--codec-preview`, is the plain film with the hardware video round trip, for testing.
 
 - **In both editions:**
   - The full **360 s (`6`-minute) seven-scene film** (`assets/cues/film_360s.json`) in both **Family** and **Midnight** editions, rendered via the unified film raster pipeline for the entire `0–360 s` timeline with playback driven by the `48 kHz` procedural stereo score via CoreAudio.
   - Unified Metal raster pipeline (cross-compiled from the same HLSL sources), 6-level HDR bloom, Sanctuary film compositing and orbital cutaway, **Metal 4 tensors** for the 64-layer SIREN neural caustic field on Apple GPU family 10+ (scalar Metal compute fallback on older GPUs or `--no-tensor`), **MetalFX** spatial upscaling (`1080p`/`900p` → `1440p`) to hold the `60 Hz` budget, HLSL compute particle substitute (`8,192` particles), Signal Hijack shader codec substitute, pre-baked `.bphys` physics playback (`5` tracks), deterministic `ScriptedDirector`, and bit-identical authored bird flights (`src/render/bird_flight.hpp`).
-  - Live controls: `Space` play/pause, `Left`/`Right` scrub `±5 s` (`Shift` `±30 s`), `1`–`7` jump to scene, `H` toggle the HUD overlay (off by default; `--overlay` starts with it on), `V` toggle Signal Hijack, `Cmd-T` Technologies, and `Cmd-Shift-M` mute.
+  - Live controls: `Space` play/pause, `Left`/`Right` scrub `±5 s` (`Shift` `±30 s`), `1`–`7` jump to scene, `H` toggle the HUD overlay (the plain build starts with it off and the parity build with it on; `--overlay` and `--no-overlay` choose), `V` toggle Signal Hijack, `Cmd-T` Technologies, and `Cmd-Shift-M` mute.
   - Honest **Technologies** panel (`Cmd-T` / `--technologies`) localized in all 25 languages from `assets/strings/*.json`.
 - **Only in the parity edition**, each with its own switch in the dashboard:
   - Metal hardware ray tracing (M3 and later), with **MetalFX** temporal upscaling, ray denoising and frame interpolation.
-  - The two stage-director models in Core ML, froxel volumetric fog, neural shading and the neural radiance cache in Metal.
-  - The Signal Hijack passage as a real H.264 round trip through VideoToolbox, and a clean output for a second window that the app brings along.
+  - The Madame N stage-director model in Core ML, froxel volumetric fog, neural shading and the neural radiance cache in Metal.
+  - The Signal Hijack passage as a real H.264 round trip through VideoToolbox, and a clean output (the picture before the HUD and captions) handed to a private receiver process that the app brings along. No window shows that output yet.
 - **Windows only:**
   - DXR path tracing, NVIDIA NRD, DLSS and Ray Reconstruction, Streamline frame generation and Reflex.
   - Live CUDA particles, live PhysX GPU simulation and NvFlow smoke.

@@ -10,22 +10,22 @@ All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 - **Glass petals bend the view at their edges**, and the keepsake's vase is a round lens instead of a flat green block.
 - **The bathroom without ray tracing** has window sunlight, object shadows, contact lines and a mirror that shows the room.
 - **Steam on the bathroom mirror** clears in uneven patches instead of regular waves.
-- `--no-keepsake-light` turns all of this off. Benchmarks run without it, so scores stay comparable.
+- `--no-keepsake-light` turns all of this off on Windows. The Mac has no such switch. Benchmarks run without it, so scores stay comparable.
 
 ### Fixed
 
-- The webcam switches off before menus, file pickers and dialogs open, and stays off afterwards.
+- The webcam switches off when a menu, file picker or dialog opens, and stays off afterwards. File pickers and dialogs wait until a frame without the camera picture is on screen.
 - In a hardware Solo, seeking, stepping, looping and Restart stay inside the Solo's own range.
 - The CUDA and Tensor comparisons change only the producer. The lighting used to differ between the two sides as well.
 - The orbital shot no longer computes the caustic field or drives the bird workload, because it shows neither.
-- macOS: film time no longer passes through `Float`, so picture, captions and clean output agree on every 60 fps frame. A paused or sought frame has no motion blur left over from the last move. Band timing of your own songs no longer drifts.
+- macOS: film time no longer passes through `Float`. Each 60 fps frame's picture, captions and clean output now come from one audio sample. A paused or sought frame has no motion blur left over from the last move. Band timing of your own songs no longer drifts.
 - macOS: a scene that was scaled down while something else loaded the GPU can return to full resolution at a later cut.
 - Windows: motion blur compiles during start-up instead of in the first moving frame.
 - Windows: the shaders for leaves compile only the two materials they draw. The ray-traced one is a quarter of its old size, and the shader databases shrink with it.
 
 ### Release tooling
 
-- `tools/shader_inventory.py` reads the list of shaders from the source. Both Store package checks use it. Their hand-written lists had missed 15 and 23 shaders the player loads.
+- `tools/shader_inventory.py` reads the list of shaders from the source. Both Store package checks use it. Their hand-written lists had missed 15 and 23 shaders the player loads. The names those lists did hold stay pinned, so the checks cannot lose one.
 
 ## 2.6.0.0 (Windows) / 2.6.0 (macOS) — Motion, water and a living city floor
 

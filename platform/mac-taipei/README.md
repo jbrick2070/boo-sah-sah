@@ -44,9 +44,9 @@ app its own bundle identifier.
 
 Third-party attributions and credits appear in **About BOO SAH SAH** (app menu), at the bottom of the **Technologies** panel (`Cmd-T`), and via `TaipeiPreview --credits`.
 
-## Local sandbox package for the full HUD
+## Package for the full HUD
 
-The ordinary Store packaging script builds the lightweight player. Pass `--hud` to test the full dashboard, the two Core ML models, hardware video and the bundled clean receiver together. This path consumes the verified parity preview. It never rebuilds or replaces either preview or the staged Store app. Choose a new directory directly under `.build` for each run. The following uses an isolated test identifier and local version numbers.
+Since 2.6.0 the app in the Mac App Store is the parity build, staged with `--hud`; signing for distribution, Apple validation and upload are separate steps outside this repository. Without `--hud` the packaging script builds the lightweight player, which is not what ships. `--hud` packages the full dashboard, the stage-director model, hardware video and the bundled clean receiver together. This path consumes the verified parity preview. It never rebuilds or replaces either preview or the staged Store app. Choose a new directory directly under `.build` for each run. The following uses an isolated test identifier and local version numbers.
 
 ```sh
 BOO_HUD_SOURCE_APP=".build/Taipei Parity Preview.app" \

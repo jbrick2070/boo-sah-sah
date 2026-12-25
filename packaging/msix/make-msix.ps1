@@ -51,9 +51,13 @@ function Assert-StorePackage([string]$path) {
   try {
     $entries = @{}
     foreach ($entry in $archive.Entries) { $entries[$entry.FullName] = $entry }
-    # Every shader the player loads, read from its source (tools/shader_inventory.py).
-    $loadedShaders = @((& python (Join-Path $PSScriptRoot '..\..\tools\shader_inventory.py') | Out-String | ConvertFrom-Json).required)
-    if ($LASTEXITCODE -ne 0 -or $loadedShaders.Count -eq 0) { throw 'tools\shader_inventory.py could not list the shaders.' }
+    # Every shader the player loads, read from its source (tools/shader_inventory.py). The tool keeps the names
+    # release 2.6.0 listed here as a pinned floor, and fails if its search stops finding one of them.
+    $shaderJson = (& python -I (Join-Path $PSScriptRoot '..\..\tools\shader_inventory.py') | Out-String)
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($shaderJson)) { throw 'tools\shader_inventory.py could not list the shaders.' }
+    # Where-Object drops a null, which @() alone would count as one name.
+    $loadedShaders = @(($shaderJson | ConvertFrom-Json).required | Where-Object { $_ })
+    if ($loadedShaders.Count -eq 0) { throw 'tools\shader_inventory.py could not list the shaders.' }
     $required = @(
       'AppxManifest.xml', 'resources.pri', 'boo_sah_sah.exe', 'assets/manifest.json', 'config/default.toml',
       'LICENSE', 'LICENSE-ASSETS.md', 'LICENSES.md',

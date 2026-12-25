@@ -382,7 +382,7 @@ By default, BOO SAH SAH never accesses user media files, cameras, or microphones
 - **Strict Privacy Guarantees**:
   - Audio and microphone streams are unconditionally deselected at the Media Foundation reader boundary.
   - The player starts capture only after it presents the camera indicator in the foreground. Ctrl+W never opens the camera. Camera EOF or two seconds without fresh frames revokes the feed.
-  - Menus, file pickers and dialogs would cover the indicator, so the camera switches off before any of them opens and stays off afterwards. Press `W` to switch it on again. Moving or resizing the window leaves it on.
+  - Menus, file pickers and dialogs would cover the indicator, so the camera switches off when one of them opens and stays off afterwards. Press `W` to switch it on again. Moving or resizing the window leaves it on, unless the window is minimized or its picture becomes smaller than 320 x 200 pixels. The indicator cannot be shown there, so the camera switches off.
   - Whenever a webcam is active, a high-contrast crimson **`LIVE CAMERA`** pill is rendered at top-center of the window—even when the HUD overlay is turned off (`Tab` Mode 3). Press **`[W]`** (outside Explore; in Explore press `F` first) to remove the camera image and request device shutdown.
   - No camera picture is ever written to disk or transmitted over a network. In logs and diagnostics, usernames in standard Windows user-home paths are replaced with `<USER_HOME>`; file names and paths outside a user-home folder may remain visible.
   - Unsupported codecs, corrupt files, or `--inject-media-fail` automatically fall back to procedural Signal Hijack without crashing or pausing the soundtrack.

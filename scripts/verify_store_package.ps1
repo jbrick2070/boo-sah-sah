@@ -107,11 +107,19 @@ $ExpectedPsdbFamilies = @(
     'boo_sah_sah.psdb'
 )
 
-# Every shader the player loads, read from its source, so a new one cannot be forgotten here.
-$ShaderLists = (& python (Join-Path $RepoRoot 'tools/shader_inventory.py') | Out-String | ConvertFrom-Json)
-if ($LASTEXITCODE -ne 0 -or -not $ShaderLists.required) { throw 'tools/shader_inventory.py could not list the shaders.' }
+# Every shader the player loads, read from its source, so a new one cannot be forgotten here. The tool keeps the
+# names release 2.6.0 listed here as a pinned floor, and fails if its search stops finding one of them.
+$ShaderJson = (& python -I (Join-Path $RepoRoot 'tools/shader_inventory.py') | Out-String)
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($ShaderJson)) { throw 'tools/shader_inventory.py could not list the shaders.' }
+$ShaderLists = $ShaderJson | ConvertFrom-Json
+if (-not $ShaderLists.required) { throw 'tools/shader_inventory.py could not list the shaders.' }
 $RequiredBaseShaders = @($ShaderLists.required)
-$RequiredTcShaders = @($ShaderLists.linalg)
+# Named here, as in make-msix.ps1 and package_release.ps1, so that -Strict never depends on the search for them.
+$RequiredTcShaders = @(
+    'assets/shaders/neural_ntc_decode_tc_cs.cso',
+    'assets/shaders/neural_nrc_infer_tc_cs.cso',
+    'assets/shaders/neural_composite_tc_cs.cso'
+)
 
 $ForbiddenPattern = '(?i)(^|/)(D3D12StateObjectCompiler[^/]*|d3d12SDKLayers[^/]*|d3dconfig[^/]*|nvd3d12scx[^/]*|PhysX_[^/]*|nvflow[^/]*|repro-nvd3d12scx)(/|$)|\.sodb$|\.psdb-(shm|wal|journal)$'
 
