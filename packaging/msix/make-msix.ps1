@@ -273,8 +273,15 @@ function Assert-StorePackage([string]$path) {
     $stageShaders = @(Get-ChildItem -LiteralPath (Join-Path $Stage 'assets/shaders') -File -Filter '*.cso')
     $packedShaders = @($entries.Keys | Where-Object { $_ -match '^assets/shaders/[^/]+\.cso$' })
     Assert-SameSet 'Compiled renderer shaders' @($stageShaders | ForEach-Object { 'assets/shaders/' + $_.Name }) $packedShaders
-    # A compiled shader the player never loads is a stale or test-only file: dead weight in every download.
-    $knownShaders = $loadedShaders + @('assets/shaders/neural_ntc_decode_tc_cs.cso', 'assets/shaders/neural_nrc_infer_tc_cs.cso', 'assets/shaders/neural_composite_tc_cs.cso')
+    # A compiled shader the player never loads is a stale or test-only file: dead weight in every download. The three
+    # SM 6.10 shaders are optional in the source, so the packed player itself says whether it was built to load them.
+    $playerText = [Text.Encoding]::GetEncoding(28591).GetString($exeBytes)
+    $tensorShaders = @(@('assets/shaders/neural_ntc_decode_tc_cs.cso', 'assets/shaders/neural_nrc_infer_tc_cs.cso', 'assets/shaders/neural_composite_tc_cs.cso') |
+                       Where-Object { $playerText.Contains($_) })
+    foreach ($name in $tensorShaders) {
+      if ($entries[$name].Length -le 0) { throw "Missing or empty shader that the packed player loads: $name" }
+    }
+    $knownShaders = $loadedShaders + $tensorShaders
     $strayShaders = @($entries.Keys | Where-Object { $_ -match '(?i)\.cso$' -and $knownShaders -cnotcontains $_ })
     if ($strayShaders.Count) { throw "Store package holds compiled shaders that the player does not load: $($strayShaders -join ', ')" }
     foreach ($shader in $stageShaders) {

@@ -24,6 +24,14 @@ boo::JsonValue stressMemoryJson(const FilmStressMemory& memory) {
     return out;
 }
 
+// Whether the picture for other programs is out, once the GPU has finished with it.
+bool drainStressSpout(boo::SpoutSender& spout) {
+    const ULONGLONG deadline = GetTickCount64() + 2000ULL;
+    boo::SpoutPublishStatus status = boo::SpoutPublishStatus::Pending;
+    while ((status = spout.completePublish()) == boo::SpoutPublishStatus::Pending && GetTickCount64() < deadline) Sleep(1);
+    return status == boo::SpoutPublishStatus::Complete;
+}
+
 // After a new build or a driver update the graphics driver has no compiled shaders stored. It then goes on compiling on
 // its own threads for a minute or more after the pipelines were created, which takes memory. Giving the device back waits
 // for that. Each device can get code of its own, so both renderers of the test are built here as they are there: on a
@@ -39,6 +47,13 @@ bool storeFilmStressShaders(const std::vector<boo::QualityPresetSpec>& presets, 
         M1TaipeiSliceEffect fx(d3d, first, recovery, false, recovery, recovery, recovery,
                                false, false, false, ShowVisualMode::FullFilm360s);
         BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+        BOO_CHECK(fx.hasAllAuthoredSceneAssets()); // A stand-in scene would store the wrong shaders.
+        // The output to other programs has a shader of its own, which the test uses in its first picture.
+        SpoutSender spout;
+        if (!recovery && !d3d.isWarp()) {
+            BOO_CHECK_ERROR(spout.initialize(d3d, "BooFilmStressFirst_" + std::to_string(GetCurrentProcessId()),
+                                             fx.canvasWidth(), fx.canvasHeight(), &error), error);
+        }
         for (uint32_t frame = 0; frame < 28u; ++frame) {
             const auto spec = findQualityPresetSpec(presets, (frame & 1u) ? QualityPresetId::Safe : first.id);
             auto ctx = makeFilmGateContext(cue, int64_t(kFilmStressSeconds[frame / 4u]) * 48000, Edition::Family);
@@ -49,10 +64,20 @@ bool storeFilmStressShaders(const std::vector<boo::QualityPresetSpec>& presets, 
             BOO_CHECK(fx.syncPresetBeforeFrame(spec, true));
             double gpuMs = 0.0;
             BOO_CHECK(window.pumpMessages() && d3d.beginFrame()); fx.render(ctx);
+            if (spout.isActive()) {
+                BOO_CHECK(spout.recordCleanPublish(d3d, d3d.commandListRaw(), fx.canvasCleanResourceRaw(),
+                                                   fx.canvasWidth(), fx.canvasHeight()));
+            }
             BOO_CHECK(d3d.endFrameAndPresent(false, gpuMs));
+            if (spout.isActive()) {
+                BOO_CHECK(d3d.waitForGpu() && drainStressSpout(spout) && spout.publishedFrameCount() == 1u);
+                spout.shutdown();
+            }
             BOO_CHECK_ERROR(fx.renderHeadlessCanvasForTest(ctx, rgba, width, height, &error), error);
         }
         BOO_CHECK(d3d.waitForGpu());
+        // Faults of a first start would not show up on the devices that are measured.
+        BOO_CHECK(d3d.debugErrorCount() == 0 && d3d.debugWarningCount() == 0);
         fx.shutdown(); d3d.shutdown();
     }
     std::cout << "Film stress: shaders stored after "
@@ -89,6 +114,7 @@ bool testFilmStressGate() {
     auto fx = std::make_unique<M1TaipeiSliceEffect>(d3d, showcase, false, false, false, false, false,
                                                  false, false, false, ShowVisualMode::FullFilm360s);
     BOO_CHECK(fx->probeAndInitialize().status != BackendStatus::Faulted);
+    BOO_CHECK(fx->hasAllAuthoredSceneAssets());
     AsyncDirectorController director;
     director.start(cue.seed, resolveResourcePath("assets/models/madame_n_director.xml"), false, false, !d3d.isWarp(), false);
     (void)director.waitForInitialCompile(5000);
@@ -111,14 +137,6 @@ bool testFilmStressGate() {
     constexpr uint64_t privateGrowthLimit = 192ULL * 1024ULL * 1024ULL;
     constexpr uint32_t handleGrowthLimit = 64;
     FrameContext lastContext{};
-    auto drainSpout = [&]() {
-        const ULONGLONG deadline = GetTickCount64() + 2000ULL;
-        SpoutPublishStatus st = SpoutPublishStatus::Pending;
-        while ((st = spout.completePublish()) == SpoutPublishStatus::Pending && GetTickCount64() < deadline) {
-            Sleep(1);
-        }
-        return st == SpoutPublishStatus::Complete;
-    };
     for (uint32_t iteration = 0; iteration < gFilmStressIterations; ++iteration) {
         BOO_CHECK(window.pumpMessages());
         const uint32_t act = (iteration * 3u) % 7u;
@@ -158,7 +176,7 @@ bool testFilmStressGate() {
             BOO_CHECK(spout.initialize(d3d, senderName, fx->canvasWidth(), fx->canvasHeight(), &error)); ++spoutStarts;
         } else if (iteration % 4u == 2u && spout.isActive()) {
             BOO_CHECK(d3d.waitForGpu());
-            BOO_CHECK(drainSpout());
+            BOO_CHECK(drainStressSpout(spout));
             spoutFrames += spout.publishedFrameCount(); spout.shutdown(); ++spoutStops;
             SpoutSharedTextureInfo info{}; bool listed = true;
             BOO_CHECK(!querySpoutSenderInfo(senderName, info, &listed) && !listed);
@@ -255,7 +273,7 @@ bool testFilmStressGate() {
     fx->clearExternalNv12Frame();
     if (spout.isActive()) {
         BOO_CHECK(d3d.waitForGpu());
-        BOO_CHECK(drainSpout());
+        BOO_CHECK(drainStressSpout(spout));
         spoutFrames += spout.publishedFrameCount(); spout.shutdown(); ++spoutStops;
     }
     director.shutdown();
@@ -274,6 +292,7 @@ bool testFilmStressGate() {
     fx = std::make_unique<M1TaipeiSliceEffect>(d3d, safe, true, false, true, true, true,
                                              false, false, false, ShowVisualMode::FullFilm360s);
     BOO_CHECK(fx->probeAndInitialize().status != BackendStatus::Faulted);
+    BOO_CHECK(fx->hasAllAuthoredSceneAssets());
     const double rebuiltSeconds = sinceLoss();
     lastContext.qualityPreset = safe.id; lastContext.showOverlay = false; lastContext.hudMode = 3;
     fx->resetTo(lastContext.filmTimeSeconds);

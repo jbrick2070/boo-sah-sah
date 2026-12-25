@@ -78,7 +78,12 @@ bool testScenario(Scenario scenario, bool packaged, HWND wnd, bool cancel) {
     record("begin scenario=",int(scenario)," cancel=",cancel);
     killRequestAfterStop.store(-1);
     jobKillError.store(-1);
-    auto failed = [&](const char* message) { record("FAIL ",message," error=",GetLastError()); return false; };
+    auto failed = [&](const char* message) {
+        const DWORD error = GetLastError();
+        record("FAIL ",message," error=",error);
+        std::cerr << "Scenario " << int(scenario) << (cancel ? " with Cancel: " : ": ") << message << " (error " << error << ")\n";
+        return false;
+    };
     if (!startWhenFree(worker, scenario, packaged)) return failed("scheduler did not admit a new scenario");
     if (duplicate.start({})) return failed("second child admitted");
     // Preparation may legitimately consume 18 seconds before the injected operation begins.
@@ -150,7 +155,7 @@ bool testScenario(Scenario scenario, bool packaged, HWND wnd, bool cancel) {
         if (target && jobKillError.load()>0) return failed("TerminateJobObject failed");
     }
     if (scenario == resetHang && (snap.reason != BenchmarkReason::GraphicsReset ||
-        snap.outcome != ResultsOutcome::Interrupted || snap.measuredCount != 9)) return false;
+        snap.outcome != ResultsOutcome::Interrupted || snap.measuredCount != 9)) return failed("a graphics reset lost its reason or count");
     // Cancellation must freeze the exact snapshot even after an uncooperative process dies.
     if (worker.poll()!=state || worker.snapshot().measuredCount!=snap.measuredCount) return failed("result changed after terminal state");
     record("PASS scenario=",int(scenario));
@@ -189,8 +194,10 @@ bool testAbruptClose(bool packaged) {
         Sleep(5);
     }
     if (!TerminateProcess(owner.h, 1)) return false;
-    return child.h && WaitForSingleObject(owner.h, 1200) == WAIT_OBJECT_0 &&
-        WaitForSingleObject(child.h, 1200) == WAIT_OBJECT_0;
+    if (!child.h) { std::cerr << "Abrupt close: the owner did not start its child within 3 s\n"; return false; }
+    if (WaitForSingleObject(owner.h, 1200) == WAIT_OBJECT_0 && WaitForSingleObject(child.h, 1200) == WAIT_OBJECT_0) return true;
+    std::cerr << "Abrupt close: the owner or its child was still there after 1.2 s\n";
+    return false;
 }
 } // namespace
 

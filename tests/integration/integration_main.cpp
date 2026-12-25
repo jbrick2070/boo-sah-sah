@@ -83,21 +83,43 @@ bool initializeTestD3D(boo::D3D12Context& d3d, HWND hwnd, uint32_t width, uint32
     return true;
 }
 
-bool adapterSupportsDxr11(const boo::D3D12Context& d3d, const boo::SystemCapabilities& caps) {
-    if (d3d.isWarp()) return false;
-    for (const auto& a : caps.adapters) {
-        if (!a.isSoftwareWarp && a.luidLowPart == d3d.adapterLuidLow() && a.luidHighPart == d3d.adapterLuidHigh())
-            return a.dxrTier != "None" && a.dxrTier != "Tier_1_0" && a.dxrTier != "NotSupported" && a.dxrTier != "Unknown";
-    }
-    return caps.dxrTier11Supported;
+// Whether the card that draws here can trace the film's rays, asked of the card itself.
+bool adapterSupportsDxr11(const boo::D3D12Context& d3d) {
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5 options{};
+    return !d3d.isWarp() &&
+           SUCCEEDED(static_cast<ID3D12Device*>(d3d.deviceRaw())->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options, sizeof(options))) &&
+           options.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1;
 }
 
-// The CUDA generation of the card that draws here; 0 if the probe could only ask CUDA about another one.
-int cudaComputeMajorOf(const boo::D3D12Context& d3d, const boo::SystemCapabilities& caps) {
-    if (!caps.cudaMatchesD3D12Luid || caps.selectedAdapterIndex < 0) return 0;
-    const auto& probed = caps.adapters.at(static_cast<size_t>(caps.selectedAdapterIndex));
-    const bool sameCard = probed.luidLowPart == d3d.adapterLuidLow() && probed.luidHighPart == d3d.adapterLuidHigh();
-    return sameCard ? caps.cudaComputeMajor : 0;
+// The CUDA generation of the card that draws here, asked of CUDA itself; 0 if CUDA cannot use it. The particles need
+// 7, the Tensor field 8.
+int cudaComputeMajorOf(const boo::D3D12Context& d3d) {
+    if (d3d.isWarp()) return 0;
+    HMODULE cuda = LoadLibraryExW(L"nvcuda.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!cuda) return 0;
+    int major = 0;
+    {
+        const auto init = reinterpret_cast<int(WINAPI*)(unsigned)>(GetProcAddress(cuda, "cuInit"));
+        const auto count = reinterpret_cast<int(WINAPI*)(int*)>(GetProcAddress(cuda, "cuDeviceGetCount"));
+        const auto get = reinterpret_cast<int(WINAPI*)(int*, int)>(GetProcAddress(cuda, "cuDeviceGet"));
+        const auto luidOf = reinterpret_cast<int(WINAPI*)(char*, unsigned*, int)>(GetProcAddress(cuda, "cuDeviceGetLuid"));
+        const auto attribute = reinterpret_cast<int(WINAPI*)(int*, int, int)>(GetProcAddress(cuda, "cuDeviceGetAttribute"));
+        int cards = 0;
+        if (init && count && get && luidOf && attribute && init(0u) == 0 && count(&cards) == 0) {
+            for (int i = 0; i < cards && major == 0; ++i) {
+                int card = 0;
+                LUID luid{};
+                unsigned nodes = 0;
+                if (get(&card, i) == 0 && luidOf(reinterpret_cast<char*>(&luid), &nodes, card) == 0 &&
+                    luid.LowPart == static_cast<DWORD>(d3d.adapterLuidLow()) && luid.HighPart == d3d.adapterLuidHigh()) {
+                    constexpr int kComputeCapabilityMajor = 75; // CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR
+                    if (attribute(&major, kComputeCapabilityMajor, card) != 0) major = 0;
+                }
+            }
+        }
+    }
+    FreeLibrary(cuda);
+    return major;
 }
 
 std::string captureDriverVersion(const boo::D3D12Context& d3d) {
@@ -1074,9 +1096,28 @@ bool testPhase1BloomAndToneMapGate() {
     return true;
 }
 
-// A no-activate window may never activate or take focus, while the user may freely switch other programs.
+// A no-activate window may never activate or take focus, while the user may freely switch other programs. The watch
+// starts before the window exists: its creation and first show could take the focus and give it back.
 struct NoActivateWatch {
     uint32_t activations = 0;
+    HHOOK hook = nullptr;
+    NoActivateWatch* outer = nullptr;
+    static inline NoActivateWatch* current = nullptr; // The tests run one after another on one thread.
+
+    NoActivateWatch() : hook(SetWindowsHookExW(WH_CBT, activationProc, nullptr, GetCurrentThreadId())),
+                        outer(std::exchange(current, this)) {}
+    ~NoActivateWatch() {
+        if (hook) UnhookWindowsHookEx(hook);
+        current = outer;
+    }
+    NoActivateWatch(const NoActivateWatch&) = delete;
+    NoActivateWatch& operator=(const NoActivateWatch&) = delete;
+
+    // Called before a window of this thread becomes active or gets the keyboard.
+    static LRESULT CALLBACK activationProc(int code, WPARAM wParam, LPARAM lParam) {
+        if ((code == HCBT_ACTIVATE || code == HCBT_SETFOCUS) && wParam != 0 && current) ++current->activations;
+        return CallNextHookEx(nullptr, code, wParam, lParam);
+    }
 
     static LRESULT CALLBACK subclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam,
                                          UINT_PTR id, DWORD_PTR refData) {
@@ -1098,7 +1139,7 @@ struct NoActivateWatch {
     }
 
     bool attach(HWND hwnd) {
-        if (!hwnd) return false;
+        if (!hwnd || !hook) return false;
         if (GetForegroundWindow() == hwnd || GetActiveWindow() == hwnd || GetFocus() == hwnd) {
             ++activations;
         }
@@ -1197,6 +1238,15 @@ bool testNoActivateWindowTransitions() {
     window.destroy();
     MSG msg{}; while (PeekMessageW(&msg, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE)) {}
     BOO_CHECK(watch.activations == 0);
+    // The watch does notice a window that becomes active, here one that is never shown.
+    {
+        NoActivateWatch control;
+        HWND unseen = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, nullptr, nullptr);
+        BOO_CHECK(unseen);
+        SetActiveWindow(unseen);
+        DestroyWindow(unseen);
+        BOO_CHECK(control.activations > 0);
+    }
     return true;
 }
 
@@ -2739,6 +2789,7 @@ bool testCodecPicturesStayInStep() {
     Codec codec;
     codec.startCodec(d3d.adapterLuidLow(), d3d.adapterLuidHigh(), d3d.isWarp());
     if (!codec.waitForCodecReady()) {
+        BOO_CHECK(d3d.isWarp() || codec.codecAbsentForTest()); // One that is there but does not start is a fault.
         std::cout << "  skipped: no hardware H.264 encoder\n";
         gCurrentTestSkipped = true;
         return true;
@@ -2774,15 +2825,16 @@ bool testCodecPicturesStayInStep() {
     int held = 0;
     for (int round = 0; round < 20 && held < 10; ++round) {
         const auto submitted = Clock::now();
-        BOO_CHECK(roundTrip(++number, true) == number);
-        const int lastGood = number;
+        const int lastGood = ++number;
+        BOO_CHECK(roundTrip(lastGood, true) == lastGood);
         const uint64_t lateBefore = codec.lateCodecPicturesForTest();
-        codec.setCodecLiveWaitForTest(0u);
+        codec.setCodecLiveWaitForTest(1u);
         for (int i = 0; i < 6; ++i) {
+            const bool wasLate = codec.lateCodecPicturesForTest() > lateBefore;
             const int back = roundTrip(200 + i, false);
             if (Clock::now() - submitted < std::chrono::milliseconds(Codec::kCodecStallMs)) {
                 BOO_CHECK(back != -1);
-                held += back == lastGood && codec.lateCodecPicturesForTest() > lateBefore ? 1 : 0;
+                held += back == lastGood && wasLate ? 1 : 0;
             }
             pause(10);
         }
@@ -2792,18 +2844,24 @@ bool testCodecPicturesStayInStep() {
     }
 
     // 3. A late picture is still in the encoder. The next exact frame must not get that one.
+    int leftInside = 0;
     for (int i = 0; i < 8; ++i) {
-        codec.setCodecLiveWaitForTest(0u);
-        for (int late = 0; late <= i % 4; ++late) {
+        codec.setCodecLiveWaitForTest(1u);
+        const uint64_t lateBefore = codec.lateCodecPicturesForTest();
+        const auto isLate = [&] { return codec.lateCodecPicturesForTest() > lateBefore; };
+        const auto giveUp = Clock::now() + std::chrono::milliseconds(500);
+        for (int sent = 0; sent <= i % 4 || (!isLate() && Clock::now() < giveUp); ++sent) {
             (void)roundTrip(100 + i, false);
             pause(4);
         }
+        leftInside += isLate() ? 1 : 0;
         codec.setCodecLiveWaitForTest(Codec::kCodecLiveEncodeMs);
         BOO_CHECK(roundTrip(130 + i, true) == 130 + i);
     }
-    std::cout << "  " << codec.codecBackendName() << ": " << held << " late pictures bridged\n";
+    std::cout << "  " << codec.codecBackendName() << ": " << held << " late pictures bridged, "
+              << leftInside << " of 8 exact frames after one\n";
     codec.shutdown();
-    if (held == 0) {
+    if (held == 0 || leftInside == 0) {
         std::cout << "  skipped: no late picture to judge; this PC is too busy, or its encoder answers at once\n";
         gCurrentTestSkipped = true;
     }
@@ -2848,8 +2906,10 @@ bool testSignalHijackMediaIngestCameraPrivacyAndFallback() {
         pending.setTestBackendFactoryForTest([]() -> std::shared_ptr<MediaIngestSource::TestSessionBackend> {
             return std::make_shared<PendingCamera>(true);
         });
+        pending.setTimeoutsForTest(60000u, MediaIngestSource::kDefaultShutdownWaitMs);
+        const auto asked = std::chrono::steady_clock::now(); // The only picture arrives after this.
         BOO_CHECK(pending.openLiveCamera());
-        BOO_CHECK(!pending.expireStalledCamera());
+        BOO_CHECK(!pending.expireStalledCamera(asked + std::chrono::milliseconds(1999)));
         BOO_CHECK(pending.expireStalledCamera(std::chrono::steady_clock::now() + std::chrono::seconds(3)));
         BOO_CHECK(!pending.isActive() && !pending.isLiveCameraActive());
         std::vector<uint8_t> expired;
@@ -2872,9 +2932,9 @@ bool testSignalHijackMediaIngestCameraPrivacyAndFallback() {
     uint64_t frameSeq = 0;
     if (generateSyntheticTestMp4(clipPath)) {
         BOO_CHECK(media.beginOpenLocalFile(clipPath));
+        // The source itself gives up after its time limit. Up to then the answer that counts is the last one.
         auto opened = media.pollOpen();
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(MediaIngestSource::kFileOpenTimeoutMs + 1000u);
-        while (opened == MediaIngestSource::OpenResult::Pending && std::chrono::steady_clock::now() < deadline) {
+        while (opened == MediaIngestSource::OpenResult::Pending) {
             Sleep(1);
             opened = media.pollOpen();
         }
@@ -3464,6 +3524,7 @@ bool testOrbitalShotLeavesCityWorkIdle() {
         BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, city) && city.diagnosticCode != "TENSOR_FIELD_NOT_SAMPLED");
         BOO_CHECK(fx.livePillarTelemetry(2).activeInScene);
         BOO_CHECK(fx.birdCount() == authoredBirds + kWorkoutBirds && fx.flockFocus().valid);
+        BOO_CHECK(fx.bakedCloth().active && fx.bakedCloth().nodes > 0u);
         for (const int64_t sample : {start, start + 3 * cue.sampleRate, end - kFrame}) {
             for (uint32_t refined = 0u; refined < (held ? 3u : 1u); ++refined) {
                 BOO_CHECK(draw(sample, picture, kWorkoutBirds, held, refined));
@@ -3471,14 +3532,14 @@ bool testOrbitalShotLeavesCityWorkIdle() {
                 BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, tensor));
                 BOO_CHECK(tensor.diagnosticCode == "TENSOR_FIELD_NOT_SAMPLED" && !tensor.successfullyExecutedTestWork);
                 BOO_CHECK(!fx.livePillarTelemetry(2).activeInScene && !fx.livePillarTelemetry(2).hardwareVerified);
-                BOO_CHECK(fx.birdCount() == 0u && !fx.flockFocus().valid);
+                BOO_CHECK(fx.birdCount() == 0u && !fx.flockFocus().valid && !fx.bakedCloth().active);
             }
         }
         // The first city frame after the shot must not show the caustic field from before it.
         BOO_CHECK(draw(end, afterOrbit, kWorkoutBirds));
         BOO_CHECK(fx.tensorFieldUpdateCountForTest() == updatesBeforeOrbit + 1u);
         BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, tensor) && tensor.diagnosticCode == city.diagnosticCode);
-        BOO_CHECK(fx.birdCount() == authoredBirds + kWorkoutBirds);
+        BOO_CHECK(fx.birdCount() == authoredBirds + kWorkoutBirds && fx.bakedCloth().active);
         fx.resetTo(double(end) / cue.sampleRate);
         BOO_CHECK(draw(end, direct, kWorkoutBirds) && direct == afterOrbit);
     }
@@ -3497,57 +3558,79 @@ bool testKeepsakeLightAcrossTheCut() {
     D3D12Context d3d; std::string error;
     BOO_CHECK(initializeTestD3D(d3d, nullptr, 640, 360, false, true, &error));
     freezeDriverProfilingForTest(d3d);
-    const auto caps = probeSystemCapabilities(ProbeFlags{});
-    const bool hasDxr11 = adapterSupportsDxr11(d3d, caps);
+    const bool hasDxr11 = adapterSupportsDxr11(d3d);
     const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
     CueSheet cue; ValidationReport validation;
     BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
 
     struct PixelBox { uint32_t x0, y0, x1, y1; };
-    const auto orchidBox = [](const FrameContext& ctx, uint32_t w, uint32_t h) -> PixelBox {
-        const M1CameraState cam = evaluateShowCamera(
-            ShowVisualMode::FullFilm360s, ctx.samplePosition, ctx.sampleRate,
-            ctx.moodIrisAngle, ctx.reducedFlash, ctx.motionScale);
-        float fwd[3]{cam.target[0] - cam.eye[0], cam.target[1] - cam.eye[1], cam.target[2] - cam.eye[2]};
-        const float fl = std::max(1e-6f, std::hypot(fwd[0], fwd[1], fwd[2]));
-        for (float& c : fwd) c /= fl;
-        float right[3]{cam.up[1] * fwd[2] - cam.up[2] * fwd[1],
-                       cam.up[2] * fwd[0] - cam.up[0] * fwd[2],
-                       cam.up[0] * fwd[1] - cam.up[1] * fwd[0]};
-        const float rl = std::max(1e-6f, std::hypot(right[0], right[1], right[2]));
-        for (float& c : right) c /= rl;
-        const float up[3]{fwd[1] * right[2] - fwd[2] * right[1],
-                          fwd[2] * right[0] - fwd[0] * right[2],
-                          fwd[0] * right[1] - fwd[1] * right[0]};
-        const bool room = double(ctx.samplePosition) / double(ctx.sampleRate) >= kKeepsakeDoorway;
-        const auto& flower = room ? kKeepsakeFlower : kTerraceFlower;
-        const float radius = static_cast<float>(0.55 * (room ? kKeepsakeScale : 1.0));
-        const float rel[3]{static_cast<float>(flower[0]) - cam.eye[0],
-                           static_cast<float>(flower[1]) - cam.eye[1],
-                           static_cast<float>(flower[2]) - cam.eye[2]};
-        const float vz = std::max(0.05f, rel[0] * fwd[0] + rel[1] * fwd[1] + rel[2] * fwd[2]);
-        const float vx = rel[0] * right[0] + rel[1] * right[1] + rel[2] * right[2];
-        const float vy = rel[0] * up[0] + rel[1] * up[1] + rel[2] * up[2];
-        const float tanY = std::tan(cam.fovYRadians * 0.5f);
-        const float aspect = float(w) / float(h);
-        const float cx = (0.5f + 0.5f * vx / (vz * tanY * aspect)) * float(w);
-        const float cy = (0.5f - 0.5f * vy / (vz * tanY)) * float(h);
-        const float halfPx = std::max(5.0f, 0.5f * float(h) * radius / (vz * tanY));
-        // Keep the bathroom box above the celadon vase rim (3.706 m) so only the flower is measured.
-        float bottomLimit = float(h);
-        if (room) {
-            const float rimRelY = 3.710f - cam.eye[1];
-            const float rimVy = rel[0] * up[0] + rimRelY * up[1] + rel[2] * up[2];
-            bottomLimit = std::max(cy + 4.0f, (0.5f - 0.5f * rimVy / (vz * tanY)) * float(h));
+    // Where the film's camera shows a point, in pixels, and how far away it is.
+    struct Lens {
+        float eye[3], fwd[3], right[3], up[3], tanY, w, h;
+        Lens(const FrameContext& ctx, uint32_t width, uint32_t height) : w(float(width)), h(float(height)) {
+            const M1CameraState cam = evaluateShowCamera(
+                ShowVisualMode::FullFilm360s, ctx.samplePosition, ctx.sampleRate,
+                ctx.moodIrisAngle, ctx.reducedFlash, ctx.motionScale);
+            for (int k = 0; k < 3; ++k) { eye[k] = cam.eye[k]; fwd[k] = cam.target[k] - cam.eye[k]; }
+            const float fl = std::max(1e-6f, std::hypot(fwd[0], fwd[1], fwd[2]));
+            for (float& c : fwd) c /= fl;
+            right[0] = cam.up[1] * fwd[2] - cam.up[2] * fwd[1];
+            right[1] = cam.up[2] * fwd[0] - cam.up[0] * fwd[2];
+            right[2] = cam.up[0] * fwd[1] - cam.up[1] * fwd[0];
+            const float rl = std::max(1e-6f, std::hypot(right[0], right[1], right[2]));
+            for (float& c : right) c /= rl;
+            up[0] = fwd[1] * right[2] - fwd[2] * right[1];
+            up[1] = fwd[2] * right[0] - fwd[0] * right[2];
+            up[2] = fwd[0] * right[1] - fwd[1] * right[0];
+            tanY = std::tan(cam.fovYRadians * 0.5f);
         }
-        const uint32_t x0 = static_cast<uint32_t>(std::clamp(std::floor(cx - halfPx), 0.0f, float(w - 1u)));
-        const uint32_t y0 = static_cast<uint32_t>(std::clamp(std::floor(cy - halfPx), 0.0f, float(h - 1u)));
-        const uint32_t x1 = static_cast<uint32_t>(std::clamp(std::ceil(cx + halfPx), float(x0 + 1u), float(w)));
-        const uint32_t y1 = static_cast<uint32_t>(std::clamp(std::ceil(std::min(cy + halfPx, bottomLimit)), float(y0 + 1u), float(h)));
-        return {x0, y0, x1, y1};
+        std::array<float, 3> operator()(double x, double y, double z) const {
+            const float rel[3]{float(x) - eye[0], float(y) - eye[1], float(z) - eye[2]};
+            const auto along = [&](const float (&axis)[3]) { return rel[0] * axis[0] + rel[1] * axis[1] + rel[2] * axis[2]; };
+            const float away = std::max(0.05f, along(fwd));
+            return {(0.5f + 0.5f * along(right) / (away * tanY * w / h)) * w, (0.5f - 0.5f * along(up) / (away * tanY)) * h, away};
+        }
+        PixelBox box(float left, float top, float rightEdge, float bottom) const {
+            const uint32_t x0 = static_cast<uint32_t>(std::clamp(std::floor(left), 0.0f, w - 1.0f));
+            const uint32_t y0 = static_cast<uint32_t>(std::clamp(std::floor(top), 0.0f, h - 1.0f));
+            return {x0, y0, static_cast<uint32_t>(std::clamp(std::ceil(rightEdge), float(x0 + 1u), w)),
+                    static_cast<uint32_t>(std::clamp(std::ceil(bottom), float(y0 + 1u), h))};
+        }
+    };
+    const auto inRoom = [](const FrameContext& ctx) {
+        return double(ctx.samplePosition) / double(ctx.sampleRate) >= kKeepsakeDoorway;
+    };
+    const auto orchidBox = [&](const FrameContext& ctx, uint32_t w, uint32_t h) -> PixelBox {
+        const Lens lens(ctx, w, h);
+        const bool room = inRoom(ctx);
+        const auto& flower = room ? kKeepsakeFlower : kTerraceFlower;
+        const auto [cx, cy, away] = lens(flower[0], flower[1], flower[2]);
+        const float halfPx = std::max(5.0f, 0.5f * float(h) * static_cast<float>(0.55 * (room ? kKeepsakeScale : 1.0)) / (away * lens.tanY));
+        // Keep the bathroom box above the celadon vase rim (3.706 m) so only the flower is measured.
+        const float bottomLimit = room ? std::max(cy + 4.0f, lens(flower[0], 3.710, flower[2])[1]) : float(h);
+        return lens.box(cx - halfPx, cy - halfPx, cx + halfPx, std::min(cy + halfPx, bottomLimit));
+    };
+    // The counter before the foot of the vase, where the flower's light lies. The vase and the flower stay out of it.
+    const auto poolBox = [&](const FrameContext& ctx, uint32_t w, uint32_t h) -> PixelBox {
+        const Lens lens(ctx, w, h);
+        float left = 1e9f, top = 1e9f, right = -1e9f, bottom = -1e9f;
+        for (const double x : {0.335, 0.415}) {
+            for (const double z : {6.130, 6.180}) {
+                const auto at = lens(x, 3.550, z);
+                left = std::min(left, at[0]); right = std::max(right, at[0]);
+                top = std::min(top, at[1]); bottom = std::max(bottom, at[1]);
+            }
+        }
+        return lens.box(left, top, right, bottom);
     };
     const auto luma10 = [](uint32_t word) {
         return double((word & 1023u) * 54u + ((word >> 10) & 1023u) * 183u + ((word >> 20) & 1023u) * 19u) / (256.0 * 1023.0);
+    };
+    const auto meanIn = [&](const std::vector<uint32_t>& picture, const PixelBox& box) {
+        double sum = 0.0;
+        for (uint32_t y = box.y0; y < box.y1; ++y)
+            for (uint32_t x = box.x0; x < box.x1; ++x) sum += luma10(picture[size_t(y) * 640u + x]);
+        return sum / double(size_t(box.x1 - box.x0) * size_t(box.y1 - box.y0));
     };
 
     struct Look { const char* name; Edition edition; bool reducedFlash; bool reducedMotion; QualityPresetId preset; };
@@ -3562,7 +3645,7 @@ bool testKeepsakeLightAcrossTheCut() {
     constexpr int64_t kFrame = 800; // 1/60 s
     const int64_t cut = static_cast<int64_t>(kKeepsakeDoorway * cue.sampleRate);
     const int64_t start = static_cast<int64_t>(kKeepsakeLightStart * cue.sampleRate);
-    const int64_t glowEnd = static_cast<int64_t>(345.5 * cue.sampleRate);
+    const int64_t glowEnd = static_cast<int64_t>(345.5 * cue.sampleRate), halfGone = glowEnd - 120 * kFrame;
 
     auto showcaseSpec = findQualityPresetSpec(presets, QualityPresetId::Showcase);
     showcaseSpec.renderWidth = 640; showcaseSpec.renderHeight = 360;
@@ -3586,7 +3669,9 @@ bool testKeepsakeLightAcrossTheCut() {
             if (rays && look.preset == QualityPresetId::Lite) continue;
             auto& fx = look.preset == QualityPresetId::Lite ? liteFx : showcaseFx;
             fx.setDisableRt(!rays);
-            const auto draw = [&](int64_t sample, bool light, std::vector<uint32_t>& out, double& mean, double& boxMean, PixelBox* outBox = nullptr) {
+            // pool: the counter's brightness, 0 while the counter is not in view
+            const auto draw = [&](int64_t sample, bool light, std::vector<uint32_t>& out, double& mean, double& boxMean,
+                                  PixelBox* outBox = nullptr, double* pool = nullptr) {
                 auto switches = fx.graphicsFeatureSwitches();
                 switches.noKeepsakeLight = !light;
                 fx.setGraphicsFeatureSwitches(switches);
@@ -3608,11 +3693,8 @@ bool testKeepsakeLightAcrossTheCut() {
                 mean = double(sum) / (256.0 * 255.0 * double(rgba.size() / 4u));
                 const PixelBox box = orchidBox(ctx, w, h);
                 if (outBox) *outBox = box;
-                double boxSum = 0.0;
-                for (uint32_t y = box.y0; y < box.y1; ++y)
-                    for (uint32_t x = box.x0; x < box.x1; ++x)
-                        boxSum += luma10(out[size_t(y) * w + x]);
-                boxMean = boxSum / double(size_t(box.x1 - box.x0) * size_t(box.y1 - box.y0));
+                boxMean = meanIn(out, box);
+                if (pool) *pool = sample >= halfGone ? meanIn(out, poolBox(ctx, w, h)) : 0.0;
                 return true;
             };
             std::vector<uint32_t> with, without, again;
@@ -3620,15 +3702,18 @@ bool testKeepsakeLightAcrossTheCut() {
             BOO_CHECK(draw(start - kFrame, true, with, lit, boxLit) && draw(start - kFrame, false, without, plain, boxPlain) && with == without);
             double before = 0.0, beforeBoxGain = 0.0, gainBeforeEnd = 0.0;
             for (const int64_t sample : {cut - 90 * kFrame, cut - kFrame, cut, cut + kFrame, cut + 20 * kFrame, cut + 90 * kFrame,
-                                         glowEnd - 6 * kFrame, glowEnd + 6 * kFrame}) {
+                                         halfGone, glowEnd - 6 * kFrame, glowEnd + 6 * kFrame}) {
                 PixelBox box{};
-                BOO_CHECK(draw(sample, true, with, lit, boxLit, &box) && draw(sample, false, without, plain, boxPlain));
+                double poolLit = 0.0, poolPlain = 0.0;
+                BOO_CHECK(draw(sample, true, with, lit, boxLit, &box, &poolLit) &&
+                          draw(sample, false, without, plain, boxPlain, nullptr, &poolPlain));
                 size_t changed = 0;
                 for (size_t p = 0; p < with.size(); ++p) changed += with[p] != without[p];
-                const double boxGain = boxLit - boxPlain;
+                const double boxGain = boxLit - boxPlain, poolGain = poolLit - poolPlain;
                 std::cout << "  " << look.name << (rays ? " (RT) " : " ") << double(sample) / cue.sampleRate << " s: "
                           << 100.0 * double(changed) / double(with.size()) << "% of pixels differ, brightness "
-                          << plain << " -> " << lit << ", orchid " << boxPlain << " -> " << boxLit << '\n';
+                          << plain << " -> " << lit << ", orchid " << boxPlain << " -> " << boxLit
+                          << ", counter " << poolPlain << " -> " << poolLit << '\n';
                 if (!rays && gFilmCaptureDirectory != "build/film_captures" &&
                     look.reducedFlash == look.reducedMotion && (sample == cut - kFrame || sample == cut + 90 * kFrame)) {
                     std::vector<uint8_t> rgba;
@@ -3648,13 +3733,16 @@ bool testKeepsakeLightAcrossTheCut() {
                     BOO_CHECK(std::abs(lit - before) < 0.01);
                     BOO_CHECK(std::abs(boxGain - beforeBoxGain) < 0.01);
                 }
+                // Both lights are half gone at 343.5 s and gone at 345.5 s, without a step. The counter comes into view only
+                // after 340 s. Without rays the switch also takes the drawn shadows off it, so the small pool can only be
+                // measured with rays.
+                if (sample == halfGone) BOO_CHECK(boxGain > 0.003 && (!rays || poolGain > 0.0015));
                 if (sample == glowEnd - 6 * kFrame) {
-                    BOO_CHECK(std::abs(boxGain) < 0.02);
+                    BOO_CHECK(std::abs(boxGain) < 0.02 && (!rays || std::abs(poolGain) < 0.0005));
                     gainBeforeEnd = boxGain;
                 }
                 if (sample == glowEnd + 6 * kFrame) {
-                    // At 345.6 s both keepsakeVein and keepsakePool have reached zero without a step.
-                    BOO_CHECK(boxGain < 0.005 && std::abs(boxGain) < 0.02);
+                    BOO_CHECK(boxGain < 0.005 && std::abs(boxGain) < 0.02 && (!rays || std::abs(poolGain) < 0.0005));
                     BOO_CHECK(std::abs(boxGain - gainBeforeEnd) < 0.01);
                 }
                 if (sample == cut - 90 * kFrame) {
@@ -3690,17 +3778,20 @@ bool testKeepsakeLightAcrossTheCut() {
 
     // Benchmarks keep the 2.6.0 picture even when the switch is left on.
     {
-        BenchmarkRequest benchReq{};
-        benchReq.mode = BenchmarkMode::Raster;
-        benchReq.luidLow = d3d.adapterLuidLow();
-        benchReq.luidHigh = d3d.adapterLuidHigh();
-        d3d.selectBenchmarkAdapter(benchReq);
         liteFx.setDisableRt(true);
         const int64_t benchSample = 340LL * cue.sampleRate;
-        std::vector<uint32_t> benchWith, benchWithout;
+        std::vector<uint32_t> filmWith, filmWithout, benchWith, benchWithout;
         std::vector<uint8_t> rgba;
         uint32_t w = 0, h = 0;
-        for (const bool light : {true, false}) {
+        for (const auto& [benchmark, light, out] : {std::tuple{false, true, &filmWith}, std::tuple{false, false, &filmWithout},
+                                                    std::tuple{true, true, &benchWith}, std::tuple{true, false, &benchWithout}}) {
+            if (benchmark && !d3d.benchmark()) {
+                BenchmarkRequest benchReq{};
+                benchReq.mode = BenchmarkMode::Raster;
+                benchReq.luidLow = d3d.adapterLuidLow();
+                benchReq.luidHigh = d3d.adapterLuidHigh();
+                d3d.selectBenchmarkAdapter(benchReq);
+            }
             auto switches = liteFx.graphicsFeatureSwitches();
             switches.noKeepsakeLight = !light;
             liteFx.setGraphicsFeatureSwitches(switches);
@@ -3708,9 +3799,18 @@ bool testKeepsakeLightAcrossTheCut() {
             ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
             ctx.qualityPreset = QualityPresetId::Lite;
             liteFx.resetTo(double(benchSample) / cue.sampleRate);
-            BOO_CHECK(liteFx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error, &(light ? benchWith : benchWithout)) && w == 640 && h == 360);
+            BOO_CHECK(liteFx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error, out) && w == 640 && h == 360);
         }
         BOO_CHECK(benchWith == benchWithout);
+        // Both could still be wrong together, so compare with the film's own picture without the light.
+        const auto apart = [&](const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) {
+            double sum = 0.0;
+            for (size_t p = 0; p < a.size(); ++p) sum += std::abs(luma10(a[p]) - luma10(b[p]));
+            return sum / double(a.size());
+        };
+        const double fromPlain = apart(benchWith, filmWithout), fromLit = apart(benchWith, filmWith);
+        std::cout << "  benchmark at 340 s: " << fromPlain << " from the film without the light, " << fromLit << " from the film with it\n";
+        BOO_CHECK(fromLit > 0.01 && fromPlain < 0.1 * fromLit);
     }
 
     d3d.waitForGpu();
@@ -3728,10 +3828,9 @@ bool testComparisonsChangeOneThing() {
     D3D12Context d3d; std::string error;
     BOO_CHECK(initializeTestD3D(d3d, nullptr, 640, 360, false, true, &error));
     freezeDriverProfilingForTest(d3d);
-    const auto caps = probeSystemCapabilities(ProbeFlags{});
-    const bool expectRt = adapterSupportsDxr11(d3d, caps);
-    const bool expectCuda = !d3d.isWarp() && d3d.adapterVendorId() == 0x10DEu && caps.cudaDriverDllPresent;
-    const int cudaMajor = cudaComputeMajorOf(d3d, caps);
+    const bool expectRt = adapterSupportsDxr11(d3d);
+    const int cudaMajor = cudaComputeMajorOf(d3d);
+    const bool expectHardware[2]{cudaMajor >= 7, cudaMajor >= 8}; // The particles, the Tensor field
     const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
     auto spec = findQualityPresetSpec(presets, QualityPresetId::Showcase);
     spec.renderWidth = 640; spec.renderHeight = 360;
@@ -3747,7 +3846,6 @@ bool testComparisonsChangeOneThing() {
             fx.setAbCompareEngine(engine);
             const char* name = engine == AbCompareEngine::CUDA ? "CUDA" : "Tensor";
             for (const bool control : {true, false}) {
-                if (!control && !expectCuda) continue; // Both sides would draw the same stand-in.
                 auto ctx = makeFilmGateContext(cue, second * cue.sampleRate, Edition::Family);
                 ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
                 ctx.hudMode = 2u; ctx.showOverlay = true;
@@ -3775,15 +3873,15 @@ bool testComparisonsChangeOneThing() {
         }
     }
     fx.setSameProducersInComparisonForTest(false);
-    BOO_CHECK(!expectCuda || (onHardware[0] && sceneShowsProducer[0]));
-    if (!expectCuda) {
-        std::cout << "  skipped: only the controls ran, because the CUDA and Tensor producers need an NVIDIA GPU\n";
-        gCurrentTestSkipped = true;
-    } else if (cudaMajor >= 8) {
-        BOO_CHECK(onHardware[1] && sceneShowsProducer[1]);
-    } else {
-        std::cout << "  skipped: the Tensor producer needs CUDA compute capability 8.0 (RTX 30 or newer); this card: "
-                  << (cudaMajor ? std::to_string(cudaMajor) : std::string("unknown")) << "\n";
+    for (const size_t which : {0u, 1u}) {
+        BOO_CHECK(!expectHardware[which] || onHardware[which]);
+        BOO_CHECK(!onHardware[which] || sceneShowsProducer[which]); // Whatever was expected of this card
+    }
+    if (!onHardware[0] || !onHardware[1]) {
+        std::cout << "  skipped: " << (onHardware[0] ? "" : "the CUDA particles (compute capability 7 or newer) and ")
+                  << "the Tensor field (8 or newer, RTX 30 on) did not run on this card; CUDA reports "
+                  << (cudaMajor ? std::to_string(cudaMajor) : std::string("nothing")) << "\n";
+        gCurrentTestSkipped = !onHardware[0];
     }
     d3d.waitForGpu();
     fx.shutdown();

@@ -531,12 +531,26 @@ bool testKeepsakeLightCost() {
         BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
         BOO_CHECK(fx.hasAllAuthoredSceneAssets());
         fx.setDisableRt(!rays);
-        const bool canTrace = adapterSupportsDxr11(d3d, probeSystemCapabilities(ProbeFlags{}));
+        const bool canTrace = adapterSupportsDxr11(d3d);
         // What ran, not what was asked for: a card without the memory for this preset draws Lite, and other cards and
         // builds without the SDK draw at full size.
+        const bool fits = fx.canvasWidth() == spec.renderWidth && fx.canvasHeight() == spec.renderHeight;
         const auto presetLabel = [&]() -> std::string {
-            const bool fits = fx.canvasWidth() == spec.renderWidth && fx.canvasHeight() == spec.renderHeight;
             return fits ? toString(preset) : std::string("lite in place of ") + toString(preset);
+        };
+        struct Drawn {
+            bool rays = false;
+            uint32_t width = 0, height = 0, inputWidth = 0, inputHeight = 0;
+            RendererFeatureState upscaler{}, reconstruction{};
+            bool operator==(const Drawn&) const = default;
+        };
+        HardwareResult rt{};
+        const auto readDrawn = [&](Drawn& out) {
+            if (!fx.queryLiveEngineStatus(EngineKind::RT, rt)) return false;
+            out = {rt.status == BackendStatus::Accelerated && rt.successfullyExecutedTestWork,
+                   fx.canvasWidth(), fx.canvasHeight(), fx.dlssInputWidth(), fx.dlssInputHeight(),
+                   fx.dlssState(), fx.rayReconstructionState()};
+            return true;
         };
         const auto upscaleLabel = [&](DlssMode mode) -> std::string {
             if (fx.dlssState() != RendererFeatureState::Active) return "off";
@@ -557,8 +571,7 @@ bool testKeepsakeLightCost() {
             // For its first few seconds a new window has slow patches, which would land on one side only.
             const uint32_t settle = second == 336 ? 240u : 48u;
             DlssMode upscale = DlssMode::Off;
-            bool raysUnavailable = false;
-            HardwareResult rt{};
+            Drawn drawn{};
             for (uint32_t f = 0; f < settle + 432u; ++f) {
                 const uint32_t on = (f / 24u) & 1u;
                 auto switches = fx.graphicsFeatureSwitches();
@@ -573,30 +586,35 @@ bool testKeepsakeLightCost() {
                 BOO_CHECK(d3d.beginFrame());
                 fx.render(ctx);
                 BOO_CHECK(d3d.endFrameAndPresent(false, gpuMs));
-                if (rays && f + 1u == settle) {
-                    BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::RT, rt));
-                    if (rt.status != BackendStatus::Accelerated || !rt.successfullyExecutedTestWork) {
-                        raysUnavailable = true;
-                        break;
+                // Both sides must draw the same way, or the difference would not be the light's.
+                if (f + 1u >= settle && f % 24u == 23u) {
+                    Drawn now{};
+                    BOO_CHECK(readDrawn(now));
+                    if (f + 1u == settle) drawn = now;
+                    if (now != drawn) {
+                        std::cerr << "  [FAIL] KeepsakeLightCost: at " << second << " s with the light " << (on ? "on" : "off")
+                                  << ", ray tracing, size or upscaling changed (" << rt.diagnosticCode << ", " << now.width << 'x'
+                                  << now.height << " from " << now.inputWidth << 'x' << now.inputHeight << ")\n";
+                        return false;
                     }
+                    if (rays && !drawn.rays) break;
                 }
                 // The time returned belongs to a frame a little earlier, so each turn's first frames do not count.
                 if (f >= settle && f % 24u >= 6u && gpuMs > 0.0) ms[on].push_back(gpuMs);
             }
-            BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::RT, rt));
-            const bool rtRan = rt.status == BackendStatus::Accelerated && rt.successfullyExecutedTestWork;
-            if (rays && (raysUnavailable || !rtRan)) {
+            if (rays && !drawn.rays) {
                 std::cout << "  " << presetLabel() << ' ' << sizeLabel() << " (upscaling: "
                           << upscaleLabel(upscale) << ") with rays: unavailable\n"
                           << "  skipped: ray tracing not accelerated (" << rt.diagnosticCode << ")\n";
-                BOO_CHECK(!canTrace); // Only a card that cannot trace rays may leave this half out.
+                // Only a card that cannot trace rays, or that draws Lite for want of memory, may leave this half out.
+                BOO_CHECK(!canTrace || !fits);
                 break;
             }
             if (!rays) BOO_CHECK(rt.status == BackendStatus::Substituted && !rt.successfullyExecutedTestWork);
             BOO_CHECK(ms[0].size() > 100u && ms[1].size() > 100u);
             const auto at = [](std::vector<double>& v, double q) { std::sort(v.begin(), v.end()); return v[size_t(q * double(v.size() - 1u))]; };
             std::cout << "  " << presetLabel() << ' ' << sizeLabel() << " (upscaling: "
-                      << upscaleLabel(upscale) << ")" << (rtRan ? " with rays " : " raster ") << second << " s: median "
+                      << upscaleLabel(upscale) << ")" << (drawn.rays ? " with rays " : " raster ") << second << " s: median "
                       << at(ms[0], 0.5) << " -> " << at(ms[1], 0.5) << " ms, 95th percentile " << at(ms[0], 0.95) << " -> " << at(ms[1], 0.95) << " ms\n";
         }
         d3d.waitForGpu();
