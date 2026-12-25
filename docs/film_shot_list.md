@@ -24,8 +24,8 @@ Each flight withholds something and then shows it. That is the reason for every 
 | 4:35–4:55 | Over the wall | Come home low on the dark side of the building, with only the tops of the arches against the last light. Clear the edge at 4:42, slip past a mirror to the flower at 4:50, then go straight up to the stars. |
 | 4:55–5:01 | Space station above Earth | Cut to the station and its solar arrays against Earth's curved horizon. A slight drift separates the station from the planet. |
 | 5:01–5:19 | The light in the tower | One small gold light hangs inside Taipei 101, far away. Circle in until it is the tuned mass damper, at 5:15. |
-| 5:19–5:35 | Down to the terrace | One move from the damper back to the flower, under the arches. The city stays lit, and the moon climbs from its low city angle to the terrace's own. |
-| 5:35–5:43 | The flower in the vase | Close in until the flower fills the frame. At 5:38.5 (`kKeepsakeDoorway`) the terrace becomes the bathroom in a single frame and the camera changes scale with it, so the flower does not move. Pull back: it is a stem in a vase. |
+| 5:19–5:35 | Down to the terrace | One move from the damper back to the flower, under the arches. The city stays lit until 5:34, and the moon climbs from its low city angle to the terrace's own. |
+| 5:35–5:43 | The flower in the vase | Close in until the flower fills the frame. Some of the city's windows go dark one after another (5:34 to 5:37.4) while warm light runs down the petals' veins into the heart. At 5:38.5 (`kKeepsakeDoorway`) the terrace becomes the bathroom in a single frame and the camera changes scale with it, so the flower does not move. Pull back: it is a stem in a vase, and the flower's last light lies on the counter until the sun outshines it. |
 | 5:43–6:00 | Dawn end card | Pull back to include the vanity, mirror and Taipei 101 window. Settle into a near-still title composition. |
 
 ## Pacing with the music

@@ -21,6 +21,7 @@ All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 - macOS: film time no longer passes through `Float`, so picture, captions and clean output agree on every 60 fps frame. A paused or sought frame has no motion blur left over from the last move. Band timing of your own songs no longer drifts.
 - macOS: a scene that was scaled down while something else loaded the GPU can return to full resolution at a later cut.
 - Windows: motion blur compiles during start-up instead of in the first moving frame.
+- Windows: the shaders for leaves compile only the two materials they draw. The ray-traced one is a quarter of its old size, and the shader databases shrink with it.
 
 ### Release tooling
 

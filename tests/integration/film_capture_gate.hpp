@@ -534,7 +534,9 @@ bool testKeepsakeLightCost() {
         for (const int64_t second : {336, 340, 347, 354}) {
             std::vector<double> ms[2]; // off, on
             fx.resetTo(double(second));
-            for (uint32_t f = 0; f < 480u; ++f) {
+            // For its first few seconds a new window has slow patches, which would land on one side only.
+            const uint32_t settle = second == 336 ? 240u : 48u;
+            for (uint32_t f = 0; f < settle + 432u; ++f) {
                 const uint32_t on = (f / 24u) & 1u;
                 auto switches = fx.graphicsFeatureSwitches();
                 switches.noKeepsakeLight = !on;
@@ -548,7 +550,7 @@ bool testKeepsakeLightCost() {
                 fx.render(ctx);
                 BOO_CHECK(d3d.endFrameAndPresent(false, gpuMs));
                 // The time returned belongs to a frame a little earlier, so each turn's first frames do not count.
-                if (f >= 48u && f % 24u >= 6u && gpuMs > 0.0) ms[on].push_back(gpuMs);
+                if (f >= settle && f % 24u >= 6u && gpuMs > 0.0) ms[on].push_back(gpuMs);
             }
             BOO_CHECK(ms[0].size() > 100u && ms[1].size() > 100u);
             const auto at = [](std::vector<double>& v, double q) { std::sort(v.begin(), v.end()); return v[size_t(q * double(v.size() - 1u))]; };
