@@ -35,6 +35,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <future>
 #include <limits>
@@ -3306,6 +3307,15 @@ HardwareResult M1TaipeiSliceEffect::probeAndInitialize() {
     if (prewarmFroxelFog) {
         if (!impl_->froxelFog) impl_->froxelFog = std::make_unique<FroxelFogPass>(d3d_);
         impl_->froxelFog->beginPipelinePrewarm(&fogCompiler);
+    }
+    if (!d3d_.benchmark() && !d3d_.isWarp() && !graphicsSwitches_.noMotionBlur && !impl_->motionBlur && impl_->trilogy &&
+        activeSpec_.id != QualityPresetId::Lite && activeSpec_.id != QualityPresetId::Safe) {
+        impl_->motionBlur = std::make_unique<MotionBlurPass>(d3d_);
+        // The film plays without it when it fails, so a failure is no reason to stop start-up.
+        std::error_code noSize;
+        const auto blurBytes = std::filesystem::file_size(resolveResourcePath("assets/shaders/motion_blur_cs.cso"), noSize);
+        presentCompiler.start("motion_blur_cs.cso", noSize ? 0u : static_cast<uint64_t>(blurBytes),
+                              [blur = impl_->motionBlur.get()] { blur->prepare(); return true; });
     }
     startupStep(prewarmFroxelFog
         ? "M1 graphics and compute pipelines (7; present and 4 froxel fog pipelines carry on compiling)"

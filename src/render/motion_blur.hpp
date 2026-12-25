@@ -13,13 +13,17 @@ inline constexpr double kFilmShutterSeconds = 1.0 / 60.0;
 inline constexpr float kFilmMaxBlurAt1440 = 36.0f; // longest streak, in pixels of a 1440-line picture
 
 // Motion blur on the scene's HDR picture (assets/shaders/motion_blur.hlsl), from the renderer's motion
-// vectors. Everything is made on first use, so a film without it costs nothing.
+// vectors. The textures are made on first use, so a film without it costs no memory.
 class MotionBlurPass {
 public:
     explicit MotionBlurPass(D3D12Context& d3d);
     ~MotionBlurPass();
     MotionBlurPass(const MotionBlurPass&) = delete;
     MotionBlurPass& operator=(const MotionBlurPass&) = delete;
+
+    // Compiles the pipeline. Start-up calls this on a worker thread, before the first record(); without it the
+    // first moving frame waits for the driver. Safe to skip, and false when the pass is unavailable.
+    bool prepare();
 
     // Expects sceneHdr and sceneDistance in PIXEL_SHADER_RESOURCE and the motion vectors in
     // NON_PIXEL_SHADER_RESOURCE, and leaves them so. The caller restores its descriptor heap afterwards.

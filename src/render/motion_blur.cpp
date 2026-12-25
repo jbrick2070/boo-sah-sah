@@ -104,6 +104,10 @@ struct MotionBlurPass::Impl {
 MotionBlurPass::MotionBlurPass(D3D12Context& d3d) : impl_(std::make_unique<Impl>(d3d)) {}
 MotionBlurPass::~MotionBlurPass() = default;
 
+bool MotionBlurPass::prepare() {
+    return impl_->createPipeline(static_cast<ID3D12Device*>(impl_->d3d.deviceRaw()));
+}
+
 bool MotionBlurPass::record(void* commandList, void* sceneHdr, void* sceneDistance, void* motionVectors,
                             uint32_t slot, float frameSeconds) {
     auto& s = *impl_;
