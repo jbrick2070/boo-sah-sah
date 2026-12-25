@@ -3641,7 +3641,8 @@ float roomContact(float3 p, float3 n, uint partId) {
 }
 
 // What the flat bathroom mirror shows: the wall behind the camera with its oak slats, picture and lamp, the
-// shower on the right, and the side walls. A real reflection of a fixed room.
+// shower on the right, and the side walls. A real reflection of a fixed room. The baked dawn stands in for the sky:
+// one more copy of sky() here adds 18 KB to the shader and 3 MB to the 40 shader databases.
 float3 mirroredRoom(float3 p, float3 ray, float footprint) {
     if (ray.z > -0.05f) return sampleIblEnv(ray, 0.35f, true);
     float3 d = float3(abs(ray.x) < 1e-3f ? 1e-3f : ray.x, abs(ray.y) < 1e-3f ? 1e-3f : ray.y, ray.z);
@@ -3656,7 +3657,7 @@ float3 mirroredRoom(float3 p, float3 ray, float footprint) {
     if (t.z > reach) {
         n = t.x > t.y ? float3(0.0f, -sign(d.y), 0.0f) : float3(-sign(d.x), 0.0f, 0.0f);
         uv = (t.x > t.y ? q.xz : q.zy) * 0.54f;
-        if (d.x > 0.0f && t.x <= t.y && q.z > 4.70f && q.z < 6.55f && q.y > 2.98f && q.y < 5.71f) return sky(d);
+        if (d.x > 0.0f && t.x <= t.y && q.z > 4.70f && q.z < 6.55f && q.y > 2.98f && q.y < 5.71f) return sampleIblEnv(d, 0.06f, true);
         if (t.x > t.y && d.y < 0.0f) mat = 32u;
     } else if (q.x > 0.42f) {
         mat = 28u;
@@ -3727,7 +3728,13 @@ float3 keepsakePool(float3 p) {
 // Must stay directly on PSMain: it writes UAVs, so without this hidden surfaces are shaded too.
 [earlydepthstencil]
 Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
+#if defined(BOO_ALPHA_CUTOUT)
+    // Only the two leaf materials reach this pipeline (isCutoutMaterial in both renderers). Saying so here lets the
+    // compiler drop all the others, which makes the ray-traced variant four times smaller.
+    uint matId = i.mat == 36u ? 36u : 29u;
+#else
     uint matId = min(i.mat, 41u);
+#endif
     uint partId = i.flags & 0xffffu;
     bool aircraft = (act == 1u && partId >= 100u && partId <= 125u);
     bool districtFacade = isDistrictGlazing(matId, partId);
@@ -3979,9 +3986,11 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         if (act == 1u && skylineStageEnabled()) {
             facadeLight *= shenzhenSkylineStageGain(partId, i.world);
         }
+#if !defined(BOO_ALPHA_CUTOUT) && !defined(BOO_GLASS_REFRACTION)
         [branch] if (act == 2u && keepsakeLightEnabled() && time < 338.5f) {
             facadeLight *= keepsakeWindowLight(matId, i.seed, facadePos, nGeom, facadeFootprint);
         }
+#endif
     } else if (isCurtainWall(matId)) {
         float floorH = (matId == 5u) ? 0.34f : 0.38f;
         float bayW   = (matId == 5u) ? 0.25f : 0.32f;
@@ -4729,8 +4738,10 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
         iblSpecEnv *= seen;
         coatRefl *= seen;
     }
+#if !defined(BOO_ALPHA_CUTOUT) && !defined(BOO_GLASS_REFRACTION)
     [branch] if (inBath && matId == 34u && keepsakeLightEnabled())
         iblSpecEnv = mirroredRoom(i.world, reflDir, 2.0f * max(worldFootprint.x, worldFootprint.y));
+#endif
 #endif
     if (inBath) iblSpecEnv *= (0.18 + 0.82 * rtContactAO);
     float rayConfidence = hasTracedReflection ? saturate(1.0 - max(rough - 0.62, 0.0) * 2.5) : 0.0;
@@ -4774,7 +4785,9 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
                      * (lampsOff() ? 0.0 : lerp(1.0, 0.28, daylight));
     }
     emissiveTerm += groundLight;
+#if !defined(BOO_ALPHA_CUTOUT) && !defined(BOO_GLASS_REFRACTION)
     if (inBath && partId == 231u && matId == 31u && nGeom.y > 0.7f && keepsakeLightEnabled()) emissiveTerm += base * keepsakePool(i.world);
+#endif
     float3 nonIndirectColor = directSunOnly + emissiveTerm + (matId == 20u ? stageTrim * sheenIrradiance : 0.0f.xxx);
     if (partId == 191u) {
         // Thin silk lets the low sun through: lit from behind, the banner glows.
@@ -4957,8 +4970,10 @@ Targets PSMain(VOut i, bool front : SV_IsFrontFace) {
                   + specRim  * float3(0.38, 0.48, 0.58) * (inBath ? 0.25f : 1.0f)
                   + specUp   * float3(0.45, 0.28, 0.12) * ((act == 2u && !inBath && !isDynamicMarble) ? 1.0f : 0.0f)
                   + neural * (isDynamicMarble ? 0.0 : (0.010 * edgeRim));
+#if !defined(BOO_ALPHA_CUTOUT)
             if (keepsakeLightEnabled() && isOrchidHero && partId <= 16u && matId == 3u && abs(i.world.x) < 3.0f)
                 color += keepsakeVein(uBlade, vBlade, i.uv.y < 0.0f ? uvWidth.y : 2.0f * uvWidth.y);
+#endif
         }
     }
 
