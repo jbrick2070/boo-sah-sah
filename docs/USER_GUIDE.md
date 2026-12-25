@@ -64,9 +64,9 @@ Press keys `1`–`6` during playback to loop individual ranges, or launch dedica
 | Key | Function |
 |---|---|
 | `Space` | Play / Pause (with clickless `12 ms` audio gain ramp) |
-| `R` / `Home` | Restart current film or solo loop |
+| `R` / `Home` | Restart current film, or the current solo from its own start |
 | `N` / `P` | Skip to Next / Previous Act |
-| `Left` / `Right` | Seek `-2 s` / `+2 s` (`Shift` + `Left`/`Right`: `-10 s` / `+10 s`) |
+| `Left` / `Right` | Seek `-2 s` / `+2 s` (`Shift` + `Left`/`Right`: `-10 s` / `+10 s`). In a solo, seeking and stepping stay inside its range |
 | `,` / `.` (or `[` / `]`) | Step `-1` / `+1` frame (`800` samples @ `48 kHz`) while paused |
 | `G` | Jump to narrative reveal pre-roll |
 | `7` | Cycle effects detail from low to normal to high. The title bar shows levels 1–3. Lite and Safe use level 1. |
@@ -315,6 +315,8 @@ The row shows the simulation's GPU time (`SIM`), the ray march's GPU time (`RAY`
 
 **Camera flights.** From 1:30 to 3:27 the film is one unbroken take: the camera flies through the orchid's glass between acts, up the woven canopy, over the crown of the arch and out to meet the courier drone. Later it flies with the black kites into the afterglow (3:46), comes home over the gardens (4:35) and spirals down around Taipei 101 (5:01). The camera banks into its turns with the kites and on the way home. Reduced Motion turns all of these flights off and keeps the gentler camera. Reduced Flash keeps the earlier kite shot, because it also slows the birds.
 
+**The city's light in the orchid.** On the way home (5:34) some of the city's windows go dark one after another, and their light runs down the fine veins of the glass petals into the heart of the flower. The heart is still warm when the terrace becomes the bathroom at 5:38.5, and it fades as the morning takes over. Without ray tracing the bathroom now has the sun from its window too: shadows of the plant, the tap and the mirror, dark lines where things stand on the counter, and a mirror that shows the wall behind you. Reduced Motion, Reduced Flash and the Lite preset get the light without its movement. `--no-keepsake-light` brings back the 2.6.0 picture, and benchmarks never use it.
+
 **Physics in the film itself.** Some of the film's own motion is now simulated with PhysX offline and played back from files in `assets/physics`, so it is identical every run and seeks exactly, and needs no physics library to play:
 - The parcel case hangs from the courier drone on a real line and swings with the drone's motion and the wind as it is lowered to the dock (2:43 to 2:53.5), settling exactly on the dock. The honest swing is small, about 4 cm.
 - Madame N's brass iris opens as a geared mechanism: its four vanes turn on their own pivots, coupled to an actuator ring by gear joints, following the stage director's iris value.
@@ -380,6 +382,7 @@ By default, BOO SAH SAH never accesses user media files, cameras, or microphones
 - **Strict Privacy Guarantees**:
   - Audio and microphone streams are unconditionally deselected at the Media Foundation reader boundary.
   - The player starts capture only after it presents the camera indicator in the foreground. Ctrl+W never opens the camera. Camera EOF or two seconds without fresh frames revokes the feed.
+  - Menus, file pickers and dialogs would cover the indicator, so the camera switches off before any of them opens and stays off afterwards. Press `W` to switch it on again. Moving or resizing the window leaves it on.
   - Whenever a webcam is active, a high-contrast crimson **`LIVE CAMERA`** pill is rendered at top-center of the window—even when the HUD overlay is turned off (`Tab` Mode 3). Press **`[W]`** (outside Explore; in Explore press `F` first) to remove the camera image and request device shutdown.
   - No camera picture is ever written to disk or transmitted over a network. In logs and diagnostics, usernames in standard Windows user-home paths are replaced with `<USER_HOME>`; file names and paths outside a user-home folder may remain visible.
   - Unsupported codecs, corrupt files, or `--inject-media-fail` automatically fall back to procedural Signal Hijack without crashing or pausing the soundtrack.

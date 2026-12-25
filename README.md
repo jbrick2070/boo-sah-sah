@@ -146,25 +146,29 @@ If a WARP device cannot retire its GPU queue safely, the application logs the de
 
 ## Mac Version
 
-The macOS build (`platform/mac-taipei/`) is a native Metal film player for Apple Silicon — **not full feature parity** with the Windows application.
+The macOS build (`platform/mac-taipei/`) is a native Metal film player for Apple Silicon. It is not a port of the Windows application, and it says which Apple technology stands in for each Windows one. There are two editions: the **parity** build (`build.sh --parity-preview`), which is the app in the Mac App Store, and a plain build with only the film.
 
-- **What ships on Mac:**
+- **In both editions:**
   - The full **360 s (`6`-minute) seven-scene film** (`assets/cues/film_360s.json`) in both **Family** and **Midnight** editions, rendered via the unified film raster pipeline for the entire `0–360 s` timeline with playback driven by the `48 kHz` procedural stereo score via CoreAudio.
   - Unified Metal raster pipeline (cross-compiled from the same HLSL sources), 6-level HDR bloom, Sanctuary film compositing and orbital cutaway, **Metal 4 tensors** for the 64-layer SIREN neural caustic field on Apple GPU family 10+ (scalar Metal compute fallback on older GPUs or `--no-tensor`), **MetalFX** spatial upscaling (`1080p`/`900p` → `1440p`) to hold the `60 Hz` budget, HLSL compute particle substitute (`8,192` particles), Signal Hijack shader codec substitute, pre-baked `.bphys` physics playback (`5` tracks), deterministic `ScriptedDirector`, and bit-identical authored bird flights (`src/render/bird_flight.hpp`).
   - Live controls: `Space` play/pause, `Left`/`Right` scrub `±5 s` (`Shift` `±30 s`), `1`–`7` jump to scene, `H` toggle the HUD overlay (off by default; `--overlay` starts with it on), `V` toggle Signal Hijack, `Cmd-T` Technologies, and `Cmd-Shift-M` mute.
   - Honest **Technologies** panel (`Cmd-T` / `--technologies`) localized in all 25 languages from `assets/strings/*.json`.
-- **Windows only (not in the Mac build):**
-  - DXR inline ray tracing, DXR path tracing, and NVIDIA NRD denoising.
-  - NVIDIA DLSS Super Resolution / Ray Reconstruction, Streamline frame generation (DLSS-G), and NVIDIA Reflex.
-  - Live CUDA PTX particles (`65.5K–262K`), live CUDA PhysX GPU simulation, and NvFlow smoke.
-  - Intel OpenVINO NPU director inference, D3D12 compute froxel volumetric fog, hardware H.264 MFT/NVENC codec round-trip, external media/webcam input, Spout2 clean texture sharing, Explore free-camera studio, Win32 benchmark dialog, XInput, and MSIX/Microsoft Store packaging.
+- **Only in the parity edition**, each with its own switch in the dashboard:
+  - Metal hardware ray tracing (M3 and later), with **MetalFX** temporal upscaling, ray denoising and frame interpolation.
+  - The two stage-director models in Core ML, froxel volumetric fog, neural shading and the neural radiance cache in Metal.
+  - The Signal Hijack passage as a real H.264 round trip through VideoToolbox, and a clean output for a second window that the app brings along.
+- **Windows only:**
+  - DXR path tracing, NVIDIA NRD, DLSS and Ray Reconstruction, Streamline frame generation and Reflex.
+  - Live CUDA particles, live PhysX GPU simulation and NvFlow smoke.
+  - The OpenVINO NPU director, webcam and video-file input, Spout2, the Explore camera, the benchmark dialog, Xbox controllers and Microsoft Store packaging.
 
 ### Build and verify on macOS
 
 ```sh
-# On first build and after shader changes, refresh the verified stages
-bash platform/mac-taipei/fetch-spv.sh
+# On first build and after shader changes, refresh the verified stages (--rays also covers the parity edition)
+bash platform/mac-taipei/fetch-spv.sh --rays
 bash platform/mac-taipei/build.sh
+bash platform/mac-taipei/build.sh --parity-preview
 
 # Run the automated build, technology-label, performance, and reference-frame check
 bash platform/mac-taipei/check.sh
