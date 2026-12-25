@@ -3476,8 +3476,9 @@ bool testUiStringCatalogs() {
 
 bool testLiveCodecSeparationAndIdempotency() {
     using namespace boo;
-    static_assert(LiveAcceleratorOrchestra::kCodecInitWaitMs == 1500u);
-    static_assert(LiveAcceleratorOrchestra::kCodecExactFrameWaitMs == 3000u);
+    static_assert(LiveAcceleratorOrchestra::kCodecInitWaitMs == 120000u);
+    static_assert(LiveAcceleratorOrchestra::kCodecExactFrameWaitMs == 120000u);
+    static_assert(LiveAcceleratorOrchestra::kCodecLiveEncodeMs == 80u);
     static_assert(LiveAcceleratorOrchestra::kCodecStallMs == 400u);
 
     // 1. WARP adapter must never start or report hardware codec readiness.
@@ -3647,6 +3648,11 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
         }
         return false;
     };
+
+    // A file may take long to open. A camera that says nothing for a few seconds is not coming.
+    static_assert(MediaIngestSource::kCameraOpenTimeoutMs == 3500u && MediaIngestSource::kFileOpenTimeoutMs == 30000u);
+    BOO_CHECK(MediaIngestSource{}.openTimeoutForTest(MediaSourceMode::LocalVideoFile) == MediaIngestSource::kFileOpenTimeoutMs);
+    BOO_CHECK(MediaIngestSource{}.openTimeoutForTest(MediaSourceMode::LiveCamera) == MediaIngestSource::kCameraOpenTimeoutMs);
 
     // 1. Blocked activation: open times out, cancels off UI thread, and reaps cleanly once unblocked.
     {

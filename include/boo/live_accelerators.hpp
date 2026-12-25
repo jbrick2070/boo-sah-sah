@@ -57,8 +57,12 @@ public:
     static constexpr uint32_t kCodecWidth         = 1280u;
     static constexpr uint32_t kCodecHeight        = 720u;
     static constexpr uint32_t kCodecTargetBitrate = 950000u; // 0.95 Mbps low-latency H.264 showcase stream
-    static constexpr uint32_t kCodecInitWaitMs    = 1500u;   // Bounded exact-frame wait for hardware codec MFT init
-    static constexpr uint32_t kCodecExactFrameWaitMs = 3000u; // Bounded exact-frame wait for synchronous capture, on a busy GPU too
+    // Off-screen frames wait for the encoder to start and then for their own picture. The live view never waits.
+    // A start takes 0.2 s, but half a minute on a PC that has parked its cores. Only a hang uses all this time:
+    // a PC without an encoder says so at once.
+    static constexpr uint32_t kCodecInitWaitMs = 120000u;
+    static constexpr uint32_t kCodecExactFrameWaitMs = 120000u;
+    static constexpr uint32_t kCodecLiveEncodeMs = 80u;       // Live view: longest wait for one encoded picture
     static constexpr uint32_t kCodecStallMs = 400u;           // Live view: age at which the last decoded frame is dropped
 
     LiveAcceleratorOrchestra();
@@ -101,6 +105,9 @@ public:
     // Revoke queued and decoded images without waiting for the hardware worker.
     // Call on discontinuities (seek, input change, camera stop).
     void invalidateCodecFrames() noexcept;
+
+    // Test only: how long the live view waits for one encoded picture. With 0, pictures come late.
+    void setCodecLiveWaitForTest(uint32_t waitMs) noexcept;
 
     // Test-only opaque identity of live CUDA/Tensor handles to verify startCodec() never disturbs core state.
     uintptr_t coreHandleIdentityForTest() const noexcept;

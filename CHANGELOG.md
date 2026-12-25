@@ -22,11 +22,13 @@ All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 - macOS: a scene that was scaled down while something else loaded the GPU can return to full resolution at a later cut.
 - Windows: motion blur compiles during start-up instead of in the first moving frame.
 - Windows: the shaders for leaves compile only the two materials they draw. The ray-traced one is a quarter of its old size, and the shader databases shrink with it.
-- A camera preset (F2 to F7) or a number key leaves a Solo completely. A preset used to keep the Solo's range, so in the Codec Solo F2 showed 4:13.5 instead of 5:43.5. A number key kept engines switched off that a dashboard Solo had switched off.
+- A camera preset (F2 to F7) or key 1, 2, 3, 5 or 6 leaves a Solo completely. A preset used to keep the Solo's range, so in the Codec Solo F2 showed 4:13.5 instead of 5:43.5. Keys 2, 3, 5 and 6 kept engines switched off that a dashboard Solo had switched off. Key 4 opens the NPU comparison and goes back to the Solo.
 - A Solo that has ended stays ended after the NPU comparison, and its last frame never moves the picture back.
 - The built-in score lines up with the picture again whenever play resumes, also after Explore. Songs play on as before.
 - Closing the window switches the webcam off at once. A `W` that is lost to a drag or to another window still stops it. Each dialog opens once, in the order it was asked for, also after a graphics failure.
 - A start-up worker that Windows refuses to create no longer sends the film to its fallback picture.
+- Your own video gets 30 seconds to open instead of 3.5, so one on a sleeping disk, in a network folder or on a busy PC is no longer dropped. The film plays on meanwhile.
+- The live encoder view (`V`) no longer flickers to its substitute when a single picture comes late.
 - `--start-seconds` stays inside the Solo it starts. A cue sheet longer than a day is refused with a message.
 - macOS: Next Act no longer skips an act when pressed just before a boundary, and `.` on the finished film no longer steps back. Pausing, Reduce Motion, Reduce Flashing and a change of edition leave no streak.
 - macOS: your own songs drive the picture for up to an hour (six minutes before), a file you replaced is measured again, and a damaged song drives it as far as it can be read.

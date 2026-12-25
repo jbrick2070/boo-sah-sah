@@ -30,7 +30,9 @@ public:
     static constexpr uint32_t kTargetHeight = 720;
     static constexpr size_t   kNv12ByteSize = static_cast<size_t>(kTargetWidth) * kTargetHeight * 3u / 2u;
     static constexpr size_t   kMaxLiveSessions = 4u;
-    static constexpr uint32_t kDefaultOpenTimeoutMs = 3500u;
+    static constexpr uint32_t kCameraOpenTimeoutMs = 3500u;
+    // A sleeping disk, a network folder or a busy PC can hold up a good file for many seconds. The film plays on.
+    static constexpr uint32_t kFileOpenTimeoutMs = 30000u;
     static constexpr uint32_t kDefaultShutdownWaitMs = 2000u;
 
     // Optional test seam to simulate blocked Media Foundation activation/reads deterministically.
@@ -77,7 +79,8 @@ public:
 
     // Test-only hooks for deterministic blocking-source & reaper verification.
     void setTestBackendFactoryForTest(TestBackendFactory factory) noexcept;
-    void setTimeoutsForTest(uint32_t openTimeoutMs, uint32_t shutdownWaitMs) noexcept;
+    void setTimeoutsForTest(uint32_t openTimeoutMs, uint32_t shutdownWaitMs) noexcept; // For files and cameras alike.
+    uint32_t openTimeoutForTest(MediaSourceMode mode) const noexcept;
     size_t liveSessionCountForTest() const noexcept;
 
 private:

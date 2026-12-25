@@ -1062,12 +1062,17 @@ void SessionReaperRegistry::reaperLoop() noexcept {
 struct MediaIngestSource::Impl {
     std::shared_ptr<MediaOwnerState> state = std::make_shared<MediaOwnerState>();
     MediaIngestSource::TestBackendFactory testBackendFactory = nullptr;
-    uint32_t openTimeoutMs = MediaIngestSource::kDefaultOpenTimeoutMs;
+    uint32_t cameraOpenTimeoutMs = MediaIngestSource::kCameraOpenTimeoutMs;
+    uint32_t fileOpenTimeoutMs = MediaIngestSource::kFileOpenTimeoutMs;
     uint32_t shutdownWaitMs = MediaIngestSource::kDefaultShutdownWaitMs;
 
     // Only the opening thread owns these. The worker reports completion via initMtx.
     std::shared_ptr<OpenSession> pendingOpen;
     std::chrono::steady_clock::time_point openDeadline{};
+
+    uint32_t openTimeoutMs(MediaSourceMode mode) const noexcept {
+        return mode == MediaSourceMode::LocalVideoFile ? fileOpenTimeoutMs : cameraOpenTimeoutMs;
+    }
 
     size_t reapAndCountLiveSessionsLocked() noexcept {
         SessionReaperRegistry::instance().reapCompletedNonBlocking();
@@ -1207,7 +1212,7 @@ struct MediaIngestSource::Impl {
         }
 
         pendingOpen = std::move(session);
-        openDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(openTimeoutMs);
+        openDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(openTimeoutMs(requestedMode));
         return asynchronous || finishOpen(true) == OpenResult::Active;
     }
 
@@ -1341,8 +1346,12 @@ void MediaIngestSource::setTestBackendFactoryForTest(TestBackendFactory factory)
 
 void MediaIngestSource::setTimeoutsForTest(uint32_t openTimeoutMs, uint32_t shutdownWaitMs) noexcept {
     if (!impl_) return;
-    impl_->openTimeoutMs = std::max<uint32_t>(10u, openTimeoutMs);
+    impl_->cameraOpenTimeoutMs = impl_->fileOpenTimeoutMs = std::max<uint32_t>(10u, openTimeoutMs);
     impl_->shutdownWaitMs = std::max<uint32_t>(10u, shutdownWaitMs);
+}
+
+uint32_t MediaIngestSource::openTimeoutForTest(MediaSourceMode mode) const noexcept {
+    return impl_ ? impl_->openTimeoutMs(mode) : 0u;
 }
 
 size_t MediaIngestSource::liveSessionCountForTest() const noexcept {

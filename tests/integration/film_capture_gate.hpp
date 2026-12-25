@@ -531,11 +531,12 @@ bool testKeepsakeLightCost() {
         BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
         BOO_CHECK(fx.hasAllAuthoredSceneAssets());
         fx.setDisableRt(!rays);
-        const auto upscaleLabel = [](DlssMode mode, bool rr) -> std::string {
-            const char* name = mode == DlssMode::Quality ? "DLSS Quality"
-                             : mode == DlssMode::Balanced ? "DLSS Balanced"
-                             : mode == DlssMode::Performance ? "DLSS Performance" : "off";
-            return (mode != DlssMode::Off && rr) ? std::string(name) + "+RR" : std::string(name);
+        // What ran, not what was asked for: other cards and builds without the SDK draw at full size.
+        const auto upscaleLabel = [&](DlssMode mode) -> std::string {
+            if (fx.dlssState() != RendererFeatureState::Active) return "off";
+            const std::string name = mode == DlssMode::Quality ? "DLSS Quality"
+                                   : mode == DlssMode::Balanced ? "DLSS Balanced" : "DLSS Performance";
+            return fx.rayReconstructionState() == RendererFeatureState::Active ? name + "+RR" : name;
         };
         const auto sizeLabel = [&]() {
             const uint32_t outW = fx.canvasWidth(), outH = fx.canvasHeight();
@@ -549,8 +550,7 @@ bool testKeepsakeLightCost() {
             fx.resetTo(double(second));
             // For its first few seconds a new window has slow patches, which would land on one side only.
             const uint32_t settle = second == 336 ? 240u : 48u;
-            DlssMode reqUpscale = DlssMode::Off;
-            bool reqRr = false;
+            DlssMode upscale = DlssMode::Off;
             bool raysUnavailable = false;
             HardwareResult rt{};
             for (uint32_t f = 0; f < settle + 432u; ++f) {
@@ -561,8 +561,7 @@ bool testKeepsakeLightCost() {
                 auto ctx = makeFilmGateContext(cue, second * cue.sampleRate, Edition::Family);
                 ctx.presentationFrame = f;
                 ctx.qualityPreset = preset;
-                reqUpscale = ctx.dlssMode;
-                reqRr = ctx.rayReconstruction;
+                upscale = ctx.dlssMode;
                 double gpuMs = 0.0;
                 BOO_CHECK(window.pumpMessages());
                 BOO_CHECK(d3d.beginFrame());
@@ -582,7 +581,7 @@ bool testKeepsakeLightCost() {
             const bool rtRan = rt.status == BackendStatus::Accelerated && rt.successfullyExecutedTestWork;
             if (rays && (raysUnavailable || !rtRan)) {
                 std::cout << "  " << toString(preset) << ' ' << sizeLabel() << " (upscaling: "
-                          << upscaleLabel(reqUpscale, reqRr) << ") with rays: unavailable\n"
+                          << upscaleLabel(upscale) << ") with rays: unavailable\n"
                           << "  skipped: ray tracing not accelerated (" << rt.diagnosticCode << ")\n";
                 break;
             }
@@ -590,7 +589,7 @@ bool testKeepsakeLightCost() {
             BOO_CHECK(ms[0].size() > 100u && ms[1].size() > 100u);
             const auto at = [](std::vector<double>& v, double q) { std::sort(v.begin(), v.end()); return v[size_t(q * double(v.size() - 1u))]; };
             std::cout << "  " << toString(preset) << ' ' << sizeLabel() << " (upscaling: "
-                      << upscaleLabel(reqUpscale, reqRr) << ")" << (rtRan ? " with rays " : " raster ") << second << " s: median "
+                      << upscaleLabel(upscale) << ")" << (rtRan ? " with rays " : " raster ") << second << " s: median "
                       << at(ms[0], 0.5) << " -> " << at(ms[1], 0.5) << " ms, 95th percentile " << at(ms[0], 0.95) << " -> " << at(ms[1], 0.95) << " ms\n";
         }
         d3d.waitForGpu();

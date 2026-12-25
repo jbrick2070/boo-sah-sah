@@ -893,7 +893,7 @@ if(BOO_BUILD_TESTS)
     # It measures working-set growth, which other GPU tests running beside it distort.
     set_tests_properties(BooFilmStress PROPERTIES LABELS "hardware;integration" TIMEOUT 900 RUN_SERIAL TRUE)
     set_tests_properties(BooTrilogyCaptures PROPERTIES LABELS "hardware;integration")
-    # It gives the video encoder 400 ms a frame, which other GPU tests running beside it can use up.
+    # Other GPU tests running beside it would slow it down several times over.
     set_tests_properties(BooHardwareIntegrationTests PROPERTIES LABELS "hardware;integration" RUN_SERIAL TRUE)
 endif()
 

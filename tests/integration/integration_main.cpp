@@ -6,6 +6,7 @@
 #include "boo/cues.hpp"
 #include "boo/director.hpp"
 #include "boo/health.hpp"
+#include "boo/live_accelerators.hpp"
 #include "boo/logging.hpp"
 #include "boo/m1_scene.hpp"
 #include "boo/media_input.hpp"
@@ -68,7 +69,7 @@ bool initializeTestD3D(boo::D3D12Context& d3d, HWND hwnd, uint32_t width, uint32
     d3d.preferLowPowerAdapter(gLowPowerGpu);
     d3d.setGraphicsFeatureSwitches(gGraphicsSwitches);
     if (!d3d.initialize(hwnd, width, height, forceWarp, enableDebugLayer, error)) return false;
-    if (gRequireDebugLayer && enableDebugLayer && !forceWarp && !d3d.debugLayerActive()) {
+    if (gRequireDebugLayer && enableDebugLayer && !d3d.debugLayerActive()) {
         if (error) *error = "D3D12 debug layer required (--require-debug-layer), but Windows Graphics Tools is unavailable.";
         std::cerr << "  D3D12 debug layer required (--require-debug-layer), but Windows Graphics Tools is unavailable.\n";
         d3d.shutdown();
@@ -2705,6 +2706,89 @@ bool generateSyntheticTestMp4(const std::filesystem::path& outMp4Path) {
     return ok;
 }
 
+// The encoder works in the background, so a late picture could be handed out as the next one, or make the view blink.
+bool testCodecPicturesStayInStep() {
+    using namespace boo;
+    using Codec = LiveAcceleratorOrchestra;
+    using Clock = std::chrono::steady_clock;
+    const auto pause = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+
+    D3D12Context d3d;
+    std::string err;
+    BOO_CHECK(initializeTestD3D(d3d, nullptr, 320, 180, false, false, &err));
+    Codec codec;
+    codec.startCodec(d3d.adapterLuidLow(), d3d.adapterLuidHigh(), d3d.isWarp());
+    if (!codec.waitForCodecReady()) {
+        std::cout << "  skipped: no hardware H.264 encoder\n";
+        gCurrentTestSkipped = true;
+        return true;
+    }
+
+    // Each picture shows its own number as eight black or white bars. Returns the number that came back, or -1.
+    constexpr size_t kLuma = static_cast<size_t>(Codec::kCodecWidth) * Codec::kCodecHeight;
+    constexpr uint32_t kBar = Codec::kCodecWidth / 8u;
+    std::vector<uint8_t> nv12(kLuma * 3u / 2u, 128u), rgba;
+    LivePillarTelemetry telemetry;
+    const auto roundTrip = [&](int number, bool exact) {
+        for (size_t i = 0; i < kLuma; ++i) nv12[i] = ((number >> ((i % Codec::kCodecWidth) / kBar)) & 1) ? 200u : 40u;
+        if (!codec.processCodecRoundTrip(nv12.data(), nv12.size(), exact, rgba, telemetry)) return -1;
+        int back = 0;
+        for (uint32_t bar = 0; bar < 8u; ++bar) {
+            if (rgba[(kLuma / 2u + bar * kBar + kBar / 2u) * 4u + 1u] > 120u) back |= 1 << bar;
+        }
+        return back;
+    };
+
+    // 1. An exact frame is its own picture, also in a new stream.
+    int number = 0;
+    for (int source = 0; source < 2; ++source) {
+        for (int i = 0; i < 6; ++i) {
+            ++number;
+            BOO_CHECK(roundTrip(number, true) == number);
+        }
+        codec.invalidateCodecFrames();
+        BOO_CHECK(roundTrip(++number, false) == -1); // Nothing of the old source is left.
+    }
+
+    // 2. Live: late pictures do not take the last good one away before it is old.
+    int held = 0;
+    for (int round = 0; round < 20 && held < 10; ++round) {
+        const auto submitted = Clock::now();
+        BOO_CHECK(roundTrip(++number, true) == number);
+        const int lastGood = number;
+        codec.setCodecLiveWaitForTest(0u);
+        for (int i = 0; i < 6; ++i) {
+            const int back = roundTrip(200 + i, false);
+            if (Clock::now() - submitted < std::chrono::milliseconds(Codec::kCodecStallMs)) {
+                BOO_CHECK(back != -1);
+                held += back == lastGood ? 1 : 0;
+            }
+            pause(10);
+        }
+        pause(static_cast<int>(Codec::kCodecStallMs) + 100);
+        BOO_CHECK(roundTrip(210, false) == -1);
+        codec.setCodecLiveWaitForTest(Codec::kCodecLiveEncodeMs);
+    }
+
+    // 3. A late picture is still in the encoder. The next exact frame must not get that one.
+    for (int i = 0; i < 8; ++i) {
+        codec.setCodecLiveWaitForTest(0u);
+        for (int late = 0; late <= i % 4; ++late) {
+            (void)roundTrip(100 + i, false);
+            pause(4);
+        }
+        codec.setCodecLiveWaitForTest(Codec::kCodecLiveEncodeMs);
+        BOO_CHECK(roundTrip(130 + i, true) == 130 + i);
+    }
+    std::cout << "  " << codec.codecBackendName() << ": " << held << " late pictures bridged\n";
+    codec.shutdown();
+    if (held == 0) {
+        std::cout << "  skipped: this PC is too busy to judge the live view\n";
+        gCurrentTestSkipped = true;
+    }
+    return true;
+}
+
 bool testSignalHijackMediaIngestCameraPrivacyAndFallback() {
     using namespace boo;
 
@@ -2773,7 +2857,7 @@ bool testSignalHijackMediaIngestCameraPrivacyAndFallback() {
             Sleep(1);
             opened = media.pollOpen();
         }
-        BOO_CHECK(opened == MediaIngestSource::OpenResult::Active);
+        BOO_CHECK_ERROR(opened == MediaIngestSource::OpenResult::Active, media.diagnosticCode() + ": " + media.statusReason());
         BOO_CHECK(media.isActive());
         BOO_CHECK(!media.isLiveCameraActive());
         BOO_CHECK(media.mode() == MediaSourceMode::LocalVideoFile);
@@ -3337,9 +3421,10 @@ bool testOrbitalShotLeavesCityWorkIdle() {
     BOO_CHECK(fx.reserveWorkoutBirds(kWorkoutBirds));
 
     std::vector<uint8_t> rgba;
-    const auto draw = [&](int64_t sample, std::vector<uint32_t>& out, uint32_t workoutBirds) {
+    const auto draw = [&](int64_t sample, std::vector<uint32_t>& out, uint32_t workoutBirds, bool held = false) {
         auto ctx = makeFilmGateContext(cue, sample, Edition::Family);
         ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
+        ctx.paused = ctx.interactive.accumulate = held;
         ctx.workout.birds = workoutBirds;
         ctx.workout.size = static_cast<float>(workoutBirds);
         uint32_t w = 0, h = 0;
@@ -3364,12 +3449,14 @@ bool testOrbitalShotLeavesCityWorkIdle() {
     BOO_CHECK(fx.livePillarTelemetry(2).activeInScene);
     BOO_CHECK(fx.birdCount() == authoredBirds + kWorkoutBirds && fx.flockFocus().valid);
     for (const int64_t sample : {start, start + 3 * cue.sampleRate, end - kFrame}) {
-        BOO_CHECK(draw(sample, picture, kWorkoutBirds));
-        BOO_CHECK(fx.tensorFieldUpdateCountForTest() == updatesBeforeOrbit);
-        BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, tensor));
-        BOO_CHECK(tensor.diagnosticCode == "TENSOR_FIELD_NOT_SAMPLED" && !tensor.successfullyExecutedTestWork);
-        BOO_CHECK(!fx.livePillarTelemetry(2).activeInScene && !fx.livePillarTelemetry(2).hardwareVerified);
-        BOO_CHECK(fx.birdCount() == 0u && !fx.flockFocus().valid);
+        for (const bool held : {false, true}) { // playing, then paused while the picture refines
+            BOO_CHECK(draw(sample, picture, kWorkoutBirds, held));
+            BOO_CHECK(fx.tensorFieldUpdateCountForTest() == updatesBeforeOrbit);
+            BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, tensor));
+            BOO_CHECK(tensor.diagnosticCode == "TENSOR_FIELD_NOT_SAMPLED" && !tensor.successfullyExecutedTestWork);
+            BOO_CHECK(!fx.livePillarTelemetry(2).activeInScene && !fx.livePillarTelemetry(2).hardwareVerified);
+            BOO_CHECK(fx.birdCount() == 0u && !fx.flockFocus().valid);
+        }
     }
     // The first city frame after the shot must not show the caustic field from before it.
     BOO_CHECK(draw(end, afterOrbit, kWorkoutBirds));
@@ -4026,6 +4113,7 @@ int main(int argc, char** argv) {
     runTest("KeepsakeLightAcrossTheCut", testKeepsakeLightAcrossTheCut);
     runTest("AudioReactiveDriveReachesCanvasDeterministically", testAudioReactiveDriveReachesCanvasDeterministically);
     runTest("Spout2CleanSenderAndLiveD3d11Receiver", testSpout2CleanSenderAndLiveD3d11Receiver);
+    runTest("CodecPicturesStayInStep", testCodecPicturesStayInStep);
     runTest("SignalHijackMediaIngestCameraPrivacyAndFallback", testSignalHijackMediaIngestCameraPrivacyAndFallback);
     runTest("InteractiveExploreLightingAndNrdConvergence", testInteractiveExploreLightingAndNrdConvergence);
     runTest("NativeCanvasModesAndCapture", testNativeCanvasModesAndCapture);

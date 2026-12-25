@@ -1188,7 +1188,8 @@ public:
         const uint8_t* nv12In,
         size_t nv12Len,
         std::vector<uint8_t>& outRgba8,
-        LivePillarTelemetry& outTel) {
+        LivePillarTelemetry& outTel,
+        uint32_t waitMs) {
         outRgba8.clear();
         constexpr uint32_t kW = LiveAcceleratorOrchestra::kCodecWidth;
         constexpr uint32_t kH = LiveAcceleratorOrchestra::kCodecHeight;
@@ -1196,6 +1197,7 @@ public:
         if (!ready_ || !nv12In || nv12Len < kExpectedNv12) return false;
 
         const auto t0 = std::chrono::steady_clock::now();
+        const auto deadline = t0 + std::chrono::milliseconds(waitMs);
 
         auto feedOneEncoderInput = [&]() -> bool {
             // The asynchronous MFT may retain an input sample beyond four feeds.
@@ -1248,14 +1250,13 @@ public:
         if (encIsAsync_) {
             bool fedCurrent = false;
             uint32_t extraWarmupFeeds = 0;
-            const auto deadline = t0 + std::chrono::milliseconds(80);
 
             if (pendingNeedInputCount_ > 0) {
                 --pendingNeedInputCount_;
                 fedCurrent = feedOneEncoderInput();
             }
 
-            while (std::chrono::steady_clock::now() < deadline) {
+            do {
                 ComPtr<IMFMediaEvent> ev;
                 const HRESULT hrEv = nextEncoderEvent(deadline, !bitstream.empty(), ev);
                 if (hrEv == MF_E_NO_EVENTS_AVAILABLE) {
@@ -1305,7 +1306,7 @@ public:
                         }
                     }
                 }
-            }
+            } while (std::chrono::steady_clock::now() < deadline);
         } else {
             feedOneEncoderInput();
             for (int tries = 0; tries < 4 && bitstream.empty(); ++tries) {
@@ -1397,7 +1398,7 @@ public:
                 bitstream.clear();
                 if (encIsAsync_) {
                     feedOneEncoderInput();
-                    const auto wDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(40);
+                    const auto wDeadline = std::max(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(40));
                     while (std::chrono::steady_clock::now() < wDeadline && bitstream.empty()) {
                         ComPtr<IMFMediaEvent> ev;
                         const HRESULT hrEv = nextEncoderEvent(wDeadline, false, ev);
@@ -1729,6 +1730,8 @@ struct LiveAcceleratorOrchestra::Impl {
     bool codecStop = false;
     bool codecWorkerRunning = false;
     std::vector<uint8_t> pendingNv12;
+    bool pendingExactFrame = false;
+    uint32_t liveWaitMs = LiveAcceleratorOrchestra::kCodecLiveEncodeMs;
     uint64_t pendingNv12Seq = 0;
     uint64_t processedNv12Seq = 0;
     uint64_t decodedNv12Seq = 0;
@@ -1833,8 +1836,11 @@ struct LiveAcceleratorOrchestra::Impl {
                 std::vector<uint8_t> localNv12;
                 std::vector<uint8_t> localRgba;
                 uint64_t sessionGeneration = 0;
+                bool lateInStream = false;
                 while (true) {
                     uint64_t targetSeq = 0, generation = 0;
+                    bool exactFrame = false;
+                    uint32_t waitMs = 0;
                     std::chrono::steady_clock::time_point submitted{};
                     {
                         std::unique_lock<std::mutex> lk(codecMutex);
@@ -1843,12 +1849,16 @@ struct LiveAcceleratorOrchestra::Impl {
                         targetSeq = pendingNv12Seq;
                         generation = codecGeneration;
                         submitted = pendingSince;
+                        // The live view gives up early and draws the substitute. An exact frame has none, so it waits.
+                        exactFrame = pendingExactFrame;
+                        waitMs = exactFrame ? LiveAcceleratorOrchestra::kCodecExactFrameWaitMs : liveWaitMs;
                         localNv12.swap(pendingNv12);
                     }
 
                     // A transform can retain a delayed picture across ProcessInput calls.
-                    // Start a fresh stream before accepting pixels from a new source.
-                    if (sessionGeneration && sessionGeneration != generation) {
+                    // Start a fresh stream before accepting pixels from a new source, or an exact frame after a late one.
+                    if (sessionGeneration && (sessionGeneration != generation || (exactFrame && lateInStream))) {
+                        lateInStream = false;
                         session.reset();
                         session = std::make_unique<LiveCodecSession>();
                         if (!session->initialize(targetLow, targetHigh, bname)) {
@@ -1861,7 +1871,8 @@ struct LiveAcceleratorOrchestra::Impl {
                     }
                     sessionGeneration = generation;
                     LivePillarTelemetry tel{};
-                    const bool decOk = session->encodeAndDecodeOneFrame(localNv12.data(), localNv12.size(), localRgba, tel);
+                    const bool decOk = session->encodeAndDecodeOneFrame(localNv12.data(), localNv12.size(), localRgba, tel, waitMs);
+                    lateInStream |= !decOk;
                     {
                         std::lock_guard<std::mutex> lk(codecMutex);
                         if (generation != codecGeneration) continue;
@@ -1870,10 +1881,7 @@ struct LiveAcceleratorOrchestra::Impl {
                             latestCodecTelemetry = tel;
                             decodedNv12Seq = targetSeq;
                             decodedSince = submitted;
-                        } else {
-                            latestDecodedRgba.clear();
-                            latestCodecTelemetry = {};
-                        }
+                        } // After a late picture the live view keeps the last one, until that is kCodecStallMs old.
                         processedNv12Seq = targetSeq;
                     }
                     codecCv.notify_all();
@@ -2400,6 +2408,12 @@ const uint16_t* LiveAcceleratorOrchestra::evaluateTensorCausticField(
     return dstTex;
 }
 
+void LiveAcceleratorOrchestra::setCodecLiveWaitForTest(uint32_t waitMs) noexcept {
+    if (!impl_) return;
+    std::lock_guard<std::mutex> lk(impl_->codecMutex);
+    impl_->liveWaitMs = waitMs;
+}
+
 void LiveAcceleratorOrchestra::invalidateCodecFrames() noexcept {
     if (!impl_) return;
     std::lock_guard<std::mutex> lk(impl_->codecMutex);
@@ -2447,6 +2461,7 @@ bool LiveAcceleratorOrchestra::processCodecRoundTrip(
         // Submit latest NV12 frame into single-slot mailbox (never builds latency queue)
         if (waitForExactFrame || impl_->pendingNv12Seq == impl_->processedNv12Seq) {
             impl_->pendingNv12.assign(nv12FrameBytes, nv12FrameBytes + kExpectedNv12);
+            impl_->pendingExactFrame = waitForExactFrame;
             impl_->pendingSince = std::chrono::steady_clock::now();
             submittedSeq = ++impl_->pendingNv12Seq;
             impl_->codecCv.notify_all();
