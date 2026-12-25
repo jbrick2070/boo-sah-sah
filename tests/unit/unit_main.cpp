@@ -3445,6 +3445,28 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
 
 // A dialog blocks the player's loop, and with it the camera's stop key and stall check. The player stops the
 // session before it opens one; from then on nothing but a new request may bring the camera back.
+bool testDialogsWaitForACleanFrame() {
+    using namespace boo;
+    using C = TransportCommand;
+    using Queue = std::vector<C>;
+    DialogsAfterCleanFrame dialogs;
+    // Asked for while loading: both wait for the first frame, once each and in order.
+    BOO_CHECK(!dialogs.cleanFrameShown());
+    BOO_CHECK(dialogs.hold(C::OpenWorldPortal) && dialogs.hold(C::ShowMapAttribution) && dialogs.hold(C::OpenWorldPortal));
+    BOO_CHECK((dialogs.presented(false) == Queue{C::OpenWorldPortal, C::ShowMapAttribution}));
+    BOO_CHECK(!dialogs.hold(C::OpenWorldPortal)); // The window shows a clean frame: open at once.
+    BOO_CHECK(dialogs.presented(false).empty());
+
+    // A camera frame is on screen. A menu has already stopped the camera, so its own stop() finds nothing to stop.
+    // Its last picture is still there, and every dialog waits, however many frames that takes.
+    BOO_CHECK(dialogs.presented(true).empty() && !dialogs.cleanFrameShown());
+    BOO_CHECK(dialogs.hold(C::RunFilmBenchmark) && dialogs.hold(C::OpenAudioFileDialog));
+    BOO_CHECK(dialogs.presented(true).empty());
+    BOO_CHECK((dialogs.presented(false) == Queue{C::RunFilmBenchmark, C::OpenAudioFileDialog}));
+    BOO_CHECK(dialogs.cleanFrameShown() && dialogs.presented(false).empty());
+    return true;
+}
+
 bool testCameraSessionStopsForDialogs() {
     using namespace boo;
     using OpenResult = MediaIngestSource::OpenResult;
@@ -4623,6 +4645,7 @@ int main(int argc, char** argv) {
     runTest("AudioAsyncDecodeAndBoundedReclamation", testAudioAsyncDecodeAndBoundedReclamation);
     runTest("MediaFoundationBlockingReaperAndCapacity", testMediaFoundationBlockingReaperAndCapacity);
     runTest("CameraSessionStopsForDialogs", testCameraSessionStopsForDialogs);
+    runTest("DialogsWaitForACleanFrame", testDialogsWaitForACleanFrame);
     runTest("LiveCodecSeparationAndIdempotency", testLiveCodecSeparationAndIdempotency);
     runTest("PsdbForcedStreamRejectionLegacyFallback", testPsdbForcedStreamRejectionLegacyFallback);
     runTest("PresetBannerTimer", testPresetBannerTimer);

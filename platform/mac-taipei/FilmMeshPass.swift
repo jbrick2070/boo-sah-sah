@@ -399,10 +399,12 @@ final class FilmMeshRenderer {
         private var sceneID: String?
 
         mutating func record(_ gpuMs: Double, for key: BudgetKey) -> Bool {
+            // Only a cut counts. Switching a feature off and on again changes the key inside the same shot, and so
+            // does growing a window that was too small to measure when the cut came.
+            let cut = key.sceneID != sceneID
+            sceneID = key.sceneID
             guard key.outputHeight > 1080, gpuMs.isFinite, gpuMs > 0 else { return false }
-            // Only a cut counts. Switching a feature off and on again changes the key inside the same shot.
-            if key.sceneID != sceneID {
-                sceneID = key.sceneID
+            if cut {
                 let ratio = key.tensor ? Double(key.outputHeight) / 1080 : 1080.0 / 900
                 // This frame was still drawn at the small size, so it is no part of the new measurement.
                 if windows[key]?.revisit(fullSizeCost: ratio * ratio) == true { return false }
@@ -1411,6 +1413,11 @@ final class FilmMeshRenderer {
         _ = budget.record(6, for: shaded)
         _ = budget.record(6, for: tensor)
         guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto changed size inside a shot") }
+        // Nor when the cut came while the window was too small to measure and the window then grew.
+        _ = budget.record(10, for: other)
+        _ = budget.record(6, for: BudgetKey(sceneID: "test", tensor: true, outputHeight: 1080))
+        _ = budget.record(6, for: tensor)
+        guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto took a growing window for a cut") }
         for retry in 1...3 {
             _ = budget.record(10, for: other)
             _ = budget.record(6, for: tensor)

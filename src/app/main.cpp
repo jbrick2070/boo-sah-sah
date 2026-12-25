@@ -2843,14 +2843,12 @@ int main(int argc, char** argv) {
         return clock.getLoopRange(start, end);
     };
     // A dialog blocks this loop, and with it the stop key and the stall check, and it can cover the label. So the
-    // camera stops first. The dialog then waits for one frame without the camera's picture, which would otherwise
-    // stay on screen behind it.
-    std::optional<TransportCommand> dialogAfterFrame;
+    // camera stops first, and the dialog waits until its picture has left the window.
+    DialogsAfterCleanFrame waitingDialogs;
     bool exitConfirmAfterFrame = false, exitConfirmDue = false;
     const auto holdDialogForCamera = [&](TransportCommand dialog) {
-        if (!stopCamera("a dialog is opening.")) return false;
-        dialogAfterFrame = dialog;
-        return true;
+        stopCamera("a dialog is opening.");
+        return !graphicsUnavailable && waitingDialogs.hold(dialog);
     };
 
     // One recovery policy covers loss during resize, fence waits, resource sync,
@@ -3247,7 +3245,8 @@ int main(int argc, char** argv) {
                 if (std::exchange(exitConfirmDue, false)) padOut.requestExitConfirm = true;
                 if (padOut.requestExitConfirm && window.isForegroundNow() && !window.isMinimized() &&
                     !window.isInModalLoop() && window.currentInputGeneration() == liveInputGen) {
-                    if (stopCamera("a dialog is opening.")) {
+                    stopCamera("a dialog is opening.");
+                    if (!graphicsUnavailable && !waitingDialogs.cleanFrameShown()) {
                         exitConfirmAfterFrame = true; // See holdDialogForCamera.
                         break;
                     }
@@ -4760,9 +4759,9 @@ int main(int argc, char** argv) {
                 if (presented) {
                     window.hideLoading();
                     StartupProgress::instance().finish(); // does nothing after the first frame
-                    // The frame just shown has no camera picture in it: open what was waiting for that.
-                    if (dialogAfterFrame) window.pushCommandFromWndProc(*std::exchange(dialogAfterFrame, std::nullopt));
-                    if (std::exchange(exitConfirmAfterFrame, false)) exitConfirmDue = true;
+                    for (const TransportCommand dialog : waitingDialogs.presented(hud.liveCameraActive))
+                        window.pushCommandFromWndProc(dialog);
+                    if (waitingDialogs.cleanFrameShown() && std::exchange(exitConfirmAfterFrame, false)) exitConfirmDue = true;
                     if (camera.requested()) {
                         // Recheck after any input, modal, resize or focus change during the frame.
                         if (frameVisible && canStartCamera()) beginMedia(true, {}, settings.injectMediaFail);

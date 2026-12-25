@@ -1,8 +1,12 @@
 #pragma once
 
 #include "boo/media_input.hpp"
+#include "boo/window.hpp"
 
+#include <algorithm>
 #include <filesystem>
+#include <utility>
+#include <vector>
 
 namespace boo {
 
@@ -84,6 +88,30 @@ private:
     bool enabled_ = false;
     bool opening_ = false;
     bool startRefused_ = false;
+};
+
+// Dialogs waiting for a frame that is fit to stay on screen behind them. A dialog blocks the frame loop, so what the
+// window shows when it opens stays there: the last camera picture, whatever stopped the camera, or the loading screen.
+class DialogsAfterCleanFrame {
+public:
+    bool cleanFrameShown() const noexcept { return clean_; }
+
+    // Returns whether the dialog has to wait. Asking for the same one again changes nothing.
+    bool hold(TransportCommand dialog) {
+        if (clean_) return false;
+        if (std::find(waiting_.begin(), waiting_.end(), dialog) == waiting_.end()) waiting_.push_back(dialog);
+        return true;
+    }
+
+    // A frame reached the window. Returns the dialogs that can open now, in the order they were asked for.
+    std::vector<TransportCommand> presented(bool withCamera) {
+        clean_ = !withCamera;
+        return clean_ ? std::exchange(waiting_, {}) : std::vector<TransportCommand>{};
+    }
+
+private:
+    std::vector<TransportCommand> waiting_;
+    bool clean_ = false;
 };
 
 } // namespace boo
