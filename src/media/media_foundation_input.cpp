@@ -437,8 +437,10 @@ struct OpenSession : std::enable_shared_from_this<OpenSession> {
         const bool needCoUninit = SUCCEEDED(hrCo);
 
         bool mfStarted = false;
+        ComPtr<IMFActivate> localCameraActivate;
         ComPtr<IMFMediaSource> localCameraSource;
         ComPtr<IMFSourceReader> localReader;
+        ComPtr<IMFAttributes> readerAttrs;
 
         auto cleanupAll = [&]() noexcept {
             {
@@ -452,6 +454,11 @@ struct OpenSession : std::enable_shared_from_this<OpenSession> {
                 localCameraSource->Shutdown();
                 localCameraSource.Reset();
             }
+            if (localCameraActivate) {
+                (void)localCameraActivate->ShutdownObject();
+                localCameraActivate.Reset();
+            }
+            readerAttrs.Reset();
             if (mfStarted) {
                 MFShutdown();
                 mfStarted = false;
@@ -517,7 +524,6 @@ struct OpenSession : std::enable_shared_from_this<OpenSession> {
             }
             mfStarted = true;
 
-            ComPtr<IMFAttributes> readerAttrs;
             if (FAILED(MFCreateAttributes(&readerAttrs, 2)) || !readerAttrs) {
                 signalInitResult(false, "MF_ATTR_FAILED", "Failed to create Media Foundation source reader attributes.");
                 cleanupAll();
@@ -539,9 +545,16 @@ struct OpenSession : std::enable_shared_from_this<OpenSession> {
                     return;
                 }
             } else {
+                if (stopRequested.load(std::memory_order_acquire)) {
+                    signalInitResult(false, "MEDIA_CANCELLED", "Media activation cancelled before enumerating devices.");
+                    cleanupAll();
+                    markDone();
+                    return;
+                }
                 ComPtr<IMFAttributes> devAttrs;
                 if (FAILED(MFCreateAttributes(&devAttrs, 1)) ||
                     FAILED(devAttrs->SetGUID(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID))) {
+                    devAttrs.Reset();
                     signalInitResult(false, "CAMERA_ENUM_ATTR_FAILED", "Failed to configure video-only UVC capture enumeration.");
                     cleanupAll();
                     markDone();
@@ -550,6 +563,7 @@ struct OpenSession : std::enable_shared_from_this<OpenSession> {
                 IMFActivate** devices = nullptr;
                 UINT32 deviceCount = 0;
                 const HRESULT hrEnum = MFEnumDeviceSources(devAttrs.Get(), &devices, &deviceCount);
+                devAttrs.Reset();
                 if (FAILED(hrEnum) || deviceCount == 0 || !devices) {
                     if (devices) CoTaskMemFree(devices);
                     signalInitResult(false, "CAMERA_UNAVAILABLE",
@@ -558,14 +572,14 @@ struct OpenSession : std::enable_shared_from_this<OpenSession> {
                     markDone();
                     return;
                 }
-                ComPtr<IMFActivate> firstDev = devices[0];
+                localCameraActivate = devices[0];
                 for (UINT32 i = 0; i < deviceCount; ++i) {
                     if (devices[i]) devices[i]->Release();
                 }
                 CoTaskMemFree(devices);
                 {
                     std::lock_guard<std::mutex> lk(cancelMtx);
-                    activeActivate = firstDev;
+                    activeActivate = localCameraActivate;
                 }
                 if (stopRequested.load(std::memory_order_acquire)) {
                     signalInitResult(false, "MEDIA_CANCELLED", "Media activation cancelled before opening device.");
@@ -573,15 +587,20 @@ struct OpenSession : std::enable_shared_from_this<OpenSession> {
                     markDone();
                     return;
                 }
-                const HRESULT hrAct = firstDev->ActivateObject(IID_PPV_ARGS(&localCameraSource));
+                const HRESULT hrAct = localCameraActivate->ActivateObject(IID_PPV_ARGS(&localCameraSource));
                 {
                     std::lock_guard<std::mutex> lk(cancelMtx);
                     activeActivate.Reset();
                     cameraMediaSource = localCameraSource;
                 }
+                if (stopRequested.load(std::memory_order_acquire)) {
+                    signalInitResult(false, "MEDIA_CANCELLED", "Media activation cancelled; releasing capture device.");
+                    cleanupAll();
+                    markDone();
+                    return;
+                }
 
-                if (stopRequested.load(std::memory_order_acquire) ||
-                    FAILED(hrAct) || !localCameraSource ||
+                if (FAILED(hrAct) || !localCameraSource ||
                     FAILED(pfnReaderFromSource(localCameraSource.Get(), readerAttrs.Get(), &localReader)) || !localReader) {
                     signalInitResult(false, "CAMERA_ACTIVATE_FAILED",
                                      "Failed to open UVC video capture device (in use or denied); continuing procedural Signal Hijack.");

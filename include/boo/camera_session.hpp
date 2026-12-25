@@ -37,6 +37,7 @@ public:
     bool openCamera(bool injectFailure) noexcept {
         requested_ = false;
         opening_ = !startRefused_ && source_.beginOpenLiveCamera(injectFailure);
+        if (!opening_) startRefused_ = true;
         enabled_ = opening_;
         return opening_;
     }
@@ -104,14 +105,17 @@ public:
     }
 
     // A frame reached the window. Returns the dialogs that can open now, in the order they were asked for.
-    std::vector<TransportCommand> presented(bool withCamera) {
-        clean_ = !withCamera;
+    std::vector<TransportCommand> presented(bool withCamera, bool visible = true) {
+        if (visible) cameraShownVisibly_ = withCamera;
+        // An occluded present leaves the window dirty only if the last visible frame showed the camera.
+        clean_ = !withCamera && (visible || !cameraShownVisibly_);
         return clean_ ? std::exchange(waiting_, {}) : std::vector<TransportCommand>{};
     }
 
 private:
     std::vector<TransportCommand> waiting_;
     bool clean_ = false;
+    bool cameraShownVisibly_ = false;
 };
 
 } // namespace boo

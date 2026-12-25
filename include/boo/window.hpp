@@ -159,6 +159,8 @@ public:
     using ModalLoopCallback = void (*)(void* context, bool entering, ModalLoop kind) noexcept;
     void setModalLoopCallback(ModalLoopCallback callback, void* context = nullptr) noexcept;
     void notifyModalLoopFromWndProc(bool entering, ModalLoop kind) noexcept;
+    using CameraStopCallback = void (*)(void* context, const char* reason) noexcept;
+    void setCameraStopCallback(CameraStopCallback callback, void* context = nullptr) noexcept;
 
     bool popCommand(TransportCommand& outCmd);
     bool popDroppedFile(std::wstring& outPath);
@@ -198,6 +200,7 @@ public:
     bool consumeResizeFlag() noexcept;
 
     void pushCommandFromWndProc(TransportCommand cmd);
+    void replayHeldDialogs(const std::vector<TransportCommand>& dialogs);
     void pushMarbleKeyFromWndProc(); // Shift clears the marbles
     void onResizeFromWndProc(uint32_t w, uint32_t h, bool minimized);
 
@@ -213,6 +216,8 @@ public:
     void recordSuspendFromWndProc() noexcept { ++suspendSerial_; ++inputGeneration_; }
 
 private:
+    void dropCameraToggleFromWndProc() noexcept;
+
     HWND hwnd_ = nullptr;
     uint32_t latencyPingMessage_ = 0;
     bool latencyPingPending_ = false;
@@ -244,6 +249,8 @@ private:
     std::deque<std::wstring> droppedFiles_;
     ModalLoopCallback modalLoopCallback_ = nullptr;
     void* modalLoopContext_ = nullptr;
+    CameraStopCallback cameraStopCallback_ = nullptr;
+    void* cameraStopContext_ = nullptr;
     std::wstring graphicsFailureText_;
     bool loading_ = false;
     std::atomic<bool> closeRequested_{false}; // also read by the recovery thread

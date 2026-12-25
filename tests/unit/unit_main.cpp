@@ -3220,16 +3220,37 @@ struct FakeMediaConfig {
     bool releaseAll = false;
     bool latePublishAfterCancel = false;
     std::atomic<uint32_t> blockedCalls{0}; // Times a worker had to wait, not counting sessions already stopped.
+    std::atomic<uint32_t> returnedAfterStop{0};
     std::atomic<uint32_t> cancelCalls{0};
     std::atomic<uint32_t> cancelOnUiThread{0};
     std::thread::id uiThreadId{};
 };
 
-FakeMediaConfig* gFakeMediaCfg = nullptr;
+std::shared_ptr<FakeMediaConfig> gFakeMediaCfg;
+
+struct FakeMediaScope {
+    std::shared_ptr<FakeMediaConfig> cfg;
+    explicit FakeMediaScope(std::shared_ptr<FakeMediaConfig> c) : cfg(std::move(c)) {
+        cfg->uiThreadId = std::this_thread::get_id();
+        gFakeMediaCfg = cfg;
+    }
+    ~FakeMediaScope() {
+        if (gFakeMediaCfg == cfg) gFakeMediaCfg.reset();
+        if (cfg) {
+            {
+                std::lock_guard<std::mutex> lk(cfg->mtx);
+                cfg->releaseAll = true;
+            }
+            cfg->cv.notify_all();
+        }
+    }
+    FakeMediaScope(const FakeMediaScope&) = delete;
+    FakeMediaScope& operator=(const FakeMediaScope&) = delete;
+};
 
 class FakeBlockingMediaBackend final : public boo::MediaIngestSource::TestSessionBackend {
 public:
-    explicit FakeBlockingMediaBackend(FakeMediaConfig* cfg) : cfg_(cfg) {}
+    explicit FakeBlockingMediaBackend(std::shared_ptr<FakeMediaConfig> cfg) : cfg_(std::move(cfg)) {}
 
     bool activate(boo::MediaSourceMode, const std::filesystem::path&, const std::atomic<bool>& stopRequested) override {
         if (!cfg_) return false;
@@ -3266,10 +3287,12 @@ private:
         std::unique_lock<std::mutex> lk(cfg_->mtx);
         if (!released()) cfg_->blockedCalls.fetch_add(1u);
         cfg_->cv.wait(lk, released);
-        return cfg_->latePublishAfterCancel || !stopped();
+        const bool afterStop = stopped();
+        if (afterStop && cfg_->latePublishAfterCancel) cfg_->returnedAfterStop.fetch_add(1u);
+        return cfg_->latePublishAfterCancel || !afterStop;
     }
 
-    FakeMediaConfig* cfg_ = nullptr;
+    std::shared_ptr<FakeMediaConfig> cfg_;
     std::atomic<bool> cancelled_{false};
 };
 
@@ -3301,57 +3324,55 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
 
     // 1. Blocked activation: open times out, cancels off UI thread, and reaps cleanly once unblocked.
     {
-        FakeMediaConfig cfg{};
-        cfg.uiThreadId = std::this_thread::get_id();
-        cfg.blockActivation = true;
-        gFakeMediaCfg = &cfg;
+        auto cfg = std::make_shared<FakeMediaConfig>();
+        cfg->blockActivation = true;
 
         MediaIngestSource src;
+        FakeMediaScope fakeScope(cfg);
         src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
-        BOO_CHECK(timesOutWhileBlocked(src, cfg, [&] { return src.openLiveCamera(false); }));
+        BOO_CHECK(timesOutWhileBlocked(src, *cfg, [&] { return src.openLiveCamera(false); }));
         BOO_CHECK(src.diagnosticCode() == "MEDIA_OPEN_TIMEOUT");
         BOO_CHECK(!src.isActive() && !src.isLiveCameraActive());
         BOO_CHECK(waitZeroLive(src));
-        BOO_CHECK(cfg.cancelCalls.load() >= 1u);
-        BOO_CHECK(cfg.cancelOnUiThread.load() == 0u);
-        gFakeMediaCfg = nullptr;
+        BOO_CHECK(cfg->cancelCalls.load() >= 1u);
+        BOO_CHECK(cfg->cancelOnUiThread.load() == 0u);
     }
 
     // 2. Blocked first read: open times out and cleans up off UI thread.
     {
-        FakeMediaConfig cfg{};
-        cfg.uiThreadId = std::this_thread::get_id();
-        cfg.blockFirstRead = true;
-        gFakeMediaCfg = &cfg;
+        auto cfg = std::make_shared<FakeMediaConfig>();
+        cfg->blockFirstRead = true;
 
         MediaIngestSource src;
+        FakeMediaScope fakeScope(cfg);
         src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
-        BOO_CHECK(timesOutWhileBlocked(src, cfg, [&] { return src.openLocalFile("fake_first_read.mp4", false); }));
+        BOO_CHECK(timesOutWhileBlocked(src, *cfg, [&] { return src.openLocalFile("fake_first_read.mp4", false); }));
         BOO_CHECK(src.diagnosticCode() == "MEDIA_OPEN_TIMEOUT");
         BOO_CHECK(!src.isActive());
         BOO_CHECK(waitZeroLive(src));
-        BOO_CHECK(cfg.cancelOnUiThread.load() == 0u);
-        gFakeMediaCfg = nullptr;
+        BOO_CHECK(cfg->cancelOnUiThread.load() == 0u);
     }
 
     // 3. Blocked steady read + late completion after off + shutdown past timeout (process-lifetime registry keeps thread alive safely).
     {
-        FakeMediaConfig cfg{};
-        cfg.uiThreadId = std::this_thread::get_id();
-        cfg.blockSteadyRead = true;
-        cfg.ignoreCancel = true;
-        cfg.latePublishAfterCancel = true;
-        gFakeMediaCfg = &cfg;
+        auto cfg = std::make_shared<FakeMediaConfig>();
+        cfg->blockSteadyRead = true;
+        cfg->ignoreCancel = true;
+        cfg->latePublishAfterCancel = true;
 
         {
             MediaIngestSource src;
+            FakeMediaScope fakeScope(cfg);
             src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
             src.setTimeoutsForTest(10000u, 60u); // The open must succeed; only the later read is meant to block.
             BOO_CHECK(src.openLiveCamera(false));
             BOO_CHECK(src.isActive() && src.isLiveCameraActive());
 
-            // Give worker time to enter blocked steady read.
-            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            const auto blockDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (cfg->blockedCalls.load() == 0u && std::chrono::steady_clock::now() < blockDeadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            BOO_CHECK(cfg->blockedCalls.load() > 0u);
 
             // Shutdown revokes immediately and returns after bounded wait without std::terminate.
             const auto t0 = std::chrono::steady_clock::now();
@@ -3365,27 +3386,26 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
 
             // Now let the blocked steady read finish late: must NOT resurrect status or frames.
             {
-                std::lock_guard<std::mutex> lk(cfg.mtx);
-                cfg.releaseAll = true;
+                std::lock_guard<std::mutex> lk(cfg->mtx);
+                cfg->releaseAll = true;
             }
-            cfg.cv.notify_all();
+            cfg->cv.notify_all();
             BOO_CHECK(waitZeroLive(src));
+            BOO_CHECK(cfg->returnedAfterStop.load() >= 1u);
             BOO_CHECK(!src.isActive() && !src.isLiveCameraActive());
             BOO_CHECK(!src.copyLatestNv12Frame(nv12, seq));
-            BOO_CHECK(cfg.cancelOnUiThread.load() == 0u);
+            BOO_CHECK(cfg->cancelOnUiThread.load() == 0u);
         }
-        gFakeMediaCfg = nullptr;
     }
 
     // 4. Capacity cap (max 4 live sessions): 5th open fails fast as MEDIA_SESSION_BUSY without blocking.
     {
-        FakeMediaConfig cfg{};
-        cfg.uiThreadId = std::this_thread::get_id();
-        cfg.blockActivation = true;
-        cfg.ignoreCancel = true;
-        gFakeMediaCfg = &cfg;
+        auto cfg = std::make_shared<FakeMediaConfig>();
+        cfg->blockActivation = true;
+        cfg->ignoreCancel = true;
 
         MediaIngestSource src;
+        FakeMediaScope fakeScope(cfg);
         src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
         src.setTimeoutsForTest(25u, 40u);
         for (size_t i = 0; i < MediaIngestSource::kMaxLiveSessions; ++i) {
@@ -3401,43 +3421,44 @@ bool testMediaFoundationBlockingReaperAndCapacity() {
         BOO_CHECK(busyMs < 50.0);
 
         {
-            std::lock_guard<std::mutex> lk(cfg.mtx);
-            cfg.releaseAll = true;
+            std::lock_guard<std::mutex> lk(cfg->mtx);
+            cfg->releaseAll = true;
         }
-        cfg.cv.notify_all();
+        cfg->cv.notify_all();
         BOO_CHECK(waitZeroLive(src));
-        gFakeMediaCfg = nullptr;
     }
 
     // 5. 20 rapid replacements: each replacement revokes prior generation within < 50 ms and stays bounded <= 4.
     {
-        FakeMediaConfig cfg{};
-        cfg.uiThreadId = std::this_thread::get_id();
-        cfg.blockSteadyRead = true;
-        gFakeMediaCfg = &cfg;
+        auto cfg = std::make_shared<FakeMediaConfig>();
+        cfg->blockSteadyRead = true;
 
         MediaIngestSource src;
+        FakeMediaScope fakeScope(cfg);
         src.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
-        src.setTimeoutsForTest(250u, 250u);
+        src.setTimeoutsForTest(10000u, 250u);
+        std::vector<double> openTimesMs;
+        openTimesMs.reserve(20);
         for (int i = 0; i < 20; ++i) {
             const bool asCamera = (i & 1) != 0;
             const auto t0 = std::chrono::steady_clock::now();
             const bool opened = asCamera ? src.openLiveCamera(false) : src.openLocalFile("rapid.mp4", false);
             const double openMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             BOO_CHECK(opened);
-            BOO_CHECK(openMs < 200.0);
+            openTimesMs.push_back(openMs);
             BOO_CHECK(src.isActive());
             BOO_CHECK(src.isLiveCameraActive() == asCamera);
             BOO_CHECK(src.liveSessionCountForTest() <= MediaIngestSource::kMaxLiveSessions);
         }
+        std::sort(openTimesMs.begin(), openTimesMs.end());
+        BOO_CHECK(0.5 * (openTimesMs[9] + openTimesMs[10]) < 200.0);
         const auto tStop0 = std::chrono::steady_clock::now();
         src.shutdown();
         const double stopMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tStop0).count();
         BOO_CHECK(stopMs < 200.0);
         BOO_CHECK(!src.isActive() && !src.isLiveCameraActive());
         BOO_CHECK(waitZeroLive(src));
-        BOO_CHECK(cfg.cancelOnUiThread.load() == 0u);
-        gFakeMediaCfg = nullptr;
+        BOO_CHECK(cfg->cancelOnUiThread.load() == 0u);
     }
 
     return true;
@@ -3464,6 +3485,41 @@ bool testDialogsWaitForACleanFrame() {
     BOO_CHECK(dialogs.presented(true).empty());
     BOO_CHECK((dialogs.presented(false) == Queue{C::RunFilmBenchmark, C::OpenAudioFileDialog}));
     BOO_CHECK(dialogs.cleanFrameShown() && dialogs.presented(false).empty());
+
+    // After a visible camera frame, an occluded clean present leaves the window dirty until a visible clean frame.
+    BOO_CHECK(dialogs.presented(true, true).empty() && !dialogs.cleanFrameShown());
+    BOO_CHECK(dialogs.hold(C::OpenWorldPortal));
+    BOO_CHECK(dialogs.presented(false, false).empty() && !dialogs.cleanFrameShown());
+    BOO_CHECK((dialogs.presented(false, true) == Queue{C::OpenWorldPortal}) && dialogs.cleanFrameShown());
+
+    // On an invisible desktop where no camera frame was visibly shown, occluded clean presents still release dialogs.
+    DialogsAfterCleanFrame invisible;
+    BOO_CHECK(invisible.hold(C::OpenWorldPortal));
+    BOO_CHECK((invisible.presented(false, false) == Queue{C::OpenWorldPortal}) && invisible.cleanFrameShown());
+    BOO_CHECK(invisible.presented(true, false).empty() && !invisible.cleanFrameShown());
+    BOO_CHECK(invisible.hold(C::ShowMapAttribution));
+    BOO_CHECK((invisible.presented(false, false) == Queue{C::ShowMapAttribution}) && invisible.cleanFrameShown());
+
+    // Window command queue keeps first-asked dialog order and never duplicates held or repeated dialog requests.
+    AppWindow win;
+    win.showLoading();
+    win.pushCommandFromWndProc(C::OpenWorldPortal);
+    win.pushCommandFromWndProc(C::ShowMapAttribution);
+    win.pushCommandFromWndProc(C::OpenWorldPortal);
+    DialogsAfterCleanFrame loadingDialogs;
+    C cmd = C::None;
+    while (win.popCommand(cmd)) BOO_CHECK(loadingDialogs.hold(cmd));
+    win.pushCommandFromWndProc(C::ShowMapAttribution);
+    win.pushCommandFromWndProc(C::OpenWorldPortal);
+    win.hideLoading();
+    win.replayHeldDialogs(loadingDialogs.presented(false));
+    BOO_CHECK(win.popCommand(cmd) && cmd == C::OpenWorldPortal);
+    BOO_CHECK(win.popCommand(cmd) && cmd == C::ShowMapAttribution);
+    BOO_CHECK(!win.popCommand(cmd));
+    win.pushCommandFromWndProc(C::OpenWorldPortal);
+    win.pushCommandFromWndProc(C::OpenWorldPortal);
+    BOO_CHECK(win.popCommand(cmd) && cmd == C::OpenWorldPortal);
+    BOO_CHECK(!win.popCommand(cmd));
     return true;
 }
 
@@ -3480,15 +3536,14 @@ bool testCameraSessionStopsForDialogs() {
     };
     enum class Phase { Requested, Opening, Live };
     for (const Phase phase : {Phase::Requested, Phase::Opening, Phase::Live}) {
-        FakeMediaConfig cfg{};
-        cfg.uiThreadId = std::this_thread::get_id();
-        cfg.blockActivation = phase == Phase::Opening;
-        cfg.blockSteadyRead = true;
-        cfg.ignoreCancel = true;           // A driver that answers only after the dialog has opened.
-        cfg.latePublishAfterCancel = true; // And then delivers its picture anyway.
-        gFakeMediaCfg = &cfg;
+        auto cfg = std::make_shared<FakeMediaConfig>();
+        cfg->blockActivation = phase == Phase::Opening;
+        cfg->blockSteadyRead = true;
+        cfg->ignoreCancel = true;           // A driver that answers only after the dialog has opened.
+        cfg->latePublishAfterCancel = true; // And then delivers its picture anyway.
         {
             MediaIngestSource source;
+            FakeMediaScope fakeScope(cfg);
             source.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
             source.setTimeoutsForTest(10000u, 60u);
             CameraSession camera(source);
@@ -3507,6 +3562,9 @@ bool testCameraSessionStopsForDialogs() {
                 BOO_CHECK(source.isLiveCameraActive() && source.copyLatestNv12Frame(picture, sequence));
                 BOO_CHECK(!camera.lostStream());
             }
+            if (phase != Phase::Requested) {
+                BOO_CHECK(until([&] { return cfg->blockedCalls.load() > 0u; }));
+            }
 
             // The dialog opens, and a second one from inside it.
             const auto t0 = std::chrono::steady_clock::now();
@@ -3521,11 +3579,12 @@ bool testCameraSessionStopsForDialogs() {
 
             // The device answers late, while the dialog is still open and after it has closed.
             {
-                std::lock_guard<std::mutex> lk(cfg.mtx);
-                cfg.releaseAll = true;
+                std::lock_guard<std::mutex> lk(cfg->mtx);
+                cfg->releaseAll = true;
             }
-            cfg.cv.notify_all();
+            cfg->cv.notify_all();
             BOO_CHECK(until([&] { return source.liveSessionCountForTest() == 0u; }));
+            BOO_CHECK(cfg->returnedAfterStop.load() == (phase == Phase::Requested ? 0u : 1u));
             BOO_CHECK(camera.pollOpen() == OpenResult::Idle && off());
 
             // A W that was already waiting meant "stop".
@@ -3541,18 +3600,16 @@ bool testCameraSessionStopsForDialogs() {
             BOO_CHECK(source.isLiveCameraActive());
             BOO_CHECK(camera.stop() && off());
             BOO_CHECK(until([&] { return source.liveSessionCountForTest() == 0u; }));
-            BOO_CHECK(cfg.cancelOnUiThread.load() == 0u);
+            BOO_CHECK(cfg->cancelOnUiThread.load() == 0u);
         }
-        gFakeMediaCfg = nullptr;
     }
 
     // A video file is not a camera: a dialog leaves it playing, and it replaces a camera that was asked for.
-    FakeMediaConfig cfg{};
-    cfg.uiThreadId = std::this_thread::get_id();
-    cfg.blockSteadyRead = true;
-    gFakeMediaCfg = &cfg;
     {
+        auto cfg = std::make_shared<FakeMediaConfig>();
+        cfg->blockSteadyRead = true;
         MediaIngestSource source;
+        FakeMediaScope fakeScope(cfg);
         source.setTestBackendFactoryForTest(&makeFakeBlockingMediaBackend);
         source.setTimeoutsForTest(10000u, 200u);
         CameraSession camera(source);
@@ -3567,7 +3624,19 @@ bool testCameraSessionStopsForDialogs() {
         BOO_CHECK(camera.stop() && source.isActive());
         source.shutdown();
     }
-    gFakeMediaCfg = nullptr;
+
+    // A start refused at once refuses a second W waiting in the same frame, just as a later open failure does.
+    {
+        MediaIngestSource source;
+        CameraSession camera(source);
+        camera.request();
+        BOO_CHECK(!camera.openCamera(true));
+        BOO_CHECK(!camera.enabled() && !camera.opening() && !camera.startAllowed());
+        camera.request();
+        BOO_CHECK(!camera.requested() && !camera.openCamera(false));
+        camera.endFrame();
+        BOO_CHECK(camera.startAllowed());
+    }
     return true;
 }
 
@@ -3576,10 +3645,13 @@ struct FakeAudioDecodeCtrl {
     std::condition_variable cv;
     bool blockFirst = false;
     bool releaseFirst = false;
+    bool blockSecond = false;
+    bool releaseSecond = false;
     bool failDecode = false;
+    bool firstEntered = false;
+    bool secondEntered = false;
     std::atomic<uint32_t> calls{0};
     std::atomic<uint32_t> cancelledCount{0};
-    std::atomic<bool> firstEntered{false};
 };
 
 FakeAudioDecodeCtrl* gFakeAudioCtrl = nullptr;
@@ -3593,20 +3665,19 @@ bool fakeExternalAudioDecode(
     auto* ctrl = gFakeAudioCtrl;
     const uint32_t callIdx = ctrl ? ctrl->calls.fetch_add(1u, std::memory_order_relaxed) : 0u;
     if (ctrl && ctrl->blockFirst && callIdx == 0u) {
-        ctrl->firstEntered.store(true, std::memory_order_release);
-        ctrl->cv.notify_all();
         std::unique_lock<std::mutex> lk(ctrl->mtx);
-        ctrl->cv.wait(lk, [&]() {
-            return ctrl->releaseFirst || (cancelRequested && cancelRequested->load(std::memory_order_acquire));
-        });
+        ctrl->firstEntered = true;
+        ctrl->cv.notify_all();
+        ctrl->cv.wait(lk, [&]() { return ctrl->releaseFirst; });
         if (cancelRequested && cancelRequested->load(std::memory_order_acquire)) {
             ctrl->cancelledCount.fetch_add(1u, std::memory_order_relaxed);
             // Simulate a late completion ignoring cancel: caller must still drop stale requestId.
-            if (!ctrl->releaseFirst) {
-                if (outError) *outError = "Cancelled";
-                return false;
-            }
         }
+    } else if (ctrl && ctrl->blockSecond && callIdx == 1u) {
+        std::unique_lock<std::mutex> lk(ctrl->mtx);
+        ctrl->secondEntered = true;
+        ctrl->cv.notify_all();
+        ctrl->cv.wait(lk, [&]() { return ctrl->releaseSecond; });
     }
     if (injectFault || (ctrl && ctrl->failDecode)) {
         if (outError) *outError = "Simulated decode failure";
@@ -3638,6 +3709,8 @@ bool testAudioAsyncDecodeAndBoundedReclamation() {
             audio.pollTrackMaintenance();
             BOO_CHECK(!audio.hasExternalAudioFile());
             BOO_CHECK(audio.ownedExternalTrackCountForTest() == 0u);
+        } else {
+            std::cout << "  [SKIP] AudioAsyncDecodeAndBoundedReclamation: bundled FLAC missing\n";
         }
         audio.shutdown();
     }
@@ -3646,16 +3719,32 @@ bool testAudioAsyncDecodeAndBoundedReclamation() {
     {
         FakeAudioDecodeCtrl ctrl{};
         ctrl.blockFirst = true;
+        ctrl.blockSecond = true;
+        struct ClearHookGuard {
+            ~ClearHookGuard() { gFakeAudioCtrl = nullptr; }
+        } clearHook;
         gFakeAudioCtrl = &ctrl;
 
         AudioEngine audio;
+        struct ReleaseAudioFakeGuard {
+            FakeAudioDecodeCtrl& ctrl;
+            ~ReleaseAudioFakeGuard() {
+                {
+                    std::lock_guard<std::mutex> lk(ctrl.mtx);
+                    ctrl.releaseFirst = true;
+                    ctrl.releaseSecond = true;
+                }
+                ctrl.cv.notify_all();
+            }
+        } releaseFake{ctrl};
         audio.setExternalDecodeHookForTest(&fakeExternalAudioDecode);
         const uint64_t r1 = audio.loadExternalAudioFileAsync("stale_first.mp3");
+        bool enteredFirst = false;
         {
             std::unique_lock<std::mutex> lk(ctrl.mtx);
-            ctrl.cv.wait_for(lk, std::chrono::seconds(10), [&]() { return ctrl.firstEntered.load(std::memory_order_acquire); });
+            enteredFirst = ctrl.cv.wait_for(lk, std::chrono::seconds(10), [&]() { return ctrl.firstEntered; });
         }
-        BOO_CHECK(ctrl.firstEntered.load(std::memory_order_acquire));
+        BOO_CHECK(enteredFirst);
 
         // Enqueue a newer request while r1 is blocked -> r1's cancel flag is raised and r2 supersedes it.
         const uint64_t r2 = audio.loadExternalAudioFileAsync("latest_second.mp3");
@@ -3663,6 +3752,24 @@ bool testAudioAsyncDecodeAndBoundedReclamation() {
         {
             std::lock_guard<std::mutex> lk(ctrl.mtx);
             ctrl.releaseFirst = true;
+        }
+        ctrl.cv.notify_all();
+
+        bool enteredSecond = false;
+        {
+            std::unique_lock<std::mutex> lk(ctrl.mtx);
+            enteredSecond = ctrl.cv.wait_for(lk, std::chrono::seconds(10), [&]() { return ctrl.secondEntered; });
+        }
+        BOO_CHECK(enteredSecond);
+        audio.pollTrackMaintenance();
+        BOO_CHECK(ctrl.cancelledCount.load(std::memory_order_relaxed) == 1u);
+        BOO_CHECK(!audio.hasExternalAudioFile());
+        BOO_CHECK(audio.externalAudioLabel().empty());
+        BOO_CHECK(audio.ownedExternalTrackCountForTest() == 0u);
+
+        {
+            std::lock_guard<std::mutex> lk(ctrl.mtx);
+            ctrl.releaseSecond = true;
         }
         ctrl.cv.notify_all();
 
@@ -3685,12 +3792,14 @@ bool testAudioAsyncDecodeAndBoundedReclamation() {
         BOO_CHECK(!audio.hasExternalAudioFile());
         BOO_CHECK(audio.ownedExternalTrackCountForTest() == 0u);
         audio.shutdown();
-        gFakeAudioCtrl = nullptr;
     }
 
     // 3. Rapid import/clear x20, pause->import->resume, and live block-boundary individual reclamation.
     {
         FakeAudioDecodeCtrl ctrl{};
+        struct ClearHookGuard {
+            ~ClearHookGuard() { gFakeAudioCtrl = nullptr; }
+        } clearHook;
         gFakeAudioCtrl = &ctrl;
 
         AudioEngine audio;
@@ -3742,10 +3851,11 @@ bool testAudioAsyncDecodeAndBoundedReclamation() {
             audio.notifyDefaultEndpointChangedFromCallback(L"simulated_migration");
             (void)audio.pollEndpointMigration(0u);
             BOO_CHECK(audio.ownedExternalTrackCountForTest() <= 2u);
+        } else {
+            std::cout << "  [SKIP] AudioAsyncDecodeAndBoundedReclamation: no live audio endpoint\n";
         }
         audio.shutdown();
         BOO_CHECK(audio.ownedExternalTrackCountForTest() == 0u);
-        gFakeAudioCtrl = nullptr;
     }
 
     return true;

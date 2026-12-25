@@ -2846,6 +2846,11 @@ int main(int argc, char** argv) {
     // camera stops first, and the dialog waits until its picture has left the window.
     DialogsAfterCleanFrame waitingDialogs;
     bool exitConfirmAfterFrame = false, exitConfirmDue = false;
+    uint64_t exitConfirmWindowGen = 0, exitConfirmPadGen = 0;
+    const auto clearHeldExitConfirm = [&] {
+        exitConfirmAfterFrame = false;
+        exitConfirmDue = false;
+    };
     const auto holdDialogForCamera = [&](TransportCommand dialog) {
         stopCamera("a dialog is opening.");
         return !graphicsUnavailable && waitingDialogs.hold(dialog);
@@ -2982,6 +2987,8 @@ int main(int argc, char** argv) {
         runtimeExitCode = 1;
         BOO_LOG_ERROR("D3D12", "Graphics recovery unsuccessful: " + recoveryError);
         window.showGraphicsFailure(recoveryError);
+        window.replayHeldDialogs(waitingDialogs.presented(false));
+        if (std::exchange(exitConfirmAfterFrame, false)) exitConfirmDue = true;
     };
 
     if (settings.physxRouteTest) {
@@ -3049,16 +3056,24 @@ int main(int argc, char** argv) {
         AppWindow& window;
         MainLoopWatchdog* watchdog;
         std::optional<std::chrono::steady_clock::time_point>& previousFrameStart;
-        std::function<void()> stopCameraForDialog;
+        std::function<void(const char*)> stopCamera;
         std::optional<std::chrono::steady_clock::time_point> lastModalEnd;
         ~ModalWatchdogHook() {
             window.setModalLoopCallback(nullptr);
+            window.setCameraStopCallback(nullptr);
             if (watchdog) watchdog->stop();
         }
-    } modalHook{window, watchdog, previousFrameStart, [&] { stopCamera("a menu or dialog is open."); }};
+    } modalHook{window, watchdog, previousFrameStart, [&](const char* why) { stopCamera(why); }};
+    window.setCameraStopCallback([](void* context, const char* reason) noexcept {
+        try {
+            static_cast<ModalWatchdogHook*>(context)->stopCamera(reason);
+        } catch (...) {}
+    }, &modalHook);
     window.setModalLoopCallback([](void* context, bool entering, AppWindow::ModalLoop kind) noexcept {
         auto& hook = *static_cast<ModalWatchdogHook*>(context);
-        if (entering && kind == AppWindow::ModalLoop::MenuOrDialog) hook.stopCameraForDialog();
+        if (entering && kind == AppWindow::ModalLoop::MenuOrDialog) {
+            try { hook.stopCamera("a menu or dialog is open."); } catch (...) {}
+        }
         if (hook.watchdog) hook.watchdog->setPaused(entering);
         if (!entering) {
             hook.previousFrameStart.reset();
@@ -3096,6 +3111,8 @@ int main(int argc, char** argv) {
         showTransientNotice("notice.lite_low_memory", L"Starting in Lite: this PC has little graphics memory");
     }
     bool holdingDisplay = false; // Released by Windows when this thread ends.
+    uint64_t pendingControllerBenchWindowGen = 0;
+    uint64_t pendingControllerBenchPadGen = 0;
     while (running && !window.closeRequested() && window.pumpMessages() && !checkTimedExit()) {
         auto cpuFrameT0 = std::chrono::steady_clock::now();
         bool manualPresetChanged = false;
@@ -3176,8 +3193,6 @@ int main(int argc, char** argv) {
         ViewerGamepadOutput padOut{};
         bool hadModalThisFrame = false;
         uint64_t padSampledWindowGen = 0;
-        uint64_t pendingControllerBenchWindowGen = 0;
-        uint64_t pendingControllerBenchPadGen = 0;
         for (int cmdPass = 0; cmdPass < 2; ++cmdPass) {
             if (cmdPass == 1) {
                 if (!running) break;
@@ -3185,10 +3200,12 @@ int main(int argc, char** argv) {
                 padSampledWindowGen = liveInputGen;
                 if (liveInputGen != prevWindowInputGeneration) {
                     prevWindowInputGeneration = liveInputGen;
+                    clearHeldExitConfirm();
                     gamepadSession.invalidateContext();
                     viewerGamepad.resetForContextChange();
                 }
                 if (hadModalThisFrame) {
+                    clearHeldExitConfirm();
                     gamepadSession.invalidateContext();
                     viewerGamepad.resetForContextChange();
                     padOut = {};
@@ -3216,6 +3233,7 @@ int main(int argc, char** argv) {
                     window.isForegroundNow() && !window.isMinimized() &&
                     !window.isInModalLoop() && window.currentInputGeneration() == liveInputGen;
                 if (!liveStillInteractive) {
+                    clearHeldExitConfirm();
                     gamepadSession.invalidateContext();
                     viewerGamepad.resetForContextChange();
                     padOut = {};
@@ -3242,12 +3260,20 @@ int main(int argc, char** argv) {
                     leaveNpuView();
                     interactiveCtrl.exitExplorePreservingPlayback(clock, audio, audioClockReady, window);
                 }
+                if ((exitConfirmAfterFrame || exitConfirmDue) &&
+                    (liveInputGen != exitConfirmWindowGen ||
+                     gamepadSession.generation() != exitConfirmPadGen ||
+                     padCtx.comparisonActive || padCtx.exploreActive || padCtx.fullscreen)) {
+                    clearHeldExitConfirm();
+                }
                 if (std::exchange(exitConfirmDue, false)) padOut.requestExitConfirm = true;
                 if (padOut.requestExitConfirm && window.isForegroundNow() && !window.isMinimized() &&
                     !window.isInModalLoop() && window.currentInputGeneration() == liveInputGen) {
                     stopCamera("a dialog is opening.");
                     if (!graphicsUnavailable && !waitingDialogs.cleanFrameShown()) {
                         exitConfirmAfterFrame = true; // See holdDialogForCamera.
+                        exitConfirmWindowGen = liveInputGen;
+                        exitConfirmPadGen = gamepadSession.generation();
                         break;
                     }
                     hadModalThisFrame = true;
@@ -4123,6 +4149,7 @@ int main(int argc, char** argv) {
                     break;
                 }
                 case TransportCommand::SystemSuspend: {
+                    clearHeldExitConfirm();
                     gamepadSession.invalidateContext();
                     viewerGamepad.resetForContextChange();
                     padOut = {};
@@ -4655,6 +4682,15 @@ int main(int argc, char** argv) {
 
             d3d.endSimulation();
             if (d3d.beginFrame(keepWaitingForFrame)) {
+                if (!cameraLabelAvailable()) stopCamera("its label can no longer be shown.");
+                if (hud.liveCameraActive && !camera.engaged()) {
+                    // A menu or window change inside beginFrame stopped the camera after the picture was copied.
+                    hud.liveCameraActive = false;
+                    if (liveM1Ptr && !mediaIngest.isActive() && liveM1Ptr->hasExternalMediaFrame()) {
+                        liveM1Ptr->clearExternalNv12Frame();
+                    }
+                    orchestrator.setHudTelemetry(hud);
+                }
                 const uint32_t timingSlot = d3d.currentBackBufferIndex();
                 const bool retiredSecondPass = secondPassBySlot[timingSlot];
                 const uint64_t retiredQualitySerial = qualitySerialBySlot[timingSlot];
@@ -4759,8 +4795,7 @@ int main(int argc, char** argv) {
                 if (presented) {
                     window.hideLoading();
                     StartupProgress::instance().finish(); // does nothing after the first frame
-                    for (const TransportCommand dialog : waitingDialogs.presented(hud.liveCameraActive))
-                        window.pushCommandFromWndProc(dialog);
+                    window.replayHeldDialogs(waitingDialogs.presented(hud.liveCameraActive, frameVisible));
                     if (waitingDialogs.cleanFrameShown() && std::exchange(exitConfirmAfterFrame, false)) exitConfirmDue = true;
                     if (camera.requested()) {
                         // Recheck after any input, modal, resize or focus change during the frame.
@@ -4849,6 +4884,7 @@ int main(int argc, char** argv) {
 
     // Shutdown, the results dialog and teardown are not frames: stop watching before they start.
     window.setModalLoopCallback(nullptr);
+    window.setCameraStopCallback(nullptr);
     if (mainLoopWatchdog) mainLoopWatchdog->stop();
     // Snapshot the final playback state, then revoke capture and silence audio before
     // hiding the indicator or waiting on a benchmark, director or GPU fence.

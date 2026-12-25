@@ -26,6 +26,14 @@ constexpr UINT kFilmBenchmarkCommand = 0x1D20;
 constexpr UINT kVisibilityWithoutActivation = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
 constexpr const wchar_t* kMapCredit = L"© OpenStreetMap contributors";
 
+bool isDialogCommand(TransportCommand cmd) noexcept {
+    return cmd == TransportCommand::RunFilmBenchmark ||
+           cmd == TransportCommand::RunFilmBenchmarkFromController ||
+           cmd == TransportCommand::OpenAudioFileDialog ||
+           cmd == TransportCommand::OpenWorldPortal ||
+           cmd == TransportCommand::ShowMapAttribution;
+}
+
 std::wstring utf8ToWide(const std::string& utf8) {
     if (utf8.empty()) return {};
     const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
@@ -458,11 +466,23 @@ void AppWindow::setModalLoopCallback(ModalLoopCallback callback, void* context) 
     modalLoopContext_ = context;
 }
 
+void AppWindow::setCameraStopCallback(CameraStopCallback callback, void* context) noexcept {
+    cameraStopCallback_ = callback;
+    cameraStopContext_ = context;
+}
+
+void AppWindow::dropCameraToggleFromWndProc() noexcept {
+    // A dropped W may have been meant to stop an active camera: fail closed.
+    if (std::erase(commandQueue_, TransportCommand::ToggleCameraRuntime) > 0 && cameraStopCallback_) {
+        cameraStopCallback_(cameraStopContext_, "runtime privacy switch [W].");
+    }
+}
+
 void AppWindow::notifyModalLoopFromWndProc(bool entering, ModalLoop kind) noexcept {
     if (entering) ++modalLoopDepth_;
     else if (modalLoopDepth_ > 0) --modalLoopDepth_;
     ++inputGeneration_;
-    std::erase(commandQueue_, TransportCommand::ToggleCameraRuntime);
+    dropCameraToggleFromWndProc();
     if (modalLoopCallback_) modalLoopCallback_(modalLoopContext_, entering, kind);
 }
 
@@ -572,6 +592,7 @@ bool AppWindow::closeWhileLoadingFromWndProc() noexcept {
     if (!loading_ && !busy_) return false;
     // The loader thread still draws into this window: take it off the screen now, destroy it later.
     closeRequested_ = true;
+    if (cameraStopCallback_) cameraStopCallback_(cameraStopContext_, "the window is closing.");
     hide();
     return true;
 }
@@ -778,21 +799,31 @@ bool AppWindow::consumeResizeFlag() noexcept {
 
 void AppWindow::pushCommandFromWndProc(TransportCommand cmd) {
     if (cmd == TransportCommand::ToggleCameraRuntime &&
-        (loading_ || closeRequested_ || minimized_ || isInModalLoop() || !isForegroundNow())) return;
+        (loading_ || closeRequested_ || minimized_ || isInModalLoop() || !isForegroundNow())) {
+        if (cameraStopCallback_) cameraStopCallback_(cameraStopContext_, "runtime privacy switch [W].");
+        return;
+    }
     if (loading_) {
         // Nothing is playing yet, so a playback key must not wait in the queue and act on the film's first
         // frame. Closing the app works at once, as the window's close button does.
         if (cmd == TransportCommand::Quit) { closeWhileLoadingFromWndProc(); return; }
         // These two were asked for by name, so they open right after the first frame, once each.
-        if (cmd == TransportCommand::OpenWorldPortal || cmd == TransportCommand::ShowMapAttribution) {
-            std::erase(commandQueue_, cmd);
-            commandQueue_.push_back(cmd);
-            return;
-        }
-        if (cmd != TransportCommand::ToggleFullscreen && cmd != TransportCommand::LeaveFullscreen &&
+        if (cmd != TransportCommand::OpenWorldPortal && cmd != TransportCommand::ShowMapAttribution &&
+            cmd != TransportCommand::ToggleFullscreen && cmd != TransportCommand::LeaveFullscreen &&
             cmd != TransportCommand::SystemSuspend && cmd != TransportCommand::SystemResume) return;
     }
+    if (isDialogCommand(cmd) &&
+        std::find(commandQueue_.begin(), commandQueue_.end(), cmd) != commandQueue_.end()) {
+        return;
+    }
     commandQueue_.push_back(cmd);
+}
+
+void AppWindow::replayHeldDialogs(const std::vector<TransportCommand>& dialogs) {
+    if (dialogs.empty()) return;
+    for (const TransportCommand cmd : dialogs) std::erase(commandQueue_, cmd);
+    const auto firstDialog = std::find_if(commandQueue_.begin(), commandQueue_.end(), isDialogCommand);
+    commandQueue_.insert(firstDialog, dialogs.begin(), dialogs.end());
 }
 
 void AppWindow::pushMarbleKeyFromWndProc() {
@@ -802,7 +833,7 @@ void AppWindow::pushMarbleKeyFromWndProc() {
 
 void AppWindow::onResizeFromWndProc(uint32_t w, uint32_t h, bool minimized) {
     minimized_ = minimized;
-    if (minimized) std::erase(commandQueue_, TransportCommand::ToggleCameraRuntime);
+    if (minimized) dropCameraToggleFromWndProc();
     if (!minimized && w > 0 && h > 0 && (w != clientWidth_ || h != clientHeight_)) {
         clientWidth_ = w;
         clientHeight_ = h;
@@ -857,7 +888,7 @@ void AppWindow::onMouseWheelFromWndProc(int delta) {
 }
 
 void AppWindow::onFocusLostFromWndProc() noexcept {
-    std::erase(commandQueue_, TransportCommand::ToggleCameraRuntime);
+    dropCameraToggleFromWndProc();
     lmbDown_ = false;
     rmbDown_ = false;
     lmbJustPressed_ = false;
