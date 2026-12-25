@@ -3642,7 +3642,7 @@ float roomContact(float3 p, float3 n, uint partId) {
 
 // What the flat bathroom mirror shows: the wall behind the camera with its oak slats, picture and lamp, the
 // shower on the right, and the side walls. A real reflection of a fixed room. The baked dawn stands in for the sky:
-// one more copy of sky() here adds 18 KB to the shader and 3 MB to the 40 shader databases.
+// one more copy of sky() here adds 17 KB to a shader that ships compiled for 40 kinds of GPU.
 float3 mirroredRoom(float3 p, float3 ray, float footprint) {
     if (ray.z > -0.05f) return sampleIblEnv(ray, 0.35f, true);
     float3 d = float3(abs(ray.x) < 1e-3f ? 1e-3f : ray.x, abs(ray.y) < 1e-3f ? 1e-3f : ray.y, ray.z);
