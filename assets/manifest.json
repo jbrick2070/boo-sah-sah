@@ -224,7 +224,7 @@
       "upstream_sources": [
         "https://github.com/NVIDIA-RTX/RTXDI"
       ],
-      "sha256": "c18baa6748707d5b55771ef47d8a32ec306a20b1a95bba760193cdd2d6509532"
+      "sha256": "1544309c57a709eedfee5909c15a9b503fde495dc5f26ed0c769ac882d3c5a0f"
     },
     {
       "id": "model_madame_n_director_xml",
@@ -836,7 +836,7 @@
       "author": "Jeffrey A Brick",
       "license": "MIT",
       "attribution_required": true,
-      "sha256": "275ba9a475a492cadd5b5a4520e969c1ac80f3d22d7868712dd5e2bf0a13516e"
+      "sha256": "fe4c650a8dbb0c07bbf159a778e81e5c6154a23f6ec489ebb13a27017fe3ec3c"
     },
     {
       "id": "tool_render_cycles_reference",

@@ -2489,6 +2489,9 @@ float traceAmbientRay(float3 origin, float3 direction, float maxDist) {
     return 0.0;
 }
 
+float3 keepsakeVein(float u, float v, float vWidth);
+float3 keepsakePool(float3 p);
+
 void traceBathroomGiRay(float3 origin, float3 direction, out float3 giRad, out float occWeight, out float outHitT) {
     RayDesc ray;
     ray.Origin = origin;
@@ -2531,6 +2534,10 @@ void traceBathroomGiRay(float3 origin, float3 direction, out float3 giRad, out f
         if (hm == 15u && !lampsOff()) {
             float emScale = (hitP.z < 3.2) ? 0.85 : ((hitP.y < 3.3) ? 0.12f : 0.24f);
             giRad += float3(0.95, 0.66, 0.36) * emScale;
+        }
+        [branch] if (keepsakeLightEnabled() && hm == 31u && hitWN.y > 0.7f &&
+                     (sceneInstances[q.CommittedInstanceID()].flags & 0xffffu) == 231u) {
+            giRad += hitAlb * keepsakePool(hitP);
         }
         return;
     }
@@ -2697,6 +2704,9 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
             if (act == 1u && skylineStageEnabled()) {
                 facadeLight *= shenzhenSkylineStageGain(hitPart, p);
             }
+            [branch] if (act == 2u && keepsakeLightEnabled() && time < 338.5f) {
+                facadeLight *= keepsakeWindowLight(hm, sceneInstances[q.CommittedInstanceID()].buildingSeed, facadePos, hitNGeom, hitWidth.xxx);
+            }
         } else if (isCurtainWall(hm)) {
             float floorH = (hm == 5u) ? 0.34f : 0.38f;
             float bayW   = (hm == 5u) ? 0.25f : 0.32f;
@@ -2824,6 +2834,10 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
                 float mineral = growth * (1.0f - smoothstep(growth - 0.16f, growth + 0.18f, blade));
                 color += enamelSheen(hitUv, hitUvWidths, hitN, V2, T) * mineral * (diffEnv2 + sunRad * sunVis2 * saturate(dot(hitN, sunDir)));
             }
+            [branch] if (keepsakeLightEnabled() && act == 2u && hm == 3u && hitPart >= 10u && hitPart <= 16u && abs(p.x) < 3.0f) {
+                float vBlade2 = hitUv.y < 0.0f ? clamp(hitUv.y, -1.0f, 1.0f) : clamp(hitUv.y * 2.0f - 1.0f, -1.0f, 1.0f);
+                color += keepsakeVein(saturate(hitUv.x), vBlade2, hitUv.y < 0.0f ? hitUvWidths.y : 2.0f * hitUvWidths.y);
+            }
             if (hitPart == 184u && hm == 18u)
                 color = policeGlazing(trans2, specEnv2, p, hitN, V2) + direct2;
             return true;
@@ -2835,6 +2849,8 @@ bool traceSceneEx(float3 origin, float3 direction, float distance, uint mask, fl
         if (!hitGlows) hitEmission = 0.0.xxx;
         if (hitPart == 62u && hm == 15u && abs(hitNGeom.y) < 0.55)
             hitEmission = shopLightbox(hitUv, hitUvWidth * taipeiKit.w / 0.08, sceneInstances[q.CommittedInstanceID()].buildingSeed);
+        [branch] if (keepsakeLightEnabled() && inBath && hitPart == 231u && hm == 31u && hitNGeom.y > 0.7f)
+            hitEmission += hBase * keepsakePool(p);
         float3 hitCol = direct2 + ibl2 + stageTrim * (hm == 20u ? (diffEnv2 + sunRad * sunVis2 * saturate(dot(hitN, sunDir))) : 1.0f.xxx) + streetLight + hitEmission;
         float fogTransmission = 1.0f;
         if (!skipHitHaze) {
@@ -2929,6 +2945,15 @@ bool traceMirrorScene(float3 origin, float3 direction, bool stela, out float3 co
             float3 sDir = sceneSunDir();
             gSpec += pow(saturate(dot(gN, norm(-rayDir + sDir))), 180.0f) * sceneSunRadiance() * 0.65f;
             accumulated += throughput * gSpec * gFres;
+            [branch] if (keepsakeLightEnabled() && act == 2u && gm == 3u) {
+                uint gPart = sceneInstances[gq.CommittedInstanceID()].flags & 0xffffu;
+                if (gPart >= 10u && gPart <= 16u && abs(rayOrigin.x + rayDir.x * gq.CommittedRayT()) < 3.0f) {
+                    // The mirror's glass query carries no ray cone, so filter the veins with a fixed width.
+                    float2 gUv = gv0.uv.xy + gb.x * (gv1.uv.xy - gv0.uv.xy) + gb.y * (gv2.uv.xy - gv0.uv.xy);
+                    float gvBlade = gUv.y < 0.0f ? clamp(gUv.y, -1.0f, 1.0f) : clamp(gUv.y * 2.0f - 1.0f, -1.0f, 1.0f);
+                    accumulated += throughput * keepsakeVein(saturate(gUv.x), gvBlade, 0.02f);
+                }
+            }
             throughput *= gTint * (1.0f - gFres);
         }
 
