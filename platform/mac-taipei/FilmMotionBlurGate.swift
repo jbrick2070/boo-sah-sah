@@ -58,9 +58,16 @@ func runFilmMotionBlurGate(_ film: FilmRenderer) throws {
             _ = try frame(from, live: FilmLiveControls())
             try check(same(try frame(t, live: FilmLiveControls(paused: true)), sharp), "paused at \(t) s from \(from) s must be sharp")
         }
-        try check(same(try frame(t, live: FilmLiveControls()), sharp), "the first frame after a pause at \(t) s must be sharp")
+        let resumed = try frame(t + step, live: FilmLiveControls())
+        let nextSharp = try frame(t + step, blur: false)
+        try check(same(resumed, nextSharp), "the first frame after a pause at \(t) s must be sharp")
         _ = try frame(t - step, live: FilmLiveControls())
         try check(same(try frame(t, live: FilmLiveControls()), moving), "playing on at \(t) s")
+        _ = try frame(t - 2 * step, live: FilmLiveControls())
+        _ = try frame(t - step, live: FilmLiveControls(paused: true))
+        try check(same(try frame(t, live: FilmLiveControls()), sharp), "resuming at \(t) s must be sharp")
+        let recovery = difference(try frame(t + step, live: FilmLiveControls()), nextSharp)
+        try check(recovery > 0.05, "no blur on the second frame at \(t + step) s: \(recovery)")
         _ = try frame(t - 0.25)
         mesh.resetMotionBlur()
         try check(same(try frame(t), sharp), "a short seek to \(t) s must be sharp")
@@ -81,19 +88,26 @@ func runFilmMotionBlurGate(_ film: FilmRenderer) throws {
     for (name, on, off) in [("temporal upscaling", { mesh.temporalEnabled = true }, { mesh.temporalEnabled = false }),
                             ("interpolation", { mesh.interpolate = true }, { mesh.interpolate = false })] {
         let available = name == "interpolation" ? mesh.supportsInterpolation : mesh.supportsTemporal
-        guard available else { print("\(name) unavailable here"); continue }
+        guard available else { print("SKIP: \(name) unavailable here"); continue }
         func pair(blur: Bool) throws -> Frame { _ = try frame(236 - step, blur: blur); return try frame(236, blur: blur) }
+        var active: Bool {
+            name == "interpolation" ? mesh.interpolation?.primed == true && mesh.interpolation?.failed == false
+                                    : mesh.lastTemporal != nil
+        }
         let control = try pair(blur: true)
         on()
         defer { off() }
         mesh.resetTemporal()
         let sharp = try pair(blur: false)
+        try check(active, "\(name) did not run without blur")
         mesh.resetTemporal()
         let blurred = try pair(blur: true)
-        try check(difference(blurred, sharp) > 0.05, "no blur with \(name)")
+        try check(active, "\(name) did not run with blur")
+        let amount = difference(blurred, sharp)
+        try check(amount > 0.05, "no blur with \(name): \(amount)")
         if name == "interpolation" { try check(blurred.canvasClean == control.canvasClean, "interpolation changed the blur") }
+        print("PASS: motion blur with \(name)")
     }
-    print("PASS: with temporal upscaling and frame interpolation")
     #endif
     try check(mesh.motionBlurEnabled, "the blur switched itself off")
     print("Motion blur passed | \(film.edition)")

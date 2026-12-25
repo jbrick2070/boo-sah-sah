@@ -59,7 +59,7 @@ final class FilmInterpolation {
     private var resources: Resources?
     private var lastScene: String?
     private var lastEdition: FilmEdition?
-    private var lastSeconds: Double?
+    private var lastSample: Int64?
     private var lastCommand: MTLCommandBuffer?
     private var rejected: SIMD4<Int>?
     private let motion = FilmMotionState()
@@ -78,7 +78,7 @@ final class FilmInterpolation {
         pair = nil
         primed = false
         consecutive = 0
-        lastSeconds = nil
+        lastSample = nil
         lastCommand = nil
         motion.reset()
     }
@@ -108,8 +108,9 @@ final class FilmInterpolation {
                 throw PreviewError("Interpolation guide mismatch")
             }
             let now = view.exactSeconds
-            let dt = now - (lastSeconds ?? now)
-            let adjacent = dt >= 1.0 / 90 && dt <= 1.0 / 40
+            let gap = view.film_sample - (lastSample ?? view.film_sample)
+            let dt = Double(gap) / Double(TaipeiSampleRate)
+            let adjacent = (534...1200).contains(gap)
             if !adjacent || lastScene != sceneID || lastEdition != edition ||
                 lastCommand?.commandQueue !== cmd.commandQueue || lastCommand?.status == .error ||
                 lastCommand?.status == .notEnqueued { reset() }
@@ -157,7 +158,7 @@ final class FilmInterpolation {
             consecutive = first ? 0 : min(3, consecutive + 1)
             pair = consecutive < 3 ? nil : Pair(source: r.color, midpoint: r.output, seconds: now, middleSeconds: now - dt / 2)
             primed = true
-            lastSeconds = now
+            lastSample = view.film_sample
             lastScene = sceneID
             lastEdition = edition
             lastCommand = cmd

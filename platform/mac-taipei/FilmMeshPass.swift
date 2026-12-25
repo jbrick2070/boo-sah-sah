@@ -330,13 +330,17 @@ final class FilmMeshRenderer {
     private(set) var lastFrameResolution: (width: Int, height: Int, outputWidth: Int, outputHeight: Int)?
     // Resizing or toggling caustics or neural shading changes scene cost. Keep
     // both the measurement window and the learned cap local to that workload.
-    private struct BudgetKey: Hashable {
+    fileprivate struct BudgetKey: Hashable {
         let sceneID: String
         let tensor: Bool
         let outputHeight: Int
         var shading = false
         var cache = false
         var temporal = false
+    }
+    struct BudgetFrame {
+        fileprivate let key: BudgetKey
+        fileprivate let generation: UInt64
     }
     private func budgetKey(_ sceneID: String, _ height: Int) -> BudgetKey {
         #if BOO_FILM_SHADING
@@ -360,6 +364,7 @@ final class FilmMeshRenderer {
             var samples: [Double] = []
             var scaled = false
             var retriesLeft = 2
+            var generation: UInt64 = 0
 
             private var p95: Double? {
                 guard samples.count >= FilmMeshRenderer.measuredCostMinSamples else { return nil }
@@ -381,34 +386,43 @@ final class FilmMeshRenderer {
 
             /// The scene is back after a cut. If something else had been loading the GPU when it was scaled down,
             /// its scaled frames were cheap since: give full size another try, twice at most.
-            mutating func revisit(fullSizeCost: Double) -> Bool {
+            mutating func revisit(fullSizeCost: Double) {
                 guard scaled, retriesLeft > 0, let p95,
-                      p95 * fullSizeCost * 1.1 < FilmMeshRenderer.metalFXPromotionMs else { return false }
+                      p95 * fullSizeCost * 1.1 < FilmMeshRenderer.metalFXPromotionMs else { return }
                 retriesLeft -= 1
                 scaled = false
                 restart()
-                return true
             }
 
             private mutating func restart() {
+                generation &+= 1
                 samples = []
                 warmupRemaining = FilmMeshRenderer.measuredCostWarmupFrames
             }
         }
         private var windows: [BudgetKey: Window] = [:]
-        private var sceneID: String?
+        private(set) var sceneID: String?
 
-        mutating func record(_ gpuMs: Double, for key: BudgetKey) -> Bool {
-            // Only a cut counts. Switching a feature off and on again changes the key inside the same shot, and so
-            // does growing a window that was too small to measure when the cut came.
-            let cut = key.sceneID != sceneID
+        mutating func beginFrame(for key: BudgetKey, automatic: Bool = true) -> BudgetFrame? {
+            // A cut still counts when the new act starts without measurements.
+            let cut = sceneID != nil && key.sceneID != sceneID
             sceneID = key.sceneID
-            guard key.outputHeight > 1080, gpuMs.isFinite, gpuMs > 0 else { return false }
+            guard automatic, key.outputHeight > 1080 else { return nil }
             if cut {
                 let ratio = key.tensor ? Double(key.outputHeight) / 1080 : 1080.0 / 900
-                // This frame was still drawn at the small size, so it is no part of the new measurement.
-                if windows[key]?.revisit(fullSizeCost: ratio * ratio) == true { return false }
+                windows[key]?.revisit(fullSizeCost: ratio * ratio)
             }
+            return frame(for: key)
+        }
+
+        func frame(for key: BudgetKey) -> BudgetFrame {
+            BudgetFrame(key: key, generation: windows[key]?.generation ?? 0)
+        }
+
+        mutating func record(_ gpuMs: Double, for frame: BudgetFrame) -> Bool {
+            let key = frame.key
+            guard key.outputHeight > 1080, gpuMs.isFinite, gpuMs > 0,
+                  frame.generation == (windows[key]?.generation ?? 0) else { return false }
             return windows[key, default: Window()].record(gpuMs)
         }
 
@@ -419,6 +433,7 @@ final class FilmMeshRenderer {
     }
     private let budgetLock = NSLock()
     private var automaticBudget = AutomaticResolutionBudget()
+    private var offscreenBudget = AutomaticResolutionBudget()
 
     var supportsMetal4TensorCaustics: Bool { sirenTensorPipeline != nil }
     var usesMetal4TensorCaustics: Bool {
@@ -1345,7 +1360,21 @@ final class FilmMeshRenderer {
         boo_film_scene_destroy(sceneHandle)
     }
 
-    /// Records a completed GPU frame time for `sceneID` and automatically steps that scene's internal
+    func beginLiveFrame(sceneID: String, outputHeight: Int) -> BudgetFrame? {
+        let key = budgetKey(sceneID, outputHeight)
+        let automatic = renderHeightLimit == nil && useMetalFX && supportsMetalFXSpatial
+        budgetLock.lock()
+        defer { budgetLock.unlock() }
+        return automaticBudget.beginFrame(for: key, automatic: automatic)
+    }
+
+    func recordMeasuredGpuTime(_ frame: BudgetFrame, gpuMs: Double) {
+        budgetLock.lock()
+        defer { budgetLock.unlock() }
+        _ = automaticBudget.record(gpuMs, for: frame)
+    }
+
+    /// Records a synchronous gate or profile time for `sceneID` and automatically steps that scene's internal
     /// render height down with MetalFX spatial scaling whenever its rolling p95 exceeds `metalFXPromotionMs`:
     /// - With Metal 4 tensors: 1440p -> 1080p + MetalFX
     /// - Without Metal 4 tensors (scalar path): 1080p ceiling -> 900p + MetalFX
@@ -1356,13 +1385,14 @@ final class FilmMeshRenderer {
         let key = budgetKey(sceneID, outputHeight)
         budgetLock.lock()
         defer { budgetLock.unlock() }
-        return automaticBudget.record(gpuMs, for: key)
+        return offscreenBudget.record(gpuMs, for: offscreenBudget.frame(for: key))
     }
 
     private func internalHeightCap(for sceneID: String, outputHeight: Int) -> Int {
         let key = budgetKey(sceneID, outputHeight)
         budgetLock.lock()
         defer { budgetLock.unlock() }
+        if automaticBudget.sceneID == nil { return offscreenBudget.heightCap(for: key) }
         return automaticBudget.heightCap(for: key)
     }
 
@@ -1377,15 +1407,20 @@ final class FilmMeshRenderer {
         let temporal = BudgetKey(sceneID: "test", tensor: true, outputHeight: 1440, temporal: true)
         let other = BudgetKey(sceneID: "other", tensor: true, outputHeight: 1440)
 
+        func record(_ ms: Double, for key: BudgetKey) -> Bool {
+            guard let frame = budget.beginFrame(for: key) else { return false }
+            return budget.record(ms, for: frame)
+        }
+
         // Five cold frames, then at most one spike in any 30-frame window.
         for i in 0..<65 {
             let ms = i <= 5 || i == 35 ? 80.0 : 14.0
-            guard !budget.record(ms, for: tensor) else { throw PreviewError("Auto scaled on a single spike") }
+            guard !record(ms, for: tensor) else { throw PreviewError("Auto scaled on a single spike") }
         }
         // A fresh height and caustics path must each warm up and measure independently.
         for i in 1...30 {
             for key in [smaller, scalar, shaded, learning, temporal] {
-                guard budget.record(19, for: key) == (i == 25) else {
+                guard record(19, for: key) == (i == 25) else {
                     throw PreviewError("Auto scaled at the wrong sample for \(key)")
                 }
             }
@@ -1396,41 +1431,51 @@ final class FilmMeshRenderer {
             throw PreviewError("Auto leaked a cap across output heights, shading or caustics paths")
         }
         // The spike at 35 just aged out. Two new slow frames should now move p95 above 14 ms.
-        guard !budget.record(19, for: tensor), budget.record(19, for: tensor),
+        guard !record(19, for: tensor), record(19, for: tensor),
               budget.heightCap(for: tensor) == 1080, budget.heightCap(for: other) == 1440 else {
             throw PreviewError("Auto rolling p95 or scene isolation failed")
         }
         // Scaled frames that would still be too slow at full size keep the cap when the scene comes back.
         func visit(_ ms: Double) {
-            _ = budget.record(10, for: other)
-            for _ in 0..<40 { _ = budget.record(ms, for: tensor) }
+            _ = budget.beginFrame(for: other)
+            for _ in 0..<40 { _ = record(ms, for: tensor) }
         }
         visit(9)
         visit(9)
         guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto went back to a size it cannot hold") }
         // Cheap ones earn full size again at the next cut, never in the middle of a shot, and only twice.
         visit(6)
-        _ = budget.record(6, for: shaded)
-        _ = budget.record(6, for: tensor)
+        _ = record(6, for: shaded)
+        _ = record(6, for: tensor)
         guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto changed size inside a shot") }
         // Nor when the cut came while the window was too small to measure and the window then grew.
-        _ = budget.record(10, for: other)
-        _ = budget.record(6, for: BudgetKey(sceneID: "test", tensor: true, outputHeight: 1080))
-        _ = budget.record(6, for: tensor)
+        _ = record(10, for: other)
+        _ = budget.beginFrame(for: BudgetKey(sceneID: "test", tensor: true, outputHeight: 1080))
+        _ = record(6, for: tensor)
         guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto took a growing window for a cut") }
+        _ = record(10, for: other)
+        _ = budget.beginFrame(for: tensor, automatic: false)
+        _ = record(6, for: tensor)
+        guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto took re-enabling scaling for a cut") }
         for retry in 1...3 {
-            _ = budget.record(10, for: other)
-            _ = budget.record(6, for: tensor)
-            guard budget.heightCap(for: tensor) == (retry <= 2 ? 1440 : 1080) else {
+            let scaled = budget.frame(for: tensor)
+            _ = budget.beginFrame(for: other)
+            guard let first = budget.beginFrame(for: tensor),
+                  budget.heightCap(for: tensor) == (retry <= 2 ? 1440 : 1080) else {
                 throw PreviewError("Auto retry \(retry) of full size went wrong")
             }
             // Five full-size frames to warm up, then twenty to judge by.
-            for i in 1...25 where budget.record(19, for: tensor) != (retry <= 2 && i == 25) {
-                throw PreviewError("Auto judged retry \(retry) at frame \(i)")
+            for i in 1...25 {
+                // Late scaled frames must count toward neither warm-up nor p95.
+                if retry <= 2 && (i == 2 || i == 7) { _ = budget.record(6, for: scaled) }
+                let changed = i == 1 ? budget.record(19, for: first) : record(19, for: tensor)
+                guard changed == (retry <= 2 && i == 25) else {
+                    throw PreviewError("Auto judged retry \(retry) at frame \(i)")
+                }
             }
-            for _ in 0..<40 { _ = budget.record(19, for: tensor) }
+            for _ in 0..<40 { _ = record(19, for: tensor) }
             guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto kept a size it cannot hold") }
-            for _ in 0..<40 { _ = budget.record(6, for: tensor) }
+            for _ in 0..<40 { _ = record(6, for: tensor) }
         }
         print("PASS: Auto resolution warmup, single spike, sustained load, return to full size, scene, cache, shading, temporal, tensor and output height isolation")
     }
@@ -1605,11 +1650,17 @@ final class FilmMeshRenderer {
         (sceneStatic.vertices!, sceneStatic.indices!, sceneStatic.first_indices!, sceneStatic.geometry!)
     }
 
+    struct EmptyReceiverFrame: Error { let seconds: Double }
+
     /// The exact instance table the raster path would upload for this film time, in a fresh shared buffer.
     func receiverFrame(filmSeconds: Double, edition: FilmEdition, width: Int = 1920, height: Int = 1080, rayOnly: Bool = false)
         throws -> (view: BooFilmFrameView, instances: MTLBuffer) {
         let view = try prepareFrameView(filmSeconds: filmSeconds, width: width, height: height, edition: edition, rayOnly: rayOnly)
-        guard view.instance_stride == 112, view.instance_count > 0, let table = view.instances,
+        guard view.instance_stride == 112 else {
+            throw PreviewError("Receiver instance stride \(view.instance_stride) at \(filmSeconds)s, expected 112.")
+        }
+        guard view.instance_count > 0 else { throw EmptyReceiverFrame(seconds: filmSeconds) }
+        guard let table = view.instances,
               let buffer = device.makeBuffer(bytes: table, length: Int(view.instance_count) * 112,
                                              options: .storageModeShared) else {
             throw PreviewError("Receiver frame has no usable instance table at \(filmSeconds)s.")
@@ -3047,7 +3098,7 @@ final class FilmMeshRenderer {
 
             #if BOO_FILM_CODEC
             let decoded = codec?.record(command, clean: presentSrcTex, constants: presentCB,
-                                        scene: sceneID, live: live)
+                                        sample: frameView.film_sample, scene: sceneID, live: live)
             let codecTexture = decoded ?? blackTexture
             if decoded != nil { presentCB.hud_flags |= 1 << 13 }
             #else

@@ -34,8 +34,10 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
     let cue: Double = 250
     defer { mesh.cleanFeed = nil; film.disableHardwareCodec() }
 
+    var sequenceBeforeCapture: UInt64 = 0
     func capture(_ seconds: Double, width: Int = 1280, monitor: Bool = false, full: Bool = false) throws -> Capture {
-        try autoreleasepool {
+        sequenceBeforeCapture = feed.publisher?.lastSequence ?? 0
+        return try autoreleasepool {
             try mesh.gateCapture(width: width, height: width * 9 / 16, filmSeconds: seconds,
                                  sceneID: film.sceneState(at: seconds).id, edition: film.edition,
                                  showPresentOverlay: monitor, codecHijackActive: full, captureScaledClean: true)
@@ -45,12 +47,13 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
         let words = frame.scaledClean.isEmpty ? frame.canvasClean : frame.scaledClean
         return words.withUnsafeBytes { Data(SHA256.hash(data: $0)) }
     }
-    func compare(_ frame: Capture, _ seconds: Double, previous: UInt64 = 0) throws {
+    func compare(_ frame: Capture, _ seconds: Double) throws {
         let peer = try readyPeer(feed)
         let status = feed.status
         let words = frame.scaledClean.isEmpty ? frame.canvasClean : frame.scaledClean
-        try checkClean(status.active && peer.lastSequence > previous && peer.lastGeneration == peer.generation
-                       && peer.lastSample == UInt64(film.sceneState(at: seconds).sample), "stale ACK at \(seconds)")
+        try checkClean(status.active && peer.lastSequence > sequenceBeforeCapture && peer.lastGeneration == peer.generation
+                       && peer.lastSample == UInt64(film.sceneState(at: seconds).sample),
+                       "stale ACK at \(seconds) (sequence \(peer.lastSequence), previous \(sequenceBeforeCapture))")
         let hash = digest(frame)
         try checkClean(words.count == status.width * status.height && hash == peer.lastDigest,
                        "receiver hash mismatch at \(seconds)")
@@ -178,10 +181,9 @@ func runFilmCleanGate(_ film: FilmRenderer) throws {
         _ = try capture(cue, width: width)
         let resized = try readyPeer(feed)
         if retired !== resized { try checkClean(retired?.connected != true, "old size still active") }
-        let last = resized.lastSequence
         let sample = try capture(cue, width: width)
         try checkClean(mesh.lastFrameScaled == fx && sample.scaledClean.isEmpty != fx, "scaling route")
-        try compare(sample, cue, previous: last)
+        try compare(sample, cue)
         try checkClean(feed.status.width == (fx ? width : min(width, limit * 16 / 9)), "wrong source size")
         #if BOO_FILM_TEMPORAL
         if fx && mesh.supportsTemporal {

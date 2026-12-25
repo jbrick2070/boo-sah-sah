@@ -440,6 +440,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             let changed = (filmRenderer.edition != newValue)
             filmRenderer.edition = newValue
             updateEditionMenuStates()
+            if changed { resetDemoEvidence() }
             if changed, transportClock != nil {
                 swapScoreForEdition(newValue)
             }
@@ -464,7 +465,10 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     }
 
     @objc func toggleReducedFlash(_ sender: Any?) { reducedFlash.toggle() }
-    @objc func toggleReducedMotion(_ sender: Any?) { reducedMotion.toggle() }
+    @objc func toggleReducedMotion(_ sender: Any?) {
+        reducedMotion.toggle()
+        resetDemoEvidence()
+    }
 
     // Choosing a track keeps the user's mute setting.
     private func changeTrack(_ change: (SoundtrackDeck) -> Bool) {
@@ -473,17 +477,19 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     }
 
     /// Every transport action reaches the song at once; the deck's timer is only a backup and the fade.
-    private func transport(seeking: Bool = true, _ action: (FilmTransportClock) -> Void) {
+    private func transport(seeking: Bool = true, _ action: (FilmTransportClock) -> Bool) {
         // After a render failure the picture is frozen for good; sound must not restart over it.
         guard let clock = transportClock, recordedLiveCommandFailure() == nil else { return }
+        let pausing = !seeking && clock.isPlaying
+        guard action(clock) else { return }
         onTransport?()
-        action(clock)
         var reset = seeking || demoRayMode == .held
         #if BOO_FILM_TEMPORAL
         reset = reset || interpolationEnabled || filmRenderer.demoMesh?.temporalEnabled == true ||
             filmRenderer.demoMesh?.denoiseEnabled == true
         #endif
         if reset { resetDemoEvidence() }
+        else if pausing { filmRenderer.demoMesh?.resetMotionBlur() }
         #if BOO_FILM_DIRECTOR
         if seeking, let director = filmRenderer.director {
             director.reset()
@@ -497,11 +503,11 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     }
 
     @objc func playOrPause(_ sender: Any?) { togglePlayPause() }
-    @objc func nextAct(_ sender: Any?) { transport { _ = $0.jumpAct(1) } }
-    @objc func previousAct(_ sender: Any?) { transport { _ = $0.jumpAct(-1) } }
-    @objc func restartFilm(_ sender: Any?) { transport { $0.restart() } }
-    @objc func stepBack(_ sender: Any?) { transport { _ = $0.stepFrame(-1) } }
-    @objc func stepForward(_ sender: Any?) { transport { _ = $0.stepFrame(1) } }
+    @objc func nextAct(_ sender: Any?) { transport { $0.jumpAct(1) != nil } }
+    @objc func previousAct(_ sender: Any?) { transport { $0.jumpAct(-1) != nil } }
+    @objc func restartFilm(_ sender: Any?) { transport { $0.restart(); return true } }
+    @objc func stepBack(_ sender: Any?) { transport { $0.stepFrame(-1) } }
+    @objc func stepForward(_ sender: Any?) { transport { $0.stepFrame(1) } }
     @objc func volumeUp(_ sender: Any?) { changeVolume(0.05) }
     @objc func volumeDown(_ sender: Any?) { changeVolume(-0.05) }
 
@@ -543,6 +549,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
             guard response == .OK, let url = panel.url, let self, let soundtrack else { return }
             do {
                 try soundtrack.loadCustom(url)
+                self.audioDrive.invalidateAnalysis(for: url)
                 self.customSongMenuItem?.title = url.deletingPathExtension().lastPathComponent
                 self.customSongMenuItem?.isHidden = false
             } catch {
@@ -609,15 +616,15 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
     }
 
     func togglePlayPause() {
-        transport(seeking: false) { $0.togglePlayPause() }
+        transport(seeking: false) { $0.togglePlayPause(); return true }
     }
 
     func scrub(by deltaSeconds: Double) {
-        transport { $0.seek(by: deltaSeconds) }
+        transport { $0.seek(by: deltaSeconds); return true }
     }
 
     func jumpToScene(_ oneBasedIndex: Int) {
-        transport { _ = $0.jumpToScene(oneBasedIndex) }
+        transport { $0.jumpToScene(oneBasedIndex) != nil }
     }
 
     @objc func toggleOverlay() {
@@ -670,7 +677,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         let audio = audioDrive.update(source: source, playing: clock.isPlaying, muted: isMuted || soundtrack?.volume == 0,
                                      reducedFlash: reducedFlash,
                                      customMaxSeconds: soundtrack?.slot == SoundtrackDeck.customSlot
-                                         ? filmRenderer.durationSeconds : nil)
+                                         ? 3_600 : nil)
         var controls = FilmLiveControls()
         controls.reducedFlash = reducedFlash
         controls.reducedMotion = reducedMotion
@@ -784,13 +791,15 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         let sem = inFlightSemaphore
         let audit = presentationAudit
         let moving = clock.isPlaying
-        let sampleBudget = moving && !view.inLiveResize && !interpolating
+        let sampleBudget = moving && !view.inLiveResize && !interpolating && demoRayMode == .raster
         let state = filmRenderer.sceneState(at: seconds)
         let useRasterThisFrame = !useM1Slice
         let overlayThisFrame = showProgress
         let timing = hudTiming
         let cpuStart = timing == nil ? 0 : ProcessInfo.processInfo.systemUptime
         let outputHeight = pass.colorAttachments[0].texture?.height ?? Int(view.drawableSize.height)
+        let budgetFrame = useRasterThisFrame && sourceRender
+            ? filmRenderer.demoMesh?.beginLiveFrame(sceneID: state.id, outputHeight: outputHeight) : nil
         do {
             #if BOO_FILM_TEMPORAL
             if let saved {
@@ -874,8 +883,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
                             guard let self, revision == self.demoRevision else { return }
                             self.demoFrame = evidence.timed(ms)
                             // Keep the optional ray workload out of the raster resolution budget.
-                            if sampleBudget && self.demoRayMode == .raster && ms > 0 {
-                                self.filmRenderer.recordFilmGpuTime(sceneID: state.id, outputHeight: outputHeight, gpuMs: ms)
+                            if sampleBudget, let budgetFrame, ms > 0 {
+                                self.filmRenderer.demoMesh?.recordMeasuredGpuTime(budgetFrame, gpuMs: ms)
                             }
                         }
                     }
@@ -959,7 +968,8 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
                 throw PreviewError(String(format: "Film raster output is uniform (luma min=%.4f max=%.4f).", minLuma, maxLuma))
             }
             let modeTag = flipFilmRaster ? "film-raster-flip" : "film-raster"
-            let causticsTag = filmRenderer.usesFilmTensorCaustics ? "tensor" : "scalar"
+            let causticsTag = filmRenderer.demoMesh?.lastFrameSampledCaustics == true
+                ? (filmRenderer.usesFilmTensorCaustics ? "tensor" : "scalar") : "idle"
             let resTag = (try? filmRenderer.filmResolutionModeTag(outputWidth: width, outputHeight: height, sceneID: scene.id)) ?? "\(height)p"
             lumaNote = String(format: " | %@ | caustics=%@ | scale=%@ | hdr_nonfinite=%d | luma min=%.4f max=%.4f mean=%.4f",
                               modeTag, causticsTag, resTag, hdrNonFinite, minLuma, maxLuma, meanLuma)
@@ -1642,6 +1652,9 @@ func printHelp() {
                 scoreEdition = parsed
                 i += 1
             } else {
+                guard !arg.hasPrefix("--") else {
+                    throw PreviewError("Usage: TaipeiPreview --render-score [family|midnight] <output.wav>")
+                }
                 renderScoreArgs.append(arg)
                 i += 1
             }
@@ -1666,6 +1679,7 @@ func printHelp() {
         return
     }
 
+    let usage = "Usage: TaipeiPreview [--help] [--credits] [--no-tensor|--scalar] [--no-metalfx] [--edition family|midnight] [--overlay] [--m1-slice] [--film-raster] [--film-raster-flip] [--enable-signal-hijack] [[--muted] [--duration s] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --birds-dump <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile-film | --profile heights... | seconds output.png [height]]"
     var useNeuralCaustics = true
     var useMetalFX = true
     var edition: FilmEdition = .family
@@ -1684,6 +1698,7 @@ func printHelp() {
             guard argIndex + 1 < rawArguments.count else {
                 throw PreviewError("Missing language tag after --lang.")
             }
+            guard !rawArguments[argIndex + 1].hasPrefix("--") else { throw PreviewError(usage) }
             preferredLanguage = rawArguments[argIndex + 1]
             argIndex += 2
         } else if arg.hasPrefix("--lang=") {
@@ -2031,6 +2046,7 @@ func printHelp() {
             guard index + 1 < arguments.count else {
                 throw PreviewError("Missing scene id after --scene.")
             }
+            guard !arguments[index + 1].hasPrefix("--") else { throw PreviewError(usage) }
             startSceneID = arguments[index + 1]
             index += 2
         case "--seconds":
@@ -2044,6 +2060,7 @@ func printHelp() {
             guard index + 1 < arguments.count else {
                 throw PreviewError("Missing output path after --out.")
             }
+            guard !arguments[index + 1].hasPrefix("--") else { throw PreviewError(usage) }
             explicitOutPath = arguments[index + 1]
             index += 2
         case "--export-clean":
@@ -2073,6 +2090,7 @@ func printHelp() {
                 explicitSeconds = t
                 index += 1
             } else if arg.hasPrefix("--out=") {
+                guard !arg.hasPrefix("--out=--") else { throw PreviewError(usage) }
                 explicitOutPath = String(arg.dropFirst("--out=".count))
                 index += 1
             } else if arg.hasPrefix("--height=") {
@@ -2086,10 +2104,17 @@ func printHelp() {
                 liveDurationSeconds = dur
                 index += 1
             } else {
+                guard !arg.hasPrefix("--") else { throw PreviewError(usage) }
                 positional.append(arg)
                 index += 1
             }
         }
+    }
+    let filmDuration = renderer.filmRenderer.durationSeconds
+    if let explicitSeconds, !(0...filmDuration).contains(explicitSeconds),
+       explicitOutPath != nil || profileHeights != nil || runProfileFilm || runReceiverCheck ||
+       rayCityGate != nil || raySplitGate != nil || rayHighPathGate != nil || rayDeformGate != nil || rayLightingGate != nil {
+        throw PreviewError("Film seconds \(explicitSeconds) out of range 0...\(filmDuration).")
     }
     renderer.useM1Slice = useM1Slice
     if useM1Slice { try renderer.pipeline.prepareSlice() }
@@ -2121,6 +2146,21 @@ func printHelp() {
         throw PreviewError("--clean-output requires live film playback. Use --selftest-clean-output for offscreen tests.")
     }
     #endif
+
+    var inputDelays: (jump: Double, scrub: Double)?
+    if runLiveInputTest {
+        guard let dur = liveDurationSeconds, positional.isEmpty, explicitOutPath == nil, !runSandboxTest,
+              !runProfileFilm, profileHeights == nil, !runReceiverCheck, rayCityGate == nil, raySplitGate == nil,
+              rayHighPathGate == nil, rayDeformGate == nil, rayLightingGate == nil else {
+            throw PreviewError("--selftest-live-input requires live playback with --duration.")
+        }
+        let jumpDelay = min(5.0, max(1.0, dur * 0.15))
+        let scrubDelay = min(10.0, max(jumpDelay + 2.0, dur * 0.30))
+        guard dur > scrubDelay else {
+            throw PreviewError("--duration \(dur)s must extend past the Right key at \(scrubDelay)s.")
+        }
+        inputDelays = (jumpDelay, scrubDelay)
+    }
 
     if runSandboxTest {
         try runSandboxSelfTest(renderer: renderer, resourcesURL: resources, edition: edition, muted: muted)
@@ -2191,8 +2231,6 @@ func printHelp() {
         return
     }
 
-    let usage = "Usage: TaipeiPreview [--help] [--credits] [--no-tensor|--scalar] [--no-metalfx] [--edition family|midnight] [--overlay] [--m1-slice] [--film-raster] [--film-raster-flip] [--enable-signal-hijack] [[--muted] [--duration s] [--show-technologies] [--scene id] [--seconds t --out output.png [--height h]] | --technologies | --timeline | --assets | --bphys-dump <track> <seconds> | --birds-dump <seconds> | --constants-dump <film-seconds> | --selftest-film-core | --selftest-transport | --profile-film | --profile heights... | seconds output.png [height]]"
-    let filmDuration = renderer.filmRenderer.durationSeconds
     if captureLead > 0, explicitOutPath == nil || exportClean || useM1Slice {
         throw PreviewError("--lead goes with a film capture (--out).")
     }
@@ -2205,16 +2243,13 @@ func printHelp() {
         }
         let captureSeconds: Double
         if let explicitSeconds {
-            guard (0...filmDuration).contains(explicitSeconds) else {
-                throw PreviewError("Film seconds \(explicitSeconds) out of range 0...\(filmDuration).")
-            }
-            guard explicitSeconds * 60 >= Double(captureLead) else { throw PreviewError("--lead starts before the film.") }
             captureSeconds = explicitSeconds
         } else if let startSceneID {
             captureSeconds = try sceneStartSeconds(for: startSceneID)
         } else {
             throw PreviewError("Missing --seconds (or --scene) with --out.")
         }
+        guard captureSeconds * 60 >= Double(captureLead) else { throw PreviewError("--lead starts before the film.") }
         let height = explicitHeight ?? 540
         let destination = URL(fileURLWithPath: outPath)
         if exportClean {
@@ -2251,7 +2286,9 @@ func printHelp() {
         } else {
             startSeconds = 0.0
         }
-        guard startSeconds >= 0, startSeconds < renderer.filmRenderer.durationSeconds else {
+        guard startSeconds >= 0,
+              let startSample = Int64(exactly: (startSeconds * Double(renderer.filmRenderer.sampleRate)).rounded()),
+              startSample < renderer.filmRenderer.durationSamples else {
             throw PreviewError("Live playback starts from 0 to less than 360 seconds. Use --out to capture the endpoint.")
         }
         if let height = explicitHeight, liveDurationSeconds == nil || height > 1440 {
@@ -2294,8 +2331,8 @@ func printHelp() {
         let transportClock = FilmTransportClock(playhead: score,
                                                 sampleRate: renderer.filmRenderer.sampleRate,
                                                 durationSamples: renderer.filmRenderer.durationSamples)
-        if startSeconds > 0 {
-            transportClock.seek(to: startSeconds)
+        if startSample > 0 {
+            transportClock.seek(to: Double(startSample) / Double(transportClock.sampleRate))
         }
         renderer.isMuted = muted
         renderer.score = score
@@ -2574,12 +2611,13 @@ func printHelp() {
             #if BOO_FILM_CLEAN
             let checkCleanOutput = cleanOutput
             #endif
-            if runLiveInputTest {
-                let jumpDelay = min(5.0, max(1.0, dur * 0.15))
-                let scrubDelay = min(10.0, max(jumpDelay + 2.0, dur * 0.30))
-                DispatchQueue.main.asyncAfter(deadline: .now() + jumpDelay) { [weak view, weak window, weak renderer] in
-                    guard let view, let window else { return }
-                    if let ev = NSEvent.keyEvent(
+            var jumped = false, scrubbed = false
+            if let delays = inputDelays {
+                let rate = Int64(transportClock.sampleRate)
+                let tolerance = rate / 4 // The score keeps playing during key handling.
+                let onTransport = renderer.onTransport
+                DispatchQueue.main.asyncAfter(deadline: .now() + delays.jump) {
+                    guard let ev = NSEvent.keyEvent(
                         with: .keyDown,
                         location: .zero,
                         modifierFlags: [],
@@ -2590,18 +2628,26 @@ func printHelp() {
                         charactersIgnoringModifiers: "4",
                         isARepeat: false,
                         keyCode: 21
-                    ) {
-                        view.keyDown(with: ev)
+                    ) else {
+                        fputs("Live input failed to create key 4.\n", stderr)
+                        exit(1)
                     }
-                    let t = renderer?.transportClock?.currentSeconds ?? -1
-                    let sceneID = renderer?.filmRenderer.sceneState(at: max(0, t)).id ?? "unknown"
+                    renderer.onTransport = { jumped = true; onTransport?() }
+                    view.keyDown(with: ev)
+                    renderer.onTransport = onTransport
+                    let sample = transportClock.currentSample
+                    let t = Double(sample) / Double(rate)
+                    guard jumped, abs(sample - 150 * rate) <= tolerance else {
+                        fputs("Live input key 4 handled=\(jumped), expected 150s, got \(t)s.\n", stderr)
+                        exit(1)
+                    }
+                    let sceneID = renderer.filmRenderer.sceneState(at: t).id
                     print(String(format: "live input | key 4 -> scene=%@ t=%.2fs", sceneID, t))
                     fflush(stdout)
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + scrubDelay) { [weak view, weak window, weak renderer] in
-                    guard let view, let window else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + delays.scrub) {
                     let rightChar = String(UnicodeScalar(NSRightArrowFunctionKey)!)
-                    if let ev = NSEvent.keyEvent(
+                    guard let ev = NSEvent.keyEvent(
                         with: .keyDown,
                         location: .zero,
                         modifierFlags: [],
@@ -2612,11 +2658,22 @@ func printHelp() {
                         charactersIgnoringModifiers: rightChar,
                         isARepeat: false,
                         keyCode: 124
-                    ) {
-                        view.keyDown(with: ev)
+                    ) else {
+                        fputs("Live input failed to create the Right key.\n", stderr)
+                        exit(1)
                     }
-                    let t = renderer?.transportClock?.currentSeconds ?? -1
-                    let sceneID = renderer?.filmRenderer.sceneState(at: max(0, t)).id ?? "unknown"
+                    renderer.onTransport = { scrubbed = true; onTransport?() }
+                    let before = transportClock.currentSample
+                    view.keyDown(with: ev)
+                    renderer.onTransport = onTransport
+                    let sample = transportClock.currentSample
+                    let delta = sample - before
+                    guard scrubbed, abs(delta - 240_000) <= tolerance else {
+                        fputs("Live input Right handled=\(scrubbed), expected +240000 samples, got \(delta).\n", stderr)
+                        exit(1)
+                    }
+                    let t = Double(sample) / Double(rate)
+                    let sceneID = renderer.filmRenderer.sceneState(at: t).id
                     print(String(format: "live input | key Right (+5s) -> scene=%@ t=%.2fs", sceneID, t))
                     fflush(stdout)
                 }
@@ -2624,6 +2681,10 @@ func printHelp() {
             let requiredThrough = runLiveInputTest ? nil : min(startSeconds + dur, expectedDuration)
             let requireEnd = requiredThrough == expectedDuration
             DispatchQueue.main.asyncAfter(deadline: .now() + dur) {
+                if inputDelays != nil && (!jumped || !scrubbed) {
+                    fputs("Live input incomplete after \(dur)s (key 4=\(jumped), Right=\(scrubbed)).\n", stderr)
+                    exit(1)
+                }
                 awaitFilmEvents(until: .now() + 2, ready: {
                     !requireEnd || (transportClock.isAtEnd && audit.reached(expectedDuration))
                 }) {

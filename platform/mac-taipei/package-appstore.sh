@@ -152,19 +152,6 @@ cat <<EOF
   App: $PWD/$store_app
   Pkg: $PWD/$out_pkg
 
-==> Next commands (run manually when ready with your real Apple Developer identities):
-  1. Re-package with your real bundle ID, build number, and keychain signing identities:
-     BOO_BUNDLE_ID="<your.bundle.id>" \\
-     BOO_VERSION="$version" \\
-     BOO_BUILD_NUMBER="<build-number>" \\
-     BOO_PROFILE="/absolute/path/to/app.provisionprofile" \\
-     BOO_SIGN_IDENTITY="Apple Distribution: <Your Name> (<TEAMID>)" \\
-     BOO_INSTALLER_IDENTITY="3rd Party Mac Developer Installer: <Your Name> (<TEAMID>)" \\
-     bash platform/mac-taipei/package-appstore.sh
-
-  2. Validate the signed package (or use Apple's Transporter app):
-     xcrun altool --validate-app -f "$PWD/$out_pkg" -t macos --apiKey <API_KEY_ID> --apiIssuer <ISSUER_UUID>
-
-  3. Upload to App Store Connect (only after validation passes and you are ready to submit):
-     xcrun altool --upload-app -f "$PWD/$out_pkg" -t macos --apiKey <API_KEY_ID> --apiIssuer <ISSUER_UUID>
+==> Built the lightweight player. This edition does not ship on the Mac App Store.
+  To stage the full app that ships, run bash platform/mac-taipei/package-appstore.sh --hud
 EOF

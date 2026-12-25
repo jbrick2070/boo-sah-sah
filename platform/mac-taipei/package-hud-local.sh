@@ -106,4 +106,4 @@ if [[ -n "$(xattr -lr "$app" | grep -F 'com.apple.quarantine' || true)" ]]; then
 fi
 pkg="$stage/BOO-SAH-SAH-$version.pkg"
 productbuild --component "$app" /Applications "$pkg"
-printf 'Local HUD test only\nAd-hoc sandboxed app: %s\nUnsigned installer: %s\n' "$app" "$pkg"
+printf 'Staged the full app that ships on the Mac App Store.\nSandboxed app (ad-hoc signed, not yet signed for distribution): %s\nUnsigned installer: %s\nDistribution signing, validation and upload are separate steps outside this repository.\n' "$app" "$pkg"

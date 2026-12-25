@@ -262,7 +262,7 @@ final class FilmRenderer {
 
         // The nearest sample, as film_core.cpp takes it. Rounding down put 1.3 s on sample 62,399.
         let rate = Double(sampleRate)
-        let rawSample = Int64((filmSeconds * rate).rounded())
+        let rawSample = Int64(exactly: (filmSeconds * rate).rounded()) ?? (filmSeconds > 0 ? durationSamples : 0)
         let sample: Int64
         if clampedAtEnd && durationSamples > 0 {
             sample = durationSamples

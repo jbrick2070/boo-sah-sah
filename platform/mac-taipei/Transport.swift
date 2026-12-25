@@ -94,6 +94,7 @@ final class FilmTransportClock {
     let durationSamples: Int64
     let durationSeconds: Double
     private var reachedEnd = false
+    private var lastJumpSample: Int64?
     private var playbackDesired = false
     // Last position seen while audibly playing, used to tell a natural end from an interruption.
     private var lastSeenSeconds = 0.0
@@ -113,7 +114,7 @@ final class FilmTransportClock {
             : Int64(360) * Int64(self.sampleRate)
         self.durationSeconds = Double(self.durationSamples) / Double(self.sampleRate)
         self.playbackDesired = playhead.isPlaying
-        let eps = 1.0 / Double(self.sampleRate)
+        let eps = 0.5 / Double(self.sampleRate)
         self.reachedEnd = !playhead.isPlaying && self.durationSeconds > 0 && playhead.currentTime >= self.durationSeconds - eps
         attachDelegateIfNeeded(for: playhead)
         if playhead.isPlaying { notePosition() }
@@ -192,7 +193,7 @@ final class FilmTransportClock {
     var isAtEnd: Bool {
         syncEndStateIfNeeded()
         if reachedEnd { return true }
-        let eps = 1.0 / Double(sampleRate)
+        let eps = 0.5 / Double(sampleRate)
         return !playhead.isPlaying && durationSeconds > 0 && playhead.currentTime >= durationSeconds - eps
     }
 
@@ -246,6 +247,7 @@ final class FilmTransportClock {
         }
         if isAtEnd {
             reachedEnd = false
+            lastJumpSample = nil
             playhead.currentTime = 0.0
         }
         playhead.prepareToPlay()
@@ -258,6 +260,7 @@ final class FilmTransportClock {
     @discardableResult
     func seek(to targetSeconds: Double) -> Double {
         syncEndStateIfNeeded()
+        lastJumpSample = nil
         let finiteTarget = targetSeconds.isFinite ? targetSeconds : 0.0
         let clamped = min(durationSeconds, max(0.0, finiteTarget))
         let wasPlaying = playhead.isPlaying
@@ -302,7 +305,9 @@ final class FilmTransportClock {
         guard oneBasedIndex >= 1, oneBasedIndex <= count else { return nil }
         let scene = boo_timeline_scene(Int32(oneBasedIndex - 1))
         let startSeconds = Double(scene.start_sample) / Double(sampleRate)
-        return seek(to: startSeconds)
+        let position = seek(to: startSeconds)
+        lastJumpSample = scene.start_sample
+        return position
     }
 
     /// Start of the next (+1) or previous (-1) act, wrapping at both ends.
@@ -310,8 +315,12 @@ final class FilmTransportClock {
     func jumpAct(_ direction: Int) -> Double? {
         let count = Int(boo_timeline_scene_count())
         guard count > 0 else { return nil }
+        var sample = currentSample
         // A player can report a hair before the boundary it was just sent to.
-        let found = Int(boo_timeline_scene_at(min(durationSamples - 1, currentSample + Int64(sampleRate) / 100)))
+        if let lastJumpSample, sample < lastJumpSample, lastJumpSample - sample <= Int64(sampleRate) / 100 {
+            sample = lastJumpSample
+        }
+        let found = Int(boo_timeline_scene_at(sample))
         let current = found < 0 ? count - 1 : min(found, count - 1)
         let target = (current + (direction < 0 ? count - 1 : 1)) % count
         return jumpToScene(target + 1)
@@ -329,7 +338,9 @@ final class FilmTransportClock {
     func stepFrame(_ direction: Int) -> Bool {
         guard !isPlaying else { return false }
         let frame = Int64(sampleRate) / 60
-        let target = min(currentSample + (direction < 0 ? -frame : frame), durationSamples - frame)
+        let current = currentSample
+        let target = direction < 0 ? max(0, current - frame) : min(current + frame, durationSamples - frame)
+        guard direction < 0 ? target < current : target > current else { return false }
         seek(to: Double(target) / Double(sampleRate))
         return true
     }
@@ -526,14 +537,35 @@ func runTransportSelfTest() throws {
     record("next/previous act", forward == Array(starts.dropFirst()) + [starts[0]] && back == starts[sceneCount - 1],
            String(format: "%d acts, previous from act 1 = %.0fs", sceneCount, back))
     let stepWhilePlaying = actClock.stepFrame(1)
+    let backWhilePlaying = actClock.stepFrame(-1)
+    record("refuse steps while playing", !stepWhilePlaying && !backWhilePlaying && actClock.isPlaying
+        && actClock.currentSeconds == back, "sample \(actClock.currentSample)")
     actClock.pause()
     let before = actClock.currentSeconds
     let stepped = actClock.stepFrame(1)
     let afterStep = actClock.currentSeconds
     actClock.stepFrame(-1)
-    record("frame step", !stepWhilePlaying && stepped && abs(afterStep - before - 1.0 / 60.0) < 1e-6
+    record("frame step", stepped && abs(afterStep - before - 1.0 / 60.0) < 1e-6
         && abs(actClock.currentSeconds - before) < 1e-6 && actClock.isPaused,
            String(format: "%.4f > %.4f > %.4f", before, afterStep, actClock.currentSeconds))
+    actClock.seek(to: 44.995)
+    let nearNext = actClock.jumpAct(1)
+    // Simulate the playhead reporting an early position without another seek.
+    let early = 45 - 400 / Double(sampleRate)
+    actHead.currentTime = early
+    let afterJump = actClock.jumpAct(1)
+    actClock.seek(to: 44.995)
+    let nearPrevious = actClock.jumpAct(-1)
+    record("paused act boundary", nearNext == 45 && nearPrevious == starts[sceneCount - 1] && afterJump == 100 && actClock.isPaused,
+           "next \(nearNext ?? -1), previous \(nearPrevious ?? -1), next after jump \(afterJump ?? -1)")
+    actClock.jumpToScene(2)
+    actClock.seek(to: early)
+    record("seek clears act jump", actClock.jumpAct(1) == 45, "sample \(actClock.currentSample)")
+    actClock.seek(to: 99.995)
+    record("previous just before act 3", actClock.jumpAct(-1) == 0, "sample \(actClock.currentSample)")
+    actClock.seek(to: 0)
+    record("frame step before start", !actClock.stepFrame(-1) && actClock.currentSample == 0,
+           "sample \(actClock.currentSample)")
     // Forward and back over many frames lands on the sample it left.
     actClock.seek(to: 256.05)
     let stepStart = actClock.currentSample
@@ -544,10 +576,23 @@ func runTransportSelfTest() throws {
     }
     for _ in 1...600 { actClock.stepFrame(-1) }
     record("600 frame steps and back", exact && actClock.currentSample == stepStart, "sample \(actClock.currentSample)")
-    actClock.seek(to: durationSeconds - 0.001)
-    actClock.stepFrame(1)
-    record("frame step near end", !actClock.isAtEnd && actClock.currentSeconds < durationSeconds,
-           String(format: "%.4fs", actClock.currentSeconds))
+    let frame = Int64(sampleRate) / 60
+    actClock.seek(to: Double(durationSamples - 2 * frame) / Double(sampleRate))
+    record("step onto last frame", actClock.stepFrame(1) && actClock.currentSample == durationSamples - frame
+        && !actClock.isAtEnd, "sample \(actClock.currentSample)")
+    for position in [Double(durationSamples - frame) / Double(sampleRate), durationSeconds - 0.001, durationSeconds] {
+        actClock.seek(to: position)
+        let sample = actClock.currentSample
+        let moved = actClock.stepFrame(1)
+        let unchanged = actClock.currentSample == sample && actClock.isAtEnd == (position == durationSeconds)
+        let backed = actClock.stepFrame(-1)
+        record("frame step near end", !moved && unchanged && backed && actClock.currentSample == sample - frame
+            && !actClock.isAtEnd, "from \(sample), forward \(moved), back to \(actClock.currentSample)")
+    }
+    actClock.seek(to: Double(durationSamples - 1) / Double(sampleRate))
+    record("resume from last sample", actClock.resume() && actClock.currentSample == durationSamples - 1,
+           "sample \(actClock.currentSample)")
+    actClock.pause()
     actClock.restart()
     let restartPaused = actClock.isPaused && actClock.currentSeconds == 0
     actClock.seek(to: durationSeconds)

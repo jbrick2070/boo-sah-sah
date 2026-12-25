@@ -13,7 +13,7 @@ final class FilmCodec {
 
     struct Frame {
         let output: FilmVideoSession.Output
-        let seconds: Float
+        let sample: Int64
         let submitted: TimeInterval
         let workerMS: Double
     }
@@ -45,9 +45,10 @@ final class FilmCodec {
     private var route: Route?               // draw thread only
     private var active = false
     private var requested = false
-    private var previousSeconds: Float = 0
+    private var previousSample: Int64 = 0
     private(set) var selected: Frame?
     var playing = true
+    var timeForGate: TimeInterval?
 
     init(function: MTLFunction?) { self.function = function }
 
@@ -91,7 +92,7 @@ final class FilmCodec {
     func confirmStoppedForGate() -> Bool { worker.sync { session == nil } }
 
     private func submit(_ ticket: Ticket, generation: UInt64, prepared: FilmVideoSession.Input?,
-                        seconds: Float, submitted: TimeInterval) {
+                        sample: Int64, submitted: TimeInterval) {
         worker.async {
             autoreleasepool {
                 let slot = ticket.slot
@@ -108,7 +109,7 @@ final class FilmCodec {
                         let start = ProcessInfo.processInfo.systemUptime
                         let result = try session.process(prepared, keyFrame: generation != self.lastEncodedEpoch)
                         self.lastEncodedEpoch = generation
-                        decoded = Frame(output: result, seconds: seconds, submitted: submitted,
+                        decoded = Frame(output: result, sample: sample, submitted: submitted,
                             workerMS: (ProcessInfo.processInfo.systemUptime - start) * 1000)
                     }
                     let next = try session.nextInput()
@@ -139,7 +140,7 @@ final class FilmCodec {
     }
 
     func record(_ command: MTLCommandBuffer, clean: MTLTexture, constants: BooFilmPresentConstants,
-                scene: String, live: FilmLiveControls?) -> MTLTexture? {
+                sample: Int64, scene: String, live: FilmLiveControls?) -> MTLTexture? {
         let flags = constants.hud_flags
         let full = flags & (1 << 12) != 0
         let inset = flags & (1 << 18) != 0 && constants.letterbox_rect.2 >= 640
@@ -156,13 +157,13 @@ final class FilmCodec {
                         outputWidth: Int(size.0), outputHeight: Int(size.1), flags: flags,
                         reducedFlash: live?.reducedFlash ?? false,
                         reducedMotion: live?.reducedMotion ?? false)
-        let seconds = constants.film_time
-        if route != key || seconds < previousSeconds || seconds - previousSeconds > 0.1 {
+        let maxGap = Int64(TaipeiSampleRate) / 10
+        if route != key || sample < previousSample || sample - previousSample > maxGap {
             invalidate()
             route = key
         }
-        previousSeconds = seconds
-        let now = ProcessInfo.processInfo.systemUptime
+        previousSample = sample
+        let now = timeForGate ?? ProcessInfo.processInfo.systemUptime
         lock.lock()
         let generation = epoch
         let available = failed == nil ? slots.first { $0.pending == nil } : nil
@@ -180,16 +181,16 @@ final class FilmCodec {
                 if prepared.record(command, clean: clean) {
                     command.addCompletedHandler { [self] completed in
                         guard completed.status == .completed else { return }
-                        submit(ticket, generation: generation, prepared: prepared, seconds: seconds, submitted: now)
+                        submit(ticket, generation: generation, prepared: prepared, sample: sample, submitted: now)
                     }
                 }
             } else {
-                submit(ticket, generation: generation, prepared: nil, seconds: seconds, submitted: now)
+                submit(ticket, generation: generation, prepared: nil, sample: sample, submitted: now)
             }
         }
 
         selected = frame.flatMap {
-            seconds >= $0.seconds && seconds - $0.seconds <= 0.1 && now - $0.submitted <= 0.1 ? $0 : nil
+            sample >= $0.sample && sample - $0.sample <= maxGap && now - $0.submitted <= 0.1 ? $0 : nil
         }
         // Keep the pixel buffer AND the CVMetalTexture alive through the last
         // read. Report actual consumption only after a successful GPU command.

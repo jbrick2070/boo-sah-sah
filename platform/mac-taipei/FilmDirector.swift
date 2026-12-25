@@ -68,6 +68,7 @@ final class FilmDirector {
     private var lastRequest = -Double.infinity
     private var lastCategoryChange = 0.0
     private var smoothed: Mood?
+    var timeForGate: TimeInterval?
 
     private let lock = NSLock()
     private var pending = false
@@ -139,7 +140,8 @@ final class FilmDirector {
     // Use only an earlier, completed prediction. A late worker never blocks
     // the draw thread, even across seeks, and cannot refill a retired epoch.
     func evaluate(seconds: Double, edition: FilmEdition, envelope: Float?, playing: Bool,
-                  now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Mood? {
+                  now: TimeInterval? = nil) -> Mood? {
+        let now = now ?? timeForGate ?? ProcessInfo.processInfo.systemUptime
         let step = seconds - (previousTime ?? seconds)
         if previousEdition != edition || step < 0 || step > 0.25 { reset() }
         previousEdition = edition

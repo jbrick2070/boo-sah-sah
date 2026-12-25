@@ -261,7 +261,10 @@ func runReceiverGeometryCheck(renderer: TaipeiRenderer, edition: FilmEdition, ti
     // Decline-path coverage: tables only (no rays), every 10 s of the film.
     var sweepEmpty: [String] = [], sweepDeformed: [String] = [], sweepFrames = 0, sweepIncluded = 0, sweepTable = 0
     for seconds in stride(from: 0.0, through: 350, by: 10) {
-        guard let (view, table) = try? film.receiverFrame(filmSeconds: seconds, edition: edition) else {
+        let (view, table): (BooFilmFrameView, MTLBuffer)
+        do {
+            (view, table) = try film.receiverFrame(filmSeconds: seconds, edition: edition)
+        } catch is FilmMeshRenderer.EmptyReceiverFrame {
             sweepEmpty.append("\(Int(seconds))s"); continue  // no instance table (e.g. the orbital insert)
         }
         guard let command = queue.makeCommandBuffer() else { throw PreviewError("No command buffer.") }

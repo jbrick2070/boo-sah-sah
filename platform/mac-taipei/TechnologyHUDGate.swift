@@ -505,6 +505,10 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
     }
     try key(53, "\u{1b}")
     try verifyDemo(playhead.isPlaying && !hud.comparing && playhead.currentTime == 105, "resume after comparison")
+    let revision = renderer.demoRevision
+    renderer.stepBack(nil)
+    renderer.stepForward(nil)
+    try verifyDemo(renderer.demoRevision == revision && playhead.currentTime == 105, "refused steps reset playback")
     renderer.togglePlayPause()
     hud.toggleComparison()
     hud.toggleComparison()
@@ -711,7 +715,7 @@ private func verifyOrchid(_ result: OrchidResult, device: OrchidDevice) throws {
         if measure { try measureDemoRoute(film, name: "spatial + glass") }
         _ = try frame(298)
         try verifyDemo(renderer.demoFrame?.rays == false && renderer.demoFrame?.particles == false &&
-                       renderer.demoFrame?.glassBatches == 0,
+                       renderer.demoFrame?.glassBatches == 0 && renderer.demoFrame?.caustics == false,
                        "stale badges on orbital cutaway")
         _ = try frame(250)
         try verifyDemo(renderer.demoFrame?.spatial == true, "split did not resume after orbital cutaway")

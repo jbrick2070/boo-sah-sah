@@ -63,9 +63,10 @@ func runFilmCodecGate(_ film: FilmRenderer) throws {
         }
     }
     func drain(_ codec: FilmCodec) throws {
-        let until = ProcessInfo.processInfo.systemUptime + 5
+        let start = ProcessInfo.processInfo.systemUptime
+        let until = start + 5
         while codec.isBusy && ProcessInfo.processInfo.systemUptime < until { Thread.sleep(forTimeInterval: 0.001) }
-        try checkCodec(!codec.isBusy, "worker timeout")
+        try checkCodec(!codec.isBusy, "worker timeout after \(ProcessInfo.processInfo.systemUptime - start)s")
     }
     let baseline = try capture(cue)
     let monitor = try capture(cue, full: false, hud: true)
@@ -81,6 +82,7 @@ func runFilmCodecGate(_ film: FilmRenderer) throws {
 
     try film.enableHardwareCodec()
     guard let codec = film.codec else { throw PreviewError("Film codec gate could not create route.") }
+    codec.timeForGate = 0
     defer { codec.stop() }
     func settle() throws {
         try drain(codec)
@@ -134,8 +136,7 @@ func runFilmCodecGate(_ film: FilmRenderer) throws {
     let first = try capture(cue)
     try checkCodec(first.output == baseline.output && !codec.sampledHardware, "stale generation after seek")
     try settle()
-    // A decoded picture counts as fresh for 100 ms. The first encode and decode on a cold Mac can take longer, and the
-    // player then rightly shows the shader version once more. Draw until a fresh picture arrives.
+    // VideoToolbox can skip a cold frame. Keep checking the fallback until a picture arrives.
     var full = try capture(cue), draws = 1
     while codec.status != .hardware && draws < 20 {
         try checkCodec(full.output == baseline.output && full.canvasClean == baseline.canvasClean,
@@ -164,7 +165,7 @@ func runFilmCodecGate(_ film: FilmRenderer) throws {
         }
         print("PASS: native → MetalFX → native kept a verified hardware frame at fixed output size")
     }
-    Thread.sleep(forTimeInterval: 0.12)
+    codec.timeForGate = 0.12
     let expired = try capture(cue)
     try checkCodec(expired.output == baseline.output && codec.status == .fallback, "expired decoded result")
     try settle()
@@ -194,12 +195,13 @@ func runFilmCodecGate(_ film: FilmRenderer) throws {
     try checkCodec(held.output == baseline.output && !codec.isBusy && codec.status == .fallback, "paused fallback")
     codec.playing = true
     print("PASS: exact RGB10A2 clean, unavailable, cold, bounded, abandoned, seek, expiry, mode, edition, size, cue, disabled, held")
-    try movingCodecGate(film, codec)
+    try movingCodecGate(film, codec, settle: settle)
     film.disableHardwareCodec()
     for i in 1...12 {
         try autoreleasepool {
             try film.enableHardwareCodec()
             guard let retiring = film.codec else { throw PreviewError("Missing codec on restart") }
+            retiring.timeForGate = 0
             for _ in 0..<8 {
                 _ = try capture(cue)
                 try drain(retiring)
@@ -219,42 +221,44 @@ func runFilmCodecGate(_ film: FilmRenderer) throws {
     print("PASS: 12 codec stops with pending decoded GPU reads and input conversions")
 }
 
-private func movingCodecGate(_ film: FilmRenderer, _ codec: FilmCodec) throws {
+private func movingCodecGate(_ film: FilmRenderer, _ codec: FilmCodec, settle: () throws -> Void) throws {
     let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 2560, height: 1440, mipmapped: false)
     desc.usage = .renderTarget
     desc.storageMode = .private
     guard let target = film.pipeline.device.makeTexture(descriptor: desc) else { throw PreviewError("No moving target.") }
     var timings = [Double](), costs = [Double](), age = 0.0
     var sampled = 0, scaled = 0
-    var lastTime: Float = -1
+    var lastSample: Int64 = -1
     for index in 0..<90 {
         try autoreleasepool {
             let seconds = 250 + Double(index) / 60
+            codec.timeForGate = seconds
             let begin = ProcessInfo.processInfo.systemUptime
             let result = try film.renderFilmRasterAndWait(to: target, filmSeconds: seconds, codecHijackActive: true)
             let usedScale = film.demoMesh?.lastFrameScaled == true
             film.recordFilmGpuTime(sceneID: result.scene.id, outputHeight: 1440, gpuMs: result.gpuMilliseconds)
-            if let failure = codec.failure { throw PreviewError(failure) }
             if index >= 30 {
                 timings.append(result.gpuMilliseconds)
                 if usedScale { scaled += 1 }
                 if let frame = codec.selected, codec.sampledHardware {
                     sampled += 1
-                    let delta = seconds - Double(frame.seconds)
-                    try checkCodec(delta > 0 && delta <= 0.101 && frame.seconds >= lastTime, "moving frame order")
+                    let delta = Double(result.scene.sample - frame.sample) / Double(TaipeiSampleRate)
+                    try checkCodec(delta > 0 && delta <= 0.101 && frame.sample >= lastSample,
+                                   "moving frame order: age \(delta)s, sample \(frame.sample) after \(lastSample)")
                     age = max(age, delta)
-                    if frame.seconds > lastTime { costs.append(frame.workerMS) }
-                    lastTime = frame.seconds
+                    if frame.sample > lastSample { costs.append(frame.workerMS) }
+                    lastSample = frame.sample
                 }
             }
             let remaining = begin + 1.0 / 60 - ProcessInfo.processInfo.systemUptime
             if remaining > 0 { Thread.sleep(forTimeInterval: remaining) }
+            try settle()
         }
     }
     func p95(_ values: [Double]) -> Double { values.sorted()[(values.count * 95 + 99) / 100 - 1] }
     try checkCodec(costs.count >= 30, "only \(costs.count) distinct decoded frames in 60 moving samples")
     print("Moving 1440p output: \(scaled)/60 MetalFX, \(sampled)/60 hardware, \(costs.count)/60 distinct decoded")
     print(String(format: "Max film age %.2f ms, VT p95 %.2f ms, GPU p95 %.2f ms", age * 1000, p95(costs), p95(timings)))
-    try checkCodec(sampled == 60, "unexpected shader fallback during steady playback")
+    try checkCodec(sampled == 60, "unexpected shader fallback during steady playback: \(sampled)/60 hardware")
     print("PASS: moving hardware delivery")
 }

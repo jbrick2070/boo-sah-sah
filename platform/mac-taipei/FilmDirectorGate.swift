@@ -83,9 +83,10 @@ private func checkDirectorModel(_ url: URL, _ source: URL) throws {
 }
 
 private func waitForDirector(_ director: FilmDirector) throws {
-    let deadline = ProcessInfo.processInfo.systemUptime + 10
+    let start = ProcessInfo.processInfo.systemUptime
+    let deadline = start + 10
     while director.isBusy, ProcessInfo.processInfo.systemUptime < deadline { Thread.sleep(forTimeInterval: 0.001) }
-    try requireDirector(!director.isBusy, "worker timeout")
+    try requireDirector(!director.isBusy, "worker timeout after \(ProcessInfo.processInfo.systemUptime - start)s")
 }
 
 private func checkDirectorLifetime(url: URL, seed: UInt64) throws {
@@ -132,6 +133,7 @@ func runDirectorGate(_ film: FilmRenderer) throws {
     desc.usage = .renderTarget
     guard let target = film.pipeline.device.makeTexture(descriptor: desc) else { throw PreviewError("Director gate target.") }
     func render(_ seconds: Double, _ director: FilmDirector?, live: FilmLiveControls? = FilmLiveControls()) throws -> [UInt8] {
+        director?.timeForGate = seconds
         film.director = director
         defer { film.director = nil }
         guard let cmd = film.pipeline.queue.makeCommandBuffer() else { throw PreviewError("Director gate command.") }
@@ -166,7 +168,7 @@ func runDirectorGate(_ film: FilmRenderer) throws {
             try waitForDirector(director)
             let actual = try render(t, director)
             let enabled = ![20.0, 82, 245, 250, 274.9, 295, 350].contains(t)
-            try requireDirector(director.status == (enabled ? .active : .scripted), "status at \(t)")
+            try requireDirector(director.status == (enabled ? .active : .scripted), "status at \(t): \(director.status)")
             var changed = 0
             for i in stride(from: 0, to: actual.count, by: 4) where actual[i..<i+3] != expected[i..<i+3] { changed += 1 }
             print("t=\(t) \(director.status) | changed pixels \(changed)/230400")
@@ -189,8 +191,7 @@ func runDirectorGate(_ film: FilmRenderer) throws {
     try checkMovingDirector(film, director: director)
 }
 
-// Exercise the actual live controls with a changing envelope. Keep GPU time
-// separate from wall-clock submission and never wait for a model prediction.
+// Advance prediction age in film time so a slow worker cannot age out a valid result.
 private func checkMovingDirector(_ film: FilmRenderer, director: FilmDirector) throws {
     let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 2560, height: 1440, mipmapped: false)
     desc.storageMode = .private
@@ -211,6 +212,7 @@ private func checkMovingDirector(_ film: FilmRenderer, director: FilmDirector) t
             guard let cmd = film.pipeline.queue.makeCommandBuffer() else { throw PreviewError("Moving director command.") }
             let start = ProcessInfo.processInfo.systemUptime
             let seconds = 154 + Double(i) / 60
+            director.timeForGate = seconds
             var live = FilmLiveControls()
             live.directorEnvelope = 0.5 + 0.4 * sin(Float(i) / 15)
             let state = try film.encodeFilmRaster(cmd, to: pass, filmSeconds: seconds, live: live)
@@ -228,10 +230,11 @@ private func checkMovingDirector(_ film: FilmRenderer, director: FilmDirector) t
             film.recordFilmGpuTime(sceneID: state.id, outputHeight: 1440, gpuMs: ms)
             let remaining = start + 1.0 / 60 - ProcessInfo.processInfo.systemUptime
             if remaining > 0 { Thread.sleep(forTimeInterval: remaining) }
+            try waitForDirector(director)
         }
     }
     let completed = director.completed - before
     print(String(format: "Moving 1440p: %d predictions over 90 frames, %d/60 active, %d/60 MetalFX, GPU p95 %.2f ms",
                  completed, active, scaled, timings.sorted()[56]))
-    try requireDirector(active == 60 && completed >= 5, "moving prediction coverage")
+    try requireDirector(active == 60 && completed >= 5, "moving prediction coverage: \(active)/60 active, \(completed) predictions")
 }

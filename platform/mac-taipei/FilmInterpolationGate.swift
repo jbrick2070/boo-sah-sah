@@ -87,9 +87,12 @@ func runFilmInterpolationGate(_ film: FilmRenderer) throws {
     let control = try frame(105)
     mesh.interpolate = true
     for cut: Double in [82, 90, 150, 195, 245, 338.5] {
-        _ = try frame(cut - dt)
+        for i in -4..<0 { _ = try frame(cut + Double(i)*dt) }
+        try check(mesh.interpolation?.pair != nil, "no pair before shot cut \(cut)")
         _ = try frame(cut)
         try check(mesh.interpolation?.pair == nil, "shot cut \(cut)")
+        for i in 1...3 { _ = try frame(cut + Double(i)*dt) }
+        try check(mesh.interpolation?.pair != nil, "no recovery after shot cut \(cut)")
     }
     for t: Double in [298, 105, 105, 105 + 2*dt, 105] {
         _ = try frame(t)
@@ -97,7 +100,8 @@ func runFilmInterpolationGate(_ film: FilmRenderer) throws {
     }
     _ = try frame(105 + dt, held: true)
     try check(mesh.interpolation?.primed == false, "held")
-    _ = try frame(105)
+    for i in -3...0 { _ = try frame(105 + Double(i)*dt) }
+    try check(mesh.interpolation?.pair != nil, "no pair before resize")
     _ = try frame(105 + dt, 960)
     try check(mesh.interpolation?.pair == nil, "resize")
     for i in 2...4 { _ = try frame(105 + Double(i)*dt, 960) }

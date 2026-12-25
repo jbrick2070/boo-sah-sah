@@ -295,6 +295,14 @@ final class AudioBandAnalyzer {
         func cancel() { lock.lock(); value = true; lock.unlock() }
     }
 
+    func invalidate(_ url: URL) {
+        let key = url.path
+        pending.removeValue(forKey: key)?.cancel()
+        tracks[key] = nil
+        failed.remove(key)
+        cappedKeys.removeAll { $0 == key }
+    }
+
     /// Main thread only. `maxSeconds` bounds the analysed length (viewer-supplied files); bundled songs pass nil.
     /// A newer capped request cancels older pending capped work and evicts old capped tracks.
     func track(for url: URL, maxSeconds: Double? = nil) -> AudioBandTrack? {
@@ -477,6 +485,8 @@ final class LiveAudioDrive {
     private var lastUptime: Double?
 
     private static func quantized(_ v: Float) -> Float { (min(1, max(0, v)) * 255).rounded() / 255 }
+
+    func invalidateAnalysis(for url: URL) { analyzer.invalidate(url) }
 
     func update(source: (url: URL, time: Double), playing: Bool, muted: Bool, reducedFlash: Bool,
                 customMaxSeconds: Double? = nil) -> LiveAudioState {
