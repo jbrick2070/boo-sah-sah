@@ -803,7 +803,7 @@ final class TaipeiRenderer: NSObject, MTKViewDelegate, NSMenuItemValidation {
         let outputHeight = pass.colorAttachments[0].texture?.height ?? Int(view.drawableSize.height)
         let budgetFrame = useRasterThisFrame && sourceRender
             ? filmRenderer.demoMesh?.beginLiveFrame(sceneID: state.id, outputHeight: outputHeight,
-                                                    measured: !interpolating && demoRayMode == .raster) : nil
+                                                    measured: sampleBudget) : nil
         do {
             #if BOO_FILM_TEMPORAL
             if let saved {
@@ -1226,6 +1226,14 @@ func renderHeight(_ argument: String) throws -> Int {
         throw PreviewError("Render height must be a multiple of 9 from 180 to 2160.")
     }
     return height
+}
+
+func checkFilmSeconds(_ seconds: Double) throws {
+    let info = boo_timeline_info()
+    let duration = Double(info.duration_samples) / Double(info.sample_rate)
+    guard (0...duration).contains(seconds) else {
+        throw PreviewError("Film seconds \(seconds) out of range 0...\(duration).")
+    }
 }
 
 func writeScore(to url: URL, edition: FilmEdition = .family) throws {
@@ -1706,6 +1714,7 @@ func printHelp() {
             preferredLanguage = rawArguments[argIndex + 1]
             argIndex += 2
         } else if arg.hasPrefix("--lang=") {
+            guard !arg.hasPrefix("--lang=--") else { throw PreviewError(usage) }
             preferredLanguage = String(arg.dropFirst("--lang=".count))
             argIndex += 1
         } else if arg == "--edition" {
@@ -1788,6 +1797,7 @@ func printHelp() {
               let seconds = Float(arguments[2]), seconds.isFinite else {
             throw PreviewError("Usage: TaipeiPreview --bphys-dump <track> <seconds>")
         }
+        try checkFilmSeconds(Double(seconds))
         try runBakedPhysicsDump(resourcesURL: resources, track: arguments[1], seconds: seconds)
         return
     }
@@ -1796,6 +1806,7 @@ func printHelp() {
               let seconds = Double(arguments[1]), seconds.isFinite else {
             throw PreviewError("Usage: TaipeiPreview --birds-dump <seconds>")
         }
+        try checkFilmSeconds(seconds)
         let editionCode: UInt32 = (edition == .midnight) ? 1 : 0
         try runBirdsDump(seconds: seconds, edition: editionCode)
         return
@@ -1813,6 +1824,7 @@ func printHelp() {
               let seconds = Double(arguments[1]), seconds.isFinite else {
             throw PreviewError("Usage: TaipeiPreview --constants-dump <film-seconds>")
         }
+        try checkFilmSeconds(seconds)
         let editionCode: UInt32 = (edition == .midnight) ? 1 : 0
         guard boo_film_dump_constants(seconds, editionCode, resources.path) else {
             throw PreviewError("Failed to dump SceneConstants at \(seconds)s.")
@@ -2115,11 +2127,10 @@ func printHelp() {
         }
     }
     let filmDuration = renderer.filmRenderer.durationSeconds
-    if let explicitSeconds, !(0...filmDuration).contains(explicitSeconds),
-       explicitOutPath != nil || profileHeights != nil || runProfileFilm || runReceiverCheck ||
-       rayCityGate != nil || raySplitGate != nil || rayHighPathGate != nil || rayDeformGate != nil || rayLightingGate != nil {
-        throw PreviewError("Film seconds \(explicitSeconds) out of range 0...\(filmDuration).")
-    }
+    let diagnostic = runSandboxTest || runProfileFilm || profileHeights != nil || runReceiverCheck ||
+        rayCityGate != nil || raySplitGate != nil || rayHighPathGate != nil || rayDeformGate != nil || rayLightingGate != nil
+    guard !diagnostic || positional.isEmpty else { throw PreviewError(usage) }
+    if let explicitSeconds, explicitOutPath != nil || diagnostic { try checkFilmSeconds(explicitSeconds) }
     renderer.useM1Slice = useM1Slice
     if useM1Slice { try renderer.pipeline.prepareSlice() }
     renderer.showOverlay = showOverlay
@@ -2128,9 +2139,7 @@ func printHelp() {
     renderer.useMetalFX = useMetalFX
     if exportClean && (explicitOutPath == nil || (explicitSeconds == nil && startSceneID == nil) ||
                        useM1Slice || flipFilmRaster || showOverlay || enableSignalHijack ||
-                       liveDurationSeconds != nil || runSandboxTest || runProfileFilm ||
-                       profileHeights != nil || runReceiverCheck || rayCityGate != nil ||
-                       raySplitGate != nil || rayHighPathGate != nil || rayDeformGate != nil || rayLightingGate != nil) {
+                       liveDurationSeconds != nil || diagnostic) {
         throw PreviewError("--export-clean requires an offscreen film capture with --out and --seconds or --scene.")
     }
     #if BOO_FILM_CODEC
@@ -2144,18 +2153,14 @@ func printHelp() {
     }
     #endif
     #if BOO_FILM_CLEAN
-    if cleanOutput && (useM1Slice || !positional.isEmpty || explicitOutPath != nil || runSandboxTest ||
-                       runProfileFilm || profileHeights != nil || runReceiverCheck || rayCityGate != nil ||
-                       raySplitGate != nil || rayHighPathGate != nil || rayDeformGate != nil || rayLightingGate != nil) {
+    if cleanOutput && (useM1Slice || !positional.isEmpty || explicitOutPath != nil || diagnostic) {
         throw PreviewError("--clean-output requires live film playback. Use --selftest-clean-output for offscreen tests.")
     }
     #endif
 
     var inputDelays: (jump: Double, scrub: Double)?
     if runLiveInputTest {
-        guard let dur = liveDurationSeconds, positional.isEmpty, explicitOutPath == nil, !runSandboxTest,
-              !runProfileFilm, profileHeights == nil, !runReceiverCheck, rayCityGate == nil, raySplitGate == nil,
-              rayHighPathGate == nil, rayDeformGate == nil, rayLightingGate == nil else {
+        guard let dur = liveDurationSeconds, positional.isEmpty, explicitOutPath == nil, !diagnostic else {
             throw PreviewError("--selftest-live-input requires live playback with --duration.")
         }
         let jumpDelay = min(5.0, max(1.0, dur * 0.15))

@@ -1357,8 +1357,9 @@ final class FilmMeshRenderer {
         presentPipeline = try present.value()
     }
 
-    /// `measured` is false in the modes whose frames are never timed, ray tracing and interpolation: nothing there
-    /// could step a scene back down, so a cut must not give it full size again.
+    /// `measured` is false for frames that are never timed: paused, while the window is being resized, with ray
+    /// tracing and with interpolation. Nothing there could step a scene back down, so a cut must not give it full
+    /// size again.
     func beginLiveFrame(sceneID: String, outputHeight: Int, measured: Bool = true) -> BudgetFrame? {
         let key = budgetKey(sceneID, outputHeight)
         let automatic = measured && renderHeightLimit == nil && useMetalFX && supportsMetalFXSpatial
