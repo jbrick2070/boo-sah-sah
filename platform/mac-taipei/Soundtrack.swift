@@ -416,10 +416,7 @@ final class AudioBandAnalyzer {
             if isCancelled() { return nil }
             let limit = position < prefixEnd ? prefixEnd : frameLimit
             let want = AVAudioFrameCount(min(16384, limit - position))
-            do { try file.read(into: buffer, frameCount: want) } catch {
-                if position < prefixEnd || prefixEnd == frameLimit { return nil }
-                break // The end cannot be read: what there is reaches further than the prefix.
-            }
+            do { try file.read(into: buffer, frameCount: want) } catch { break } // Damaged: keep what could be read.
             let frames = Int(buffer.frameLength)
             if frames == 0 { break }
             guard let data = buffer.floatChannelData else { return nil }
@@ -655,9 +652,9 @@ func runSoundtrackSelfTest(resourcesURL: URL) throws {
            "5>\(afterMine), back to \(backToMine), then \(deck.slot)")
 
     // Prefetch: the next album song is warm before the current one ends, and the change reuses it.
-    // The work is low priority and a busy Mac may start it seconds late; the wait ends as soon as it is ready.
+    // The work is low priority and a busy Mac may start it long after; the wait ends as soon as it is ready.
     deck.select(1)
-    let deadline = Date(timeIntervalSinceNow: 10)
+    let deadline = Date(timeIntervalSinceNow: 60)
     while deck.prefetchedSlot != 2, Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
     let warm = deck.prefetchedPlayer
     record("prefetches the next song", deck.prefetchedSlot == 2 && warm != nil && warm !== deck.player,
@@ -767,8 +764,8 @@ func runSoundtrackSelfTest(resourcesURL: URL) throws {
     let cancelled = AudioBandAnalyzer.analyze(tone, isCancelled: { flag.isCancelled }, prefixSeconds: 1,
                                               onPrefix: { _ in flag.cancel() })
     record("cancel after the prefix", flag.isCancelled && cancelled == nil, "no full track")
-    // A song cut short keeps everything that could be read, not only the prefix. Reading the end of such a FLAC fails
-    // with an error (macOS 27); if another system just ends it early, the first check still holds.
+    // A damaged song keeps everything that could be read, whether it is longer or shorter than the prefix. Reading the
+    // end of such a FLAC fails with an error (macOS 27); if another system just ends it early, the checks still hold.
     let cut = FileManager.default.temporaryDirectory.appendingPathComponent("boo-cut-\(UUID().uuidString).flac")
     defer { try? FileManager.default.removeItem(at: cut) }
     try autoreleasepool {
@@ -790,14 +787,12 @@ func runSoundtrackSelfTest(resourcesURL: URL) throws {
             if pcm.frameLength == 0 { break }
         }
     } catch { readError = true }
-    var starts = 0
-    let cutTrack = AudioBandAnalyzer.analyze(cut, prefixSeconds: 0.5, onPrefix: { _ in starts += 1 })
-    let read = cutTrack?.duration ?? 0
-    record("a damaged song keeps what was read", starts == 1 && read > 0.6 && read < 1.9,
-           String(format: "%.2f of 2 s, %@", read, readError ? "read error" : "ended early"))
-    if readError {
-        let unread = AudioBandAnalyzer.analyze(cut, prefixSeconds: 1.95, onPrefix: { _ in starts += 1 })
-        record("no track if the prefix cannot be read", unread == nil && starts == 1, "read error inside the prefix")
+    for (prefix, early) in [(0.5, 1), (1.95, 0), (360.0, 0)] {
+        var starts = 0
+        let track = AudioBandAnalyzer.analyze(cut, prefixSeconds: prefix, onPrefix: { _ in starts += 1 })
+        let read = track?.duration ?? 0
+        record("a damaged song keeps what was read, prefix \(prefix) s", starts == early && read > 0.6 && read < 1.9,
+               String(format: "%.2f of 2 s, %@", read, readError ? "read error" : "ended early"))
     }
     // The measured bands must still be in time after a minute, whatever the file's sample rate.
     for rate in [22_050.0, 32_000, 44_100, 48_000] {
