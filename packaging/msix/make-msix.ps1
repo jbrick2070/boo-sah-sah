@@ -273,6 +273,10 @@ function Assert-StorePackage([string]$path) {
     $stageShaders = @(Get-ChildItem -LiteralPath (Join-Path $Stage 'assets/shaders') -File -Filter '*.cso')
     $packedShaders = @($entries.Keys | Where-Object { $_ -match '^assets/shaders/[^/]+\.cso$' })
     Assert-SameSet 'Compiled renderer shaders' @($stageShaders | ForEach-Object { 'assets/shaders/' + $_.Name }) $packedShaders
+    # A compiled shader the player never loads is a stale or test-only file: dead weight in every download.
+    $knownShaders = $loadedShaders + @('assets/shaders/neural_ntc_decode_tc_cs.cso', 'assets/shaders/neural_nrc_infer_tc_cs.cso', 'assets/shaders/neural_composite_tc_cs.cso')
+    $strayShaders = @($entries.Keys | Where-Object { $_ -match '(?i)^assets/shaders/.+\.cso$' -and $knownShaders -cnotcontains $_ })
+    if ($strayShaders.Count) { throw "Store package holds compiled shaders that the player does not load: $($strayShaders -join ', ')" }
     foreach ($shader in $stageShaders) {
       $entry = $entries['assets/shaders/' + $shader.Name]
       if ($entry.Length -le 0) { throw "Empty compiled renderer shader: $($shader.Name)" }
