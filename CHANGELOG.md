@@ -30,9 +30,9 @@ All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 - Your own video gets 30 seconds to open instead of 3.5, so one on a sleeping disk, in a network folder or on a busy PC is no longer dropped. The film plays on meanwhile, and a video that opens late does not replace what you have chosen since.
 - The live encoder view (`V`) no longer flickers to its substitute when a single picture comes late.
 - A file dropped on the window takes its turn among the keys pressed before and after it.
-- In Explore without ray tracing, the bathroom counter casts its shadow also when the sun is below the horizon.
+- In Explore without ray tracing, the bathroom counter and the things on it cast their shadows also when the sun is below the horizon.
 - `--start-seconds` stays inside the Solo it starts. A cue sheet longer than a day is refused with a message.
-- macOS: Next Act no longer skips an act when pressed just before a boundary, and `.` on the finished film no longer steps back. Playback that something else stops in the film's last half second waits there instead of ending the film. Pausing, Reduce Motion, Reduce Flashing and a change of edition leave no streak.
+- macOS: Next Act no longer skips an act when pressed just before a boundary, and `.` on the finished film no longer steps back. Playback that something else stops just before the end waits there instead of ending the film. Pausing, Reduce Motion, Reduce Flashing and a change of edition leave no streak.
 - macOS: your own songs drive the picture for up to an hour (six minutes before), a file you replaced is measured again, and a damaged song drives it as far as it can be read.
 - macOS: command lines with a time outside the film or an unknown word are refused with a message.
 

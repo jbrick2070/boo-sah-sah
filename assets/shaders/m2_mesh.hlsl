@@ -3586,13 +3586,15 @@ float roundObjectShadow(float3 p, float3 sun, float4 object, out float off) {
 // Sunlight reaching a point of the room, coloured where it came through the amber bottle or the vase.
 float3 roomSun(float3 p, float3 sun, uint partId) {
     float3 light = sunThroughRoomWindows(p, sun).xxx;
-    // The sun comes down from the window, so nothing on the counter shades a point higher than itself.
-    if (light.x <= 0.0f || (p.y > 4.0f && p.z < 6.514f)) return light;
+    // The film's sun comes down from the window, so nothing on the counter shades a point higher than itself. In Explore
+    // the sun can stand below the horizon and shine up past the counter.
+    bool fromBelow = sun.y < 0.0f;
+    if (light.x <= 0.0f || (p.y > 4.0f && p.z < 6.514f && !fromBelow)) return light;
     float off;
     // All the things on the counter stand inside one circle. Most rays pass it by.
     float2 toCounter = float2(-0.155f, 6.310f) - p.xz;
     float reach2 = 0.66f * 0.66f * dot(sun.xz, sun.xz), aside = toCounter.x * sun.z - toCounter.y * sun.x;
-    [branch] if (p.y < kCounterTop + 0.23f && aside * aside < reach2) {
+    [branch] if ((p.y < kCounterTop + 0.23f || fromBelow) && aside * aside < reach2) {
         if (partId != 232u) light *= 1.0f - roundObjectShadow(p * kBasinRound, sun * kBasinRound, kBasin, off);
         [loop] for (uint k = 0u; k < 5u; ++k) {
             float cover = roundObjectShadow(p, sun, kCounterObjects[k], off);
@@ -3601,7 +3603,7 @@ float3 roomSun(float3 p, float3 sun, uint partId) {
             light *= 1.0f - cover * (1.0f - through);
         }
     }
-    [branch] if (p.x < -0.2f && p.y < 3.88f) {
+    [branch] if (p.x < -0.2f && (p.y < 3.88f || fromBelow)) {
         // The spout's arch, a ring of pipe standing across the room.
         float s = (-0.180f - p.x) / max(sun.x, 1e-3f), w = roomPenumbra(s);
         float2 q = p.yz + sun.yz * s - float2(3.779f, 6.386f);
@@ -3628,9 +3630,8 @@ float3 roomSun(float3 p, float3 sun, uint partId) {
             if (s > 0.0f) light *= smoothstep(1.0f - w, 1.0f + w, length(d));
         }
     }
-    [branch] if (partId != 231u && (p.y < kCounterTop || sun.y < 0.0f) && (p.z > 5.99f || sun.z > 0.0f) && (p.x < 0.515f || sun.x < 0.0f)) {
-        // The floating cabinet and its counter stand between the window and the wall and floor around them. In
-        // Explore the sun can stand below the horizon and shine up past them, onto what is higher than the counter.
+    [branch] if (partId != 231u && (p.y < kCounterTop || fromBelow) && (p.z > 5.99f || sun.z > 0.0f) && (p.x < 0.515f || sun.x < 0.0f)) {
+        // The floating cabinet and its counter stand between the window and the wall and floor around them.
         float3 inv = 1.0f / float3(sun.x < 0.0f ? min(sun.x, -1e-5f) : max(sun.x, 1e-5f),
                                    sun.y < 0.0f ? min(sun.y, -1e-5f) : max(sun.y, 1e-5f),
                                    sun.z < 0.0f ? min(sun.z, -1e-5f) : max(sun.z, 1e-5f));
