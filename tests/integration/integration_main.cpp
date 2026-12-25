@@ -83,6 +83,23 @@ bool initializeTestD3D(boo::D3D12Context& d3d, HWND hwnd, uint32_t width, uint32
     return true;
 }
 
+bool adapterSupportsDxr11(const boo::D3D12Context& d3d, const boo::SystemCapabilities& caps) {
+    if (d3d.isWarp()) return false;
+    for (const auto& a : caps.adapters) {
+        if (!a.isSoftwareWarp && a.luidLowPart == d3d.adapterLuidLow() && a.luidHighPart == d3d.adapterLuidHigh())
+            return a.dxrTier != "None" && a.dxrTier != "Tier_1_0" && a.dxrTier != "NotSupported" && a.dxrTier != "Unknown";
+    }
+    return caps.dxrTier11Supported;
+}
+
+// The CUDA generation of the card that draws here; 0 if the probe could only ask CUDA about another one.
+int cudaComputeMajorOf(const boo::D3D12Context& d3d, const boo::SystemCapabilities& caps) {
+    if (!caps.cudaMatchesD3D12Luid || caps.selectedAdapterIndex < 0) return 0;
+    const auto& probed = caps.adapters.at(static_cast<size_t>(caps.selectedAdapterIndex));
+    const bool sameCard = probed.luidLowPart == d3d.adapterLuidLow() && probed.luidHighPart == d3d.adapterLuidHigh();
+    return sameCard ? caps.cudaComputeMajor : 0;
+}
+
 std::string captureDriverVersion(const boo::D3D12Context& d3d) {
     HMODULE module = LoadLibraryExW(L"dxcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!module) return "unknown";
@@ -2756,12 +2773,13 @@ bool testCodecPicturesStayInStep() {
         const auto submitted = Clock::now();
         BOO_CHECK(roundTrip(++number, true) == number);
         const int lastGood = number;
+        const uint64_t lateBefore = codec.lateCodecPicturesForTest();
         codec.setCodecLiveWaitForTest(0u);
         for (int i = 0; i < 6; ++i) {
             const int back = roundTrip(200 + i, false);
             if (Clock::now() - submitted < std::chrono::milliseconds(Codec::kCodecStallMs)) {
                 BOO_CHECK(back != -1);
-                held += back == lastGood ? 1 : 0;
+                held += back == lastGood && codec.lateCodecPicturesForTest() > lateBefore ? 1 : 0;
             }
             pause(10);
         }
@@ -2783,7 +2801,7 @@ bool testCodecPicturesStayInStep() {
     std::cout << "  " << codec.codecBackendName() << ": " << held << " late pictures bridged\n";
     codec.shutdown();
     if (held == 0) {
-        std::cout << "  skipped: this PC is too busy to judge the live view\n";
+        std::cout << "  skipped: no late picture to judge; this PC is too busy, or its encoder answers at once\n";
         gCurrentTestSkipped = true;
     }
     return true;
@@ -2852,7 +2870,7 @@ bool testSignalHijackMediaIngestCameraPrivacyAndFallback() {
     if (generateSyntheticTestMp4(clipPath)) {
         BOO_CHECK(media.beginOpenLocalFile(clipPath));
         auto opened = media.pollOpen();
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(MediaIngestSource::kFileOpenTimeoutMs + 1000u);
         while (opened == MediaIngestSource::OpenResult::Pending && std::chrono::steady_clock::now() < deadline) {
             Sleep(1);
             opened = media.pollOpen();
@@ -3394,15 +3412,6 @@ bool testFilmMotionBlur() {
     return true;
 }
 
-bool adapterSupportsDxr11(const boo::D3D12Context& d3d, const boo::SystemCapabilities& caps) {
-    if (d3d.isWarp()) return false;
-    for (const auto& a : caps.adapters) {
-        if (!a.isSoftwareWarp && a.luidLowPart == d3d.adapterLuidLow() && a.luidHighPart == d3d.adapterLuidHigh())
-            return a.dxrTier != "None" && a.dxrTier != "Tier_1_0" && a.dxrTier != "NotSupported" && a.dxrTier != "Unknown";
-    }
-    return caps.dxrTier11Supported;
-}
-
 // Between 295 s and 301 s the film draws only the Earth from orbit. Nothing there samples the caustic field, and no
 // birds fly, so neither may be reported as working or fed to the workout governor.
 bool testOrbitalShotLeavesCityWorkIdle() {
@@ -3421,10 +3430,11 @@ bool testOrbitalShotLeavesCityWorkIdle() {
     BOO_CHECK(fx.reserveWorkoutBirds(kWorkoutBirds));
 
     std::vector<uint8_t> rgba;
-    const auto draw = [&](int64_t sample, std::vector<uint32_t>& out, uint32_t workoutBirds, bool held = false) {
+    const auto draw = [&](int64_t sample, std::vector<uint32_t>& out, uint32_t workoutBirds, bool held = false, uint32_t refined = 0u) {
         auto ctx = makeFilmGateContext(cue, sample, Edition::Family);
         ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
         ctx.paused = ctx.interactive.accumulate = held;
+        ctx.interactive.accumFrame = refined;
         ctx.workout.birds = workoutBirds;
         ctx.workout.size = static_cast<float>(workoutBirds);
         uint32_t w = 0, h = 0;
@@ -3440,31 +3450,35 @@ bool testOrbitalShotLeavesCityWorkIdle() {
     const uint32_t authoredBirds = fx.birdCount();
     BOO_CHECK(authoredBirds > 0u);
 
-    fx.resetTo(double(start - kFrame) / cue.sampleRate);
-    const uint64_t updatesAtReset = fx.tensorFieldUpdateCountForTest();
-    BOO_CHECK(draw(start - kFrame, picture, kWorkoutBirds));
-    const uint64_t updatesBeforeOrbit = fx.tensorFieldUpdateCountForTest();
-    BOO_CHECK(updatesBeforeOrbit == updatesAtReset + 1u);
-    BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, city) && city.diagnosticCode != "TENSOR_FIELD_NOT_SAMPLED");
-    BOO_CHECK(fx.livePillarTelemetry(2).activeInScene);
-    BOO_CHECK(fx.birdCount() == authoredBirds + kWorkoutBirds && fx.flockFocus().valid);
-    for (const int64_t sample : {start, start + 3 * cue.sampleRate, end - kFrame}) {
-        for (const bool held : {false, true}) { // playing, then paused while the picture refines
-            BOO_CHECK(draw(sample, picture, kWorkoutBirds, held));
-            BOO_CHECK(fx.tensorFieldUpdateCountForTest() == updatesBeforeOrbit);
-            BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, tensor));
-            BOO_CHECK(tensor.diagnosticCode == "TENSOR_FIELD_NOT_SAMPLED" && !tensor.successfullyExecutedTestWork);
-            BOO_CHECK(!fx.livePillarTelemetry(2).activeInScene && !fx.livePillarTelemetry(2).hardwareVerified);
-            BOO_CHECK(fx.birdCount() == 0u && !fx.flockFocus().valid);
+    // Once playing, once paused while the picture refines. Both are drawn by different code, so each enters the shot from
+    // a working city and leaves it for one: otherwise one would find everything already cleared by the other.
+    for (const bool held : {false, true}) {
+        fx.resetTo(double(start - kFrame) / cue.sampleRate);
+        const uint64_t updatesAtReset = fx.tensorFieldUpdateCountForTest();
+        BOO_CHECK(draw(start - kFrame, picture, kWorkoutBirds));
+        const uint64_t updatesBeforeOrbit = fx.tensorFieldUpdateCountForTest();
+        BOO_CHECK(updatesBeforeOrbit == updatesAtReset + 1u);
+        BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, city) && city.diagnosticCode != "TENSOR_FIELD_NOT_SAMPLED");
+        BOO_CHECK(fx.livePillarTelemetry(2).activeInScene);
+        BOO_CHECK(fx.birdCount() == authoredBirds + kWorkoutBirds && fx.flockFocus().valid);
+        for (const int64_t sample : {start, start + 3 * cue.sampleRate, end - kFrame}) {
+            for (uint32_t refined = 0u; refined < (held ? 3u : 1u); ++refined) {
+                BOO_CHECK(draw(sample, picture, kWorkoutBirds, held, refined));
+                BOO_CHECK(fx.tensorFieldUpdateCountForTest() == updatesBeforeOrbit);
+                BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, tensor));
+                BOO_CHECK(tensor.diagnosticCode == "TENSOR_FIELD_NOT_SAMPLED" && !tensor.successfullyExecutedTestWork);
+                BOO_CHECK(!fx.livePillarTelemetry(2).activeInScene && !fx.livePillarTelemetry(2).hardwareVerified);
+                BOO_CHECK(fx.birdCount() == 0u && !fx.flockFocus().valid);
+            }
         }
+        // The first city frame after the shot must not show the caustic field from before it.
+        BOO_CHECK(draw(end, afterOrbit, kWorkoutBirds));
+        BOO_CHECK(fx.tensorFieldUpdateCountForTest() == updatesBeforeOrbit + 1u);
+        BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, tensor) && tensor.diagnosticCode == city.diagnosticCode);
+        BOO_CHECK(fx.birdCount() == authoredBirds + kWorkoutBirds);
+        fx.resetTo(double(end) / cue.sampleRate);
+        BOO_CHECK(draw(end, direct, kWorkoutBirds) && direct == afterOrbit);
     }
-    // The first city frame after the shot must not show the caustic field from before it.
-    BOO_CHECK(draw(end, afterOrbit, kWorkoutBirds));
-    BOO_CHECK(fx.tensorFieldUpdateCountForTest() == updatesBeforeOrbit + 1u);
-    BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, tensor) && tensor.diagnosticCode == city.diagnosticCode);
-    BOO_CHECK(fx.birdCount() == authoredBirds + kWorkoutBirds);
-    fx.resetTo(double(end) / cue.sampleRate);
-    BOO_CHECK(draw(end, direct, kWorkoutBirds) && direct == afterOrbit);
     d3d.waitForGpu();
     fx.shutdown();
     BOO_CHECK(d3d.debugErrorCount() == 0);
@@ -3713,8 +3727,8 @@ bool testComparisonsChangeOneThing() {
     freezeDriverProfilingForTest(d3d);
     const auto caps = probeSystemCapabilities(ProbeFlags{});
     const bool expectRt = adapterSupportsDxr11(d3d, caps);
-    const bool expectCuda = !d3d.isWarp() && d3d.adapterVendorId() == 0x10DEu;
-    const bool expectTensor = expectCuda && (!caps.cudaMatchesD3D12Luid || caps.cudaComputeMajor >= 8);
+    const bool expectCuda = !d3d.isWarp() && d3d.adapterVendorId() == 0x10DEu && caps.cudaDriverDllPresent;
+    const int cudaMajor = cudaComputeMajorOf(d3d, caps);
     if (!expectRt) {
         std::cout << "  skipped: adapter does not support DXR 1.1\n";
         gCurrentTestSkipped = true;
@@ -3769,10 +3783,11 @@ bool testComparisonsChangeOneThing() {
     }
     fx.setSameProducersInComparisonForTest(false);
     BOO_CHECK(onHardware[0] && sceneShowsProducer[0]);
-    if (expectTensor) {
+    if (cudaMajor >= 8) {
         BOO_CHECK(onHardware[1] && sceneShowsProducer[1]);
     } else {
-        std::cout << "  skipped: the Tensor producer needs CUDA compute capability 8.0 (RTX 30 or newer)\n";
+        std::cout << "  skipped: the Tensor producer needs CUDA compute capability 8.0 (RTX 30 or newer); this card: "
+                  << (cudaMajor ? std::to_string(cudaMajor) : std::string("unknown")) << "\n";
     }
     d3d.waitForGpu();
     fx.shutdown();

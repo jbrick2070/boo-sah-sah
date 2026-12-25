@@ -531,7 +531,13 @@ bool testKeepsakeLightCost() {
         BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
         BOO_CHECK(fx.hasAllAuthoredSceneAssets());
         fx.setDisableRt(!rays);
-        // What ran, not what was asked for: other cards and builds without the SDK draw at full size.
+        const bool canTrace = adapterSupportsDxr11(d3d, probeSystemCapabilities(ProbeFlags{}));
+        // What ran, not what was asked for: a card without the memory for this preset draws Lite, and other cards and
+        // builds without the SDK draw at full size.
+        const auto presetLabel = [&]() -> std::string {
+            const bool fits = fx.canvasWidth() == spec.renderWidth && fx.canvasHeight() == spec.renderHeight;
+            return fits ? toString(preset) : std::string("lite in place of ") + toString(preset);
+        };
         const auto upscaleLabel = [&](DlssMode mode) -> std::string {
             if (fx.dlssState() != RendererFeatureState::Active) return "off";
             const std::string name = mode == DlssMode::Quality ? "DLSS Quality"
@@ -580,15 +586,16 @@ bool testKeepsakeLightCost() {
             BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::RT, rt));
             const bool rtRan = rt.status == BackendStatus::Accelerated && rt.successfullyExecutedTestWork;
             if (rays && (raysUnavailable || !rtRan)) {
-                std::cout << "  " << toString(preset) << ' ' << sizeLabel() << " (upscaling: "
+                std::cout << "  " << presetLabel() << ' ' << sizeLabel() << " (upscaling: "
                           << upscaleLabel(upscale) << ") with rays: unavailable\n"
                           << "  skipped: ray tracing not accelerated (" << rt.diagnosticCode << ")\n";
+                BOO_CHECK(!canTrace); // Only a card that cannot trace rays may leave this half out.
                 break;
             }
             if (!rays) BOO_CHECK(rt.status == BackendStatus::Substituted && !rt.successfullyExecutedTestWork);
             BOO_CHECK(ms[0].size() > 100u && ms[1].size() > 100u);
             const auto at = [](std::vector<double>& v, double q) { std::sort(v.begin(), v.end()); return v[size_t(q * double(v.size() - 1u))]; };
-            std::cout << "  " << toString(preset) << ' ' << sizeLabel() << " (upscaling: "
+            std::cout << "  " << presetLabel() << ' ' << sizeLabel() << " (upscaling: "
                       << upscaleLabel(upscale) << ")" << (rtRan ? " with rays " : " raster ") << second << " s: median "
                       << at(ms[0], 0.5) << " -> " << at(ms[1], 0.5) << " ms, 95th percentile " << at(ms[0], 0.95) << " -> " << at(ms[1], 0.95) << " ms\n";
         }

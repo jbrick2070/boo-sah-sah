@@ -27,14 +27,14 @@ boo::JsonValue stressMemoryJson(const FilmStressMemory& memory) {
 // After a new build or a driver update the graphics driver has no compiled shaders stored. It then goes on compiling on
 // its own threads for a minute or more after the pipelines were created, which takes memory. Giving the device back waits
 // for that. Each device can get code of its own, so both renderers of the test are built here as they are there: on a
-// device each.
-bool storeFilmStressShaders(const std::vector<boo::QualityPresetSpec>& presets, const boo::CueSheet& cue) {
+// device each, and for the same window, whose picture format some of the shaders are compiled for.
+bool storeFilmStressShaders(const std::vector<boo::QualityPresetSpec>& presets, const boo::CueSheet& cue, boo::AppWindow& window) {
     using namespace boo;
     const auto start = std::chrono::steady_clock::now();
     std::vector<uint8_t> rgba; uint32_t width = 0, height = 0;
     for (const bool recovery : {false, true}) {
         D3D12Context d3d; std::string error;
-        BOO_CHECK(initializeTestD3D(d3d, nullptr, 960, 540, false, true, &error));
+        BOO_CHECK(initializeTestD3D(d3d, window.hwnd(), window.clientWidth(), window.clientHeight(), false, true, &error));
         const auto first = findQualityPresetSpec(presets, recovery ? QualityPresetId::Safe : QualityPresetId::Showcase);
         M1TaipeiSliceEffect fx(d3d, first, recovery, false, recovery, recovery, recovery,
                                false, false, false, ShowVisualMode::FullFilm360s);
@@ -43,8 +43,13 @@ bool storeFilmStressShaders(const std::vector<boo::QualityPresetSpec>& presets, 
             const auto spec = findQualityPresetSpec(presets, (frame & 1u) ? QualityPresetId::Safe : first.id);
             auto ctx = makeFilmGateContext(cue, int64_t(kFilmStressSeconds[frame / 4u]) * 48000, Edition::Family);
             ctx.presentationFrame = frame; ctx.seeking = true; ctx.qualityPreset = spec.id;
-            fx.setDisableRt(recovery || (frame & 2u) != 0u); fx.resetTo(ctx.filmTimeSeconds);
+            ctx.showOverlay = ctx.showCaptions = !recovery; ctx.hudMode = recovery ? 3u : frame % 4u;
+            fx.setDisableRt(recovery || (frame & 2u) != 0u); fx.setCodecSignalHijackActive(!recovery && frame % 4u != 0u);
+            fx.resetTo(ctx.filmTimeSeconds);
             BOO_CHECK(fx.syncPresetBeforeFrame(spec, true));
+            double gpuMs = 0.0;
+            BOO_CHECK(window.pumpMessages() && d3d.beginFrame()); fx.render(ctx);
+            BOO_CHECK(d3d.endFrameAndPresent(false, gpuMs));
             BOO_CHECK_ERROR(fx.renderHeadlessCanvasForTest(ctx, rgba, width, height, &error), error);
         }
         BOO_CHECK(d3d.waitForGpu());
@@ -73,10 +78,9 @@ bool testFilmStressGate() {
     CueSheet cue; ValidationReport validation;
     BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
     BOO_CHECK(cue.durationSamples == 17280000 && cue.sampleRate == 48000 && cue.scenes.size() == 7);
-    BOO_CHECK(storeFilmStressShaders(presets, cue));
-
     AppWindow window;
     BOO_CHECK(window.create("BOO film stress gate (non-activating)", 960, 540, false, true));
+    BOO_CHECK(storeFilmStressShaders(presets, cue, window));
     D3D12Context d3d; std::string error;
     BOO_CHECK(initializeTestD3D(d3d, window.hwnd(), window.clientWidth(), window.clientHeight(), false, true, &error));
     BOO_CHECK(!gRequireDebugLayer || d3d.debugLayerActive());

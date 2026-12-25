@@ -177,11 +177,13 @@ try:
     for sh in cfg["required_tc_shaders"]:
         if strict and entries.get(sh, 0) <= 0:
             errors.append(f"Missing or empty required SM 6.10 TC shader (-Strict): {sh}")
+        elif sh in entries and entries[sh] <= 0:
+            errors.append(f"Empty SM 6.10 TC shader: {sh}")
 
     # A compiled shader the player never loads is a stale or test-only file: dead weight in every download.
     known_shaders = set(cfg["required_base_shaders"]) | set(cfg["required_tc_shaders"])
     for norm in sorted(entries.keys()):
-        if norm.lower().startswith("assets/shaders/") and norm.lower().endswith(".cso") and norm not in known_shaders:
+        if norm.lower().endswith(".cso") and norm not in known_shaders:
             errors.append(f"Compiled shader that the player does not load: {norm}")
 
     def read_bytes(rel):
