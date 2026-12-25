@@ -67,3 +67,6 @@ RECAPTURED 2026-12-24 (the last light in the orchid)
 336 and 342 s are new. They hold the Mac to the light entering the orchid and to the flower on the counter. Their limits are the Mac result minus 1 dB PSNR and 0.02 SSIM.
 The other 27 frames were not touched, and the Mac still meets every one of their limits.
 342 and 347 s were captured once more the same day, when the mirror began to take its sky from the baked dawn. Only the bright rim of the mirror changed. Their limits are unchanged and the Mac matches them as closely as before.
+
+RECAPTURED 2026-12-25 (corrected bathroom shadows)
+336, 342 and 347 s were captured again with the same command. A dark line along the front edge of the counter is gone, and the vanity shades the floor and the wall like the box it is. 336 s changed by 3/255 at most. Every limit is unchanged, and the Mac matches the three at 46.9, 47.5 and 50.4 dB.
