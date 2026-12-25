@@ -5,6 +5,7 @@
 #include "boo/clock.hpp"
 #include "boo/cues.hpp"
 #include "boo/director.hpp"
+#include "boo/frame_generation.hpp"
 #include "boo/health.hpp"
 #include "boo/live_accelerators.hpp"
 #include "boo/logging.hpp"
@@ -27,11 +28,13 @@
 #include <wrl/client.h>
 #include <wincodec.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #include <charconv>
 #include <iomanip>
 #include <sstream>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <iostream>
 #include <optional>
@@ -2408,6 +2411,110 @@ bool testFullFilm360sRevealsEditionsAndM7CombinedFailover() {
     return true;
 }
 
+// NVIDIA's Streamline waits only briefly for its latency thread while it closes. When Windows did not
+// let that thread run in time, it woke up in an unloaded sl.pcl.dll and the player crashed on exit.
+bool testStreamlineClosesWhileItsThreadSleeps() {
+    using namespace boo;
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IDXGIFactory6> factory;
+    BOO_CHECK(SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))));
+    ComPtr<ID3D12Device> device;
+    ComPtr<IDXGIAdapter1> adapter;
+    for (UINT i = 0; !device && factory->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                                                                 IID_PPV_ARGS(&adapter)) == S_OK; ++i) {
+        DXGI_ADAPTER_DESC1 desc{};
+        if (SUCCEEDED(adapter->GetDesc1(&desc)) && desc.VendorId == 0x10DE)
+            (void)D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device));
+        adapter.Reset();
+    }
+    if (!device) {
+        std::cout << "  [SKIPPED: no NVIDIA adapter]\n";
+        gCurrentTestSkipped = true;
+        return true;
+    }
+    using QueryThread = LONG(WINAPI*)(HANDLE, int, void*, ULONG, ULONG*);
+    const auto query = reinterpret_cast<QueryThread>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread"));
+    BOO_CHECK(query != nullptr);
+
+    // The first start closes normally. The second, as after a lost device, must find the same features
+    // and closes while the thread sleeps.
+    std::string firstReason;
+    for (const bool asleep : {false, true}) {
+        std::optional<FrameGeneration> streamline(std::in_place);
+        streamline->load();
+        streamline->attach(device.Get());
+        const std::string reason = streamline->stats().reflexReason;
+        MODULEINFO code{};
+        const HMODULE pcl = GetModuleHandleW(L"sl.pcl.dll");
+        if (!asleep) {
+            firstReason = reason;
+            if (!pcl) {
+                std::cout << "  [SKIPPED: the Streamline runtime is not available: " << reason << "]\n";
+                gCurrentTestSkipped = true;
+                return true;
+            }
+        }
+        std::cout << "  Reflex " << reason;
+        BOO_CHECK(reason == firstReason);
+        BOO_CHECK(pcl && GetModuleInformation(GetCurrentProcess(), pcl, &code, sizeof(code)));
+
+        std::vector<HANDLE> threads;
+        const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        BOO_CHECK(snapshot != INVALID_HANDLE_VALUE);
+        THREADENTRY32 entry{sizeof(entry)};
+        for (BOOL more = Thread32First(snapshot, &entry); more; more = Thread32Next(snapshot, &entry)) {
+            if (entry.th32OwnerProcessID != GetCurrentProcessId() || entry.th32ThreadID == GetCurrentThreadId()) continue;
+            const HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION | SYNCHRONIZE, FALSE,
+                                             entry.th32ThreadID);
+            if (!thread) continue;
+            constexpr int kStartAddress = 9; // ThreadQuerySetWin32StartAddress
+            uintptr_t start = 0;
+            const auto base = reinterpret_cast<uintptr_t>(code.lpBaseOfDll);
+            if (query(thread, kStartAddress, &start, sizeof(start), nullptr) >= 0 && start >= base &&
+                start < base + code.SizeOfImage)
+                threads.push_back(thread);
+            else
+                CloseHandle(thread);
+        }
+        CloseHandle(snapshot);
+
+        const size_t found = threads.size();
+
+        // If closing ever waits for the thread without a limit, let it go on instead of hanging the test.
+        std::atomic<bool> closed{false};
+        std::thread rescue([&] {
+            for (int i = 0; i < 200 && !closed; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (asleep) for (const HANDLE thread : threads) ResumeThread(thread);
+        });
+        bool suspended = true;
+        if (asleep) for (const HANDLE thread : threads) suspended = SuspendThread(thread) != static_cast<DWORD>(-1) && suspended;
+        const auto began = std::chrono::steady_clock::now();
+        streamline->shutdown();
+        const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began);
+        streamline.reset(); // As in the player: everything is released before a late thread wakes up.
+        closed = true;
+        rescue.join();
+        std::cout << ", " << found << " latency thread(s), closed in " << took.count() << " ms"
+                  << (asleep ? " with the thread asleep\n" : "\n") << std::flush;
+        bool ended = true;
+        for (const HANDLE thread : threads) {
+            ended = WaitForSingleObject(thread, 10000) == WAIT_OBJECT_0 && ended;
+            CloseHandle(thread);
+        }
+        BOO_CHECK(ended);
+        BOO_CHECK(found > 0 && suspended);
+        // Streamline's own wait. If a new version waits less, shutdown()'s limit has to follow it.
+        if (asleep) BOO_CHECK(took.count() >= 950);
+        if (!asleep && took.count() >= 900) {
+            std::cout << "  [SKIPPED: the PC stalled during the normal close]\n";
+            gCurrentTestSkipped = true;
+            return true;
+        }
+    }
+    return true;
+}
+
 bool testSpout2CleanSenderAndLiveD3d11Receiver() {
     using namespace boo;
     using Microsoft::WRL::ComPtr;
@@ -4201,6 +4308,7 @@ int main(int argc, char** argv) {
         runTest("QuarantinedGpuRetirement", testQuarantinedGpuRetirement);
         runTest("SingleSubmissionFailureRetiresQueue", testSingleSubmissionFailureRetiresQueue);
         runTest("Spout2CleanSenderAndLiveD3d11Receiver", testSpout2CleanSenderAndLiveD3d11Receiver);
+        runTest("StreamlineClosesWhileItsThreadSleeps", testStreamlineClosesWhileItsThreadSleeps);
         return finish();
     }
     runTest("CapabilityProbeHonestyAndPermutations", testCapabilityProbeHonestyAndPermutations);
@@ -4233,6 +4341,8 @@ int main(int argc, char** argv) {
         runTest("LiveNoActivateSwapchainDeterminism", testLiveNoActivateSwapchainDeterminism);
         runTest("M2LiveNoActivateSwapchainDeterminism", testM2LiveNoActivateSwapchainDeterminism);
     }
+    // Last, because the library it keeps loaded takes Reflex from every later start in this process.
+    runTest("StreamlineClosesWhileItsThreadSleeps", testStreamlineClosesWhileItsThreadSleeps);
 
     return finish(true);
 }

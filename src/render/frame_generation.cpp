@@ -162,11 +162,11 @@ struct FrameGeneration::Impl {
         lastReport=newest;
         stats.setLatencySamples(samples);
     }
-    ~Impl() {if (initialized) shutdown();if (module) FreeLibrary(module);}
+    ~Impl() {if (module) FreeLibrary(module);}
 #endif
 };
 FrameGeneration::FrameGeneration():impl_(std::make_unique<Impl>()) {}
-FrameGeneration::~FrameGeneration()=default;
+FrameGeneration::~FrameGeneration() {shutdown();}
 bool FrameGeneration::needsNativeRecovery() const noexcept { return impl_->nativeRecoveryRequired; }
 FrameGenerationStats FrameGeneration::stats() const noexcept {
     auto result=impl_->stats;
@@ -300,7 +300,14 @@ bool FrameGeneration::attach(ID3D12Device* dev) {
 void FrameGeneration::shutdown() {
     auto& s=*impl_;
     if (s.initialized) {
+        // slShutdown waits up to a second for the PCL thread, then unloads its library either way.
+        // On a stalled PC that thread woke up in unloaded code. If the wait may have run out, keep
+        // the library until exit; otherwise let it go, because a second start needs a fresh copy.
+        HMODULE pcl=nullptr;
+        (void)GetModuleHandleExW(0,(s.pluginFolder/L"sl.pcl.dll").c_str(),&pcl);
+        const auto began=std::chrono::steady_clock::now();
         s.shutdown();
+        if (pcl && std::chrono::steady_clock::now()-began<std::chrono::milliseconds(900)) FreeLibrary(pcl);
         s.initialized=false;
         s.reflex=s.pcl=s.fg=s.simOpen=s.renderOpen=false;
         s.token=nullptr;
