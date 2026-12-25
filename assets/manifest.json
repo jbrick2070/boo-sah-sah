@@ -828,6 +828,17 @@
       "sha256": "9ead33b02d7c91e985dc4cae85061a0fe7982ebe8c002cb303d50d23e9d3ae5c"
     },
     {
+      "id": "tool_shader_inventory",
+      "path": "tools/shader_inventory.py",
+      "kind": "tool",
+      "provenance": "Original project tool",
+      "source_url": "https://github.com/jbrick2070/boo-sah-sah/blob/main/tools/shader_inventory.py",
+      "author": "Jeffrey A Brick",
+      "license": "MIT",
+      "attribution_required": true,
+      "sha256": "275ba9a475a492cadd5b5a4520e969c1ac80f3d22d7868712dd5e2bf0a13516e"
+    },
+    {
       "id": "tool_render_cycles_reference",
       "path": "tools/render_cycles_reference.py",
       "kind": "tool",
