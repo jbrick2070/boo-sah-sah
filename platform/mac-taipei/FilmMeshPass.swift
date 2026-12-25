@@ -359,27 +359,51 @@ final class FilmMeshRenderer {
             var warmupRemaining = FilmMeshRenderer.measuredCostWarmupFrames
             var samples: [Double] = []
             var scaled = false
+            var retriesLeft = 2
+
+            private var p95: Double? {
+                guard samples.count >= FilmMeshRenderer.measuredCostMinSamples else { return nil }
+                return samples.sorted()[(samples.count * 95 + 99) / 100 - 1]
+            }
 
             mutating func record(_ gpuMs: Double) -> Bool {
-                guard !scaled else { return false }
                 if warmupRemaining > 0 {
                     warmupRemaining -= 1
                     return false
                 }
                 samples.append(gpuMs)
                 if samples.count > FilmMeshRenderer.measuredCostWindowFrames { samples.removeFirst() }
-                guard samples.count >= FilmMeshRenderer.measuredCostMinSamples else { return false }
-                let p95 = samples.sorted()[(samples.count * 95 + 99) / 100 - 1]
-                guard p95 > FilmMeshRenderer.metalFXPromotionMs else { return false }
+                guard !scaled, let p95, p95 > FilmMeshRenderer.metalFXPromotionMs else { return false }
                 scaled = true
-                samples = []
+                restart()
                 return true
+            }
+
+            /// The scene is back after a cut. If something else had been loading the GPU when it was scaled down,
+            /// its scaled frames were cheap since: give full size another try, twice at most.
+            mutating func revisit(fullSizeCost: Double) {
+                guard scaled, retriesLeft > 0, let p95,
+                      p95 * fullSizeCost * 1.1 < FilmMeshRenderer.metalFXPromotionMs else { return }
+                retriesLeft -= 1
+                scaled = false
+                restart()
+            }
+
+            private mutating func restart() {
+                samples = []
+                warmupRemaining = FilmMeshRenderer.measuredCostWarmupFrames
             }
         }
         private var windows: [BudgetKey: Window] = [:]
+        private var current: BudgetKey?
 
         mutating func record(_ gpuMs: Double, for key: BudgetKey) -> Bool {
             guard key.outputHeight > 1080, gpuMs.isFinite, gpuMs > 0 else { return false }
+            if key != current {
+                current = key
+                let ratio = key.tensor ? Double(key.outputHeight) / 1080 : 1080.0 / 900
+                windows[key]?.revisit(fullSizeCost: ratio * ratio)
+            }
             return windows[key, default: Window()].record(gpuMs)
         }
 
@@ -1371,7 +1395,28 @@ final class FilmMeshRenderer {
               budget.heightCap(for: tensor) == 1080, budget.heightCap(for: other) == 1440 else {
             throw PreviewError("Auto rolling p95 or scene isolation failed")
         }
-        print("PASS: Auto resolution warmup, single spike, sustained load, scene, cache, shading, temporal, tensor and output height isolation")
+        // Scaled frames that would still be too slow at full size keep the cap when the scene comes back.
+        func visit(_ ms: Double) {
+            _ = budget.record(10, for: other)
+            for _ in 0..<40 { _ = budget.record(ms, for: tensor) }
+        }
+        visit(9)
+        visit(9)
+        guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto went back to a size it cannot hold") }
+        // Cheap ones earn full size again at the next cut, never in the middle of a shot, and only twice.
+        visit(6)
+        guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto changed size inside a shot") }
+        for retry in 1...3 {
+            _ = budget.record(10, for: other)
+            _ = budget.record(6, for: tensor)
+            guard budget.heightCap(for: tensor) == (retry <= 2 ? 1440 : 1080) else {
+                throw PreviewError("Auto retry \(retry) of full size went wrong")
+            }
+            for _ in 0..<40 { _ = budget.record(19, for: tensor) }
+            guard budget.heightCap(for: tensor) == 1080 else { throw PreviewError("Auto kept a size it cannot hold") }
+            for _ in 0..<40 { _ = budget.record(6, for: tensor) }
+        }
+        print("PASS: Auto resolution warmup, single spike, sustained load, return to full size, scene, cache, shading, temporal, tensor and output height isolation")
     }
 
     func resolutionPlan(outputWidth: Int, outputHeight: Int, sceneID: String) -> InternalResolutionPlan {
