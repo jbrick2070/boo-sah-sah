@@ -382,9 +382,19 @@ bool testPrecisionTransport() {
 bool testSoloTransportStaysInItsRange() {
     using namespace boo;
     constexpr int64_t kFrame = 800;
-    // RT, Tensor, CUDA, Finale and Codec ranges, and one that ends with the film.
-    const std::pair<int64_t, int64_t> ranges[] = {
-        {2160000, 4800000}, {4800000, 7200000}, {9600000, 11760000}, {11760000, 13200000}, {15840000, 17280000}};
+    // The ranges the player uses: five from the film's cue sheet, and the Codec Solo at 245 to 275 s.
+    CueSheet sheet;
+    ValidationReport report;
+    BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), sheet, report));
+    std::vector<std::pair<int64_t, int64_t>> ranges{{245 * 48000, 275 * 48000}};
+    for (const PlaybackMode mode : {PlaybackMode::SoloRT, PlaybackMode::SoloTensor, PlaybackMode::SoloNPU,
+                                    PlaybackMode::SoloCUDA, PlaybackMode::FinaleLoop}) {
+        SoloLoopRange range;
+        BOO_CHECK(resolvePlaybackLoopRange(sheet, mode, range));
+        ranges.emplace_back(range.startSample, range.endSample);
+    }
+    const auto npu = ranges[3];
+    BOO_CHECK(ranges.back().second == TimelineClock::kFullFilmSamples); // One ends with the film.
     for (const auto& [start, end] : ranges) {
         for (const bool paused : {true, false}) {
             int64_t ticks = 0;
@@ -460,8 +470,8 @@ bool testSoloTransportStaysInItsRange() {
             BOO_CHECK(clock.state() == TransportState::Ended && clock.currentSample() == late && inside());
 
             // Leaving the NPU view puts an ended solo back where it stopped. Looping armed since then waits for Play.
-            clock.setLoopRange(9600000, 11760000);
-            clock.seekToSample(9600000);
+            clock.setLoopRange(npu.first, npu.second);
+            clock.seekToSample(npu.first);
             clock.setLoopRange(start, end);
             clock.setLoopEnabled(true);
             clock.restoreEnded(late);
@@ -1051,6 +1061,15 @@ bool testSettingsAndPathRedaction() {
                   sw.graphicsSwitches.noPoolLight && !AppSettings{}.graphicsSwitches.noPoolLight &&
                   sw.graphicsSwitches.noGroundLife && !AppSettings{}.graphicsSwitches.noGroundLife &&
                   sw.graphicsSwitches.noKeepsakeLight && !AppSettings{}.graphicsSwitches.noKeepsakeLight && sw.lockQuality);
+        AppSettings keepsakeOnly{};
+        BOO_CHECK(parseCommandLineArgs({"--no-keepsake-light"}, keepsakeOnly));
+        const auto& ks = keepsakeOnly.graphicsSwitches;
+        BOO_CHECK(ks.noKeepsakeLight && !ks.noFroxelFog && !ks.noPracticalLights && !ks.noWetnessV2 &&
+                  !ks.forceFroxelFog && !ks.noCaDefocusFix && !ks.noSkylineStage && !ks.noAnisoMetals &&
+                  !ks.noMsGgx && !ks.noLocalProbes && !ks.noResolveFireflyClamp && !ks.noHorizonBelt &&
+                  !ks.noMediaFacades && !ks.noRiverCraft && !ks.noFarTraffic && !ks.noAirspaceCorridors &&
+                  !ks.noRooftopStrobes && !ks.noSurfaceRelief && !ks.noMotionBlur && !ks.noPoolLight &&
+                  !ks.noGroundLife);
         const std::string help = buildCliHelpText();
         BOO_CHECK(help.find("--no-horizon-belt") != std::string::npos);
         BOO_CHECK(help.find("--no-media-facades") != std::string::npos);
@@ -2777,6 +2796,27 @@ bool testKeepsakeRoomMatchesMesh() {
     using namespace boo;
     std::ifstream file(resolveResourcePath("assets/shaders/m2_mesh.hlsl"), std::ios::binary);
     const std::string source((std::istreambuf_iterator<char>(file)), {});
+    const auto floatsAfter = [](const std::string& text, std::string_view anchor, size_t count, size_t from = 0) {
+        std::vector<float> out;
+        size_t at = text.find(anchor, from);
+        if (at == std::string::npos) return out;
+        at += anchor.size();
+        while (at < text.size() && out.size() < count) {
+            const char ch = text[at];
+            const bool inIdent = at > 0u &&
+                (std::isalnum(static_cast<unsigned char>(text[at - 1u])) || text[at - 1u] == '_');
+            const bool neg = ch == '-' && at + 1u < text.size() &&
+                (std::isdigit(static_cast<unsigned char>(text[at + 1u])) || text[at + 1u] == '.');
+            if (!inIdent && (std::isdigit(static_cast<unsigned char>(ch)) || neg)) {
+                char* next = nullptr;
+                out.push_back(std::strtof(text.c_str() + at, &next));
+                at = next > text.c_str() + at ? static_cast<size_t>(next - text.c_str()) : at + 1u;
+            } else {
+                ++at;
+            }
+        }
+        return out;
+    };
     // Every number in the braces after a constant's name.
     const auto numbers = [&](const std::string& name) {
         std::vector<float> out;
@@ -2792,20 +2832,27 @@ bool testKeepsakeRoomMatchesMesh() {
         }
         return out;
     };
+    const auto counterTopVals = floatsAfter(source, "static const float kCounterTop =", 1);
+    BOO_CHECK(counterTopVals.size() == 1u);
+    const float counterTop = counterTopVals[0];
     const auto objects = numbers("kCounterObjects["), leaves = numbers("kPlantLeaves[");
     BOO_CHECK(objects.size() == 20u && leaves.size() == 48u);
     Bmesh room;
     BOO_CHECK(loadBmesh(resolveResourcePath("assets/meshes/dawn_alcove.bmesh"), room));
-    const auto box = [&](uint32_t part, uint32_t material) {
+    const auto boxWhere = [&](uint32_t part, uint32_t material, auto&& keep) {
         std::array<float, 6> b{1e9f, 1e9f, 1e9f, -1e9f, -1e9f, -1e9f};
         for (const auto& piece : room.submeshes) {
             if (piece.part != part || piece.material != material) continue;
-            for (uint32_t v = 0; v < piece.vertexCount; ++v) for (int k = 0; k < 3; ++k) {
-                const float x = room.vertices[piece.firstVertex + v].positionMaterial[k];
-                b[k] = std::min(b[k], x); b[k + 3] = std::max(b[k + 3], x);
+            for (uint32_t v = 0; v < piece.vertexCount; ++v) {
+                const float* p = room.vertices[piece.firstVertex + v].positionMaterial;
+                if (!keep(p)) continue;
+                for (int k = 0; k < 3; ++k) { b[k] = std::min(b[k], p[k]); b[k + 3] = std::max(b[k + 3], p[k]); }
             }
         }
         return b;
+    };
+    const auto box = [&](uint32_t part, uint32_t material) {
+        return boxWhere(part, material, [](const float*) { return true; });
     };
     const auto near = [](float a, float b, float slack) { return std::abs(a - b) <= slack; };
     // The planter, tumbler, bottle and vase: one round body each in its part and material.
@@ -2815,7 +2862,7 @@ bool testKeepsakeRoomMatchesMesh() {
         const float* o = &objects[index * 4u];
         BOO_CHECK(near(0.5f * (b[0] + b[3]), o[0], 0.004f) && near(0.5f * (b[2] + b[5]), o[1], 0.004f));
         BOO_CHECK(near(0.5f * (b[3] - b[0]), o[2], 0.0025f));
-        BOO_CHECK(b[4] > 3.55f + o[3] - 0.002f && b[4] < 3.55f + o[3] + 0.030f);
+        BOO_CHECK(b[4] > counterTop + o[3] - 0.002f && b[4] < counterTop + o[3] + 0.030f);
     }
     // The basin: an oval 1.385 times as wide as it is deep.
     const auto basin = box(232u, 27u);
@@ -2823,17 +2870,89 @@ bool testKeepsakeRoomMatchesMesh() {
     BOO_CHECK(source.find("kBasin = float4(-0.180f, 6.245f * 1.385f, 0.246f, 0.132f)") != std::string::npos);
     BOO_CHECK(near(0.5f * (basin[0] + basin[3]), -0.180f, 0.004f) && near(0.5f * (basin[2] + basin[5]), 6.245f, 0.004f));
     BOO_CHECK(near(0.5f * (basin[3] - basin[0]), 0.246f, 0.008f) && near(0.5f * (basin[5] - basin[2]) * 1.385f, 0.246f, 0.008f));
-    BOO_CHECK(near(basin[4], 3.55f + 0.132f, 0.002f));
-    // The top of the spout's arch, and the folded towel.
-    BOO_CHECK(source.find("float2(3.779f, 6.386f)") != std::string::npos && source.find("- 0.086f) - 0.0122f") != std::string::npos);
-    BOO_CHECK(near(box(232u, 23u)[4], 3.779f + 0.086f + 0.0122f, 0.003f));
+    BOO_CHECK(near(basin[4], counterTop + 0.132f, 0.002f));
+
+    // The two windows in sunThroughRoomWindows.
+    const size_t winFrom = source.find("float sunThroughRoomWindows(");
+    const size_t winTo = source.find("\n}", winFrom);
+    BOO_CHECK(winFrom != std::string::npos && winTo != std::string::npos);
+    const std::string winBody = source.substr(winFrom, winTo - winFrom);
+    const size_t winZAt = winBody.find("if (sun.z");
+    BOO_CHECK(winZAt != std::string::npos);
+    const auto rx = floatsAfter(winBody, "max(", 1);
+    const auto ry = floatsAfter(winBody, "softSpan(q.x,", 2), rz = floatsAfter(winBody, "softSpan(q.y,", 2);
+    const auto fz = floatsAfter(winBody, "max(", 1, winZAt);
+    const auto fx = floatsAfter(winBody, "softSpan(q.x,", 2, winZAt), fy = floatsAfter(winBody, "softSpan(q.y,", 2, winZAt);
+    BOO_CHECK(rx.size() == 1u && ry.size() == 2u && rz.size() == 2u && fz.size() == 1u && fx.size() == 2u && fy.size() == 2u);
+    const auto winRight = boxWhere(237u, 40u, [](const float* p) { return p[0] > 1.50f && p[2] < 6.65f; });
+    const auto winFront = boxWhere(237u, 40u, [](const float* p) { return p[0] < 1.50f && p[2] < 6.65f; });
+    BOO_CHECK(near(0.5f * (winRight[0] + winRight[3]), rx[0], 0.004f));
+    BOO_CHECK(near(winRight[1], ry[0], 0.015f) && near(winRight[4], ry[1], 0.025f));
+    BOO_CHECK(near(winRight[2], rz[0], 0.015f) && near(winRight[5], rz[1], 0.015f));
+    BOO_CHECK(near(0.5f * (winFront[2] + winFront[5]), fz[0], 0.004f));
+    BOO_CHECK(near(winFront[0], fx[0], 0.015f) && near(winFront[3], fx[1], 0.015f));
+    BOO_CHECK(near(winFront[1], fy[0], 0.015f) && near(winFront[4], fy[1], 0.025f));
+
+    const size_t sunFrom = source.find("float3 roomSun(");
+    const size_t sunTo = source.find("\n}", sunFrom);
+    BOO_CHECK(sunFrom != std::string::npos && sunTo != std::string::npos);
+    const std::string sunBody = source.substr(sunFrom, sunTo - sunFrom);
+
+    // The faucet's upright body (isolated from the basin's drain/overflow and the side lever) and its spout arch.
+    const float* faucet = &objects[4];
+    const auto faucetBody = boxWhere(232u, 23u, [](const float* p) { return p[1] >= 3.715f && p[1] <= 3.725f && p[2] > 6.42f; });
+    BOO_CHECK(near(0.5f * (faucetBody[0] + faucetBody[3]), faucet[0], 0.004f) &&
+              near(0.5f * (faucetBody[2] + faucetBody[5]), faucet[1], 0.004f));
+    BOO_CHECK(near(0.5f * (faucetBody[3] - faucetBody[0]), faucet[2], 0.0025f));
+    const auto spoutX = floatsAfter(sunBody, "float s = (", 1);
+    const auto archCenter = floatsAfter(sunBody, "p.yz + sun.yz * s - float2(", 2);
+    const auto archPipe = floatsAfter(sunBody, "abs(length(q) -", 2);
+    BOO_CHECK(spoutX.size() == 1u && archCenter.size() == 2u && archPipe.size() == 2u);
+    BOO_CHECK(near(spoutX[0], faucet[0], 1e-4f) && near(archCenter[0], counterTop + faucet[3], 0.002f) &&
+              near(archCenter[1], faucet[1] - archPipe[0], 0.002f));
+    BOO_CHECK(near(box(232u, 23u)[4], archCenter[0] + archPipe[0] + archPipe[1], 0.003f));
+
     const auto towel = box(233u, 33u);
     BOO_CHECK(source.find("float2(0.195f, 6.115f)) - float2(0.1025f, 0.071f)") != std::string::npos);
     BOO_CHECK(near(towel[0], 0.0925f, 0.006f) && near(towel[3], 0.2975f, 0.006f) && near(towel[2], 6.044f, 0.008f) && near(towel[5], 6.186f, 0.008f));
-    // The mirror's glass: half 0.365 x 0.555 m round (-0.18, 4.39).
-    const auto mirror = box(230u, 34u);
-    BOO_CHECK(near(mirror[0], -0.545f, 0.004f) && near(mirror[3], 0.185f, 0.004f));
-    BOO_CHECK(near(mirror[1], 3.835f, 0.004f) && near(mirror[4], 4.945f, 0.004f));
+
+    // The mirror's stadium shadow in roomSun against the bronze bezel and glass, plus the reflected wall sconce.
+    const size_t mirrorAt = sunBody.find("partId != 230u");
+    BOO_CHECK(mirrorAt != std::string::npos);
+    const auto mirrorZ = floatsAfter(sunBody, "float s = (", 1, mirrorAt);
+    const auto mirrorCenter = floatsAfter(sunBody, "p.xy + sun.xy * s - float2(", 2, mirrorAt);
+    const auto mirrorSpan = floatsAfter(sunBody, ") - float2(", 2, mirrorAt);
+    const auto mirrorRadius = floatsAfter(sunBody, "length(q) -", 1, mirrorAt);
+    BOO_CHECK(mirrorZ.size() == 1u && mirrorCenter.size() == 2u && mirrorSpan.size() == 2u && mirrorRadius.size() == 1u);
+    const auto bezel = box(230u, 38u), mirror = box(230u, 34u);
+    BOO_CHECK(near(bezel[0], mirrorCenter[0] - mirrorSpan[0] - mirrorRadius[0], 0.004f) &&
+              near(bezel[3], mirrorCenter[0] + mirrorSpan[0] + mirrorRadius[0], 0.004f));
+    BOO_CHECK(near(bezel[1], mirrorCenter[1] - mirrorSpan[1] - mirrorRadius[0], 0.004f) &&
+              near(bezel[4], mirrorCenter[1] + mirrorSpan[1] + mirrorRadius[0], 0.004f));
+    BOO_CHECK(near(bezel[2], mirrorZ[0], 0.004f) && near(0.5f * (mirror[2] + mirror[5]), mirrorZ[0], 0.004f));
+    BOO_CHECK(near(mirror[0], bezel[0] + 0.008f, 0.004f) && near(mirror[3], bezel[3] - 0.008f, 0.004f));
+    BOO_CHECK(near(mirror[1], bezel[1] + 0.008f, 0.004f) && near(mirror[4], bezel[4] - 0.008f, 0.004f));
+    const size_t mirroredAt = source.find("float3 mirroredRoom(");
+    BOO_CHECK(mirroredAt != std::string::npos);
+    const auto sconceSeg = floatsAfter(source, "raySegmentDistance(p, d, float3(", 6, mirroredAt);
+    BOO_CHECK(sconceSeg.size() == 6u);
+    const auto sconce = box(238u, 15u);
+    BOO_CHECK(near(0.5f * (sconce[0] + sconce[3]), sconceSeg[0], 0.004f) &&
+              near(0.5f * (sconce[2] + sconce[5]), sconceSeg[2], 0.004f));
+    BOO_CHECK(near(sconce[1], sconceSeg[1], 0.008f) && near(sconce[4], sconceSeg[4], 0.008f));
+
+    // The floating cabinet and counter slab box in roomSun.
+    const size_t cabAt = sunBody.find("partId != 231u");
+    BOO_CHECK(cabAt != std::string::npos && sunBody.find(", kCounterTop,", cabAt) != std::string::npos);
+    const auto cabMin = floatsAfter(sunBody, "float3 a = (float3(", 3, cabAt);
+    const auto cabMaxXZ = floatsAfter(sunBody, "float3 b = (float3(", 2, cabAt);
+    BOO_CHECK(cabMin.size() == 3u && cabMaxXZ.size() == 2u);
+    const auto oakCab = box(231u, 26u), marbleAll = box(231u, 31u);
+    const auto counterSlab = boxWhere(231u, 31u, [](const float* p) { return p[2] < 6.51f; });
+    BOO_CHECK(near(oakCab[1], cabMin[1], 0.003f) && near(counterSlab[4], counterTop, 0.003f));
+    BOO_CHECK(near(marbleAll[0], cabMin[0], 0.004f) && near(marbleAll[3], cabMaxXZ[0], 0.004f));
+    BOO_CHECK(near(marbleAll[2], cabMin[2], 0.004f) && near(marbleAll[5], cabMaxXZ[1], 0.004f));
+
     // Each leaf's ellipse, seen from the sun, lies on the plant.
     const auto dot = [](const std::array<float, 3>& a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
     const float length = std::sqrt(0.80f * 0.80f + 0.34f * 0.34f + 0.49f * 0.49f);
@@ -2855,6 +2974,150 @@ bool testKeepsakeRoomMatchesMesh() {
             }
         }
         BOO_CHECK(inside > 500u);
+    }
+    return true;
+}
+
+std::string stripCCommentsForTest(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (size_t i = 0; i < raw.size();) {
+        if (i + 1u < raw.size() && raw[i] == '/' && raw[i + 1u] == '/') {
+            i += 2u;
+            while (i < raw.size() && raw[i] != '\n') ++i;
+        } else if (i + 1u < raw.size() && raw[i] == '/' && raw[i + 1u] == '*') {
+            i += 2u;
+            while (i + 1u < raw.size() && !(raw[i] == '*' && raw[i + 1u] == '/')) ++i;
+            i = std::min(raw.size(), i + 2u);
+        } else {
+            out.push_back(raw[i++]);
+        }
+    }
+    return out;
+}
+
+std::string extractFunctionBodyForTest(const std::string& clean, std::string_view signature, size_t* outEnd = nullptr) {
+    for (size_t pos = clean.find(signature); pos != std::string::npos; pos = clean.find(signature, pos + 1u)) {
+        size_t paren = clean.find('(', pos);
+        if (paren == std::string::npos) return {};
+        int pDepth = 0;
+        size_t p = paren;
+        for (; p < clean.size(); ++p) {
+            if (clean[p] == '(') ++pDepth;
+            else if (clean[p] == ')' && --pDepth == 0) { ++p; break; }
+        }
+        while (p < clean.size() && std::isspace(static_cast<unsigned char>(clean[p]))) ++p;
+        if (p >= clean.size() || clean[p] != '{') continue; // skip forward declarations
+        int bDepth = 0;
+        const size_t bodyStart = p + 1u;
+        for (; p < clean.size(); ++p) {
+            if (clean[p] == '{') ++bDepth;
+            else if (clean[p] == '}' && --bDepth == 0) {
+                if (outEnd) *outEnd = p + 1u;
+                return clean.substr(bodyStart, p - bodyStart);
+            }
+        }
+        return {};
+    }
+    return {};
+}
+
+// Secondary hits and bounces must evaluate the same keepsake lights as surfaces seen directly.
+bool testKeepsakeLightReachesTracedHits() {
+    std::ifstream file(boo::resolveResourcePath("assets/shaders/m2_mesh.hlsl"), std::ios::binary);
+    const std::string raw((std::istreambuf_iterator<char>(file)), {});
+    const std::string shader = stripCCommentsForTest(raw);
+    const std::string traceSceneEx = extractFunctionBodyForTest(shader, "bool traceSceneEx(");
+    const std::string traceMirrorScene = extractFunctionBodyForTest(shader, "bool traceMirrorScene(");
+    const std::string traceBathroomGiRay = extractFunctionBodyForTest(shader, "void traceBathroomGiRay(");
+    const std::string traceDiffusePath = extractFunctionBodyForTest(shader, "float3 traceDiffusePath(");
+    BOO_CHECK(!traceSceneEx.empty() && !traceMirrorScene.empty() &&
+              !traceBathroomGiRay.empty() && !traceDiffusePath.empty());
+    BOO_CHECK(traceSceneEx.find("keepsakeWindowLight(") != std::string::npos);
+    BOO_CHECK(traceSceneEx.find("keepsakeVein(") != std::string::npos &&
+              traceMirrorScene.find("keepsakeVein(") != std::string::npos);
+    BOO_CHECK(traceSceneEx.find("keepsakePool(") != std::string::npos &&
+              traceBathroomGiRay.find("keepsakePool(") != std::string::npos &&
+              traceDiffusePath.find("keepsakePool(") != std::string::npos);
+    return true;
+}
+
+// The partial glass snapshot box in trilogy_renderer.cpp must cover glassSceneRefraction's furthest dispersed sample.
+bool testGlassSnapshotCoversRefractionReach() {
+    constexpr double kRefRoundReach = 0.16 * 1.14;
+    constexpr double kRefPetalReach = (0.10 + 0.030) * 1.14;
+    const auto failMissing = [&](const char* what) {
+        std::cerr << "  [FAIL] GlassSnapshotCoversRefractionReach: missing pattern '" << what
+                  << "' (expected reach bounds " << kRefRoundReach << " and " << kRefPetalReach << ")\n";
+        return false;
+    };
+    const auto readFloatAt = [](const std::string& s, size_t at, float& out, size_t* after = nullptr) {
+        while (at < s.size() && std::isspace(static_cast<unsigned char>(s[at]))) ++at;
+        if (at >= s.size() || (!std::isdigit(static_cast<unsigned char>(s[at])) && s[at] != '.')) return false;
+        char* end = nullptr;
+        out = std::strtof(s.c_str() + at, &end);
+        if (end == s.c_str() + at) return false;
+        size_t pos = static_cast<size_t>(end - s.c_str());
+        if (pos < s.size() && s[pos] == 'f') ++pos;
+        if (after) *after = pos;
+        return true;
+    };
+
+    std::ifstream hlslFile(boo::resolveResourcePath("assets/shaders/m2_mesh.hlsl"), std::ios::binary);
+    const std::string shader = stripCCommentsForTest(std::string((std::istreambuf_iterator<char>(hlslFile)), {}));
+    size_t fnEnd = 0;
+    const std::string refractBody = extractFunctionBodyForTest(shader, "bool glassSceneRefraction(", &fnEnd);
+    if (refractBody.empty()) return failMissing("glassSceneRefraction");
+
+    float roundLimit = 0.0f, flatLimit = 0.0f, edgeShift = 0.0f, blueTap = 0.0f, padFactor = 0.0f;
+    {
+        const size_t limAt = refractBody.find("deltaLimit");
+        const size_t qAt = limAt == std::string::npos ? std::string::npos : refractBody.find('?', limAt);
+        size_t afterRound = 0;
+        if (qAt == std::string::npos || !readFloatAt(refractBody, qAt + 1u, roundLimit, &afterRound))
+            return failMissing("deltaLimit roundGlass value");
+        const size_t cAt = refractBody.find(':', afterRound);
+        if (cAt == std::string::npos || !readFloatAt(refractBody, cAt + 1u, flatLimit))
+            return failMissing("deltaLimit flat value");
+    }
+    {
+        const size_t blueAssign = refractBody.rfind("dispersionBlue =");
+        const size_t tapAnchor = blueAssign == std::string::npos ? std::string::npos
+            : refractBody.rfind("baseUv + delta *", blueAssign);
+        if (tapAnchor == std::string::npos ||
+            !readFloatAt(refractBody, tapAnchor + std::string_view("baseUv + delta *").size(), blueTap))
+            return failMissing("blue dispersion tap (1.14f)");
+    }
+    {
+        const size_t callAt = shader.find("glassSceneRefraction(", fnEnd);
+        const size_t declAt = callAt == std::string::npos ? std::string::npos : shader.rfind("float2 edgeShift", callAt);
+        const size_t assignAt = (declAt == std::string::npos || callAt == std::string::npos) ? std::string::npos
+            : shader.find("edgeShift =", declAt + 16u);
+        const size_t mulAt = (assignAt == std::string::npos || assignAt >= callAt) ? std::string::npos
+            : shader.find("* (", assignAt);
+        if (mulAt == std::string::npos || mulAt >= callAt || !readFloatAt(shader, mulAt + 3u, edgeShift))
+            return failMissing("petal edgeShift (0.030f)");
+    }
+    {
+        std::ifstream cppFile(boo::resolveResourcePath("src/render/trilogy_renderer.cpp"), std::ios::binary);
+        const std::string cpp = stripCCommentsForTest(std::string((std::istreambuf_iterator<char>(cppFile)), {}));
+        const std::string_view prefix = "const float pad=std::ceil(";
+        const std::string_view suffix = "*float(height))+2.0f;";
+        const size_t padAt = cpp.find(prefix);
+        size_t afterFactor = 0;
+        if (padAt == std::string::npos || !readFloatAt(cpp, padAt + prefix.size(), padFactor, &afterFactor) ||
+            cpp.compare(afterFactor, suffix.size(), suffix) != 0)
+            return failMissing("const float pad=std::ceil(<factor>f*float(height))+2.0f;");
+    }
+
+    const double roundReach = double(roundLimit) * double(blueTap);
+    const double petalReach = (double(flatLimit) + double(edgeShift)) * double(blueTap);
+    const double required = std::max(roundReach, petalReach);
+    if (double(padFactor) + 1e-6 < required) {
+        std::cerr << "  [FAIL] GlassSnapshotCoversRefractionReach: padding factor " << padFactor
+                  << " is less than required reach " << required
+                  << " (round " << roundReach << ", petal " << petalReach << ")\n";
+        return false;
     }
     return true;
 }
@@ -4858,6 +5121,8 @@ int main(int argc, char** argv) {
     runTest("SceneShadersTestDepthFirst", testSceneShadersTestDepthFirst);
     runTest("KeepsakeLightSwitch", testKeepsakeLightSwitch);
     runTest("KeepsakeRoomMatchesMesh", testKeepsakeRoomMatchesMesh);
+    runTest("KeepsakeLightReachesTracedHits", testKeepsakeLightReachesTracedHits);
+    runTest("GlassSnapshotCoversRefractionReach", testGlassSnapshotCoversRefractionReach);
     runTest("FilmFlightsClearTheSet", testFilmFlightsClearTheSet);
     runTest("CityBitangentsKeepRoomsUpright", testCityBitangentsKeepRoomsUpright);
     runTest("DawnFocusSightline",testDawnFocusSightline);

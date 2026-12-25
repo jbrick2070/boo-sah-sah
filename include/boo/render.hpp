@@ -515,6 +515,7 @@ public:
     bool froxelFogVolumesAllocatedForTest() const noexcept;
     uint64_t froxelFogDispatchCountForTest() const noexcept;
     bool froxelFogLastActiveForTest() const noexcept;
+    uint64_t tensorFieldUpdateCountForTest() const noexcept;
 
 private:
     struct Impl;

@@ -68,6 +68,51 @@ constexpr uint32_t bloomRtvIndex(uint32_t mip) noexcept {
     return (mip < 3u) ? (2u + mip) : (5u + mip);
 }
 
+struct AbComparisonPlan {
+    bool matchedResolve = false;
+    bool compareDirector = false;
+    bool secondPass = false;
+    bool abDxr = false;
+    bool abCuda = false;
+    bool abTensor = false;
+    bool skipParticleSim = true;
+    bool skipTensorUpdate = true;
+    bool secondPairedCapture = false;
+    bool soloNeuralComparison = false;
+};
+
+constexpr AbComparisonPlan planAbComparison(
+    bool abSplitActive,
+    AbCompareEngine abEngine,
+    bool canonDxr,
+    bool canonCuda,
+    bool canonTensor,
+    bool soloVerified,
+    bool sameProducers,
+    bool headless,
+    bool rtAccelerated = false,
+    bool cudaVerified = false,
+    bool tensorVerified = false) noexcept {
+    AbComparisonPlan p{};
+    p.matchedResolve = abSplitActive && (abEngine == AbCompareEngine::CUDA || abEngine == AbCompareEngine::Tensor);
+    p.compareDirector = abSplitActive && abEngine == AbCompareEngine::NPU;
+    if (!abSplitActive || abEngine == AbCompareEngine::Codec) return p;
+    if (!headless) {
+        if (abEngine == AbCompareEngine::RT && !rtAccelerated) return p;
+        if (abEngine == AbCompareEngine::CUDA && !cudaVerified) return p;
+        if (abEngine == AbCompareEngine::Tensor && !(soloVerified || tensorVerified)) return p;
+    }
+    p.secondPass = true;
+    p.abDxr = (abEngine == AbCompareEngine::RT) ? false : canonDxr;
+    p.abCuda = (abEngine == AbCompareEngine::CUDA && !sameProducers) ? false : canonCuda;
+    p.abTensor = (abEngine == AbCompareEngine::Tensor && !soloVerified && !sameProducers) ? false : canonTensor;
+    p.skipParticleSim = headless ? (p.abCuda == canonCuda) : (abEngine != AbCompareEngine::CUDA || sameProducers);
+    p.skipTensorUpdate = headless ? (p.abTensor == canonTensor) : (abEngine != AbCompareEngine::Tensor || soloVerified || sameProducers);
+    p.secondPairedCapture = headless ? soloVerified : (abEngine == AbCompareEngine::Tensor && soloVerified);
+    p.soloNeuralComparison = soloVerified && abEngine == AbCompareEngine::Tensor;
+    return p;
+}
+
 static_assert(bloomPrefilterGainM(1u) == 1.000000f);
 static_assert(bloomPrefilterGainM(3u) > 1.014506f && bloomPrefilterGainM(3u) < 1.014508f);
 static_assert(bloomPrefilterGainM(4u) > 0.847411f && bloomPrefilterGainM(4u) < 0.847413f);
@@ -1484,6 +1529,7 @@ struct M1TaipeiSliceEffect::Impl {
     bool dxrQuarantined = false;
     bool orbitalViewActive = false;
     bool tensorFieldIdle = false; // The last canonical frame drew nothing that samples the caustic field.
+    uint64_t tensorFieldUpdates = 0;
     bool dxrVerified = false;
     uint64_t dxrStaticBytes = 0;
 
@@ -4245,6 +4291,7 @@ void M1TaipeiSliceEffect::Impl::recordScenePipelineToCanvas(
         tensorFieldIsSubstitute = !uploadedHwTensor;
         tensorKey = tensorInput;
         tensorKey.hardware = uploadedHwTensor;
+        ++tensorFieldUpdates;
     }
 
     // 2. Pass 1: Primary 112-instance DXR 1.1 RayQuery scene OR SM 6.0 SDF/Analytic Raster substitute
@@ -5514,14 +5561,15 @@ void M1TaipeiSliceEffect::render(const FrameContext& frame) {
     const ActGrade frameGrade = evalFrameGrade(impl_->visualMode, ctx);
     // These comparisons change one producer. The lighting has to be resolved alike on both sides, or the wipe
     // would show a second difference that belongs to neither. The RT comparison differs in lighting by intent.
-    const bool matchedResolve = abSplitActive && (abEngine == AbCompareEngine::CUDA || abEngine == AbCompareEngine::Tensor);
+    const auto preAb = planAbComparison(
+        abSplitActive, abEngine, canonDxr, canonCuda, canonTensor, soloVerified, sameProducersInComparisonForTest_, true);
     // 1. Render canonical CanvasClean once (timestamps 1..3 measure canonical live scene + particles + bloom + composite)
     impl_->recordScenePipelineToCanvas(
         d3d_, cmd, ctx, frameGrade,
         canonDxr, canonCuda, canonTensor,
         false, false,
         impl_->canvasClean.Get(), 5u,
-        slot, true, true, abSplitActive && abEngine == AbCompareEngine::NPU, soloVerified, false, matchedResolve);
+        slot, true, true, preAb.compareDirector, soloVerified, false, preAb.matchedResolve);
 
     impl_->updateLiveRtStatus(disableRT_, activeSpec_.allowDxr);
 
@@ -5575,45 +5623,33 @@ void M1TaipeiSliceEffect::render(const FrameContext& frame) {
         disableTensor_, activeSpec_.allowTensor,
         disableCodec_, codecViewActive);
 
+    bool postSoloVerified = soloVerified;
     if (soloVerified && ((abEngine == AbCompareEngine::RT && impl_->liveRtStatus.status != BackendStatus::Accelerated) ||
                          (abEngine == AbCompareEngine::CUDA && !impl_->livePillars[1].hardwareVerified) ||
                          (abEngine == AbCompareEngine::Tensor && (!impl_->neural || !impl_->neural->stats().tensorCoresActive)))) {
         ctx = frame;
         abEngine = abCompareEngine_;
+        postSoloVerified = false;
     }
 
     // 3. Single-variable A/B Split-Screen comparison pass into isolated canvasAbCompare (never touches CanvasClean!)
-    if (ctx.interactive.soloWipeActive || (ctx.showOverlay && ctx.hudMode == 2u)) {
-        if (abEngine == AbCompareEngine::NPU) {
-            lastRenderHadSecondPass_ = true;
-            impl_->recordScenePipelineToCanvas(
-                d3d_, cmd, ctx, frameGrade, canonDxr, canonCuda, canonTensor, true, true,
-                impl_->canvasAbCompare.Get(), 6u, slot, false, false, true);
-        } else if (abEngine == AbCompareEngine::RT && impl_->liveRtStatus.status == BackendStatus::Accelerated) {
-            lastRenderHadSecondPass_ = true;
-            impl_->recordScenePipelineToCanvas(
-                d3d_, cmd, ctx, frameGrade,
-                false, canonCuda, canonTensor,
-                true, true,
-                impl_->canvasAbCompare.Get(), 6u,
-                slot, false, false);
-        } else if (abEngine == AbCompareEngine::CUDA && impl_->livePillars[1].hardwareVerified) {
-            lastRenderHadSecondPass_ = true;
-            impl_->recordScenePipelineToCanvas(
-                d3d_, cmd, ctx, frameGrade,
-                canonDxr, sameProducersInComparisonForTest_ && canonCuda, canonTensor,
-                sameProducersInComparisonForTest_, true,
-                impl_->canvasAbCompare.Get(), 6u,
-                slot, false, false, false, false, false, matchedResolve);
-        } else if (abEngine == AbCompareEngine::Tensor && (soloVerified || impl_->livePillars[2].hardwareVerified)) {
-            lastRenderHadSecondPass_ = true;
-            impl_->recordScenePipelineToCanvas(
-                d3d_, cmd, ctx, frameGrade,
-                canonDxr, canonCuda, soloVerified || sameProducersInComparisonForTest_ ? canonTensor : false,
-                true, soloVerified || sameProducersInComparisonForTest_,
-                impl_->canvasAbCompare.Get(), 6u,
-                slot, false, false, false, soloVerified, soloVerified, matchedResolve);
-        }
+    const bool postAbSplitActive = ctx.interactive.soloWipeActive || (ctx.showOverlay && ctx.hudMode == 2u);
+    const auto liveAb = planAbComparison(
+        postAbSplitActive, abEngine, canonDxr, canonCuda, canonTensor,
+        postSoloVerified, sameProducersInComparisonForTest_, false,
+        impl_->liveRtStatus.status == BackendStatus::Accelerated,
+        impl_->livePillars[1].hardwareVerified,
+        impl_->livePillars[2].hardwareVerified);
+    if (liveAb.secondPass) {
+        lastRenderHadSecondPass_ = true;
+        impl_->recordScenePipelineToCanvas(
+            d3d_, cmd, ctx, frameGrade,
+            liveAb.abDxr, liveAb.abCuda, liveAb.abTensor,
+            liveAb.skipParticleSim, liveAb.skipTensorUpdate,
+            impl_->canvasAbCompare.Get(), 6u,
+            slot, false, false, liveAb.compareDirector,
+            liveAb.secondPairedCapture, liveAb.soloNeuralComparison,
+            preAb.matchedResolve && liveAb.matchedResolve); // The first side is drawn already; light this one alike.
     }
 
     // 4. Composite letterboxed swapchain output + Live Attribution HUD / 4-Pillar A-B Split
@@ -5833,8 +5869,8 @@ bool M1TaipeiSliceEffect::renderHeadlessCanvasForTest(
     const bool canonCuda   = !disableCUDA_ && activeSpec_.allowCuda;
     const bool canonTensor = !disableTensor_ && activeSpec_.allowTensor;
     const bool wantAbSplice = ctx.showOverlay && (ctx.hudMode == 2u) && (abCompareEngine_ != AbCompareEngine::Codec);
-    const bool matchedResolve = wantAbSplice &&
-        (abCompareEngine_ == AbCompareEngine::CUDA || abCompareEngine_ == AbCompareEngine::Tensor);
+    const auto ab = planAbComparison(
+        wantAbSplice, abCompareEngine_, canonDxr, canonCuda, canonTensor, false, sameProducersInComparisonForTest_, true);
     if (wantAbSplice) {
         if (FAILED(dev->CreateCommittedResource(
                 &rbHeap, D3D12_HEAP_FLAG_NONE, &rbDesc,
@@ -5855,19 +5891,15 @@ bool M1TaipeiSliceEffect::renderHeadlessCanvasForTest(
             canonDxr, canonCuda, canonTensor,
             false, false,
             impl_->canvasClean.Get(), 5u,
-            kHeadlessSlot, true, false, wantAbSplice && abCompareEngine_ == AbCompareEngine::NPU, false, false, matchedResolve);
+            kHeadlessSlot, true, false, ab.compareDirector, false, false, ab.matchedResolve);
 
-        if (wantAbSplice) {
-            const bool sameProducers = sameProducersInComparisonForTest_;
-            const bool abDxr    = (abCompareEngine_ == AbCompareEngine::RT)     ? false : canonDxr;
-            const bool abCuda   = (abCompareEngine_ == AbCompareEngine::CUDA && !sameProducers)   ? false : canonCuda;
-            const bool abTensor = (abCompareEngine_ == AbCompareEngine::Tensor && !sameProducers) ? false : canonTensor;
+        if (ab.secondPass) {
             impl_->recordScenePipelineToCanvas(
                 d3d_, cmd, ctx, frameGrade,
-                abDxr, abCuda, abTensor,
-                abCuda == canonCuda, abTensor == canonTensor,
+                ab.abDxr, ab.abCuda, ab.abTensor,
+                ab.skipParticleSim, ab.skipTensorUpdate,
                 impl_->canvasAbCompare.Get(), 6u,
-                kHeadlessSlot, false, false, abCompareEngine_ == AbCompareEngine::NPU, false, false, matchedResolve);
+                kHeadlessSlot, false, false, ab.compareDirector, false, false, ab.matchedResolve);
         }
 
         transitionResource(cmd, impl_->canvasClean.Get(), kCanvasReadState, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -6248,7 +6280,8 @@ bool M1TaipeiSliceEffect::renderHeadlessPresentedFrameForTest(
     ++impl_->dxrGeneration;
 
     const ActGrade frameGrade = evalFrameGrade(impl_->visualMode, ctx);
-    const bool matchedResolve = abSplitActive && (abEngine == AbCompareEngine::CUDA || abEngine == AbCompareEngine::Tensor);
+    const auto ab = planAbComparison(
+        abSplitActive, abEngine, canonDxr, canonCuda, canonTensor, soloVerified, sameProducersInComparisonForTest_, true);
     // Phase A: Render canonical CanvasClean (+ single-variable A/B or NV12 pack) and resolve exact GPU timestamps
     const bool phaseAOk = d3d_.executeSingleCommandListAndWait([&](void* rawCmd) {
         auto* cmd = static_cast<ID3D12GraphicsCommandList*>(rawCmd);
@@ -6257,20 +6290,16 @@ bool M1TaipeiSliceEffect::renderHeadlessPresentedFrameForTest(
             canonDxr, canonCuda, canonTensor,
             false, false,
             impl_->canvasClean.Get(), 5u,
-            kHeadlessSlot, true, false, abSplitActive && abEngine == AbCompareEngine::NPU, soloVerified, false, matchedResolve);
+            kHeadlessSlot, true, false, ab.compareDirector, soloVerified, false, ab.matchedResolve);
 
-        if (abSplitActive && abEngine != AbCompareEngine::Codec) {
-            const bool sameProducers = sameProducersInComparisonForTest_;
-            const bool abDxr    = (abEngine == AbCompareEngine::RT)     ? false : canonDxr;
-            const bool abCuda   = (abEngine == AbCompareEngine::CUDA && !sameProducers) ? false : canonCuda;
-            const bool abTensor = (abEngine == AbCompareEngine::Tensor && !soloVerified && !sameProducers) ? false : canonTensor;
+        if (ab.secondPass) {
             impl_->recordScenePipelineToCanvas(
                 d3d_, cmd, ctx, frameGrade,
-                abDxr, abCuda, abTensor,
-                abCuda == canonCuda, abTensor == canonTensor,
+                ab.abDxr, ab.abCuda, ab.abTensor,
+                ab.skipParticleSim, ab.skipTensorUpdate,
                 impl_->canvasAbCompare.Get(), 6u,
-                kHeadlessSlot, false, false, abEngine == AbCompareEngine::NPU, soloVerified,
-                soloVerified && abEngine == AbCompareEngine::Tensor, matchedResolve);
+                kHeadlessSlot, false, false, ab.compareDirector,
+                ab.secondPairedCapture, ab.soloNeuralComparison, ab.matchedResolve);
         }
 
         if (useHwCodec && !impl_->externalNv12Active) {
@@ -6459,6 +6488,10 @@ uint64_t M1TaipeiSliceEffect::froxelFogDispatchCountForTest() const noexcept {
 
 bool M1TaipeiSliceEffect::froxelFogLastActiveForTest() const noexcept {
     return impl_ && impl_->lastFroxelFogActive;
+}
+
+uint64_t M1TaipeiSliceEffect::tensorFieldUpdateCountForTest() const noexcept {
+    return impl_ ? impl_->tensorFieldUpdates : 0ULL;
 }
 
 bool M1TaipeiSliceEffect::captureClean(const FrameContext& ctx, const std::filesystem::path& directory, std::string* error) {

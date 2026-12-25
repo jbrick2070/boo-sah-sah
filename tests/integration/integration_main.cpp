@@ -53,6 +53,8 @@ namespace {
 
 int gTestsRun = 0;
 int gTestsFailed = 0;
+int gTestsSkipped = 0;
+bool gCurrentTestSkipped = false;
 bool gLowPowerGpu = false;
 bool gDisableCuda = false;
 bool gRequireDebugLayer = false;
@@ -128,8 +130,14 @@ std::string gOnlyTest; // --only NAME
 void runTest(const char* name, bool (*fn)()) {
     if (!gOnlyTest.empty() && gOnlyTest != name) return;
     ++gTestsRun;
+    gCurrentTestSkipped = false;
     if (fn()) {
-        std::cout << "[PASS] " << name << "\n";
+        if (gCurrentTestSkipped) {
+            ++gTestsSkipped;
+            std::cout << "[SKIP] " << name << "\n";
+        } else {
+            std::cout << "[PASS] " << name << "\n";
+        }
     } else {
         ++gTestsFailed;
         std::cerr << "[FAIL] " << name << "\n";
@@ -3302,6 +3310,15 @@ bool testFilmMotionBlur() {
     return true;
 }
 
+bool adapterSupportsDxr11(const boo::D3D12Context& d3d, const boo::SystemCapabilities& caps) {
+    if (d3d.isWarp()) return false;
+    for (const auto& a : caps.adapters) {
+        if (!a.isSoftwareWarp && a.luidLowPart == d3d.adapterLuidLow() && a.luidHighPart == d3d.adapterLuidHigh())
+            return a.dxrTier != "None" && a.dxrTier != "Tier_1_0" && a.dxrTier != "NotSupported" && a.dxrTier != "Unknown";
+    }
+    return caps.dxrTier11Supported;
+}
+
 // Between 295 s and 301 s the film draws only the Earth from orbit. Nothing there samples the caustic field, and no
 // birds fly, so neither may be reported as working or fed to the workout governor.
 bool testOrbitalShotLeavesCityWorkIdle() {
@@ -3315,12 +3332,16 @@ bool testOrbitalShotLeavesCityWorkIdle() {
     BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
     M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, ShowVisualMode::FullFilm360s);
     BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+    BOO_CHECK(fx.hasAllAuthoredSceneAssets());
+    constexpr uint32_t kWorkoutBirds = 24u;
+    BOO_CHECK(fx.reserveWorkoutBirds(kWorkoutBirds));
 
     std::vector<uint8_t> rgba;
-    const auto draw = [&](int64_t sample, std::vector<uint32_t>& out) {
+    const auto draw = [&](int64_t sample, std::vector<uint32_t>& out, uint32_t workoutBirds) {
         auto ctx = makeFilmGateContext(cue, sample, Edition::Family);
         ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
-        ctx.gpuWorkout = 2u;
+        ctx.workout.birds = workoutBirds;
+        ctx.workout.size = static_cast<float>(workoutBirds);
         uint32_t w = 0, h = 0;
         BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error, &out) && w == 640 && h == 360);
         return true;
@@ -3330,23 +3351,33 @@ bool testOrbitalShotLeavesCityWorkIdle() {
     std::vector<uint32_t> picture, afterOrbit, direct;
     HardwareResult city{}, tensor{};
     fx.resetTo(double(start - kFrame) / cue.sampleRate);
-    BOO_CHECK(draw(start - kFrame, picture));
+    BOO_CHECK(draw(start - kFrame, picture, 0u));
+    const uint32_t authoredBirds = fx.birdCount();
+    BOO_CHECK(authoredBirds > 0u);
+
+    fx.resetTo(double(start - kFrame) / cue.sampleRate);
+    const uint64_t updatesAtReset = fx.tensorFieldUpdateCountForTest();
+    BOO_CHECK(draw(start - kFrame, picture, kWorkoutBirds));
+    const uint64_t updatesBeforeOrbit = fx.tensorFieldUpdateCountForTest();
+    BOO_CHECK(updatesBeforeOrbit == updatesAtReset + 1u);
     BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, city) && city.diagnosticCode != "TENSOR_FIELD_NOT_SAMPLED");
     BOO_CHECK(fx.livePillarTelemetry(2).activeInScene);
-    BOO_CHECK(fx.birdCount() > 0u && fx.flockFocus().valid);
+    BOO_CHECK(fx.birdCount() == authoredBirds + kWorkoutBirds && fx.flockFocus().valid);
     for (const int64_t sample : {start, start + 3 * cue.sampleRate, end - kFrame}) {
-        BOO_CHECK(draw(sample, picture));
+        BOO_CHECK(draw(sample, picture, kWorkoutBirds));
+        BOO_CHECK(fx.tensorFieldUpdateCountForTest() == updatesBeforeOrbit);
         BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, tensor));
         BOO_CHECK(tensor.diagnosticCode == "TENSOR_FIELD_NOT_SAMPLED" && !tensor.successfullyExecutedTestWork);
         BOO_CHECK(!fx.livePillarTelemetry(2).activeInScene && !fx.livePillarTelemetry(2).hardwareVerified);
         BOO_CHECK(fx.birdCount() == 0u && !fx.flockFocus().valid);
     }
     // The first city frame after the shot must not show the caustic field from before it.
-    BOO_CHECK(draw(end, afterOrbit));
+    BOO_CHECK(draw(end, afterOrbit, kWorkoutBirds));
+    BOO_CHECK(fx.tensorFieldUpdateCountForTest() == updatesBeforeOrbit + 1u);
     BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::Tensor, tensor) && tensor.diagnosticCode == city.diagnosticCode);
-    BOO_CHECK(fx.birdCount() > 0u);
+    BOO_CHECK(fx.birdCount() == authoredBirds + kWorkoutBirds);
     fx.resetTo(double(end) / cue.sampleRate);
-    BOO_CHECK(draw(end, direct) && direct == afterOrbit);
+    BOO_CHECK(draw(end, direct, kWorkoutBirds) && direct == afterOrbit);
     d3d.waitForGpu();
     fx.shutdown();
     BOO_CHECK(d3d.debugErrorCount() == 0);
@@ -3361,67 +3392,226 @@ bool testKeepsakeLightAcrossTheCut() {
     CaptureComScope com; // for the pictures that --capture-dir asks for
     D3D12Context d3d; std::string error;
     BOO_CHECK(initializeTestD3D(d3d, nullptr, 640, 360, false, true, &error));
+    freezeDriverProfilingForTest(d3d);
+    const auto caps = probeSystemCapabilities(ProbeFlags{});
+    const bool hasDxr11 = adapterSupportsDxr11(d3d, caps);
     const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
     CueSheet cue; ValidationReport validation;
     BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
-    struct Look { const char* name; Edition edition; bool reduced; QualityPresetId preset; };
-    for (const auto& look : {Look{"Family", Edition::Family, false, QualityPresetId::Showcase},
-                             Look{"Midnight", Edition::Midnight, false, QualityPresetId::Showcase},
-                             Look{"Reduced", Edition::Family, true, QualityPresetId::Showcase},
-                             Look{"Lite", Edition::Family, false, QualityPresetId::Lite}}) {
-        auto spec = findQualityPresetSpec(presets, look.preset);
-        spec.renderWidth = 640; spec.renderHeight = 360;
-        M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, ShowVisualMode::FullFilm360s);
-        BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
-        fx.setDisableRt(true);
-        const auto draw = [&](int64_t sample, bool light, std::vector<uint32_t>& out, double& mean) {
-            auto switches = fx.graphicsFeatureSwitches();
-            switches.noKeepsakeLight = !light;
-            fx.setGraphicsFeatureSwitches(switches);
-            auto ctx = makeFilmGateContext(cue, sample, look.edition);
-            ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
-            ctx.qualityPreset = look.preset;
-            ctx.reducedFlash = look.reduced; ctx.motionScale = look.reduced ? 0.35f : 1.0f;
-            std::vector<uint8_t> rgba;
-            uint32_t w = 0, h = 0;
-            fx.resetTo(double(sample) / cue.sampleRate);
-            BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error, &out) && w == 640 && h == 360);
-            uint64_t sum = 0;
-            for (size_t p = 0; p < rgba.size(); p += 4u) sum += rgba[p] * 54u + rgba[p + 1u] * 183u + rgba[p + 2u] * 19u;
-            mean = double(sum) / (256.0 * 255.0 * double(rgba.size() / 4u));
-            return true;
-        };
-        constexpr int64_t kFrame = 800; // 1/60 s
-        const int64_t cut = static_cast<int64_t>(kKeepsakeDoorway * cue.sampleRate);
-        const int64_t start = static_cast<int64_t>(kKeepsakeLightStart * cue.sampleRate);
-        std::vector<uint32_t> with, without, again;
-        double lit = 0.0, plain = 0.0;
-        BOO_CHECK(draw(start - kFrame, true, with, lit) && draw(start - kFrame, false, without, plain) && with == without);
-        double before = 0.0;
-        for (const int64_t sample : {cut - 90 * kFrame, cut - kFrame, cut, cut + kFrame, cut + 20 * kFrame, cut + 90 * kFrame}) {
-            BOO_CHECK(draw(sample, true, with, lit) && draw(sample, false, without, plain));
-            size_t changed = 0;
-            for (size_t p = 0; p < with.size(); ++p) changed += with[p] != without[p];
-            std::cout << "  " << look.name << ' ' << double(sample) / cue.sampleRate << " s: " << 100.0 * double(changed) / double(with.size())
-                      << "% of pixels differ, brightness " << plain << " -> " << lit << '\n';
-            if (gFilmCaptureDirectory != "build/film_captures" && (sample == cut - kFrame || sample == cut + 90 * kFrame)) {
+
+    struct PixelBox { uint32_t x0, y0, x1, y1; };
+    const auto orchidBox = [](const FrameContext& ctx, uint32_t w, uint32_t h) -> PixelBox {
+        const M1CameraState cam = evaluateShowCamera(
+            ShowVisualMode::FullFilm360s, ctx.samplePosition, ctx.sampleRate,
+            ctx.moodIrisAngle, ctx.reducedFlash, ctx.motionScale);
+        float fwd[3]{cam.target[0] - cam.eye[0], cam.target[1] - cam.eye[1], cam.target[2] - cam.eye[2]};
+        const float fl = std::max(1e-6f, std::hypot(fwd[0], fwd[1], fwd[2]));
+        for (float& c : fwd) c /= fl;
+        float right[3]{cam.up[1] * fwd[2] - cam.up[2] * fwd[1],
+                       cam.up[2] * fwd[0] - cam.up[0] * fwd[2],
+                       cam.up[0] * fwd[1] - cam.up[1] * fwd[0]};
+        const float rl = std::max(1e-6f, std::hypot(right[0], right[1], right[2]));
+        for (float& c : right) c /= rl;
+        const float up[3]{fwd[1] * right[2] - fwd[2] * right[1],
+                          fwd[2] * right[0] - fwd[0] * right[2],
+                          fwd[0] * right[1] - fwd[1] * right[0]};
+        const bool room = double(ctx.samplePosition) / double(ctx.sampleRate) >= kKeepsakeDoorway;
+        const auto& flower = room ? kKeepsakeFlower : kTerraceFlower;
+        const float radius = static_cast<float>(0.55 * (room ? kKeepsakeScale : 1.0));
+        const float rel[3]{static_cast<float>(flower[0]) - cam.eye[0],
+                           static_cast<float>(flower[1]) - cam.eye[1],
+                           static_cast<float>(flower[2]) - cam.eye[2]};
+        const float vz = std::max(0.05f, rel[0] * fwd[0] + rel[1] * fwd[1] + rel[2] * fwd[2]);
+        const float vx = rel[0] * right[0] + rel[1] * right[1] + rel[2] * right[2];
+        const float vy = rel[0] * up[0] + rel[1] * up[1] + rel[2] * up[2];
+        const float tanY = std::tan(cam.fovYRadians * 0.5f);
+        const float aspect = float(w) / float(h);
+        const float cx = (0.5f + 0.5f * vx / (vz * tanY * aspect)) * float(w);
+        const float cy = (0.5f - 0.5f * vy / (vz * tanY)) * float(h);
+        const float halfPx = std::max(5.0f, 0.5f * float(h) * radius / (vz * tanY));
+        // Keep the bathroom box above the celadon vase rim (3.706 m) so only the flower is measured.
+        float bottomLimit = float(h);
+        if (room) {
+            const float rimRelY = 3.710f - cam.eye[1];
+            const float rimVy = rel[0] * up[0] + rimRelY * up[1] + rel[2] * up[2];
+            bottomLimit = std::max(cy + 4.0f, (0.5f - 0.5f * rimVy / (vz * tanY)) * float(h));
+        }
+        const uint32_t x0 = static_cast<uint32_t>(std::clamp(std::floor(cx - halfPx), 0.0f, float(w - 1u)));
+        const uint32_t y0 = static_cast<uint32_t>(std::clamp(std::floor(cy - halfPx), 0.0f, float(h - 1u)));
+        const uint32_t x1 = static_cast<uint32_t>(std::clamp(std::ceil(cx + halfPx), float(x0 + 1u), float(w)));
+        const uint32_t y1 = static_cast<uint32_t>(std::clamp(std::ceil(std::min(cy + halfPx, bottomLimit)), float(y0 + 1u), float(h)));
+        return {x0, y0, x1, y1};
+    };
+    const auto luma10 = [](uint32_t word) {
+        return double((word & 1023u) * 54u + ((word >> 10) & 1023u) * 183u + ((word >> 20) & 1023u) * 19u) / (256.0 * 1023.0);
+    };
+
+    struct Look { const char* name; Edition edition; bool reducedFlash; bool reducedMotion; QualityPresetId preset; };
+    const Look looks[] = {
+        {"Family", Edition::Family, false, false, QualityPresetId::Showcase},
+        {"Midnight", Edition::Midnight, false, false, QualityPresetId::Showcase},
+        {"Reduced", Edition::Family, true, true, QualityPresetId::Showcase},
+        {"ReducedFlash", Edition::Family, true, false, QualityPresetId::Showcase},
+        {"ReducedMotion", Edition::Family, false, true, QualityPresetId::Showcase},
+        {"Lite", Edition::Family, false, false, QualityPresetId::Lite},
+    };
+    constexpr int64_t kFrame = 800; // 1/60 s
+    const int64_t cut = static_cast<int64_t>(kKeepsakeDoorway * cue.sampleRate);
+    const int64_t start = static_cast<int64_t>(kKeepsakeLightStart * cue.sampleRate);
+    const int64_t glowEnd = static_cast<int64_t>(345.5 * cue.sampleRate);
+
+    auto showcaseSpec = findQualityPresetSpec(presets, QualityPresetId::Showcase);
+    showcaseSpec.renderWidth = 640; showcaseSpec.renderHeight = 360;
+    auto liteSpec = findQualityPresetSpec(presets, QualityPresetId::Lite);
+    liteSpec.renderWidth = 640; liteSpec.renderHeight = 360;
+
+    M1TaipeiSliceEffect showcaseFx(d3d, showcaseSpec, false, false, false, false, false, false, false, false, ShowVisualMode::FullFilm360s);
+    BOO_CHECK(showcaseFx.probeAndInitialize().status != BackendStatus::Faulted);
+    BOO_CHECK(showcaseFx.hasAllAuthoredSceneAssets());
+    M1TaipeiSliceEffect liteFx(d3d, liteSpec, false, false, false, false, false, false, false, false, ShowVisualMode::FullFilm360s);
+    BOO_CHECK(liteFx.probeAndInitialize().status != BackendStatus::Faulted);
+    BOO_CHECK(liteFx.hasAllAuthoredSceneAssets());
+
+    for (const bool rays : {false, true}) {
+        if (rays && !hasDxr11) {
+            std::cout << "  skipped: ray tracing not supported on this adapter\n";
+            break;
+        }
+        std::vector<double> familyVeinGain337, reducedVeinGain337, reducedFlashVeinGain337, reducedMotionVeinGain337;
+        for (const auto& look : looks) {
+            if (rays && look.preset == QualityPresetId::Lite) continue;
+            auto& fx = look.preset == QualityPresetId::Lite ? liteFx : showcaseFx;
+            fx.setDisableRt(!rays);
+            const auto draw = [&](int64_t sample, bool light, std::vector<uint32_t>& out, double& mean, double& boxMean, PixelBox* outBox = nullptr) {
+                auto switches = fx.graphicsFeatureSwitches();
+                switches.noKeepsakeLight = !light;
+                fx.setGraphicsFeatureSwitches(switches);
+                auto ctx = makeFilmGateContext(cue, sample, look.edition);
+                ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
+                ctx.qualityPreset = look.preset;
+                ctx.reducedFlash = look.reducedFlash;
+                ctx.motionScale = look.reducedMotion ? 0.35f : 1.0f;
                 std::vector<uint8_t> rgba;
                 uint32_t w = 0, h = 0;
-                BOO_CHECK(draw(sample, true, with, lit) && fx.readLastRenderedCanvasForTest(rgba, w, h, &error));
-                std::error_code ec;
-                std::filesystem::create_directories(gFilmCaptureDirectory, ec);
-                BOO_CHECK(!ec);
-                BOO_CHECK(writeCapturePng(gFilmCaptureDirectory / (std::string(look.name) + (sample < cut ? "_before.png" : "_after.png")), rgba, w, h));
+                fx.resetTo(double(sample) / cue.sampleRate);
+                BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error, &out) && w == 640 && h == 360);
+                HardwareResult rt{};
+                BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::RT, rt));
+                if (rays) BOO_CHECK(rt.status == BackendStatus::Accelerated && rt.successfullyExecutedTestWork);
+                else BOO_CHECK(rt.status == BackendStatus::Substituted && !rt.successfullyExecutedTestWork);
+                uint64_t sum = 0;
+                for (size_t p = 0; p < rgba.size(); p += 4u) sum += rgba[p] * 54u + rgba[p + 1u] * 183u + rgba[p + 2u] * 19u;
+                mean = double(sum) / (256.0 * 255.0 * double(rgba.size() / 4u));
+                const PixelBox box = orchidBox(ctx, w, h);
+                if (outBox) *outBox = box;
+                double boxSum = 0.0;
+                for (uint32_t y = box.y0; y < box.y1; ++y)
+                    for (uint32_t x = box.x0; x < box.x1; ++x)
+                        boxSum += luma10(out[size_t(y) * w + x]);
+                boxMean = boxSum / double(size_t(box.x1 - box.x0) * size_t(box.y1 - box.y0));
+                return true;
+            };
+            std::vector<uint32_t> with, without, again;
+            double lit = 0.0, plain = 0.0, boxLit = 0.0, boxPlain = 0.0;
+            BOO_CHECK(draw(start - kFrame, true, with, lit, boxLit) && draw(start - kFrame, false, without, plain, boxPlain) && with == without);
+            double before = 0.0, beforeBoxGain = 0.0, gainBeforeEnd = 0.0;
+            for (const int64_t sample : {cut - 90 * kFrame, cut - kFrame, cut, cut + kFrame, cut + 20 * kFrame, cut + 90 * kFrame,
+                                         glowEnd - 6 * kFrame, glowEnd + 6 * kFrame}) {
+                PixelBox box{};
+                BOO_CHECK(draw(sample, true, with, lit, boxLit, &box) && draw(sample, false, without, plain, boxPlain));
+                size_t changed = 0;
+                for (size_t p = 0; p < with.size(); ++p) changed += with[p] != without[p];
+                const double boxGain = boxLit - boxPlain;
+                std::cout << "  " << look.name << (rays ? " (RT) " : " ") << double(sample) / cue.sampleRate << " s: "
+                          << 100.0 * double(changed) / double(with.size()) << "% of pixels differ, brightness "
+                          << plain << " -> " << lit << ", orchid " << boxPlain << " -> " << boxLit << '\n';
+                if (!rays && gFilmCaptureDirectory != "build/film_captures" &&
+                    look.reducedFlash == look.reducedMotion && (sample == cut - kFrame || sample == cut + 90 * kFrame)) {
+                    std::vector<uint8_t> rgba;
+                    uint32_t w = 0, h = 0;
+                    BOO_CHECK(draw(sample, true, with, lit, boxLit) && fx.readLastRenderedCanvasForTest(rgba, w, h, &error));
+                    std::error_code ec;
+                    std::filesystem::create_directories(gFilmCaptureDirectory, ec);
+                    BOO_CHECK(!ec);
+                    BOO_CHECK(writeCapturePng(gFilmCaptureDirectory / (std::string(look.name) + (sample < cut ? "_before.png" : "_after.png")), rgba, w, h));
+                }
+                if (sample <= cut + 90 * kFrame) BOO_CHECK(changed > with.size() / 1000u);
+                BOO_CHECK(std::abs(lit - plain) < 0.08 && std::abs(boxGain) < 0.08);
+                // The flower carries its light over the cut: neither side may be dark, and the step stays small.
+                if (sample == cut - kFrame || sample == cut) BOO_CHECK(boxGain > 0.01);
+                if (sample == cut) BOO_CHECK(std::abs(boxGain - beforeBoxGain) < 0.02);
+                if (sample == cut + kFrame) {
+                    BOO_CHECK(std::abs(lit - before) < 0.01);
+                    BOO_CHECK(std::abs(boxGain - beforeBoxGain) < 0.01);
+                }
+                if (sample == glowEnd - 6 * kFrame) {
+                    BOO_CHECK(std::abs(boxGain) < 0.02);
+                    gainBeforeEnd = boxGain;
+                }
+                if (sample == glowEnd + 6 * kFrame) {
+                    // At 345.6 s both keepsakeVein and keepsakePool have reached zero without a step.
+                    BOO_CHECK(boxGain < 0.005 && std::abs(boxGain) < 0.02);
+                    BOO_CHECK(std::abs(boxGain - gainBeforeEnd) < 0.01);
+                }
+                if (sample == cut - 90 * kFrame) {
+                    std::vector<double>* target = nullptr;
+                    if (std::string_view(look.name) == "Family") target = &familyVeinGain337;
+                    else if (std::string_view(look.name) == "Reduced") target = &reducedVeinGain337;
+                    else if (std::string_view(look.name) == "ReducedFlash") target = &reducedFlashVeinGain337;
+                    else if (std::string_view(look.name) == "ReducedMotion") target = &reducedMotionVeinGain337;
+                    if (target) {
+                        for (uint32_t y = box.y0; y < box.y1; ++y)
+                            for (uint32_t x = box.x0; x < box.x1; ++x)
+                                target->push_back(luma10(with[size_t(y) * 640u + x]) - luma10(without[size_t(y) * 640u + x]));
+                    }
+                }
+                before = lit;
+                beforeBoxGain = boxGain;
+                BOO_CHECK(draw(sample, true, again, lit, boxLit) && again == with);
             }
-            BOO_CHECK(changed > with.size() / 1000u);
-            BOO_CHECK(std::abs(lit - plain) < 0.08);
-            if (sample == cut + kFrame) BOO_CHECK(std::abs(lit - before) < 0.01); // The frames after the cut are steady.
-            before = lit;
-            BOO_CHECK(draw(sample, true, again, lit) && again == with);
         }
-        d3d.waitForGpu();
-        fx.shutdown();
+        // Reduced Flash alone and Reduced Motion alone must each replace the travelling vein with the steady one.
+        BOO_CHECK(familyVeinGain337.size() == reducedFlashVeinGain337.size() && !familyVeinGain337.empty());
+        BOO_CHECK(reducedVeinGain337.size() == reducedMotionVeinGain337.size() && !reducedVeinGain337.empty());
+        double maxFlashVsFamily = 0.0, maxMotionVsCombined = 0.0;
+        for (size_t i = 0; i < familyVeinGain337.size(); ++i)
+            maxFlashVsFamily = std::max(maxFlashVsFamily, std::abs(familyVeinGain337[i] - reducedFlashVeinGain337[i]));
+        for (size_t i = 0; i < reducedVeinGain337.size(); ++i)
+            maxMotionVsCombined = std::max(maxMotionVsCombined, std::abs(reducedVeinGain337[i] - reducedMotionVeinGain337[i]));
+        std::cout << "  vein at 337 s" << (rays ? " (RT)" : "") << ": Reduced Flash differs from Family by up to " << maxFlashVsFamily
+                  << ", Reduced Motion from Reduced by up to " << maxMotionVsCombined << '\n';
+        BOO_CHECK(maxFlashVsFamily > 0.02);
+        BOO_CHECK(maxMotionVsCombined < 0.02);
     }
+
+    // Benchmarks keep the 2.6.0 picture even when the switch is left on.
+    {
+        BenchmarkRequest benchReq{};
+        benchReq.mode = BenchmarkMode::Raster;
+        benchReq.luidLow = d3d.adapterLuidLow();
+        benchReq.luidHigh = d3d.adapterLuidHigh();
+        d3d.selectBenchmarkAdapter(benchReq);
+        liteFx.setDisableRt(true);
+        const int64_t benchSample = 340LL * cue.sampleRate;
+        std::vector<uint32_t> benchWith, benchWithout;
+        std::vector<uint8_t> rgba;
+        uint32_t w = 0, h = 0;
+        for (const bool light : {true, false}) {
+            auto switches = liteFx.graphicsFeatureSwitches();
+            switches.noKeepsakeLight = !light;
+            liteFx.setGraphicsFeatureSwitches(switches);
+            auto ctx = makeFilmGateContext(cue, benchSample, Edition::Family);
+            ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
+            ctx.qualityPreset = QualityPresetId::Lite;
+            liteFx.resetTo(double(benchSample) / cue.sampleRate);
+            BOO_CHECK(liteFx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error, &(light ? benchWith : benchWithout)) && w == 640 && h == 360);
+        }
+        BOO_CHECK(benchWith == benchWithout);
+    }
+
+    d3d.waitForGpu();
+    showcaseFx.shutdown();
+    liteFx.shutdown();
     BOO_CHECK(d3d.debugErrorCount() == 0);
     d3d.shutdown();
     return true;
@@ -3433,6 +3623,23 @@ bool testComparisonsChangeOneThing() {
     using namespace boo;
     D3D12Context d3d; std::string error;
     BOO_CHECK(initializeTestD3D(d3d, nullptr, 640, 360, false, true, &error));
+    freezeDriverProfilingForTest(d3d);
+    const auto caps = probeSystemCapabilities(ProbeFlags{});
+    const bool expectRt = adapterSupportsDxr11(d3d, caps);
+    const bool expectCuda = !d3d.isWarp() && d3d.adapterVendorId() == 0x10DEu;
+    const bool expectTensor = expectCuda && (!caps.cudaMatchesD3D12Luid || caps.cudaComputeMajor >= 8);
+    if (!expectRt) {
+        std::cout << "  skipped: adapter does not support DXR 1.1\n";
+        gCurrentTestSkipped = true;
+        d3d.shutdown();
+        return true;
+    }
+    if (!expectCuda) {
+        std::cout << "  skipped: CUDA and Tensor producers require an NVIDIA GPU\n";
+        gCurrentTestSkipped = true;
+        d3d.shutdown();
+        return true;
+    }
     const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
     auto spec = findQualityPresetSpec(presets, QualityPresetId::Showcase);
     spec.renderWidth = 640; spec.renderHeight = 360;
@@ -3440,7 +3647,7 @@ bool testComparisonsChangeOneThing() {
     BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
     M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, ShowVisualMode::FullFilm360s);
     BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
-    // Without the control, a real producer has to show somewhere, or the comparison did not run at all.
+    BOO_CHECK(fx.hasAllAuthoredSceneAssets());
     bool sceneShowsProducer[2]{}, onHardware[2]{};
     for (const int64_t second : {30, 103, 168, 318, 352}) {
         for (const auto engine : {AbCompareEngine::CUDA, AbCompareEngine::Tensor}) {
@@ -3457,6 +3664,8 @@ bool testComparisonsChangeOneThing() {
                 std::vector<uint32_t> left, right;
                 uint32_t w = 0, h = 0;
                 BOO_CHECK_ERROR(fx.renderHeadlessPresentedFrameForTest(ctx, HudTelemetrySnapshot{}, 640, 360, presented, &error), error);
+                HardwareResult rt{};
+                BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::RT, rt) && rt.status == BackendStatus::Accelerated && rt.successfullyExecutedTestWork);
                 BOO_CHECK(fx.readLastRenderedCanvasForTest(left8, w, h, &error, &left));
                 BOO_CHECK(fx.readLastRenderedCanvasForTest(right8, w, h, &error, &right, true));
                 size_t changed = 0;
@@ -3467,12 +3676,17 @@ bool testComparisonsChangeOneThing() {
                 else sceneShowsProducer[which] |= changed > 0;
                 HardwareResult producer{};
                 BOO_CHECK(fx.queryLiveEngineStatus(which ? EngineKind::Tensor : EngineKind::CUDA, producer));
-                onHardware[which] |= producer.status == BackendStatus::Accelerated;
+                onHardware[which] |= producer.status == BackendStatus::Accelerated && producer.successfullyExecutedTestWork;
             }
         }
     }
     fx.setSameProducersInComparisonForTest(false);
-    for (size_t k = 0; k < 2u; ++k) BOO_CHECK(sceneShowsProducer[k] || !onHardware[k]);
+    BOO_CHECK(onHardware[0] && sceneShowsProducer[0]);
+    if (expectTensor) {
+        BOO_CHECK(onHardware[1] && sceneShowsProducer[1]);
+    } else {
+        std::cout << "  skipped: the Tensor producer needs CUDA compute capability 8.0 (RTX 30 or newer)\n";
+    }
     d3d.waitForGpu();
     fx.shutdown();
     BOO_CHECK(d3d.debugErrorCount() == 0);
@@ -3770,7 +3984,9 @@ int main(int argc, char** argv) {
             return 2;
         }
         if (summary) {
-            std::cout << "\nIntegration Test Summary: " << (gTestsRun - gTestsFailed) << "/" << gTestsRun << " passed.\n";
+            std::cout << "\nIntegration Test Summary: " << (gTestsRun - gTestsFailed - gTestsSkipped) << "/" << gTestsRun << " passed";
+            if (gTestsSkipped > 0) std::cout << " (" << gTestsSkipped << " skipped)";
+            std::cout << ".\n";
         }
         return gTestsFailed == 0 ? 0 : 1;
     };
