@@ -38,6 +38,7 @@ All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 
 - `tools/shader_inventory.py` reads the list of shaders from the source. Both Store package checks use it. Their hand-written lists had missed 15 and 23 shaders the player loads. The names those lists did hold stay pinned, so the checks cannot lose one.
 - Both Store package checks also refuse a compiled shader that the player does not load.
+- The stress test first lets the graphics driver compile and store every shader. Its first run after a build used to fail on that.
 - A test program that runs no test now fails, and `--require-debug-layer` holds for every test that asks for the debug layer.
 
 ## 2.6.0.0 (Windows) / 2.6.0 (macOS) — Motion, water and a living city floor

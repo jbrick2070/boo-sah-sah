@@ -1,5 +1,6 @@
 // Long-running opt-in hardware gate; kept out of the ordinary short smoke suite.
 uint32_t gFilmStressIterations = 224;
+constexpr int kFilmStressSeconds[] = {18, 95, 145, 175, 225, 255, 318}; // One moment in each act
 
 struct FilmStressMemory {
     uint64_t workingSet = 0, privateBytes = 0, localVram = 0;
@@ -23,6 +24,37 @@ boo::JsonValue stressMemoryJson(const FilmStressMemory& memory) {
     return out;
 }
 
+// After a new build or a driver update the graphics driver has no compiled shaders stored. It then goes on compiling on
+// its own threads for a minute or more after the pipelines were created, which takes memory. Giving the device back waits
+// for that. Each device can get code of its own, so both renderers of the test are built here as they are there: on a
+// device each.
+bool storeFilmStressShaders(const std::vector<boo::QualityPresetSpec>& presets, const boo::CueSheet& cue) {
+    using namespace boo;
+    const auto start = std::chrono::steady_clock::now();
+    std::vector<uint8_t> rgba; uint32_t width = 0, height = 0;
+    for (const bool recovery : {false, true}) {
+        D3D12Context d3d; std::string error;
+        BOO_CHECK(initializeTestD3D(d3d, nullptr, 960, 540, false, true, &error));
+        const auto first = findQualityPresetSpec(presets, recovery ? QualityPresetId::Safe : QualityPresetId::Showcase);
+        M1TaipeiSliceEffect fx(d3d, first, recovery, false, recovery, recovery, recovery,
+                               false, false, false, ShowVisualMode::FullFilm360s);
+        BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+        for (uint32_t frame = 0; frame < 28u; ++frame) {
+            const auto spec = findQualityPresetSpec(presets, (frame & 1u) ? QualityPresetId::Safe : first.id);
+            auto ctx = makeFilmGateContext(cue, int64_t(kFilmStressSeconds[frame / 4u]) * 48000, Edition::Family);
+            ctx.presentationFrame = frame; ctx.seeking = true; ctx.qualityPreset = spec.id;
+            fx.setDisableRt(recovery || (frame & 2u) != 0u); fx.resetTo(ctx.filmTimeSeconds);
+            BOO_CHECK(fx.syncPresetBeforeFrame(spec, true));
+            BOO_CHECK_ERROR(fx.renderHeadlessCanvasForTest(ctx, rgba, width, height, &error), error);
+        }
+        BOO_CHECK(d3d.waitForGpu());
+        fx.shutdown(); d3d.shutdown();
+    }
+    std::cout << "Film stress: shaders stored after "
+              << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() << " s\n" << std::flush;
+    return true;
+}
+
 bool testFilmStressGate() {
     using namespace boo;
     BOO_CHECK(gFilmStressIterations >= 200 && gFilmStressIterations <= 100000);
@@ -35,6 +67,14 @@ bool testFilmStressGate() {
     report["device_loss_injection"] = "safe simulated removal after real queue retirement; not a physical TDR";
     BOO_CHECK(writeFilmGateJson(reportPath, report));
 
+    const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
+    const auto showcase = findQualityPresetSpec(presets, QualityPresetId::Showcase);
+    const auto safe = findQualityPresetSpec(presets, QualityPresetId::Safe);
+    CueSheet cue; ValidationReport validation;
+    BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
+    BOO_CHECK(cue.durationSamples == 17280000 && cue.sampleRate == 48000 && cue.scenes.size() == 7);
+    BOO_CHECK(storeFilmStressShaders(presets, cue));
+
     AppWindow window;
     BOO_CHECK(window.create("BOO film stress gate (non-activating)", 960, 540, false, true));
     D3D12Context d3d; std::string error;
@@ -42,12 +82,6 @@ bool testFilmStressGate() {
     BOO_CHECK(!gRequireDebugLayer || d3d.debugLayerActive());
     const bool debugActive = d3d.debugLayerActive();
     report["adapter"] = d3d.adapterName(); report["debug_layer_active"] = debugActive;
-    const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
-    const auto showcase = findQualityPresetSpec(presets, QualityPresetId::Showcase);
-    const auto safe = findQualityPresetSpec(presets, QualityPresetId::Safe);
-    CueSheet cue; ValidationReport validation;
-    BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
-    BOO_CHECK(cue.durationSamples == 17280000 && cue.sampleRate == 48000 && cue.scenes.size() == 7);
     auto fx = std::make_unique<M1TaipeiSliceEffect>(d3d, showcase, false, false, false, false, false,
                                                  false, false, false, ShowVisualMode::FullFilm360s);
     BOO_CHECK(fx->probeAndInitialize().status != BackendStatus::Faulted);
@@ -72,7 +106,6 @@ bool testFilmStressGate() {
     constexpr uint64_t workingSetGrowthLimit = 192ULL * 1024ULL * 1024ULL;
     constexpr uint64_t privateGrowthLimit = 192ULL * 1024ULL * 1024ULL;
     constexpr uint32_t handleGrowthLimit = 64;
-    static constexpr int secondsPerAct[] = {18, 95, 145, 175, 225, 255, 318};
     FrameContext lastContext{};
     auto drainSpout = [&]() {
         const ULONGLONG deadline = GetTickCount64() + 2000ULL;
@@ -85,7 +118,7 @@ bool testFilmStressGate() {
     for (uint32_t iteration = 0; iteration < gFilmStressIterations; ++iteration) {
         BOO_CHECK(window.pumpMessages());
         const uint32_t act = (iteration * 3u) % 7u;
-        auto ctx = makeFilmGateContext(cue, int64_t(secondsPerAct[act]) * 48000 + int64_t(iteration % 11u) * 800,
+        auto ctx = makeFilmGateContext(cue, int64_t(kFilmStressSeconds[act]) * 48000 + int64_t(iteration % 11u) * 800,
                                       (iteration & 1u) ? Edition::Midnight : Edition::Family);
         ++actVisits[act]; ctx.presentationFrame = iteration; ctx.seeking = true;
         const auto& spec = (iteration & 1u) ? safe : showcase;
@@ -108,7 +141,7 @@ bool testFilmStressGate() {
 
         // Synthetic file only; this gate never requests a real webcam or reads user media.
         if (iteration % 8u == 0u) {
-            BOO_CHECK(media.openLocalFile(mediaPath)); ++mediaStarts;
+            BOO_CHECK_ERROR(media.openLocalFile(mediaPath), media.diagnosticCode() + ": " + media.statusReason()); ++mediaStarts;
             BOO_CHECK(media.copyLatestNv12Frame(mediaFrame, mediaSequence));
             BOO_CHECK(mediaFrame.size() == MediaIngestSource::kNv12ByteSize && !media.isLiveCameraActive());
             fx->setExternalNv12Frame(mediaFrame.data(), mediaFrame.size(), mediaSequence);
@@ -228,24 +261,28 @@ bool testFilmStressGate() {
 
     // Exactly one injected loss/recreate attempt, preserving the requested sample.
     const auto recoveryStart = std::chrono::steady_clock::now();
+    const auto sinceLoss = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - recoveryStart).count(); };
     BOO_CHECK(d3d.injectDeviceLostForTest()); BOO_CHECK(!d3d.beginFrame());
     fx->shutdown(); fx.reset(); d3d.shutdown();
+    const double releasedSeconds = sinceLoss();
     BOO_CHECK(initializeTestD3D(d3d, window.hwnd(), 960, 540, false, true, &error));
     BOO_CHECK(!gRequireDebugLayer || d3d.debugLayerActive());
     fx = std::make_unique<M1TaipeiSliceEffect>(d3d, safe, true, false, true, true, true,
                                              false, false, false, ShowVisualMode::FullFilm360s);
     BOO_CHECK(fx->probeAndInitialize().status != BackendStatus::Faulted);
+    const double rebuiltSeconds = sinceLoss();
     lastContext.qualityPreset = safe.id; lastContext.showOverlay = false; lastContext.hudMode = 3;
     fx->resetTo(lastContext.filmTimeSeconds);
     uint32_t width = 0, height = 0;
     BOO_CHECK(fx->renderHeadlessCanvasForTest(lastContext, rgba, width, height, &error));
     BOO_CHECK(computeRgba8LumaMetrics(rgba).meanLuma > 0.005);
-    const double recoverySeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - recoveryStart).count();
+    const double recoverySeconds = sinceLoss();
     const bool recoveredHealthy = d3d.checkDeviceHealthy();
     // Written down before it is judged, so a failure names its cause.
     report["simulated_device_loss_recovery_seconds"] = recoverySeconds; report["recovered_device_healthy"] = recoveredHealthy;
     BOO_CHECK(writeFilmGateJson(reportPath, report));
-    std::cout << "Film stress recovery: " << recoverySeconds << " s | device healthy " << recoveredHealthy << '\n' << std::flush;
+    std::cout << "Film stress recovery: " << recoverySeconds << " s (old device released after " << releasedSeconds
+              << " s, renderer ready after " << rebuiltSeconds << " s) | device healthy " << recoveredHealthy << '\n' << std::flush;
     BOO_CHECK(recoveredHealthy);
     BOO_CHECK(recoverySeconds < 30.0);
     BOO_CHECK(d3d.debugErrorCount() == 0 && d3d.debugWarningCount() == 0);
