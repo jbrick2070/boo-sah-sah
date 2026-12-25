@@ -1707,14 +1707,14 @@ func printHelp() {
             useMetalFX = false
             argIndex += 1
         } else if arg == "--lang" {
-            guard argIndex + 1 < rawArguments.count else {
+            guard argIndex + 1 < rawArguments.count, !rawArguments[argIndex + 1].isEmpty,
+                  !rawArguments[argIndex + 1].hasPrefix("--") else {
                 throw PreviewError("Missing language tag after --lang.")
             }
-            guard !rawArguments[argIndex + 1].hasPrefix("--") else { throw PreviewError(usage) }
             preferredLanguage = rawArguments[argIndex + 1]
             argIndex += 2
         } else if arg.hasPrefix("--lang=") {
-            guard !arg.hasPrefix("--lang=--") else { throw PreviewError(usage) }
+            guard arg != "--lang=", !arg.hasPrefix("--lang=--") else { throw PreviewError("Missing language tag after --lang.") }
             preferredLanguage = String(arg.dropFirst("--lang=".count))
             argIndex += 1
         } else if arg == "--edition" {
