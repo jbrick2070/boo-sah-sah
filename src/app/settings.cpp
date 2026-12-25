@@ -629,6 +629,8 @@ bool parseCommandLineArgs(const std::vector<std::string>& args, AppSettings& ioS
             ioSettings.graphicsSwitches.noPoolLight = true;
         } else if (a == "--no-ground-life") {
             ioSettings.graphicsSwitches.noGroundLife = true;
+        } else if (a == "--no-keepsake-light") {
+            ioSettings.graphicsSwitches.noKeepsakeLight = true;
         } else if (a == "--lock-quality") {
             ioSettings.lockQuality = true;
         } else if (a == "--start-seconds") {
@@ -792,6 +794,7 @@ std::string buildCliHelpText() {
         "  --no-motion-blur            Disable film-camera motion blur (Reduced Motion also turns it off)\n"
         "  --no-pool-light             Disable caustics and soft edges in the sanctuary pool\n"
         "  --no-ground-life            Disable lanes, yards, roofs and lamps on Taipei's open ground\n"
+        "  --no-keepsake-light         Disable the city light passing into the orchid, and the bathroom's raster lighting\n"
         "  --lock-quality              Discrete GPUs only: hold chosen quality preset (keeps VRAM/TDR guards)\n"
         "  --inject-shader-fail        Force fallback to embedded precompiled safe shader\n"
         "  --inject-audio-fail         Simulate missing audio endpoint\n"

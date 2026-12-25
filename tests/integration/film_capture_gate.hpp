@@ -2,6 +2,7 @@
 // executable or image-library dependency: PNG uses inbox Windows Imaging Component.
 std::filesystem::path gFilmCaptureDirectory = "build/film_captures";
 std::optional<uint32_t> gHeroCaptureStartSeconds;
+bool gHeroCaptureRaster = false;
 // --film-capture-seconds: a quick look pass. Only the full film, family edition, at these seconds.
 std::vector<int> gFilmCaptureSeconds;
 int gFilmCaptureLead = 0; // consecutive 60 fps frames drawn before each capture, so motion blur has motion
@@ -512,6 +513,55 @@ bool writeFastCapturePng(const std::filesystem::path& path, const std::vector<ui
     return true;
 }
 
+// What the keepsake light costs. Whole-frame GPU time with the light on and off in turns of 24 frames inside one
+// window, so both see the same GPU clock. It reports and sets no limit: the numbers depend on the GPU and its load.
+bool testKeepsakeLightCost() {
+    using namespace boo;
+    CueSheet cue;
+    ValidationReport validation;
+    BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
+    const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
+    for (const auto& [preset, rays] : {std::pair{QualityPresetId::Lite, false}, {QualityPresetId::Showcase, false}, {QualityPresetId::Showcase, true}}) {
+        const auto spec = findQualityPresetSpec(presets, preset);
+        AppWindow window;
+        BOO_CHECK(window.create("BOO keepsake light cost", spec.renderWidth, spec.renderHeight, false, true));
+        D3D12Context d3d;
+        std::string error;
+        BOO_CHECK(initializeTestD3D(d3d, window.hwnd(), window.clientWidth(), window.clientHeight(), false, true, &error));
+        M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, resolveShowVisualMode(cue));
+        BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+        fx.setDisableRt(!rays);
+        for (const int64_t second : {336, 340, 347, 354}) {
+            std::vector<double> ms[2]; // off, on
+            fx.resetTo(double(second));
+            for (uint32_t f = 0; f < 480u; ++f) {
+                const uint32_t on = (f / 24u) & 1u;
+                auto switches = fx.graphicsFeatureSwitches();
+                switches.noKeepsakeLight = !on;
+                fx.setGraphicsFeatureSwitches(switches);
+                auto ctx = makeFilmGateContext(cue, second * cue.sampleRate, Edition::Family);
+                ctx.presentationFrame = f;
+                ctx.qualityPreset = preset;
+                double gpuMs = 0.0;
+                window.pumpMessages();
+                BOO_CHECK(d3d.beginFrame());
+                fx.render(ctx);
+                BOO_CHECK(d3d.endFrameAndPresent(false, gpuMs));
+                // The time returned belongs to a frame a little earlier, so each turn's first frames do not count.
+                if (f >= 48u && f % 24u >= 6u && gpuMs > 0.0) ms[on].push_back(gpuMs);
+            }
+            BOO_CHECK(ms[0].size() > 100u && ms[1].size() > 100u);
+            const auto at = [](std::vector<double>& v, double q) { std::sort(v.begin(), v.end()); return v[size_t(q * double(v.size() - 1u))]; };
+            std::cout << "  " << toString(preset) << (rays ? " with rays " : " raster ") << second << " s: median "
+                      << at(ms[0], 0.5) << " -> " << at(ms[1], 0.5) << " ms, 95th percentile " << at(ms[0], 0.95) << " -> " << at(ms[1], 0.95) << " ms\n";
+        }
+        d3d.waitForGpu();
+        fx.shutdown();
+        d3d.shutdown();
+    }
+    return true;
+}
+
 bool testHeroVideoCaptureGate() {
     using namespace boo;
     CaptureComScope com;
@@ -534,7 +584,7 @@ bool testHeroVideoCaptureGate() {
     const auto mode = resolveShowVisualMode(cue);
     M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, mode);
     BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
-    fx.setDisableRt(false);
+    fx.setDisableRt(gHeroCaptureRaster);
 
     // Ten seconds at 30 fps, starting on the requested film sample.
     constexpr uint32_t kTotalFrames = 300;
@@ -555,8 +605,8 @@ bool testHeroVideoCaptureGate() {
             uint64_t nonFinite = 0;
             BOO_CHECK(fx.readSceneHdrFiniteForTest(nonFinite, &error) && nonFinite == 0);
             HardwareResult rt;
-            BOO_CHECK(fx.queryLiveEngineStatus(EngineKind::RT, rt));
-            BOO_CHECK(rt.status == BackendStatus::Accelerated && rt.successfullyExecutedTestWork);
+            BOO_CHECK(gHeroCaptureRaster || fx.queryLiveEngineStatus(EngineKind::RT, rt));
+            BOO_CHECK(gHeroCaptureRaster || (rt.status == BackendStatus::Accelerated && rt.successfullyExecutedTestWork));
         }
         std::ostringstream fname;
         fname << "frame_" << std::setfill('0') << std::setw(4) << f << ".png";

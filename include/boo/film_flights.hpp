@@ -45,6 +45,12 @@ inline constexpr std::array<float, 3> kGlassDoorwayFocus{0.04f, 5.74f, 5.02f};
 // At this moment the terrace becomes the bathroom and the flower a keepsake 1/26 of its size. The camera moves
 // with it, so the flower does not change on screen.
 inline constexpr double kKeepsakeDoorway = 338.5;
+// The city's light starts passing into the orchid (keepsakeLightEnabled() in m2_mesh.hlsl).
+inline constexpr double kKeepsakeLightStart = 333.0;
+// Windows and Mac ask this one question. Benchmarks keep the picture their published scores were made with.
+constexpr bool keepsakeLightOn(bool fullFilm, bool orbital, double filmTime, bool switchedOff, bool benchmark) {
+    return fullFilm && !orbital && filmTime >= kKeepsakeLightStart && !switchedOff && !benchmark;
+}
 
 inline constexpr double kWitnessStart = 48.0, kWitnessEnd = 82.0;
 inline constexpr double kOneTakeStart = 90.0, kOneTakeEnd = 224.4;

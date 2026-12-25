@@ -1039,7 +1039,7 @@ bool testPhase1BloomAndToneMapGate() {
 // A no-activate window may not come to the front. The user, who may be working on this PC, may switch windows.
 bool neverTookForeground(HWND before) {
     const HWND now = GetForegroundWindow();
-    if (now == before) return true;
+    if (now == before || !now) return true; // No window at all is in front while Windows switches between two.
     DWORD owner = 0;
     GetWindowThreadProcessId(now, &owner);
     std::cout << "  The foreground window changed during the test. It belongs to process " << owner
@@ -3333,8 +3333,11 @@ bool testComparisonsChangeOneThing() {
     BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
     M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, ShowVisualMode::FullFilm360s);
     BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+    // Without the control, a real producer has to show somewhere, or the comparison did not run at all.
+    bool sceneShowsProducer[2]{}, onHardware[2]{};
     for (const int64_t second : {30, 103, 168, 318, 352}) {
         for (const auto engine : {AbCompareEngine::CUDA, AbCompareEngine::Tensor}) {
+            const size_t which = engine == AbCompareEngine::CUDA ? 0u : 1u;
             fx.setAbCompareEngine(engine);
             const char* name = engine == AbCompareEngine::CUDA ? "CUDA" : "Tensor";
             for (const bool control : {true, false}) {
@@ -3354,10 +3357,15 @@ bool testComparisonsChangeOneThing() {
                 std::cout << "  Comparison " << name << ' ' << second << "s " << (control ? "control" : "live") << ": "
                           << 100.0 * double(changed) / double(std::max<size_t>(1, left.size())) << "% of pixels differ\n";
                 if (control) BOO_CHECK(changed == 0);
+                else sceneShowsProducer[which] |= changed > 0;
+                HardwareResult producer{};
+                BOO_CHECK(fx.queryLiveEngineStatus(which ? EngineKind::Tensor : EngineKind::CUDA, producer));
+                onHardware[which] |= producer.status == BackendStatus::Accelerated;
             }
         }
     }
     fx.setSameProducersInComparisonForTest(false);
+    for (size_t k = 0; k < 2u; ++k) BOO_CHECK(sceneShowsProducer[k] || !onHardware[k]);
     d3d.waitForGpu();
     fx.shutdown();
     BOO_CHECK(d3d.debugErrorCount() == 0);
@@ -3509,7 +3517,7 @@ int main(int argc, char** argv) {
     boo::Logger::instance().setConsoleEnabled(false);
 
     bool cityBaseline = false;
-    bool noActivate = false, trilogyCaptures = false, filmCaptures = false, heroVideoCapture = false, interactiveCaptures = false, validationCaptures = false, filmStress = false, lifecycleTests = false, phase1Gate = false;
+    bool noActivate = false, trilogyCaptures = false, filmCaptures = false, heroVideoCapture = false, keepsakeCost = false, interactiveCaptures = false, validationCaptures = false, filmStress = false, lifecycleTests = false, phase1Gate = false;
     bool effectsCaptures = false, directorCaptures = false;
     for (int arg = 1; arg < argc; ++arg) {
         const std::string option = argv[arg];
@@ -3521,7 +3529,7 @@ int main(int argc, char** argv) {
                       << "  --low-power-gpu              Prefer the low-power adapter\n"
                       << "  --no-activate                Run window tests without activation\n"
                       << "  --require-debug-layer        Require the D3D12 debug layer\n"
-                      << "  --trilogy-captures | --film-captures | --hero-video-capture\n"
+                      << "  --trilogy-captures | --film-captures | --hero-video-capture | --hero-video-raster\n"
                       << "  --interactive-captures | --validation-captures | --director-captures\n"
                       << "  --effects-captures | --film-stress | --lifecycle-tests\n"
                       << "  --city-baseline | --city-baseline-raster | --room-baseline\n"
@@ -3536,7 +3544,7 @@ int main(int argc, char** argv) {
                       << "  --no-ms-ggx | --no-local-probes | --no-resolve-firefly-clamp\n"
                       << "  --no-horizon-belt | --no-media-facades | --no-river-craft | --no-far-traffic\n"
                       << "  --no-airspace-corridors | --no-rooftop-strobes | --no-surface-relief | --disable-cuda (film captures)\n"
-                      << "  --no-motion-blur | --no-pool-light | --no-ground-life\n";
+                      << "  --no-motion-blur | --no-pool-light | --no-ground-life | --no-keepsake-light\n";
             return 0;
         }
         else if (option == "--no-froxel-fog") gGraphicsSwitches.noFroxelFog = true;
@@ -3559,6 +3567,7 @@ int main(int argc, char** argv) {
         else if (option == "--no-motion-blur") gGraphicsSwitches.noMotionBlur = true;
         else if (option == "--no-pool-light") gGraphicsSwitches.noPoolLight = true;
         else if (option == "--no-ground-life") gGraphicsSwitches.noGroundLife = true;
+        else if (option == "--no-keepsake-light") gGraphicsSwitches.noKeepsakeLight = true;
         else if (option == "--disable-cuda") gDisableCuda = true; // film captures: the particles every platform draws
         else if (option == "--require-debug-layer") gRequireDebugLayer = true;
         else if (option == "--trilogy-captures") trilogyCaptures = true;
@@ -3580,6 +3589,8 @@ int main(int argc, char** argv) {
         else if (option == "--city-baseline-raster") { cityBaseline = true; gCityForceRaster = true; }
         else if (option == "--film-captures") filmCaptures = true;
         else if (option == "--hero-video-capture") heroVideoCapture = true;
+        else if (option == "--hero-video-raster") heroVideoCapture = gHeroCaptureRaster = true;
+        else if (option == "--keepsake-cost") keepsakeCost = true;
         else if (option == "--interactive-captures") interactiveCaptures = true;
         else if (option == "--validation-captures") validationCaptures = true;
         else if (option == "--director-captures") directorCaptures = true;
@@ -3633,14 +3644,15 @@ int main(int argc, char** argv) {
     if (gHeroCaptureStartSeconds && !heroVideoCapture) { std::cerr << "--capture-start-seconds requires --hero-video-capture.\n"; return 2; }
     if (!gFilmCaptureSeconds.empty() && !filmCaptures) { std::cerr << "--film-capture-seconds requires --film-captures.\n"; return 2; }
     if (gFilmCaptureLead && gFilmCaptureSeconds.empty()) { std::cerr << "--film-capture-lead requires --film-capture-seconds.\n"; return 2; }
-    if (int(trilogyCaptures) + int(filmCaptures) + int(heroVideoCapture) + int(interactiveCaptures) + int(validationCaptures) + int(effectsCaptures) + int(directorCaptures) + int(filmStress) + int(lifecycleTests) + int(cityBaseline) + int(phase1Gate) > 1) { std::cerr << "Choose one dedicated integration suite.\n"; return 2; }
-    if ((trilogyCaptures || filmCaptures || heroVideoCapture || interactiveCaptures || validationCaptures || effectsCaptures || directorCaptures || filmStress || lifecycleTests || cityBaseline || phase1Gate) && !noActivate) {
+    if (int(trilogyCaptures) + int(filmCaptures) + int(heroVideoCapture) + int(keepsakeCost) + int(interactiveCaptures) + int(validationCaptures) + int(effectsCaptures) + int(directorCaptures) + int(filmStress) + int(lifecycleTests) + int(cityBaseline) + int(phase1Gate) > 1) { std::cerr << "Choose one dedicated integration suite.\n"; return 2; }
+    if ((trilogyCaptures || filmCaptures || heroVideoCapture || keepsakeCost || interactiveCaptures || validationCaptures || effectsCaptures || directorCaptures || filmStress || lifecycleTests || cityBaseline || phase1Gate) && !noActivate) {
         std::cerr << "Automated integration gates require --no-activate.\n";
         return 2;
     }
     if (trilogyCaptures) { runTest("M2CapturesAndDeterminism", testM2CapturesAndDeterminism); return gTestsFailed ? 1 : 0; }
     if (cityBaseline) { runTest("CityBaseline", testCityBaseline); return gTestsFailed ? 1 : 0; }
     if (filmCaptures) { runTest("FullFilmCapturesAndMontage", testFullFilmCaptureGate); return gTestsFailed ? 1 : 0; }
+    if (keepsakeCost) { runTest("KeepsakeLightCost", testKeepsakeLightCost); return gTestsFailed ? 1 : 0; }
     if (heroVideoCapture) { runTest("HeroTenSecondVideoCapture", testHeroVideoCaptureGate); return gTestsFailed ? 1 : 0; }
     if (interactiveCaptures) { runTest("InteractiveShowcaseCaptures", testInteractiveShowcaseCaptureGate); return gTestsFailed ? 1 : 0; }
     if (validationCaptures) { runTest("ValidationShowcaseCaptures", testValidationShowcaseCaptures); return gTestsFailed ? 1 : 0; }

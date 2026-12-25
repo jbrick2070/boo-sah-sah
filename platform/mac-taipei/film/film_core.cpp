@@ -33,8 +33,6 @@ namespace {
 
 // from src/render/trilogy_renderer.cpp:111-113
 constexpr float kOrchidRoot[3]{0.03f, -2.68f, 0.34f};
-constexpr uint32_t kPlanterOrchids = 2;
-constexpr uint32_t kMaxDriftingPetals = 18;
 
 // from src/render/trilogy_renderer.cpp:220-221
 constexpr float kDamperCentre[3] = {0.f, 409.5f, 0.f};
@@ -1131,6 +1129,9 @@ SceneConstants buildSceneConstants(
         if (visualMode == ShowVisualMode::FullFilm360s && act == 2 && f.motionScale >= 1.f &&
             filmTime >= kMirrorWitnessStart && filmTime <= kMirrorWitnessEnd)
             c.showFlags |= 512u;
+        if (keepsakeLightOn(visualMode == ShowVisualMode::FullFilm360s, orbital, filmTime,
+                            options.graphicsSwitches.noKeepsakeLight, options.isBenchmark))
+            c.showFlags |= 1024u;
         c.moodAccent = isHijack ? 0.5f : std::clamp(f.moodPaletteAccent, 0.0f, 1.0f);
         c.moodBloom = isHijack ? 0.35f : std::clamp(f.moodBloomStrength, 0.f, 1.f);
         c.moodLight = isHijack ? 0.35f : std::clamp(f.moodIntensity, 0.f, 1.f);

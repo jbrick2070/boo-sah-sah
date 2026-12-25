@@ -2,6 +2,7 @@
 #include "boo/audio.hpp"
 #include "boo/audio_reactive.hpp"
 #include "boo/bmesh.hpp"
+#include "boo/film_flights.hpp"
 #include "boo/btex.hpp"
 #include "boo/canopy_cloth.hpp"
 #include "boo/city_modules.hpp"
@@ -1001,7 +1002,7 @@ bool testSettingsAndPathRedaction() {
                                         "--no-resolve-firefly-clamp", "--no-horizon-belt", "--no-media-facades",
                                         "--no-river-craft", "--no-far-traffic",
                                         "--no-airspace-corridors", "--no-rooftop-strobes",
-                                        "--no-surface-relief", "--no-motion-blur", "--no-pool-light", "--no-ground-life", "--lock-quality"}, sw, &swErr));
+                                        "--no-surface-relief", "--no-motion-blur", "--no-pool-light", "--no-ground-life", "--no-keepsake-light", "--lock-quality"}, sw, &swErr));
         BOO_CHECK(sw.graphicsSwitches.noFroxelFog && sw.graphicsSwitches.noPracticalLights &&
                   sw.graphicsSwitches.noWetnessV2 && sw.graphicsSwitches.forceFroxelFog &&
                   sw.graphicsSwitches.noCaDefocusFix && sw.graphicsSwitches.noSkylineStage &&
@@ -1013,7 +1014,8 @@ bool testSettingsAndPathRedaction() {
                   sw.graphicsSwitches.noRooftopStrobes && sw.graphicsSwitches.noSurfaceRelief &&
                   sw.graphicsSwitches.noMotionBlur && !AppSettings{}.graphicsSwitches.noMotionBlur &&
                   sw.graphicsSwitches.noPoolLight && !AppSettings{}.graphicsSwitches.noPoolLight &&
-                  sw.graphicsSwitches.noGroundLife && !AppSettings{}.graphicsSwitches.noGroundLife && sw.lockQuality);
+                  sw.graphicsSwitches.noGroundLife && !AppSettings{}.graphicsSwitches.noGroundLife &&
+                  sw.graphicsSwitches.noKeepsakeLight && !AppSettings{}.graphicsSwitches.noKeepsakeLight && sw.lockQuality);
         const std::string help = buildCliHelpText();
         BOO_CHECK(help.find("--no-horizon-belt") != std::string::npos);
         BOO_CHECK(help.find("--no-media-facades") != std::string::npos);
@@ -2685,6 +2687,111 @@ bool testMirrorWitnessMatchesItsReflection() {
             BOO_CHECK(std::abs(start[axis] + speed[axis] * dt - pose.center[axis]) < 1e-3f);
         BOO_CHECK(std::abs(lift[0] + lift[1] * std::sin(beat) - pose.wingLift) < 1e-3f);
         BOO_CHECK(std::abs(-bend[0] - bend[1] * std::cos(beat) - pose.wingFlex) < 1e-3f);
+    }
+    return true;
+}
+
+// The keepsake light starts with the flight home, and never touches a benchmark, the orbital cut or a Solo.
+// The shader's own times must follow the switch and the doorway.
+bool testKeepsakeLightSwitch() {
+    using namespace boo;
+    BOO_CHECK(!keepsakeLightOn(true, false, 332.999, false, false) && keepsakeLightOn(true, false, 333.0, false, false));
+    BOO_CHECK(keepsakeLightOn(true, false, 359.99, false, false));
+    BOO_CHECK(!keepsakeLightOn(false, false, 340.0, false, false) && !keepsakeLightOn(true, true, 340.0, false, false));
+    BOO_CHECK(!keepsakeLightOn(true, false, 340.0, true, false) && !keepsakeLightOn(true, false, 340.0, false, true));
+    std::ifstream file(resolveResourcePath("assets/shaders/m2_mesh.hlsl"), std::ios::binary);
+    const std::string source((std::istreambuf_iterator<char>(file)), {});
+    BOO_CHECK(source.find("(showFlags & 1024u) != 0u") != std::string::npos);
+    // The windows give their light, the veins carry it: nothing before the switch, all of it gone at the doorway.
+    BOO_CHECK(source.find("smoothstep(334.0f, 337.4f, time)") != std::string::npos && 334.0 > kKeepsakeLightStart);
+    BOO_CHECK(source.find("smoothstep(337.6f, 338.4f, time)") != std::string::npos && 338.4 < kKeepsakeDoorway);
+    return true;
+}
+
+// The bathroom without ray tracing draws its shadows, contact lines and mirror from simple shapes in the shader.
+// They must sit where the mesh really is.
+bool testKeepsakeRoomMatchesMesh() {
+    using namespace boo;
+    std::ifstream file(resolveResourcePath("assets/shaders/m2_mesh.hlsl"), std::ios::binary);
+    const std::string source((std::istreambuf_iterator<char>(file)), {});
+    // Every number in the braces after a constant's name.
+    const auto numbers = [&](const std::string& name) {
+        std::vector<float> out;
+        size_t at = source.find("static const float4 " + name);
+        if (at == std::string::npos) return out;
+        at = source.find('{', at);
+        const size_t end = source.find("};", at);
+        std::string body = source.substr(at, end - at);
+        for (size_t c; (c = body.find("//")) != std::string::npos;) body.erase(c, body.find('\n', c) - c);
+        for (size_t c = body.find("float4("); c != std::string::npos; c = body.find("float4(", c + 1u)) {
+            const char* s = body.c_str() + c + 7u;
+            for (int k = 0; k < 4; ++k) { char* next = nullptr; out.push_back(std::strtof(s, &next)); s = next + 2; }
+        }
+        return out;
+    };
+    const auto objects = numbers("kCounterObjects["), leaves = numbers("kPlantLeaves[");
+    BOO_CHECK(objects.size() == 20u && leaves.size() == 48u);
+    Bmesh room;
+    BOO_CHECK(loadBmesh(resolveResourcePath("assets/meshes/dawn_alcove.bmesh"), room));
+    const auto box = [&](uint32_t part, uint32_t material) {
+        std::array<float, 6> b{1e9f, 1e9f, 1e9f, -1e9f, -1e9f, -1e9f};
+        for (const auto& piece : room.submeshes) {
+            if (piece.part != part || piece.material != material) continue;
+            for (uint32_t v = 0; v < piece.vertexCount; ++v) for (int k = 0; k < 3; ++k) {
+                const float x = room.vertices[piece.firstVertex + v].positionMaterial[k];
+                b[k] = std::min(b[k], x); b[k + 3] = std::max(b[k + 3], x);
+            }
+        }
+        return b;
+    };
+    const auto near = [](float a, float b, float slack) { return std::abs(a - b) <= slack; };
+    // The planter, tumbler, bottle and vase: one round body each in its part and material.
+    for (const auto& [index, part, material] : {std::array<uint32_t, 3>{0u, 234u, 25u}, std::array<uint32_t, 3>{2u, 233u, 25u},
+                                                std::array<uint32_t, 3>{3u, 233u, 35u}, std::array<uint32_t, 3>{4u, 233u, 4u}}) {
+        const auto b = box(part, material);
+        const float* o = &objects[index * 4u];
+        BOO_CHECK(near(0.5f * (b[0] + b[3]), o[0], 0.004f) && near(0.5f * (b[2] + b[5]), o[1], 0.004f));
+        BOO_CHECK(near(0.5f * (b[3] - b[0]), o[2], 0.0025f));
+        BOO_CHECK(b[4] > 3.55f + o[3] - 0.002f && b[4] < 3.55f + o[3] + 0.030f);
+    }
+    // The basin: an oval 1.385 times as wide as it is deep.
+    const auto basin = box(232u, 27u);
+    BOO_CHECK(source.find("kBasinRound = float3(1.0f, 1.0f, 1.385f)") != std::string::npos);
+    BOO_CHECK(source.find("kBasin = float4(-0.180f, 6.245f * 1.385f, 0.246f, 0.132f)") != std::string::npos);
+    BOO_CHECK(near(0.5f * (basin[0] + basin[3]), -0.180f, 0.004f) && near(0.5f * (basin[2] + basin[5]), 6.245f, 0.004f));
+    BOO_CHECK(near(0.5f * (basin[3] - basin[0]), 0.246f, 0.008f) && near(0.5f * (basin[5] - basin[2]) * 1.385f, 0.246f, 0.008f));
+    BOO_CHECK(near(basin[4], 3.55f + 0.132f, 0.002f));
+    // The top of the spout's arch, and the folded towel.
+    BOO_CHECK(source.find("float2(3.779f, 6.386f)") != std::string::npos && source.find("- 0.086f) - 0.0122f") != std::string::npos);
+    BOO_CHECK(near(box(232u, 23u)[4], 3.779f + 0.086f + 0.0122f, 0.003f));
+    const auto towel = box(233u, 33u);
+    BOO_CHECK(source.find("float2(0.195f, 6.115f)) - float2(0.1025f, 0.071f)") != std::string::npos);
+    BOO_CHECK(near(towel[0], 0.0925f, 0.006f) && near(towel[3], 0.2975f, 0.006f) && near(towel[2], 6.044f, 0.008f) && near(towel[5], 6.186f, 0.008f));
+    // The mirror's glass: half 0.365 x 0.555 m round (-0.18, 4.39).
+    const auto mirror = box(230u, 34u);
+    BOO_CHECK(near(mirror[0], -0.545f, 0.004f) && near(mirror[3], 0.185f, 0.004f));
+    BOO_CHECK(near(mirror[1], 3.835f, 0.004f) && near(mirror[4], 4.945f, 0.004f));
+    // Each leaf's ellipse, seen from the sun, lies on the plant.
+    const auto dot = [](const std::array<float, 3>& a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    const float length = std::sqrt(0.80f * 0.80f + 0.34f * 0.34f + 0.49f * 0.49f);
+    const std::array<float, 3> sun{0.80f / length, 0.34f / length, -0.49f / length};
+    const float flat = std::hypot(sun[0], sun[2]);
+    const std::array<float, 3> across{-sun[2] / flat, 0.0f, sun[0] / flat};
+    const std::array<float, 3> up{across[1] * sun[2] - across[2] * sun[1], across[2] * sun[0] - across[0] * sun[2],
+                                  across[0] * sun[1] - across[1] * sun[0]};
+    for (size_t leaf = 0; leaf < 6u; ++leaf) {
+        const float* middle = &leaves[leaf * 8u];
+        const float* turn = middle + 4;
+        uint32_t inside = 0;
+        for (const auto& piece : room.submeshes) {
+            if (piece.part != 234u || piece.material != 29u) continue;
+            for (uint32_t v = 0; v < piece.vertexCount; ++v) {
+                const float* p = room.vertices[piece.firstVertex + v].positionMaterial;
+                const float x = dot(across, p) - middle[0], y = dot(up, p) - middle[1], depth = dot(sun, p) - middle[2];
+                inside += std::abs(depth) < 0.08f && std::hypot(x * turn[0] + y * turn[1], x * turn[2] + y * turn[3]) < 1.0f;
+            }
+        }
+        BOO_CHECK(inside > 500u);
     }
     return true;
 }
@@ -4541,6 +4648,8 @@ int main(int argc, char** argv) {
     runTest("FilmFlightsAreSmooth", testFilmFlightsAreSmooth);
     runTest("MirrorWitnessMatchesItsReflection", testMirrorWitnessMatchesItsReflection);
     runTest("SceneShadersTestDepthFirst", testSceneShadersTestDepthFirst);
+    runTest("KeepsakeLightSwitch", testKeepsakeLightSwitch);
+    runTest("KeepsakeRoomMatchesMesh", testKeepsakeRoomMatchesMesh);
     runTest("FilmFlightsClearTheSet", testFilmFlightsClearTheSet);
     runTest("CityBitangentsKeepRoomsUpright", testCityBitangentsKeepRoomsUpright);
     runTest("DawnFocusSightline",testDawnFocusSightline);

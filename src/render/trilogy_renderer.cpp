@@ -3903,6 +3903,9 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         if (s.visualMode == ShowVisualMode::FullFilm360s && act == 2 && f.motionScale >= 1.f &&
             filmTime >= kMirrorWitnessStart && filmTime <= kMirrorWitnessEnd)
             c.showFlags |= 512u;
+        if (keepsakeLightOn(s.visualMode == ShowVisualMode::FullFilm360s, orbital, filmTime,
+                            s.graphicsSwitches.noKeepsakeLight, static_cast<bool>(s.context.benchmark())))
+            c.showFlags |= 1024u;
         c.moodAccent=isHijack?0.5f:std::clamp(f.moodPaletteAccent,0.0f,1.0f);
         c.moodBloom=isHijack?0.35f:std::clamp(f.moodBloomStrength,0.f,1.f);
         c.moodLight=isHijack?0.35f:std::clamp(f.moodIntensity,0.f,1.f);
