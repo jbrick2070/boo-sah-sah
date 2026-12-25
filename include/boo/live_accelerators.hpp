@@ -108,6 +108,7 @@ public:
 
     // Test only: how long the live view waits for one encoded picture. With 0, pictures come late.
     void setCodecLiveWaitForTest(uint32_t waitMs) noexcept;
+    uint64_t lateCodecPicturesForTest() const noexcept; // How many have not come back in time
 
     // Test-only opaque identity of live CUDA/Tensor handles to verify startCodec() never disturbs core state.
     uintptr_t coreHandleIdentityForTest() const noexcept;
