@@ -1,3 +1,4 @@
+#include "boo/film_flights.hpp"
 #include "boo/audio.hpp"
 #include "boo/benchmark.hpp"
 #include "boo/capabilities.hpp"
@@ -3320,6 +3321,77 @@ bool testOrbitalShotLeavesCityWorkIdle() {
     return true;
 }
 
+// The city's light passes into the orchid and across the cut at 338.5 s. In both editions, with Reduced Motion and
+// Reduced Flash, and on Lite it must be there, start when it should, draw the same frame after a seek, and never flash.
+bool testKeepsakeLightAcrossTheCut() {
+    using namespace boo;
+    CaptureComScope com; // for the pictures that --capture-dir asks for
+    D3D12Context d3d; std::string error;
+    BOO_CHECK(initializeTestD3D(d3d, nullptr, 640, 360, false, true, &error));
+    const auto presets = loadQualityPresets(resolveResourcePath("config/quality_presets.json"));
+    CueSheet cue; ValidationReport validation;
+    BOO_CHECK(loadCueSheetFromFile(resolveResourcePath("assets/cues/film_360s.json"), cue, validation) && validation.valid);
+    struct Look { const char* name; Edition edition; bool reduced; QualityPresetId preset; };
+    for (const auto& look : {Look{"Family", Edition::Family, false, QualityPresetId::Showcase},
+                             Look{"Midnight", Edition::Midnight, false, QualityPresetId::Showcase},
+                             Look{"Reduced", Edition::Family, true, QualityPresetId::Showcase},
+                             Look{"Lite", Edition::Family, false, QualityPresetId::Lite}}) {
+        auto spec = findQualityPresetSpec(presets, look.preset);
+        spec.renderWidth = 640; spec.renderHeight = 360;
+        M1TaipeiSliceEffect fx(d3d, spec, false, false, false, false, false, false, false, false, ShowVisualMode::FullFilm360s);
+        BOO_CHECK(fx.probeAndInitialize().status != BackendStatus::Faulted);
+        fx.setDisableRt(true);
+        const auto draw = [&](int64_t sample, bool light, std::vector<uint32_t>& out, double& mean) {
+            auto switches = fx.graphicsFeatureSwitches();
+            switches.noKeepsakeLight = !light;
+            fx.setGraphicsFeatureSwitches(switches);
+            auto ctx = makeFilmGateContext(cue, sample, look.edition);
+            ctx.dlssMode = DlssMode::Off; ctx.rayReconstruction = false;
+            ctx.qualityPreset = look.preset;
+            ctx.reducedFlash = look.reduced; ctx.motionScale = look.reduced ? 0.35f : 1.0f;
+            std::vector<uint8_t> rgba;
+            uint32_t w = 0, h = 0;
+            fx.resetTo(double(sample) / cue.sampleRate);
+            BOO_CHECK(fx.renderHeadlessCanvasForTest(ctx, rgba, w, h, &error, &out) && w == 640 && h == 360);
+            uint64_t sum = 0;
+            for (size_t p = 0; p < rgba.size(); p += 4u) sum += rgba[p] * 54u + rgba[p + 1u] * 183u + rgba[p + 2u] * 19u;
+            mean = double(sum) / (256.0 * 255.0 * double(rgba.size() / 4u));
+            return true;
+        };
+        constexpr int64_t kFrame = 800; // 1/60 s
+        const int64_t cut = static_cast<int64_t>(kKeepsakeDoorway * cue.sampleRate);
+        const int64_t start = static_cast<int64_t>(kKeepsakeLightStart * cue.sampleRate);
+        std::vector<uint32_t> with, without, again;
+        double lit = 0.0, plain = 0.0;
+        BOO_CHECK(draw(start - kFrame, true, with, lit) && draw(start - kFrame, false, without, plain) && with == without);
+        double before = 0.0;
+        for (const int64_t sample : {cut - 90 * kFrame, cut - kFrame, cut, cut + kFrame, cut + 20 * kFrame, cut + 90 * kFrame}) {
+            BOO_CHECK(draw(sample, true, with, lit) && draw(sample, false, without, plain));
+            size_t changed = 0;
+            for (size_t p = 0; p < with.size(); ++p) changed += with[p] != without[p];
+            std::cout << "  " << look.name << ' ' << double(sample) / cue.sampleRate << " s: " << 100.0 * double(changed) / double(with.size())
+                      << "% of pixels differ, brightness " << plain << " -> " << lit << '\n';
+            if (gFilmCaptureDirectory != "build/film_captures" && (sample == cut - kFrame || sample == cut + 90 * kFrame)) {
+                std::vector<uint8_t> rgba;
+                uint32_t w = 0, h = 0;
+                BOO_CHECK(draw(sample, true, with, lit) && fx.readLastRenderedCanvasForTest(rgba, w, h, &error));
+                std::filesystem::create_directories(gFilmCaptureDirectory);
+                BOO_CHECK(writeCapturePng(gFilmCaptureDirectory / (std::string(look.name) + (sample < cut ? "_before.png" : "_after.png")), rgba, w, h));
+            }
+            BOO_CHECK(changed > with.size() / 1000u);
+            BOO_CHECK(std::abs(lit - plain) < 0.08);
+            if (sample == cut + kFrame) BOO_CHECK(std::abs(lit - before) < 0.01); // The frames after the cut are steady.
+            before = lit;
+            BOO_CHECK(draw(sample, true, again, lit) && again == with);
+        }
+        d3d.waitForGpu();
+        fx.shutdown();
+    }
+    BOO_CHECK(d3d.debugErrorCount() == 0);
+    d3d.shutdown();
+    return true;
+}
+
 // The CUDA and Tensor comparisons each swap one producer. With the same producer on both sides nothing may be left
 // to see, or the split would credit the hardware with a difference in lighting.
 bool testComparisonsChangeOneThing() {
@@ -3682,6 +3754,7 @@ int main(int argc, char** argv) {
     runTest("FilmMotionBlur", testFilmMotionBlur);
     runTest("OrbitalShotLeavesCityWorkIdle", testOrbitalShotLeavesCityWorkIdle);
     runTest("ComparisonsChangeOneThing", testComparisonsChangeOneThing);
+    runTest("KeepsakeLightAcrossTheCut", testKeepsakeLightAcrossTheCut);
     runTest("AudioReactiveDriveReachesCanvasDeterministically", testAudioReactiveDriveReachesCanvasDeterministically);
     runTest("Spout2CleanSenderAndLiveD3d11Receiver", testSpout2CleanSenderAndLiveD3d11Receiver);
     runTest("SignalHijackMediaIngestCameraPrivacyAndFallback", testSignalHijackMediaIngestCameraPrivacyAndFallback);
