@@ -1,6 +1,6 @@
 # Quality pass, 24 December 2026: progress and evidence
 
-Branch `quality-2026-12-24`, from 2.6.0 (`4fe6bd8`). Nothing is pushed, published or submitted, and no version number has changed. Windows results are from the RTX 5080 laptop, Mac results from the M6 Mac mini.
+Branches `quality-2026-12-24` and then `deep-review-fixes`, from 2.6.0 (`4fe6bd8`). Nothing is pushed, published or submitted, and no version number has changed. Windows results are from the RTX 5080 laptop, Mac results from the M6 Mac mini.
 
 The starting points were `review_2026-12-24.md`, `sprint_2026-12-24.md` and `graphics_direction_2026-12-24.md`. Every claim taken from them was checked in the source first.
 
@@ -47,9 +47,9 @@ With Reduced Motion the light rises and falls in place instead of travelling.
 
 What was proved about it:
 
-- With the switch off, frames match 2.6.0 to within 1/255.
-- `KeepsakeLightAcrossTheCut` renders one frame before 5:33, 90 frames before the cut, both sides of it, and 20 and 90 frames after it, for Family, Midnight, Reduced Motion together with Reduced Flash, and Lite. It runs without ray tracing. The light never changes a frame's mean brightness by more than 0.057 on a scale of 0 to 1. It adds no jump from the cut frame to the next one, and a replay after a seek is identical.
-- `KeepsakeRoomMatchesMesh` compares the planter, tumbler, bottle, vase, basin, towel and leaf shapes that the shader uses with the real model, and the height of the spout. It does not check where the faucet stands, the mirror's shadow, the cabinet or the windows.
+- With the switch off, the film is 2.6.0's. Measured on the final shader at 19 moments from 0:10 to 5:59, with and without rays: every pixel is within 1/255, except single stray pixels, at most 67 of 3.7 million in one picture.
+- `KeepsakeLightAcrossTheCut` renders the film from just before 5:33 to just after 5:45.5, on both sides of the cut and at the end of the glow, for Family, Midnight, Reduced Motion, Reduced Flash and Lite. It does so six times without ray tracing and five times with it. The light changes a frame's mean brightness by at most 0.063 on a scale of 0 to 1, and the flower's own by at most 0.039. The step across the cut is 0.014. Nothing is left of it at 5:45.6, and a replay after a seek is identical.
+- `KeepsakeRoomMatchesMesh` compares every shape the shader uses for the bathroom with the real model: planter, leaves, tumbler, bottle, vase, basin, towel, faucet, mirror, cabinet, windows and wall lamp.
 - Playback of 5:34 to 5:44 shows no more flicker than 2.6.0.
 
 Not done: the plan's viewing test with five fresh people. A still cannot show whether viewers notice the transfer.
@@ -64,13 +64,13 @@ Three models reviewed the diff without seeing each other's findings: Gemini Heli
 
 Sol tried and failed to break the Solo transport, the orbital cut, the CUDA and Tensor comparisons, Mac film time, the blur worker, the shader lists and the light's constants.
 
-Sonnet then reviewed `7ae751e` and the smaller shader, `8024742`, in a fresh session. It confirmed no defect that affects the film or the dialogs. It checked every place that chooses a leaf pipeline and found no other material that can reach one. It named one narrow case that stays as it is: if graphics fail for good between asking for a dialog and the next frame, that request is lost, and asking again works.
+Sonnet then reviewed `7ae751e` and the smaller shader, `8024742`, in a fresh session. It confirmed no defect that affects the film or the dialogs. It checked every place that chooses a leaf pipeline and found no other material that can reach one. It named one narrow case, a dialog request lost when graphics fail for good before the next frame. That is fixed since; see Deep review.
 
 ## Performance
 
 Times are GPU milliseconds a frame. Lower is better.
 
-**Windows, light off against on, RTX 5080 laptop.** `--keepsake-cost` alternates 24 frames without the light and 24 with it, so clock changes reach both sides. Each figure is the median of three runs. The test leaves the film's default upscaling requested (DLSS Quality and Ray Reconstruction) and does not record whether the card used it, so the sizes below are output sizes.
+**Windows, light off against on, RTX 5080 laptop.** `--keepsake-cost` alternates 24 frames without the light and 24 with it, so clock changes reach both sides. Each figure is the median of three runs. The film's default upscaling was on: DLSS Quality drew Lite at 640 × 360 for 960 × 540 and Showcase at 1707 × 960 for 2560 × 1440. The sizes below are output sizes. The figures are from before the deep-review fixes; afterwards the test was run again for its labels only, because the PC was busy and its graphics card held to 65 of 175 W.
 
 | Path | 336 s | 340 s | 347 s | 354 s |
 | --- | --- | --- | --- | --- |
@@ -104,24 +104,24 @@ Earlier runs showed up to 4 ms more at p95 at 336 s. That was the test and not t
 
 ## Package size
 
-A test package was built from `6c5c6d9` with all 40 shader databases. It is **471,596,262 bytes, 37.9 MB smaller than 2.6.0** (509,470,439), and 39.4 MB under the limit of 511,000,000. It still carries version 2.6.0.0 and has not been uploaded, so it is for testing only. A release needs a new version number and new databases.
+The final test package was built from `bbfc437` with all 40 shader databases. It is **472,248,483 bytes, 37.2 MB smaller than 2.6.0** (509,470,439), and 38.8 MB under the limit of 511,000,000. It still carries version 2.6.0.0 and has not been uploaded, so it is for testing only.
 
 | Part, compressed | 2.6.0 | Test package | Change |
 | --- | --- | --- | --- |
-| 16 AMD databases | 89.6 MB | 66.2 MB | −23.4 MB |
-| Three Intel databases | 36.3 MB | 26.1 MB | −10.2 MB |
-| 21 NVIDIA databases | 86.8 MB | 83.4 MB | −3.4 MB |
+| 16 AMD databases | 89.6 MB | 66.6 MB | −23.0 MB |
+| Three Intel databases | 36.3 MB | 26.3 MB | −10.0 MB |
+| 21 NVIDIA databases | 86.8 MB | 83.4 MB | −3.3 MB |
 | Shader files | 4.1 MB | 3.3 MB | −0.8 MB |
-| Everything else | 292.7 MB | 292.6 MB | −0.1 MB |
+| Everything else | 292.7 MB | 292.6 MB | 0.0 MB |
 
 | Check | Result |
 | --- | --- |
 | Database audit, and strict package check with the limit unchanged | Passed, 40 databases with 2,952 pipelines |
 | Files in the package | The same list as 2.6.0 |
 | Installer and ZIP tests | Passed |
-| Player from the package: six Showcase runs, one Lite, one with software rendering | All exit cleanly. Showcase takes 71 of its 80 pipelines from the database. The first start took 33 s and later ones about 7 s, as in 2.6.0. One run took 6.6 s to close; it did not happen again |
+| Player from the package: six Showcase runs, one Lite, one with software rendering | All eight exit cleanly, no window was seen, and the package files are unchanged. Showcase takes 71 of its 80 pipelines from the database. In the package before this one, built from `fa08ea9`, the first three players logged a clean shutdown but were still in memory when the 170 s limit ended them. That did not happen again in 38 later runs of the new players. The project's own note describes the driver finishing its shader work at that point after a cold start |
 
-**Speed of the two packages at 1:28, Showcase with rays, RTX 5080.** Eight alternating runs each with the quality locked gave a median of 23.3 ms for the new package and 23.6 ms for 2.6.0. That scene is close to the point where the app lowers its quality by itself. In another eight runs each without the lock, both versions did so twice.
+**Speed of the first test package at 1:28, Showcase with rays, RTX 5080.** Eight alternating runs each with the quality locked gave a median of 23.3 ms for the new package and 23.6 ms for 2.6.0. That scene is close to the point where the app lowers its quality by itself. In another eight runs each without the lock, both versions did so twice.
 
 ### The estimate before it
 
@@ -135,185 +135,190 @@ The risk was the 40 shader databases, because each holds its own copy of every s
 | Intel BMG | 12.22 MB | +0.18 MB | −3.29 MB |
 | Intel PTL | 10.51 MB | not measured | −3.24 MB |
 
-The first version would have grown the package by about 4 MB, past the limit. The shader files themselves are 0.8 MB smaller. Scaled to all 40 databases, the estimate was about 37 MB less than 2.6.0. The test package confirmed it.
+The first version would have grown the package by about 4 MB, past the limit. The shader files themselves are 0.8 MB smaller. Scaled to all 40 databases, the estimate was about 37 MB less than 2.6.0. The test packages confirmed it.
 
 The saving comes from the pipelines for leaves. They compiled all 42 materials and only ever draw two. Sixty frames, thirty moments of the film with and without ray tracing, were compared before and after: 54 are identical, five differ by 1/255 and one has a single different pixel. The first step, which gave the bathroom mirror a cheaper sky, changed only the mirror's bright rim.
 
 ## Validation
 
-**Windows**, on `8024742`:
+**RTX 5080 PC**, on `bbfc437`, 25 December. Both builds hold the DirectX Agility SDK and the Shader Model 6.10 shaders, as the package does:
 
 | Check | Result |
 | --- | --- |
 | Both builds, `x64-release` and `x64-hardware` | Built without errors |
-| Unit tests | 79 of 79 |
-| `ctest` on the hardware build | 18 of 18, including the full GPU suite, captures and the film stress test |
-| Comparisons, orbit, motion blur, the light across the cut | Each has its own test in the GPU suite. The off switch is checked by the unit test `KeepsakeLightSwitch` and inside `KeepsakeLightAcrossTheCut` |
+| Unit tests | 82 of 82 in each build |
+| `ctest`, both builds | 18 of 18 in each, every test on the first try |
 
-`BooFilmStress` failed once earlier in the day. On the first run after a shader change, recovering from a lost GPU took 34.5 s against a limit of 30 s, because the driver compiled the new shaders in the middle of it. Every later run passed; the first of them recovered in 5.4 s. 2.6.0 also failed its own first run on the same day, for memory growth. The limit was not changed.
+An earlier round that day does not count. The links to the two DirectX packages were missing when CMake last ran, so both builds lacked those two parts. CMake reports that, but does not stop. The capture for the shader databases failed on it, both builds were made again, and every test was repeated.
 
-**Mac**, on the same shaders:
+In the rounds before, on `fa08ea9`, three tests with time limits did not always pass: `BooWorkerIsolation`, `BooResultsDialog` and `BooResultsWorker`. They start other programs and give each step from about one to a few seconds. On this PC, Windows itself stalled meanwhile: at times it took 9 to 13 s to start any program, its own `cmd` and `whoami` included, where 0.05 s is normal. In one such moment over 300 threads waited while the processor was 8 % busy. In `x64-release`, `BooResultsWorker` missed its first three tries and then passed two of five; `BooResultsDialog` passed four of eight and `BooWorkerIsolation` six of seven. Ten more runs, five in each build, recorded a timeline while a shader database was compiling. All ten missed a limit, eight of them the 2 s for starting the helper. The code of the benchmark's helper is that of 2.6.0, and no limit was changed.
+
+The player gives that helper 5 s to start, as in 2.6.0. A stall like this can therefore also end a benchmark in the player with a time limit message.
+
+**Mac**, on `fa08ea9`, shaders fetched again, with much other work running on it:
 
 | Check | Result |
 | --- | --- |
-| Plain and parity builds | Built without errors |
-| `check.sh` | Passed. 1440p profile: median 10.7 ms, p95 13.5 ms |
-| Windows frames at 336, 342 and 347 s | Matched at 46.9, 47.5 and 50.4 dB |
-| The other 27 reference frames | Not touched, all still met |
-| Self-tests run on the final shaders | Passed: dashboard, fog, temporal, director, and the ray gates for receivers, lighting, city, high path, deformation, glass and split |
-| Self-tests last run on `7ae751e`, one shader change earlier | Passed then: transport, captions and soundtrack, which draw nothing; and clean output, motion blur, film codec, sandbox, denoising, interpolation, live dashboard and live input in both editions, which draw the film and are to be run again before a release |
+| Plain and parity builds | Built without errors. Type check without errors or warnings |
+| Self-tests without a window | 40 of 40, with Metal's own validation switched on and no error from it |
+| Command-line checks | 74 of 74 |
+| `check.sh --reuse-build` | Passed, with every reference frame met |
+| Window tests: live input in both editions, live interpolation | Passed |
+| Window test: live dashboard | Not reliable on the busy Mac. Of eight runs, four stopped at the neural comparison and four got past it. Two of those four were followed to the end, and passed |
+
+The dashboard test gives the neural comparison 5 s. That includes the time macOS takes to prepare the model for the Neural Engine. On its own the comparison took about 2.5 s in four runs and 17.3 s in a fifth, with the same picture quality (32.35 dB). Its code is that of 2.6.0. The limit was not changed.
 
 `--selftest-ray-lighting` cannot check 342 or 347 s, because it needs visible sky. 2.6.0 has the same limit.
 
-**RTX 4060 laptop** (RTX 4060 Laptop GPU and Intel Iris Xe), with the same Windows build. A live stream was running on that laptop, so the tests ran at low priority on a Windows desktop that is never shown. **Its speed figures do not count.**
+**RTX 4060 laptop** (RTX 4060 Laptop GPU and Intel Iris Xe), with the Windows builds of `fa08ea9`. A live stream was running on it, so the tests ran on a Windows desktop that is never shown. **Its speed figures do not count.**
 
 | Check | Result |
 | --- | --- |
-| Unit tests | 79 of 79 |
-| GPU suite, one process for each test | 26 of 26. The Spout test was left out, because OBS on that laptop could have shown its picture |
-| Player on the RTX 4060 | Lite at 1:40, 5:36 and 5:47, and Showcase with rays at 5:36 and 5:47: no warnings or errors |
-| Player on the Iris Xe | Lite at 5:36 and 5:47, both versions: no errors. One warning, that `--lock-quality` is ignored on integrated graphics, as intended |
-| Pictures at 336, 339, 342 and 347 s, with and without rays, against the RTX 5080 | Seven of eight match at 67 dB or better. The eighth, 336 s with rays, is slightly brighter on the 4060 (35.7 dB) |
+| Unit tests | 82 of 82 in each build |
+| GPU suite, one process for each test | 27 tests in each build, none failed. `CodecPicturesStayInStep` had no late picture to judge in `x64-hardware` and passed in `x64-release`. The Spout and stress tests were left out because of the stream |
+| Film, trilogy and interactive captures | Passed, `x64-hardware` |
+| `StreamlineClosesWhileItsThreadSleeps`, on the code of `bbfc437` before its last small changes | Passed twice |
 
-- The brighter frame is not a fault. Volumetric fog is on by default only for the RTX 5080, a rule from 2.4.0. With `--no-froxel-fog` on the 5080, that frame matches the 4060 at 78.9 dB.
-- The first start took 118 s with 2.6.0 and 95 s with this version, while the driver compiled the shaders. Later starts took 15 to 18 s. After its first run, each version also stayed in memory for more than a minute after closing, past the test's time limit, so the script ended both. Later runs were gone after a second.
-- On the Iris Xe in Lite at 347 s, four alternating rounds gave a median of 8.8 ms for 2.6.0, 8.8 ms with the light off and 9.8 ms with it on. At 336 s there was no difference. This is a hint of the cost, not a measurement.
-- Not done there: pictures from the Iris Xe, and speed on an idle laptop.
+**Speed against 2.6.0**, the players of the two packages in turns on the RTX 5080 PC, quality locked, 1280 × 720 window, hidden. Median GPU time for a frame:
+
+| Preset and moment | Runs each | 2.6.0 | New |
+| --- | --- | --- | --- |
+| Lite, 1:28 | 6 | 1.13 ms | 1.18 ms |
+| Lite, 5:42 | 6 | 1.02 ms | 0.98 ms |
+| Showcase with rays, 1:28 | 3 | 28.3 ms | 26.7 ms |
+| Showcase with rays, 5:42 | 3 | 24.0 ms | 22.1 ms |
+
+Single runs differ far more than the two versions do, in Showcase from 19 to 50 ms, because of the stalls and because the card is held to about 65 W of its 175. So these figures show no slowdown, and prove no gain. The new package was built from `fa08ea9`; the one later change only touches closing.
 
 ## Deep review
 
-After the test package, the finished work (`b4ec025`) went to two more reviewers that had not seen it: Codex (gpt-6.3-astra) and Gemini Neon. Each read four areas on its own: the Windows app, the renderer and scene shader, the Mac player, and tests, tools, packaging and documents. Codex reported 87 findings and about two dozen shorter notes; Neon reported 49 in five reports (its renderer area was split in two after the first run ended with nothing after 40 minutes). Many are the same finding twice.
+After the test package, the finished work (`b4ec025`) went to two more reviewers that had not seen it: Codex (gpt-6.3-astra) and Gemini Neon. Each read four areas on its own: the Windows app, the renderer and scene shader, the Mac player, and tests, tools, packaging and documents. Codex reported 87 findings and about two dozen shorter notes; Neon reported 49 in five reports. Many are the same finding twice.
 
-Nothing was taken on trust. Six readers then went through every Codex claim in the source and compared it with 2.6.0. Neon's claims, and the claims that weigh most, were read by hand. Nothing was built or run for this section except the checks named under "Fixed in this pass", so a finding marked "by reading" has not been seen on screen.
+Nothing was taken on trust. Six readers then went through every Codex claim in the source and compared it with 2.6.0. Neon's claims, and the claims that weigh most, were read by hand.
 
-**Result.** Two findings weigh medium, and both come from this change. No finding is worse. Most of the rest are small, were already in 2.6.0, or concern what a test proves. Four claims were wrong.
+**Result.** Two findings weighed medium, and both came from this change. No finding was worse. Most of the rest were small, were already in 2.6.0, or concerned what a test proves. Three claims were wrong.
 
-### Fixed in this pass
+**Everything that was confirmed is fixed, new or old,** on the branch `deep-review-fixes`, except the points under "Left as designed". The fixes themselves were then read in five rounds, one after the other, each by a reviewer that had not written them: Sonnet, Gemini Carbon, Sonnet, Codex and Sonnet. What each round confirmed was fixed and tested before the next. A last code review of the whole change, in two passes, found no important issues. Fable then read the same range on its own and called it ready to ship. The one fix made after that, for the crash while closing (`bbfc437`), was read twice by Sonnet; the first reading led to a stricter test, the second found nothing.
 
-| Finding | What was done | Proof |
+### Fixed: new in this change
+
+| What went wrong | Now | Proof |
 | --- | --- | --- |
-| **Medium, new.** The Store package checks took their shader names only from a search of the source. The list was longer than 2.6.0's, but no name was guaranteed any more, and the strict check no longer named the three SM 6.10 shaders (Codex D14) | The 47 names that 2.6.0 listed by hand are pinned in `tools/shader_inventory.py` and stay required whatever the search finds. The tool fails if its search loses one. `verify_store_package.ps1 -Strict` names the three SM 6.10 shaders again | Tool tests 9 of 9. The strict check passes on the test package (471,596,262 bytes) and on its staged folder. On a copy of that folder it fails when an SM 6.10 shader, a pinned shader, or a shader 2.6.0 never listed is taken out |
-| The inventory tool accepted an empty SM 6.10 or test-rig shader (Codex D15) | It now reports one | Tool test |
-| Neon then reviewed this fix itself. It confirmed that the 47 names equal 2.6.0's lists and that no package 2.6.0 refused can pass now, and found four small gaps | All four are closed: the two scripts check the tool's exit code before they read its answer and no longer count an empty answer as one name, the tool reads only files, and two tests were added | `make-msix.ps1` packed the staged folder again and its own check passed (473,070,218 bytes before Store compression, the same as before). The strict check still fails on a copy with a shader taken out |
-| Wrong or too strong sentences in this document, `README.md`, `CHANGELOG.md`, `docs/USER_GUIDE.md`, `PRIVACY.md` and the Mac README | Corrected in place; the list is under "Documents" below | Each new sentence was checked against the code line it describes |
+| **Medium.** The Store package checks took their shader names only from a search of the source. The list was longer than 2.6.0's, but no name was guaranteed any more, and the strict check no longer named the three SM 6.10 shaders (Codex D14, D15) | The 47 names that 2.6.0 listed by hand are pinned in `tools/shader_inventory.py`. The tool fails if its search loses one or an optional shader is empty. `verify_store_package.ps1 -Strict` names the three SM 6.10 shaders again | Tool tests 9 of 9. The strict check fails on a copy of the package folder with an SM 6.10 shader, a pinned shader, or a shader 2.6.0 never listed taken out |
+| **Medium.** With ray tracing, the city's windows dimmed when seen directly (5:34 to 5:38.5) but kept their full light in reflections and through the orchid's glass. Reflected petals had no lit veins, and the counter seen through the vase had no warm pool (Codex B2; Neon) | Every traced hit gets the same light as the surface seen directly, the path-traced bounce light included. The Mac's optional ray path uses the same shader | Pictures at 5:36, 5:38, 5:40 and 5:43 before and after. The source test `KeepsakeLightReachesTracedHits` fails if one of the calls is dropped. `KeepsakeLightAcrossTheCut` now runs with rays as well |
+| A controller's first benchmark request with the camera on only switched the camera off (Codex A6, D4; Neon) | The request waits for the clean frame, is checked again and then runs. The dialog opens once, however often it was asked for meanwhile (Carbon; Neon) | By reading. The waiting rule and the single opening have unit tests; no test drives the main loop with a camera |
+| After a menu had stopped the camera, one more frame could show its last picture (Codex A1, D2; Neon). A dialog could be released by a frame that Windows reported as hidden (Codex A-U1) | The frame drawn after a stop never holds the picture. A hidden frame releases a dialog only if no camera picture is on the glass | Unit tests for `CameraSession` and `DialogsAfterCleanFrame` |
+| A controller's exit prompt that waited for a clean frame could appear later, out of place (Neon). Ctrl+L twice while loading opened the portal twice, and two dialogs could swap (Codex A7; Neon). A dialog accepted just before a permanent graphics failure was lost (Codex A8) | The prompt is dropped when focus, full screen, Explore or a comparison has changed. Each request opens one dialog, in the order asked, also after a failure | Unit tests for the order and for asking twice |
+| A camera start that was refused at once could reopen on a waiting W (Codex A5) | It stays refused until the next frame | Unit test |
+| Bathroom without ray tracing: the vanity shaded a wedge of floor it does not cover and let sun onto the wall under it, the counter's front edge had a dark line, and the round vase jumped where its bent view left the screen (Codex B6, B8; Neon). With the sun moved by hand, leaves, the mirror and things on the counter threw wrong shadows (Codex B7; Neon) | The vanity shadows as the box it is, the line and the jump are gone, and the drawn shadows follow a hand-moved sun or stay away | Pictures before and after. `KeepsakeRoomMatchesMesh` compares the box with the model |
+| The copied area behind glass was padded for the old bending reach, 11.4 % of the height, while the new reach is up to 18.2 % (Codex; Neon) | Padded for the full reach | `GlassSnapshotCoversRefractionReach` reads both numbers from the source |
+| The petals' soft glow was not smoothed where a petal is a few pixels wide (Neon) | It is filtered like the bright strand | By reading |
+| The end of a hardware Solo could move the picture back by up to 1/60 s (Codex A12, D9; Neon) | Ending or stepping forward never shows an earlier picture | Unit test |
+| Mac: full size could return in the middle of an act, and frames in flight at the old size counted towards the new one (Codex C2, C3; Neon). Full size could also return with ray tracing, with interpolation, while paused or while the window was being resized, where nothing is measured that could bring it down again (Neon) | Full size returns only at a change of act and only where frames are measured. Old-size frames do not count | Self-test for motion blur and resolution |
+| Mac, Terminal only: `--seconds 359.99999` played from 0:00, and `--profile <height> --seconds 1e15` stopped the process (Codex C12, C-T3, D10) | Out-of-range times are refused before anything is drawn, and so is an unknown word, also in the self-tests and profiles, which used to ignore both (Carbon). An empty language is refused too (Sonnet) | 74 command-line checks |
 
-### New in this change, still open
+### Fixed: already in 2.6.0
 
-| What goes wrong | Where | Weight |
+| What went wrong | Now | Proof |
 | --- | --- | --- |
-| **With ray tracing, the city's windows dim when seen directly (5:34 to 5:38.5) but keep their full light in reflections and through the orchid's glass.** The dimming is applied only to the surface the camera sees. The same holds for the flower's lit veins and for the warm pool on the counter: a reflection of the flower has no veins, and the counter seen through the vase has no pool. The same shader is the Mac's optional ray path. `KeepsakeLightAcrossTheCut` runs without rays, so no test sees it (Codex B2; Neon) | `assets/shaders/m2_mesh.hlsl:2676–2699`, `:2816–2826`, `:2530`; the single calls are at `:3990`, `:4975`, `:4789` | Medium for the windows, low for the veins and the pool |
-| With the webcam picture on and the film paused, the first benchmark gesture on a controller only switches the camera off. The request is then dropped; a second gesture works (Codex A6, D4; Neon) | `src/app/main.cpp:3179–3180`: two values are reset every frame | Low, certain |
-| After a menu has stopped the camera, one more frame can show the last camera picture with its red label (Codex A1, D2; Neon) | `src/app/main.cpp:4622–4662` | Low |
-| A controller's exit prompt that waited for a frame without the camera can appear later, after the situation it was asked in has gone (Neon) | `src/app/main.cpp:4759–4769` | Low |
-| Ctrl+L pressed again while the first frame is being drawn opens the world portal twice in a row (Codex A7; Neon) | `src/app/window.cpp:787–795`, `include/boo/camera_session.hpp:100–109` | Low |
-| A camera start that is refused at once does not mark the request as refused (Codex A5). Needs four stuck camera sessions and two presses in one frame | `include/boo/camera_session.hpp` | Low |
-| Bathroom without ray tracing, the drawn shadows: the vanity shades a wedge of floor that its real shape does not cover, and lets sun onto the wall under it that its underside would block; the top 4 mm of the counter's front edge is 35 % darker, with a hard step; the round vase switches abruptly to the room's reflection when its bent view leaves the screen (Codex B6, B8; Neon) | `assets/shaders/m2_mesh.hlsl:3602–3610`, `:3639`, `:3366–3372` | Low. Whether a frame of the film shows any of them is not settled |
-| The same shadows with the sun moved by hand in Explore: leaf shadows come loose from the plant, things on the counter can shade the drawers through the marble, and the mirror can shade a wall the sun reaches (Codex B7; Neon) | `assets/shaders/m2_mesh.hlsl:3588–3600`, `:3554`, `:3582–3587` | Low. Explore only |
-| Without ray tracing, the vase's glass length through its two thin walls is worked out and then overruled by the older minimum of 28 mm, so the vase is still tinted as solid glass, as in 2.6.0 (Neon) | `assets/shaders/m2_mesh.hlsl:4906–4907` | Low. A choice of look, not a fault on screen |
-| The copied area behind glass is padded for the old bending reach (11.4 % of the height) and the new reach is up to 18.2 % for the vase and 14.8 % at a petal's edge. Past the copied area the shader reads an older picture (Codex; Neon, which rated it high) | `src/render/trilogy_renderer.cpp:4223` | Low, and not shown to reach the screen. One constant |
-| Mac: full size can return in the middle of an act if the window was being resized, or 120 Hz interpolation dropped out, when the act began. Frames still in flight at the old size use up to two of the five warm-up frames (Codex C2, C3; Neon) | `platform/mac-taipei/FilmMeshPass.swift:404–411` | Low. Only above 1080 lines |
-| Mac, Terminal only: `--seconds 359.99999` plays from 0:00, and `--profile <height> --seconds 1e15` stops the process. 2.6.0 refused both (Codex C12, D10) | `platform/mac-taipei/main.swift:2038`, `FilmRenderer.swift:265` | Low. By reading, not run |
+| A camera bookmark (F2 to F7) inside the Codec Solo kept the Solo's hidden range: F2 showed 4:13.5 instead of 5:43.5 (Codex A10, D7; Neon). The number keys kept a dashboard Solo's switched-off engines (Codex A13) | Both leave the dashboard Solo completely | By reading; the clock's part has unit tests |
+| A Solo that had ended started by itself after the NPU comparison (Codex A14). `--start-seconds` could start outside a Solo (Codex A11) | It comes back where it stopped, at rest. The start stays inside the Solo | Unit tests of the clock |
+| The built-in score drifted from the picture across pauses and Explore, and could miss a seek while the audio device changed (Codex A15, A16) | It is lined up again whenever play resumes. Songs play on as before | By reading |
+| Closing the window while graphics work was running left the camera on behind a hidden window (Codex A3). A W meant to stop the camera could be dropped by a drag or a lost focus (Codex A4, D1). A device could be switched on just after a stop (Codex A2) | Closing stops the camera at once. A dropped W stops it too. The stop is checked before and after the device is switched on | Unit tests with a fake camera |
+| In rare cases the player crashed while closing. NVIDIA's Streamline waits one second for a background thread, then unloads its library either way; on a stalled PC that thread woke up in code that was gone. Found while comparing with 2.6.0, whose player crashed this way once in 25 runs | The library stays loaded until exit when that wait may have run out | `StreamlineClosesWhileItsThreadSleeps`. The old code crashes in it every time |
+| The motion blur pipeline was looked up in the shader database after its root signature existed, the order the project's own note says must miss (Neon) | It is looked up like the others | In the new capture the blur has its own pipeline. The player now finds 71 of 80 pipelines in the database; 2.6.0 found 70 of 79 |
+| A start-up worker that could not be started sent the film to its fallback (Codex B3; Neon) | That pipeline compiles in place | `PipelineCompilerInlineFallbackWhenThreadFails` |
+| The Earth shot made the caustic field while paused and claimed baked cloth (Codex B4, B9; Neon). The Solo Tensor wipe and the neural "shading solo" view cancelled each other (Codex B11). The off-screen helper that draws the director comparison had its own copy of the player's rules (Codex B10; Carbon) | Fixed; the helper asks the player's own function | `OrbitalShotLeavesCityWorkIdle` for the field; the rest by reading |
+| A video of the viewer's own was given up after 3.5 s. Found while testing: on this PC 12 of 878 openings took longer, the slowest 19.9 s, because Windows had parked 22 of the 24 cores | A file gets 30 s, a camera 3.5 s as before. The film plays on meanwhile, and a file that opens late does not replace what the viewer has chosen since (Sonnet) | Unit tests of both limits and of the viewer's choice |
+| One late picture from the video encoder made the live encoder view flicker to its substitute | The last picture stays until it is 0.4 s old | `CodecPicturesStayInStep`. Four versions of the source broken on purpose all fail it |
+| Absurd start times and cue lengths could overflow (Codex A18) | Capped at a day, or refused | Unit test |
+| Neither package check refused an extra shader file (Codex D13; Neon) | Both do, in any folder of the package, and an empty shader for tensor cores as well | A copy of the package folder with one leftover shader was packed again on the final code. It was refused by name, and no package was left behind |
+| A dropped file was handled apart from the keys, so it could overtake one pressed before it. A view chosen while a video was still opening could be replaced by the video (Codex) | A drop waits in line with the keys. A chosen view stays | Unit tests; the choice in the main loop by reading |
+| In Explore without rays, with the sun below the horizon, the counter cast no shadow on what stands above it (Codex). The first fix missed points far above the counter, the things on it and the tap (Sonnet) | All of them do, up to the ceiling. In the film the sun never stands there | Pictures at 5:47 with the sun forced below the horizon. Of 20 film pictures, with and without rays, 19 are the same byte for byte with the old and the new shader; the 20th shows live figures, which differ in every run |
+| Mac: playback stopped by something else in the last 50 ms still counted as the end, and `--bphys-dump` accepted a time just past the film (Codex) | Fixed | Transport self-test, command-line check |
+| Mac playback: Next Act could skip an act just before a boundary (Codex C10), `.` on the finished film stepped back (C4, C9), a pause, Reduce Motion, Reduce Flashing or a change of edition could leave a streak (C7, C8; Neon), and an interruption in the last half second counted as the end (C11; Neon) | Fixed | Transport, temporal and interpolation self-tests |
+| Mac sound: a song longer than six minutes stopped driving the picture (Codex C17), a replaced file kept its old analysis (C16), a damaged song of up to six minutes drove nothing, and one lookup in 53 read the block before (C15) | Up to 60 minutes are followed, starting as soon as the first six are read. A replaced file is analysed again. What can be read of a damaged song is used | Soundtrack self-test, with a FLAC that really fails while reading |
+| Mac: the C++ scene leaked when start-up failed late (C20), the technology display kept itself alive (C-T6), captures named a caustic source for the Earth shot (C-T5), a lead before the film's start was accepted (C-T4), and an unknown word after `--scene` became a file name (D11) | Fixed | Command-line checks; the rest by reading |
 
-### Already in 2.6.0
+### Tests that proved less than this document said
 
-None of these is a regression. The first seven are worth fixing with the list above.
+None of these changed the film. Each was a place where a later mistake could pass unnoticed.
 
-| What goes wrong | Where | Weight |
+| Test or tool | The gap | Now |
 | --- | --- | --- |
-| Click the CODC pill, then press a camera bookmark (F2 to F7): the bookmark's camera sits over the wrong part of the film (F2 gives 253.5 s, not 343.5 s) and the film loops 245 to 275 s underneath (Codex A10, D7; Neon) | `src/app/main.cpp:1114–1118` | Low, the most visible |
-| Closing the window while a resize or quality change is still working hides the window and leaves the camera on until that work ends (Codex A3) | `src/app/window.cpp:571–576` | Low |
-| A `W` meant to stop the camera is dropped if the window is dragged or loses focus in the same frame. The label stays on, so the viewer can see it (Codex A4, D1) | `src/app/window.cpp:461–466`, `:859–860` | Low |
-| Motion blur is the only compute pipeline created root signature first. `include/boo/d3d12_psdb_helpers.hpp` says that order makes the bundled shader database miss, so it is probably compiled again at every start (Neon) | `src/render/motion_blur.cpp:76–83` | Low. By reading; the miss was not measured |
-| Mac: with your own song longer than six minutes, the picture stops answering the music after the song's sixth minute, until the song loops (Codex C17) | `platform/mac-taipei/Soundtrack.swift:371–372` | Low |
-| Mac: a song file replaced on disk and opened again in the same session is drawn from the old analysis (Codex C16) | `platform/mac-taipei/Soundtrack.swift:301–303` | Low |
-| Mac: Next Act skips an act when pressed within 10 ms of a boundary. Paused on the last frame of an act, that is the usual case (Codex C10) | `platform/mac-taipei/Transport.swift:313–317` | Low |
-| Mac: `.` on the finished film steps the picture back one frame, and a refused step still resets motion history. 2.6.0 stepped back too (Codex C4, C9; Neon) | `platform/mac-taipei/Transport.swift` | Low |
-| Mac: switching Reduce Motion off during playback can streak one frame when temporal upscaling or ray denoising is on (Neon; Codex C7) | `platform/mac-taipei/main.swift:466–467` | Low |
-| A device can be activated just after a stop was asked for. No picture is published (Codex A2) | `src/media/media_foundation_input.cpp:570–588` | Low |
-| The number keys do not clear a pill's Solo, so the CUDA Solo can run with CUDA switched off. A Solo that had ended starts playing by itself after the NPU comparison when looping is on (Codex A13, A14) | `src/app/main.cpp:3831–3845`, `:2751–2758` | Low |
-| The built-in score moves on for 12 ms after a pause and during Explore, so it can drift from the picture (Codex A15) | `src/audio/engine.cpp:1079`, `:2307–2321` | Low |
-| The dashboard says BAKED CLOTH during the Earth shot (Codex B9; Neon) | `src/render/trilogy_renderer.cpp:4517–4531` | Low |
-| The Solo Tensor wipe and the neural "shading solo" view cancel each other, and the left half is then labelled NEURAL ON without it (Codex B11). The Store package does carry the SM 6.10 shader this needs | `src/render/m1_taipei_slice.cpp:214–218` | Low |
-| A start-up worker that cannot be started sends the film to its fallback (Codex B3; Neon). The same unguarded start is made more than a dozen times earlier in the same start-up | `src/core/pipeline_compiler.cpp:46–55` | Low |
-| Neither package check refuses an extra shader file (Codex D13; Neon) | `scripts/verify_store_package.ps1` | Low |
-
-About twenty more were confirmed by reading and change nothing a viewer can see, or need a command line no one uses: Codex A8, A11, A16, A17, A18, A20, B4, B10, C1, C8, C11, C13, C14, C15, C20, the Mac notes T4 to T6, D12 and D32, and Neon's out-of-range times on the Mac.
-
-### Tests that prove less than this document said
-
-None of these changes the film. Each is a place where a later mistake could pass unnoticed.
-
-| Test or tool | The gap |
-| --- | --- |
-| Three window tests (`neverTookForeground`) | Relaxed in this change so that the PC's owner can switch windows during a run. They now also pass if a test window took the foreground and lost it to another program (Codex D26; Neon). The proof to restore: count activations of the test's own windows |
-| Both test programs | A dedicated suite with a mistyped `--only` name, or `--part 80/80`, runs no test and exits 0 (Codex D16, A21, B13; Neon). The registered runs pass neither option |
-| `KeepsakeLightAcrossTheCut` | Rays are off. Its 0.01 limit compares the cut frame with the next one, not the frame before with the cut. Nothing checks the end at 5:45.5. Reduced Flash is tested only together with Reduced Motion (Codex B-T1, D27; Neon) |
-| `KeepsakeLightCost` | Prints "with rays" from what was asked, not from what ran, and prints no size (Codex D23, B12; Neon). On this PC the rows with rays are 19 to 32 ms against 4.5 to 8.8 ms, so rays did run |
-| `OrbitalShotLeavesCityWorkIdle` | Its workout setting releases no birds, and "idle" is read from a flag (Codex D25, B-T2, B-T3; Neon). The check on the four authored birds does fail without the fix |
-| `ComparisonsChangeOneThing` | Tests the off-screen copy of the fix, not the live player's three lines, and passes where CUDA or the tensor path is missing (Codex D24; Neon) |
-| `KeepsakeRoomMatchesMesh` | Does not check the faucet's place, the mirror's shadow, the cabinet or the windows (Codex D28; Neon) |
-| Camera unit tests | A late cancel can reach a fake camera whose settings have left the stack. The test can crash or fail now and then; the player is not affected (Codex A19, D18, D19; Neon) |
-| Hero video capture | A start between 286 and 300 s fails on the Earth shot, as in 2.6.0, and the raster switch has no positive check (Codex D22; Neon) |
-| Mac self-test gates | Two frames a cut cannot form an interpolation pair; live-input prints its results and does not check them; the clean-output gate accepts an older acknowledgement with the same hash (Codex C5, C6, C18, C19, C-T1, C-T2). All but one were in 2.6.0 |
+| Three window tests | Loosened in this change so that the PC's owner can switch windows during a run. They also passed if a test window took the front and lost it again (Codex D26; Neon) | They count every activation and focus message on their own windows. On a hidden desktop, a window opened in front and a window that takes the focus and gives it back both fail |
+| Both test programs | A mistyped `--only` name in a dedicated suite, or `--part 80/80`, ran no test and exited 0 (Codex D16, A21, B13; Neon) | A run without a test exits 2 with a message. 19 bad command lines checked. Every result now shows how long the test took |
+| `KeepsakeLightAcrossTheCut` | Rays were off, the step at the cut itself and the end at 5:45.5 were not checked, and Reduced Flash was tested only together with Reduced Motion (Codex B-T1, D27; Neon) | Six looks without rays and five with them, measured on the flower itself. It fails when the light goes out at the cut, when Reduced Flash alone is ignored, and when a benchmark shows the light |
+| `--keepsake-cost` | Printed "with rays" from what was asked, not from what ran, and no size (Codex D23, B12; Neon) | Prints the real sizes, the upscaling that ran, and Lite where the asked preset did not fit. It fails if a card that can trace rays did not |
+| `OrbitalShotLeavesCityWorkIdle` | Its workout setting released no birds, and "idle" was read from a flag (Codex D25, B-T2, B-T3; Neon) | Releases 24 extra birds and counts the caustic field's updates. The film enters the shot from a working city and leaves it for one, once playing and once paused. Four versions of the renderer broken on purpose all fail it |
+| `ComparisonsChangeOneThing` | Tested a copy of the live player's rules, and passed without CUDA or tensor cores (Codex D24; Neon) | Player and test share one function, `planAbComparison`. The test requires the hardware the card has and asks CUDA about the card that draws. Without CUDA it still proves that equal producers give equal pictures, and reports the rest as skipped |
+| `KeepsakeRoomMatchesMesh` | Did not check the faucet's place, the mirror's shadow, the cabinet or the windows (Codex D28; Neon) | Checks all of them. 29 copies of the shader with one shape moved or resized by 1 or 2 cm were tried, and each fails |
+| Camera and sound unit tests | A late answer could reach a fake camera that was already gone (Codex A19, D18, D19; Neon) | The fakes own what they use, and the late answer is proved to have come |
+| Hero video capture | A start between 286 and 300 s failed on the Earth shot, and the raster switch was not checked (Codex D22; Neon) | The Earth shot is expected there, and raster must report that rays are switched off |
+| Pictures drawn off screen for tests and captures | They gave the video encoder 1.5 s to start and 3 s for a picture, which a PC with parked cores exceeds: a start has taken 32 s. After a late live picture, or after an encoder that keeps copies of its first picture, the next exact one could be an older picture | They wait up to two minutes, unless the player is closing. An exact picture after a late one or after such copies starts a new stream. `CodecPicturesStayInStep` reads the number off every picture |
+| `BooFilmStress` | Its first run after a build failed on memory or on recovery time, because the graphics driver was still compiling in the background (recovery took 61 and 86 s against a limit of 30 s, or memory passed its limit) | Before it measures, it builds both of its renderers once, each on a device of its own as in the test, draws every act and gives the devices back, which waits for the driver. Iterations and limits are unchanged. The first run of a fresh build passes: shaders stored after 17.2 s, recovery in 7.1 s, memory 2,452 to 2,577 MiB. While Windows had parked most cores, recovery once took 37 s, and once a video did not open within 30 s. |
+| Unit tests that wait for another thread | Several gave up after fractions of a second, too little when Windows has parked most cores | They end with the answer and give up after 60 s. Where a short limit is the point of the test, it is unchanged, and a call that the busy PC interrupted is measured again |
+| Codec and director self-tests on the Mac | They waited for their worker after every frame, so one too slow for playback passed | They keep real time, and three attempts allow for another program holding the Mac up |
+| Other Mac self-tests | Two frames a cut could not form an interpolation pair, live input printed its results without checking them, and the clean output accepted an older frame with the same picture (Codex C5, C6, C18, C19, C-T1, C-T2) | Each now fails when the thing it names is broken |
+| Moving codec and director self-tests, live input, blur with interpolation, damaged song (Mac) | Ages ran in film time, so an answer too old for playback counted. A key test could pass with the sound stopped. Interpolation never drew a frame in the blur test. Two thirds of a second of song could go missing (Codex) | Ages are real, the film must play on after the keys, four frames in a row are drawn, and the song's length is compared exactly |
+| Window, stress, comparison and cost tests (Windows) | Windows were watched only after their creation. The stress test did not store the shader for other programs' output. The comparisons left out the live half without CUDA. The cost test read rays and size once (Codex) | Watched from before creation, with a control window that must be noticed. Stored. Always run. Read every 24 frames on both sides |
+| Package checks | They accepted the three SM 6.10 shaders beside a player that does not load them (Codex) | The packed player decides. Four cases tried on copies of the package |
 
 ### Left as designed
 
-- **Bird Camera through the Earth shot.** Neon rated it high that Bird Camera keeps the city, the caustic field and the birds running from 4:55 to 5:01. Any camera of the viewer's own has always replaced that shot (`src/render/m1_scene.cpp:27–31`, unchanged from 2.6.0), and the city then needs that work.
+- **Bird Camera through the Earth shot.** Neon rated it high that Bird Camera keeps the city, the caustic field and the birds running from 4:55 to 5:01. Any camera of the viewer's own has always replaced that shot (`isOrbitalCutaway`, unchanged from 2.6.0), and the city then needs that work.
 - **Moving or resizing the window leaves the camera on** while the picture stands still (Neon). The user guide says so.
 - **Restart inside the NPU comparison** goes to the film's start, as every other jump there does (Codex A9, D8; Neon).
 - **CUDA particles against their stand-in** are thinned, clipped and lit differently on purpose, because one side has 8,192 particles and the other at least 65,536 (Codex B1; Neon). Making them equal would understate the stand-in.
-- **The bathroom mirror without ray tracing** shows the baked dawn in its window patch, a size trade noted in the code (Codex B5). Neon adds that from 5:38.5 to 5:46 the patch is at full dawn while the real sky is still rising, and that it is darkened like a room wall. 2.6.0 drew the whole mirror from that baked dawn, so the patch is smaller now; by Neon's own reading the film's camera does not see the window in the mirror.
+- **The bathroom mirror without ray tracing** shows the baked dawn in its window patch, a size trade noted in the code (Codex B5). From 5:38.5 to 5:46 the patch is at full dawn while the real sky is still rising. 2.6.0 drew the whole mirror from that baked dawn, so the patch is smaller now; by Neon's own reading the film's camera does not see the window in the mirror.
+- **The vase without ray tracing** is tinted as solid glass, as in 2.6.0, although the light's path through its two thin walls is known (Neon). A choice of look.
 - **The light's switch has no end time.** Only the glow and the pool end at 5:45.5; the bathroom changes run to 6:00 (Codex).
-- **A Solo that does not loop stops on its own last frame.** At that end, and on a forward step or jump there, the picture can therefore go back by at most one sixtieth of a second (`src/core/clock.cpp:167–175`; Codex A12, D9; Neon). Not visible.
+- **When the sound device changes during the film,** the picture holds for one long frame (Codex A17). Sound and picture go on from the same sample, so nothing drifts.
+- **A webcam opened with `W` stays on when the view changes while it is still opening** (Fable). Its label shows, the picture does not, and `W` turns it off. 2.6.0 also keeps the camera on when the view changes.
+- **Mac: the texture comparison stays open after a key that is refused** (Fable). Cosmetic.
+- **Mac: with interpolation, captions lead the picture by one 120 Hz frame,** 8 ms (Codex C1). Not perceptible.
 
 ### Where the reviewers were wrong
 
 - **Neon:** the README is wrong about which Mac build is in the App Store. It is right: the parity build ships. The Mac README was the stale one.
 - **Neon:** a pause does not reset upscaling history on the Mac. It does, through `transport(seeking:)`.
-- **Neon:** Reduce Flashing streaks a frame like Reduce Motion. The poses do not change, so nothing can streak.
+- **Neon and Sonnet:** F12 can freeze the player for minutes, because it waits for the video encoder. It never uses the encoder. They mistook a test's picture function for the one behind F12.
 - **Neon:** line endings can break the manifest. That came from the review copy, which lacks `.gitattributes`.
+- **An earlier version of this document was wrong about Neon.** Neon said that Reduce Flashing can streak a frame like Reduce Motion. That is true: it slows the birds, the aircraft and the river camera. It is fixed.
 - **Weights.** Codex called 11 of its 16 transport findings medium, and six on the Mac; after reading, none is above low. Neon called eight renderer findings high. One is the medium finding above, one is by design, one touches only a test helper, and five are low. Codex's reports did not say which findings were already in 2.6.0: in the app, renderer and Mac areas more than half were.
 - **Details.** Codex asked to "restore the stored hardware preference" where none is stored, called a miss that heals at the next seek "permanent", and gave a wrong cause or an impossible example for three Mac test gaps. Its try/catch for the start-up worker would have hung start-up.
 
-### Not settled without running
-
-- Whether a dialog released after a present that Windows reported as hidden leaves an old camera picture on the glass (Codex).
-- Whether any frame of the film shows the vanity's floor wedge, the line on the counter's edge, the vase's step or a stale strip inside glass.
-- Whether the veins' soft glow, which is not smoothed for small petals as the strand is, shimmers on the small flower in the bathroom (Neon; `assets/shaders/m2_mesh.hlsl:3708`).
-- Whether the motion blur pipeline really misses the shader database, and what that costs at start-up.
-- Whether DLSS was active in the Showcase cost rows.
-- The two Mac command lines, which were read and not run.
-
 ### Documents
 
-Corrected in this pass: "five-second jumps" (2 and 10 s on Windows); "every cut" (the seven act starts); 44.1 kHz never drifted; the `motion_blur_cs.cso` example; what the two keepsake tests cover; "Lite, 720p" (540p); the off switch has no GPU test of its own; which Mac self-tests ran on the final shaders; the fog rule dates from 2.4.0. In `README.md`: the Lite stand-in has 2,048 particles, the parity build opens with the HUD on, it has one stage-director model, and nothing shows the clean output in a window. `CHANGELOG.md`, `PRIVACY.md` and the user guide said the camera switches off "before" a menu opens; it switches off when one opens, and only dialogs wait for a clean frame. The user guide now says the camera also stops when the window is minimized or smaller than 320 × 200. The changelog now says `--no-keepsake-light` is Windows only: on the Mac an unknown word after `--scene` becomes the picture's file name, as in 2.6.0 (Codex D11).
+Corrected in this pass: "five-second jumps" (2 and 10 s on Windows); "every cut" (the seven act starts); 44.1 kHz never drifted; the `motion_blur_cs.cso` example; what the two keepsake tests cover; "Lite, 720p" (540p); the off switch has no GPU test of its own; which Mac self-tests ran on the final shaders; the fog rule dates from 2.4.0. In `README.md`: the Lite stand-in has 2,048 particles, the parity build opens with the HUD on, it has one stage-director model, and nothing shows the clean output in a window. `CHANGELOG.md`, `PRIVACY.md` and the user guide said the camera switches off "before" a menu opens; it switches off when one opens, and only dialogs wait for a clean frame. The user guide now says the camera also stops when the window is minimized or smaller than 320 × 200. The changelog now says `--no-keepsake-light` is Windows only. On the Mac an unknown word is refused now; after `--scene` it used to become the picture's file name (Codex D11).
 
-Still stale, and left alone because they are release scripts that were not run here: `package-hud-local.sh` ends by printing "Local HUD test only", and `package-appstore.sh` prints upload steps for the plain build. The parity build made with `--hud` is the one that ships (Neon).
-
-The test package was built before these corrections, so it still carries the older changelog and user guide. Nothing else in it is affected: this pass changed no product code.
+The closing messages of the two Mac package scripts describe the right build now (Neon). The Mac comments no longer cite Windows line numbers.
 
 ## Left for later
 
 Before a release:
 
-- [x] Build all 40 shader databases and the package, and read the real size. See Package size.
+- [x] Build all 40 shader databases and the package again after the fixes, and read the real size. See Package size.
 - [x] Run it on the RTX 4060 laptop and on an Intel Iris Xe. Done during a live stream; see Validation.
 - [ ] Measure speed on that laptop when nothing is streaming, and run the Spout test there.
 - [ ] Watch 5:19 to 6:00 on a real display, in HDR too, and look for uneven frames. Every measurement here was of GPU time, not of what reached the screen.
 - [ ] Press the controller's exit button with a real webcam running. The waiting rule has unit tests, but no test drives the main loop with a camera.
 - [ ] Show the scene to five people who have not seen it, as the plan asks: do they notice the light moving into the flower?
-- [ ] Fix what the deep review found in this change, the ray-traced reflections first, then build, test and package again. See Deep review.
-- [ ] Run the eight Mac self-tests that draw the film once more on the final shaders.
+- [x] Fix what the deep review found, then build, test and package again. See Deep review.
+- [x] Run the Mac self-tests that draw the film on the final shaders.
+- [ ] Repeat the Mac's live dashboard test when little else runs there. On a busy Mac it passed only in part, because macOS sometimes needs longer than the test's 5 s to prepare the neural model.
+- [ ] Restart the RTX 5080 PC, or change its power setting for parked cores, and see whether Windows still stalls for 10 to 60 s. The stalls disturb every test with a time limit there.
 
 Ideas, none of them urgent:
 
 - [ ] Compile the city and the bathroom as separate shaders on the Mac, to win back most of the cost above.
 - [ ] Share memory between CUDA and Direct3D 12.
+- [ ] Ask Windows for a higher priority for the film's thread, or for its multimedia scheduling. On a PC that parks most cores the film then waits less. Not tried.
+- [ ] Let the live encoder view catch up after several late pictures.
 - [ ] The courier (2:46 to 2:57) and skyline (5:04 to 5:06) studies from the direction paper. Neither was started.
-- [ ] About 60 comments in `FilmMeshPass.swift` cite Windows line numbers that have moved.
 
 ## Recommendation
 
-Release this as the next feature version on both stores, after the open checks above and the fixes the deep review asks for. With ray tracing, which is how the film plays on an RTX card, the city's windows do not yet dim in reflections as they do when seen directly. Two fixes are worth having soon: the webcam no longer keeps recording behind a menu or dialog, and the Mac no longer leaves motion blur on a paused picture. Without ray tracing, the bathroom is a clear step up.
+Release this as the next feature version on both stores, after the open checks above. Two fixes are worth having soon: the webcam no longer keeps recording behind a menu or dialog, and the Mac no longer leaves motion blur on a paused picture. Without ray tracing, the bathroom is a clear step up.
 
 The one real trade is speed: the bathroom costs 0.3 to 0.8 ms more without ray tracing. If a slower GPU cannot afford that, `--no-keepsake-light` brings back the 2.6.0 picture on Windows. The Mac has no such switch.
