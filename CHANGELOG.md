@@ -2,7 +2,7 @@
 
 All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 
-## Unreleased
+## 2.7.0.0 (Windows) / 2.7.0 (macOS) — The city's light in the orchid
 
 ### Picture
 
@@ -22,6 +22,7 @@ All notable milestones implemented in accordance with `docs/SPEC_v4.md`.
 - macOS: a scene that was scaled down while something else loaded the GPU can return to full resolution at a later cut.
 - Windows: motion blur compiles during start-up instead of in the first moving frame.
 - Windows: the shaders for leaves compile only the two materials they draw. The ray-traced one is a quarter of its old size, and the shader databases shrink with it.
+- Windows: scenes without the new light are drawn by a shader without its code, so Lite runs as fast there as 2.6.0.
 - A camera preset (F2 to F7) or key 1, 2, 3, 5 or 6 leaves a Solo completely. A preset used to keep the Solo's range, so in the Codec Solo F2 showed 4:13.5 instead of 5:43.5. Keys 2, 3, 5 and 6 kept engines switched off that a dashboard Solo had switched off. Key 4 opens the NPU comparison and goes back to the Solo.
 - A Solo that has ended stays ended after the NPU comparison, and its last frame never moves the picture back.
 - The built-in score lines up with the picture again whenever play resumes, also after Explore. Songs play on as before.
