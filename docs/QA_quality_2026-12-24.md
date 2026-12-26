@@ -104,22 +104,22 @@ Earlier runs showed up to 4 ms more at p95 at 336 s. That was the test and not t
 
 ## Package size
 
-The final test package was built from `bbfc437` with all 40 shader databases. It is **472,248,483 bytes, 37.2 MB smaller than 2.6.0** (509,470,439), and 38.8 MB under the limit of 511,000,000. It still carries version 2.6.0.0 and has not been uploaded, so it is for testing only.
+The final test package was built from `d426ea0` with all 40 shader databases. It is **482,976,873 bytes, 26.5 MB smaller than 2.6.0** (509,470,439), and 28.0 MB under the limit of 511,000,000. The smaller city shader is in every database and accounts for 10.7 MB: the package before it, from `bbfc437`, had 472,248,483 bytes. It still carries version 2.6.0.0 and has not been uploaded, so it is for testing only.
 
 | Part, compressed | 2.6.0 | Test package | Change |
 | --- | --- | --- | --- |
-| 16 AMD databases | 89.6 MB | 66.6 MB | −23.0 MB |
-| Three Intel databases | 36.3 MB | 26.3 MB | −10.0 MB |
-| 21 NVIDIA databases | 86.8 MB | 83.4 MB | −3.3 MB |
-| Shader files | 4.1 MB | 3.3 MB | −0.8 MB |
+| 16 AMD databases | 89.6 MB | 69.0 MB | −20.7 MB |
+| Three Intel databases | 36.3 MB | 27.4 MB | −8.9 MB |
+| 21 NVIDIA databases | 86.8 MB | 90.5 MB | +3.7 MB |
+| Shader files | 4.1 MB | 3.5 MB | −0.6 MB |
 | Everything else | 292.7 MB | 292.6 MB | 0.0 MB |
 
 | Check | Result |
 | --- | --- |
-| Database audit, and strict package check with the limit unchanged | Passed, 40 databases with 2,952 pipelines |
-| Files in the package | The same list as 2.6.0 |
+| Database audit, and strict package check with the limit unchanged | Passed, 40 databases with 2,992 pipelines |
+| Files in the package | The same list as 2.6.0, and `m2_mesh_city_ps.cso` |
 | Installer and ZIP tests | Passed |
-| Player from the package: six Showcase runs, one Lite, one with software rendering | All eight exit cleanly, no window was seen, and the package files are unchanged. Showcase takes 71 of its 80 pipelines from the database. In the package before this one, built from `fa08ea9`, the first three players logged a clean shutdown but were still in memory when the 170 s limit ended them. That did not happen again in 38 later runs of the new players. The project's own note describes the driver finishing its shader work at that point after a cold start |
+| Player from the package: six Showcase runs, one Lite, one with software rendering | All eight exit cleanly, no window was seen, and the package files are unchanged. Showcase takes 72 of its 81 pipelines from the database. In an earlier package, built from `fa08ea9`, the first three players logged a clean shutdown but were still in memory when the 170 s limit ended them. That did not happen again in 38 later runs of the new players. The project's own note describes the driver finishing its shader work at that point after a cold start |
 
 **Speed of the first test package at 1:28, Showcase with rays, RTX 5080.** Eight alternating runs each with the quality locked gave a median of 23.3 ms for the new package and 23.6 ms for 2.6.0. That scene is close to the point where the app lowers its quality by itself. In another eight runs each without the lock, both versions did so twice.
 
@@ -141,7 +141,7 @@ The saving comes from the pipelines for leaves. They compiled all 42 materials a
 
 ## Validation
 
-**RTX 5080 PC**, on `bbfc437`, 25 December. Both builds hold the DirectX Agility SDK and the Shader Model 6.10 shaders, as the package does:
+**RTX 5080 PC**, on `d426ea0`, 25 December. Both builds hold the DirectX Agility SDK and the Shader Model 6.10 shaders, as the package does:
 
 | Check | Result |
 | --- | --- |
@@ -155,7 +155,7 @@ In the rounds before, on `fa08ea9`, three tests with time limits did not always 
 
 The player gives that helper 5 s to start, as in 2.6.0. A stall like this can therefore also end a benchmark in the player with a time limit message.
 
-**Mac**, on `fa08ea9`, shaders fetched again, with much other work running on it:
+**Mac**, on `d426ea0`: both editions built, 40 of 40 self-tests without a window passed with Metal's own validation on, and `check.sh` met every reference frame. The window and command-line tests were not repeated, because the Mac's code did not change except for one checksum. The full round before, on `fa08ea9`, with much other work running on the Mac:
 
 | Check | Result |
 | --- | --- |
@@ -200,7 +200,20 @@ Median GPU time for a frame, 2.6.0 against the new package in turns, quality loc
 | Intel Iris Xe, Lite, 1:28 | 2 | 17.6 ms | 18.7 ms |
 | Intel Iris Xe, Lite, 5:42, runs of 15 s | 4 | 15.7 ms | 15.7 ms |
 
-Lite at 1:28 takes slightly longer in the new version, by 3 % on the RTX 4060 and 6 % on the Iris Xe, and every run agrees. The RTX 5080 showed 4 % there. It does not change the frame rate: the median time between frames is 8.3 ms on the RTX 4060 and 31.7 ms on the Iris Xe with both versions. The cause has not been looked for. The other figures show no slowdown.
+Lite at 1:28 takes slightly longer in the new version, by 3 % on the RTX 4060 and 6 % on the Iris Xe, and every run agrees. The RTX 5080 showed 4 % there. It does not change the frame rate: the median time between frames is 8.3 ms on the RTX 4060 and 31.7 ms on the Iris Xe with both versions. The other figures show no slowdown.
+
+*The cause, and the fix (`d426ea0`).* The code of the keepsake light slowed the city although it does not run there, mostly `mirroredRoom()`, the bathroom mirror's reflection. With only that taken out of the main scene shader, the RTX 4060 was back at 2.63 to 2.64 ms. Moving the code elsewhere in the shader did not help. Windows now also compiles the shader without the light, as `m2_mesh_city_ps.cso`, and draws every scene with it that does not have the light. The full shader is byte for byte the one from before. If the smaller one is missing or cannot be made, the full one draws everything. The finished player, three runs each, in turns:
+
+| Card, preset and moment | 2.6.0 | Before the fix | With the fix |
+| --- | --- | --- | --- |
+| RTX 4060, Lite, 1:28 | 2.64 ms | 2.70 ms | 2.65 ms |
+| Intel Iris Xe, Lite, 1:28 | 17.70 ms | 18.64 ms | 17.79 ms |
+| RTX 4060, Lite, 5:31 to 5:37 | 3.45 ms | 3.50 ms | 3.44 ms |
+| Intel Iris Xe, Lite, 5:31 to 5:37 | 22.33 ms | 23.21 ms | 23.15 ms |
+
+One of the three Iris Xe runs with the fix took 18.81 ms at 1:28; the other two took 17.77 and 17.79 ms. The last two rows cross the point at 5:33 where the player changes to the full shader. The longest frames there are no longer than in the other two versions. The gain cannot be seen: the frame rate is the same in all three.
+
+Fourteen moments of the film, each without rays and as the player chooses, are identical to the last bit before and after the fix, in both builds. The Mac does not use the smaller shader. Of its 20 raster shaders, 19 were compiled from the old and the new source and are identical; the last one does not read the changed file.
 
 The keepsake light on the RTX 4060, off against on, median of three runs, upscaling as on the RTX 5080:
 
