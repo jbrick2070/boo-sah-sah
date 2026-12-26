@@ -175,9 +175,40 @@ The dashboard test gives the neural comparison 5 s. That includes the time macOS
 | Check | Result |
 | --- | --- |
 | Unit tests | 82 of 82 in each build |
-| GPU suite, one process for each test | 27 tests in each build, none failed. `CodecPicturesStayInStep` had no late picture to judge in `x64-hardware` and passed in `x64-release`. The Spout and stress tests were left out because of the stream |
+| GPU suite, one process for each test | 27 tests in each build, none failed. `CodecPicturesStayInStep` had no late picture to judge in `x64-hardware` and passed in `x64-release`. The Spout and stress tests were left out because of the stream; they ran later, see below |
 | Film, trilogy and interactive captures | Passed, `x64-hardware` |
 | `StreamlineClosesWhileItsThreadSleeps`, on the code of `bbfc437` before its last small changes | Passed twice |
+
+**The same laptop with nothing streaming**, on 25 December, evening. The two packages, and the test programs of the final code (`bbfc437`), again on a desktop that is never shown. Nothing of it appeared on screen.
+
+| Check | Result |
+| --- | --- |
+| Spout: send, receive, compare | Passed twice in each build |
+| The new player with Spout on | Sent pictures in all four runs. Lite took 2.71 ms with it and 2.70 ms without. In Showcase the runs differ too much to say |
+| `BooFilmStress` | **Failed in both builds** on its limit of 64 more open handles, at round 64 to 80 of 224. See below |
+
+*The stress test.* One kind of lock and shared memory, named `{2627E361-24E2-4F14-99ED-A20D0685D8DD}_v23`, grows by about one pair every second round. Of the graphics driver's files, the system's NVIDIA files and ours, only `nvspcap64.dll` contains that name. It is the recording part of the NVIDIA overlay, which is on there, and it was loaded into the test. On the RTX 5080 PC no overlay program was running, and its last run kept a level count for all 224 rounds. A copy of the test with only this limit lifted passed all 224 rounds on the laptop: recovery in 8.7 s, memory level near 2,510 MiB, and every other kind of handle level. So the growth comes from the overlay and not from this program. The test and its limit are unchanged, so it will go on failing there while the overlay is on. A run with the overlay off has not been made, because that is the owner's setting.
+
+Median GPU time for a frame, 2.6.0 against the new package in turns, quality locked, 1280 × 720 window:
+
+| Card, preset and moment | Runs each | 2.6.0 | New |
+| --- | --- | --- | --- |
+| RTX 4060, Lite, 1:28 | 3 | 2.63 ms | 2.70 ms |
+| RTX 4060, Lite, 5:42 | 3 | 2.51 ms | 2.45 ms |
+| RTX 4060, Showcase with rays, 1:28 | 3 | 30.3 ms | 29.8 ms |
+| RTX 4060, Showcase with rays, 5:42 | 3 | 40.0 ms | 40.1 ms |
+| Intel Iris Xe, Lite, 1:28 | 2 | 17.6 ms | 18.7 ms |
+| Intel Iris Xe, Lite, 5:42, runs of 15 s | 4 | 15.7 ms | 15.7 ms |
+
+Lite at 1:28 takes slightly longer in the new version, by 3 % on the RTX 4060 and 6 % on the Iris Xe, and every run agrees. The RTX 5080 showed 4 % there. It does not change the frame rate: the median time between frames is 8.3 ms on the RTX 4060 and 31.7 ms on the Iris Xe with both versions. The cause has not been looked for. The other figures show no slowdown.
+
+The keepsake light on the RTX 4060, off against on, median of three runs, upscaling as on the RTX 5080:
+
+| Path | 336 s | 340 s | 347 s | 354 s |
+| --- | --- | --- | --- | --- |
+| Lite, 540p | 3.80 → 3.81 | 2.65 → 2.84 | 2.36 → 2.43 | 2.34 → 2.40 |
+| Showcase raster, 1440p | 14.60 → 14.63 | 13.82 → 14.85 | 12.08 → 12.52 | 11.99 → 12.36 |
+| Showcase with rays, 1440p | 79.73 → 80.04 | 42.51 → 42.59 | 39.09 → 39.12 | 38.32 → 38.32 |
 
 **Speed against 2.6.0**, the players of the two packages in turns on the RTX 5080 PC, quality locked, 1280 × 720 window, hidden. Median GPU time for a frame:
 
@@ -300,7 +331,8 @@ Before a release:
 
 - [x] Build all 40 shader databases and the package again after the fixes, and read the real size. See Package size.
 - [x] Run it on the RTX 4060 laptop and on an Intel Iris Xe. Done during a live stream; see Validation.
-- [ ] Measure speed on that laptop when nothing is streaming, and run the Spout test there.
+- [x] Measure speed on that laptop when nothing is streaming, and run the Spout test there. See Validation.
+- [ ] Run `BooFilmStress` on that laptop with the NVIDIA overlay off.
 - [ ] Watch 5:19 to 6:00 on a real display, in HDR too, and look for uneven frames. Every measurement here was of GPU time, not of what reached the screen.
 - [ ] Press the controller's exit button with a real webcam running. The waiting rule has unit tests, but no test drives the main loop with a camera.
 - [ ] Show the scene to five people who have not seen it, as the plan asks: do they notice the light moving into the flower?
