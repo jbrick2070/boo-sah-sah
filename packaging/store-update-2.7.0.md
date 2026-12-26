@@ -185,8 +185,8 @@
 
 • Adegan baru: saat kota menjadi gelap (5:34), cahayanya mengalir ke anggrek kaca lalu ke kamar mandi.
 • Kaca lebih nyata: kelopak dan vas membiaskan apa yang ada di belakangnya. Tanpa ray tracing, kamar mandi kini punya sinar matahari, bayangan, dan cermin yang menampilkan ruangan.
-• Webcam kini mati begitu menu atau dialog terbuka.
-• Lebih stabil saat Anda melompat dalam film, membuka video sendiri, atau menutup aplikasi.
+• Webcam kini mati begitu menu atau kotak dialog terbuka.
+• Lebih stabil saat Anda berpindah-pindah bagian dalam film, membuka video sendiri, atau menutup aplikasi.
 • Blur gerakan: gerakan kamera cepat dan kepakan sayap kini meninggalkan jejak seperti film sungguhan. Opsi kurangi gerakan akan menonaktifkannya.
 • Cahaya beriak di kolam tempat suci, dan tanah gelap Taipei kini menjadi kota dengan gang, taman, atap, dan lampu.
 
