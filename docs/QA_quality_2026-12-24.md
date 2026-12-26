@@ -1,6 +1,6 @@
 # Quality pass, 24 December 2026: progress and evidence
 
-Branches `quality-2026-12-24` and then `deep-review-fixes`, from 2.6.0 (`4fe6bd8`). Nothing is pushed, published or submitted, and no version number has changed. Windows results are from the RTX 5080 laptop, Mac results from the M6 Mac mini.
+Branches `quality-2026-12-24` and then `deep-review-fixes`, from 2.6.0 (`4fe6bd8`). Released as 2.7.0 on 26 December; see [QA_2.7.0.md](QA_2.7.0.md). The packages and tests below came before that release and still carry the number 2.6.0. Windows results are from the RTX 5080 laptop, Mac results from the M6 Mac mini.
 
 The starting points were `review_2026-12-24.md`, `sprint_2026-12-24.md` and `graphics_direction_2026-12-24.md`. Every claim taken from them was checked in the source first.
 
