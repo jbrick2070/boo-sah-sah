@@ -564,7 +564,7 @@ struct TrilogyMeshRenderer::Impl {
     ComPtr<ID3D12Resource> nrdNormRough,nrdViewZ,nrdDiffIn,nrdSpecIn;
     ComPtr<ID3D12DescriptorHeap> rtv,dsv,srvHeap;
     ComPtr<ID3D12RootSignature> root,denoiseRoot,nrdPackRoot;
-    ComPtr<ID3D12PipelineState> depthOpaque,depthCutout,raster,rasterCutout,facade,rt,rtCutout,sky,skyRt,orbitalSky;
+    ComPtr<ID3D12PipelineState> depthOpaque,depthCutout,raster,rasterCity,rasterCutout,facade,rt,rtCutout,sky,skyRt,orbitalSky;
     ComPtr<ID3D12PipelineState> rrOpaque, rrCutout, rrSky, facadeRr;
     ComPtr<ID3D12Resource> rrHitDistance;
     bool rrReadable=false;
@@ -2230,7 +2230,7 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
         pd.RTVFormats[5]=DXGI_FORMAT_R32G32B32A32_UINT;pd.RTVFormats[6]=DXGI_FORMAT_R16G16B16A16_FLOAT;pd.RTVFormats[7]=DXGI_FORMAT_R32_FLOAT;pd.DSVFormat=DXGI_FORMAT_D32_FLOAT;pd.SampleDesc.Count=1;
         check(gfxPso("m2_mesh_ps.cso",pd,s.raster));
         const auto psGlass=shader("m2_mesh_glass_ps.cso");
-        std::vector<uint8_t> psFacade,rps,rpsCut,skyRtPs;
+        std::vector<uint8_t> psFacade,psCity,rps,rpsCut,skyRtPs;
         D3D12_GRAPHICS_PIPELINE_STATE_DESC facadeDesc{}, rrFacadeDesc{};
         D3D12_GRAPHICS_PIPELINE_STATE_DESC rtOpaqueDesc{}, rtCutoutDesc{}, rtSkyDesc{};
         D3D12_GRAPHICS_PIPELINE_STATE_DESC rrOpaqueDesc{}, rrCutoutDesc{}, rrSkyDesc{};
@@ -2257,6 +2257,19 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
                 d,&pane,rootBlob->GetBufferPointer(),rootBlob->GetBufferSize(),IID_PPV_ARGS(&s.rasterGlassTwoSided)));
             return true;
         });
+        // The main shader without the keepsake light, for the scenes that do not have it (opaquePipe below). The film
+        // plays without it: the full shader draws every scene.
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC cityDesc = pd;
+        try { psCity = shader("m2_mesh_city_ps.cso"); }
+        catch (const std::exception& e) { BOO_LOG_WARN("M2Mesh", std::string("City shader unavailable: ") + e.what()); }
+        if (!psCity.empty()) {
+            cityDesc.PS = {psCity.data(), psCity.size()};
+            rtCompiler.start("m2_mesh_city_ps.cso",vs.size()+psCity.size(),[&s,d,cityDesc,rootBlob=blob] {
+                (void)createGraphicsPipelineStateWithSerializedRootSig(
+                    d,&cityDesc,rootBlob->GetBufferPointer(),rootBlob->GetBufferSize(),IID_PPV_ARGS(&s.rasterCity));
+                return true;
+            });
+        }
         s.glassBatches.reserve(128);
         pd.PS={psCut.data(),psCut.size()};check(gfxPso("m2_mesh_cutout_ps.cso",pd,s.rasterCutout));
         startupStep("trilogy raster pipelines (3)");
@@ -2610,6 +2623,8 @@ bool TrilogyMeshRenderer::initialize(bool fault,std::string* error,ShowVisualMod
             glassPipelinesOk = SUCCEEDED(retryLegacyGfx("m2_mesh_glass_ps.cso (two-sided)", glassTwoSidedDesc, s.rasterGlassTwoSided));
         }
         if (!glassPipelinesOk || !s.rasterGlassTwoSided) throw std::runtime_error("Could not create raster glass variants");
+        if (!psCity.empty() && !s.rasterCity && deferRs && s.root)
+            (void)retryLegacyGfx("m2_mesh_city_ps.cso", cityDesc, s.rasterCity);
         // Retry every failed eligible RT and Ray Reconstruction pipeline independently before degrading.
         bool rtEffectiveOk = rtWaitOk && (!s.rtReady || (s.rt && s.rtCutout && s.skyRt));
         if (s.rtReady && rtDescsPrepared && deferRs && s.root) {
@@ -4194,7 +4209,8 @@ bool TrilogyMeshRenderer::record(void* raw,const FrameContext& f,const M1CameraS
         drawBatches(s.depthCutout.Get(),true,FacadeFilter::All);
     }
     bindTargets(useRt);
-    ID3D12PipelineState* const opaquePipe = rr ? s.rrOpaque.Get() : (useRt ? s.rt.Get() : s.raster.Get());
+    ID3D12PipelineState* const rasterPipe = (c.showFlags & 1024u) == 0u && s.rasterCity ? s.rasterCity.Get() : s.raster.Get();
+    ID3D12PipelineState* const opaquePipe = rr ? s.rrOpaque.Get() : (useRt ? s.rt.Get() : rasterPipe);
     drawBatches(opaquePipe,false,FacadeFilter::NonFacade);
     drawBatches(rr?s.rrCutout.Get():(useRt?s.rtCutout.Get():s.rasterCutout.Get()),true,FacadeFilter::All);
     if (hasFacadeBatches) {

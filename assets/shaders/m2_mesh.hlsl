@@ -92,7 +92,13 @@ bool surfaceReliefEnabled() { return (interFlags & (1u << 30u)) != 0u; }
 bool poolLightEnabled() { return (interFlags & (1u << 6u)) != 0u; }
 bool groundLifeEnabled() { return (interFlags & (1u << 11u)) != 0u; }
 // The city's light passing into the orchid and on into the bathroom (333 s to the end of the full film).
+#if defined(BOO_NO_KEEPSAKE)
+// Windows draws every other scene with this smaller form (rasterCity in trilogy_renderer.cpp): code that never runs
+// still slowed the city down, by 6% on Intel Iris Xe graphics.
+bool keepsakeLightEnabled() { return false; }
+#else
 bool keepsakeLightEnabled() { return (showFlags & 1024u) != 0u; }
+#endif
 
 // Phase 1 (#2): Restrained, C1-feathered static Shenzhen skyline staging behind the eVTOL rotor arc (act == 1).
 // Preserves Spring Bamboo tapered supertall landmark (16.5, 69.0, max radius 4.53), vertiport pad (part 1),
